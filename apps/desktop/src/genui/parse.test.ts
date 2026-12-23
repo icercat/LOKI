@@ -110,3 +110,23 @@ it("leaves components out of the text that is read and copied", () => {
   expect(plainText(`前面\n${block(choices)}後面`)).toBe("前面\n後面");
   expect(plainText(block(choices))).toBe("");
 });
+
+it("puts up with a careless fence without losing words", () => {
+  const card = '{"type":"card","title":"A"}';
+  for (const reply of [
+    `\`\`\`UI json\n${card}\n\`\`\`\nafter`,
+    `~~~ui\n${card}\n~~~\nafter`,
+    `\`\`\`ui\n${card}\`\`\`\nafter`,
+    `\`\`\`ui\n${card}\nafter`,
+  ]) {
+    const [block, rest] = splitReply(reply);
+    expect(block, reply).toMatchObject({ kind: "ui", isOpen: false, components: [{ title: "A" }] });
+    expect(rest, reply).toEqual({ kind: "text", text: "after" });
+  }
+});
+
+it("reads a runaway number without stalling", () => {
+  const started = performance.now();
+  splitReply(`\`\`\`ui\n{"type":"timer","seconds":"${"1".repeat(200_000)}x"}\n`);
+  expect(performance.now() - started).toBeLessThan(200);
+});

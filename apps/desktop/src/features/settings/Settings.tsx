@@ -77,7 +77,7 @@ export function Settings() {
         <Icon name="close" />
       </button>
       <div className="settings-body" key={page?.id}>
-        {(values || !isDesktop) && page && <PageBody page={page.id} values={values} adopt={adopt} />}
+        {(values || !isDesktop) && page && <PageBody page={page.id} values={values} adopt={adopt} reload={reload} />}
       </div>
     </Dialog>
   );
@@ -87,14 +87,18 @@ function PageBody({
   page,
   values,
   adopt,
+  reload,
 }: {
   page: Page;
   values: Values | null;
   adopt(session: Session): void;
+  reload(): void;
 }) {
   const isOwner = useLoki((state) => state.welcome?.owner === true);
   if (values && page === "model") return <ModelSection saved={values.model} onApplied={adopt} />;
-  if (values && page === "quick") return <QuickSection saved={values.shortcut} savedProblem={values.shortcut_problem} />;
+  if (values && page === "quick") {
+    return <QuickSection saved={values.shortcut} savedProblem={values.shortcut_problem} onSaved={reload} />;
+  }
   if (values && page === "theme") return <ThemeSection avatar={values.avatar} onApplied={adopt} />;
   if (values && page === "voice") return <VoiceSection saved={values.voice} onApplied={adopt} />;
   if (values && page === "watch") return <WatchSection values={values} />;

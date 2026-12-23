@@ -5,14 +5,17 @@ import { splitReply } from "../../genui/parse";
 import { sendMessage } from "../../state/store";
 
 interface Props {
+  turnId: string;
   text: string;
   name: string;
   /** The newest finished reply is the only one that takes input. */
   isLive: boolean;
+  /** Nothing more will come. */
+  isDone: boolean;
 }
 
 /** What the model wrote: prose as Markdown, `ui` blocks as components. */
-export function Reply({ text, name, isLive }: Props) {
+export function Reply({ turnId, text, name, isLive, isDone }: Props) {
   const parts = useMemo(() => splitReply(text), [text]);
   if (!parts.length) return null;
   return (
@@ -39,7 +42,8 @@ export function Reply({ text, name, isLive }: Props) {
           <Components
             key={place}
             components={part.components}
-            isOpen={part.isOpen}
+            id={`${turnId}/${place}`}
+            isOpen={part.isOpen && !isDone}
             isLive={isLive}
             onSend={sendMessage}
           />

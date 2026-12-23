@@ -9,10 +9,11 @@ import { createRoot } from "react-dom/client";
 import { followTheme } from "../lib/theme";
 import { start } from "../state/store";
 import { Quick } from "./Quick";
-import { claimQuickHome } from "./session";
+import { claimQuickHome, watchHost } from "./session";
 
 claimQuickHome();
 void start();
+watchHost();
 void followTheme().catch(console.error);
 
 createRoot(document.getElementById("root") as HTMLElement).render(

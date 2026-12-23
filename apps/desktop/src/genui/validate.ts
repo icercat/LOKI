@@ -6,6 +6,8 @@ export const LIMITS = { items: 50, columns: 8, text: 500, components: 12 } as co
 
 const MAX_SECONDS = 24 * 60 * 60;
 const MAX_NUMBER = 1e15;
+/** Longer than any number worth reading; keeps the pattern below fast. */
+const MAX_DIGITS = 40;
 
 type Raw = Record<string, unknown>;
 
@@ -27,7 +29,7 @@ function number(value: unknown): number | undefined {
   const parsed =
     typeof value === "number"
       ? value
-      : typeof value === "string" && /^\s*[-+]?[\d,]*\.?\d+\s*%?\s*$/.test(value)
+      : typeof value === "string" && value.length <= MAX_DIGITS && /^\s*[-+]?[\d,]*\.?\d+\s*%?\s*$/.test(value)
         ? Number(value.replace(/[,%\s]/g, ""))
         : Number.NaN;
   return Number.isFinite(parsed) && Math.abs(parsed) <= MAX_NUMBER ? parsed : undefined;

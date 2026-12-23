@@ -72,7 +72,9 @@ window.addEventListener("message", ({ source, data }: MessageEvent<FromFrame | n
   if (index < 0 || data?.channel !== CHANNEL) return;
   const reply = (message: object) => (source as Window).postMessage({ channel: CHANNEL, id: data.id, ...message }, "*");
   const key = `${index}/${data.id}`;
-  if (data.kind === "invoke") {
+  if (data.kind === "shortcut") {
+    toggle();
+  } else if (data.kind === "invoke") {
     try {
       reply({ kind: "result", ok: true, value: shell.run(data.command, data.args ?? {}) });
     } catch (problem) {
@@ -110,12 +112,13 @@ const onKey = (event: KeyboardEvent) => {
   toggle();
 };
 window.addEventListener("keydown", onKey);
-// Keys pressed inside a window belong to it, so listen there as well.
+find("list").addEventListener("click", () => {
+  frames[0]?.contentWindow?.postMessage({ channel: CHANNEL, kind: "list" }, "*");
+});
+// Opened only now: a window that starts earlier would talk to nobody.
 for (const frame of frames) {
-  frame.addEventListener("load", () => {
-    frame.contentWindow?.addEventListener("keydown", onKey);
-    dress();
-  });
+  frame.addEventListener("load", dress);
+  frame.src = frame.dataset.page ?? "";
 }
 quick.style.height = "64px";
 placeAvatar();

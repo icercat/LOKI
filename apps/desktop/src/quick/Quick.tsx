@@ -4,10 +4,11 @@ import { hideQuick, onQuickShown, openMain, sizeQuick } from "../lib/platform";
 import { useTheme } from "../lib/theme";
 import { moodOf } from "../lib/mood";
 import { isFinished } from "../state/reduce";
+import { useNotice } from "../state/notice";
 import { retryTurn, stopTurn, useLoki } from "../state/store";
 import { Icon } from "../ui/Icon";
 import { Sprite } from "../ui/Sprite";
-import { resumeQuick, sendQuick } from "./session";
+import { followHost, resumeQuick, sendQuick } from "./session";
 
 const IME_KEY = 229;
 /** The clear edge around the card, where its shadow falls. */
@@ -49,7 +50,7 @@ export function Quick() {
   const turns = useLoki((state) => state.turns);
   const openId = useLoki((state) => state.openId);
   const isOnline = useLoki((state) => state.link === "online");
-  const notice = useLoki((state) => state.notice);
+  const notice = useNotice();
   const startError = useLoki((state) => state.session?.error ?? null);
   const last = turns.at(-1);
   const running = last && !isFinished(last.status) ? last.id : null;
@@ -58,7 +59,7 @@ export function Quick() {
   useEffect(() => {
     const focus = () => field.current?.focus();
     const listening = onQuickShown(() => {
-      void resumeQuick();
+      void followHost().then(() => resumeQuick());
       measureAgain();
       focus();
     });

@@ -135,7 +135,7 @@ export const LINES: Line[] = [
   },
   {
     match: /專心|計時|番茄/,
-    reply: `手機翻面，開始。\n\n${ui({ type: "timer", title: "專心寫作", seconds: 1500 })}`,
+    reply: `手機翻面，按開始。\n\n${ui({ type: "timer", title: "專心一下", seconds: "{seconds}" })}`,
   },
   {
     match: /體溫|睡|趨勢/,
@@ -197,7 +197,18 @@ export const lineFor = (text: string): Line => LINES.find(({ match }) => match.t
 
 export function fill(text: string, message: string): string {
   const now = new Date().toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit" });
-  return text.replaceAll("{now}", now).replaceAll("{message}", message);
+  return text.replaceAll("{now}", now).replaceAll("{message}", message).replaceAll('"{seconds}"', String(minutesIn(message) * 60));
 }
 
 export type Detail = StepDetail;
+
+const DIGITS = "一二三四五六七八九";
+
+/** Minutes named in a sentence, in digits or in Chinese up to ninety-nine. */
+export function minutesIn(text: string): number {
+  const digits = /(\d+)\s*分/.exec(text)?.[1];
+  if (digits) return Math.min(180, Math.max(1, Number(digits)));
+  const [, tens, hasTen, ones] = /([一二三四五六七八九]?)(十?)([一二三四五六七八九]?)\s*分/.exec(text) ?? [];
+  const value = (hasTen ? (DIGITS.indexOf(tens ?? "") + 1 || 1) * 10 : 0) + (DIGITS.indexOf(ones || (hasTen ? "" : tens) || "x") + 1);
+  return value || 25;
+}

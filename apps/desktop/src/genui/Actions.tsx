@@ -72,19 +72,24 @@ export function Choices({ prompt, options, isLive, onSend }: ComponentOf<"choice
   );
 }
 
-type Values = Readonly<Record<string, string>>;
+/** A map, because the model picks the ids: "constructor" is as good as any. */
+type Values = ReadonlyMap<string, string>;
 
-const startOf = ({ kind, value, min, options }: Field): string => {
+const startOf = ({ kind, value, min, max, options }: Field): string => {
   if (kind === "toggle") return value === "true" || value === "是" ? "是" : "否";
-  if (kind === "range") return value ?? String(min ?? 0);
+  if (kind === "range") {
+    const given = Number.parseFloat(value ?? "");
+    const [low, high] = [min ?? 0, max ?? 100];
+    return String(Math.min(high, Math.max(low, Number.isFinite(given) ? given : low)));
+  }
   if (kind === "select") return value && options.includes(value) ? value : (options[0] ?? "");
   return value ?? "";
 };
 
 export function Form({ title, fields, submit, isLive, onSend }: ComponentOf<"form"> & Acting) {
-  const [edited, setEdited] = useState<Values>({});
+  const [edited, setEdited] = useState<Values>(new Map());
   const [isSent, setSent] = useState(false);
-  const valueOf = (field: Field) => edited[field.id] ?? startOf(field);
+  const valueOf = (field: Field) => edited.get(field.id) ?? startOf(field);
   const lines = fields
     .filter((field) => valueOf(field).trim())
     .map((field) => `${field.label}：${valueOf(field).trim()}`);
@@ -106,7 +111,7 @@ export function Form({ title, fields, submit, isLive, onSend }: ComponentOf<"for
               key={field.id}
               field={field}
               value={valueOf(field)}
-              onChange={(value) => setEdited((known) => ({ ...known, [field.id]: value }))}
+              onChange={(value) => setEdited((known) => new Map(known).set(field.id, value))}
             />
           ))}
         </fieldset>

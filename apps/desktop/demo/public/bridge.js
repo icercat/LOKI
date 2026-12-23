@@ -16,6 +16,32 @@
     return id;
   };
 
+  // Loki is made for Windows first, so that is the computer it pretends to be.
+  Object.defineProperty(navigator, "platform", { value: "Win32" });
+  Object.defineProperty(navigator, "userAgent", {
+    value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0",
+  });
+
+  // The page around cannot always hear keys pressed in here.
+  window.addEventListener("keydown", (event) => {
+    if (!event.ctrlKey || !event.altKey || event.code !== "KeyL") return;
+    event.preventDefault();
+    post({ kind: "shortcut" });
+  });
+
+  // The app needs a computer's width. On a phone its list slides over instead.
+  const narrow = document.createElement("style");
+  narrow.textContent = `@media (max-width: 640px) {
+    .app, .app.has-sheet { grid-template-columns: minmax(0, 1fr); }
+    .sidebar { display: none; }
+    .show-list .sidebar { display: flex; position: fixed; inset: 0; z-index: 9; background: Canvas; }
+  }`;
+  document.head.append(narrow);
+  const root = document.documentElement;
+  root.addEventListener("click", ({ target }) => {
+    if (target.closest?.(".conversation-open, .compose, .sidebar .icon-button")) root.classList.remove("show-list");
+  });
+
   window.isTauri = true;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_, id) => listeners.delete(id) };
   window.__TAURI_INTERNALS__ = {
@@ -70,6 +96,8 @@
     } else if (data.kind === "theme") {
       if (data.theme) document.documentElement.dataset.theme = data.theme;
       else delete document.documentElement.dataset.theme;
+    } else if (data.kind === "list") {
+      root.classList.toggle("show-list");
     } else if (data.kind === "event") {
       for (const [id, { event, handler }] of listeners) {
         if (event === data.event) callbacks.get(handler)?.({ event, id, payload: data.payload });

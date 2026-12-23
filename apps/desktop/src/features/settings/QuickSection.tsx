@@ -10,9 +10,10 @@ interface Props {
   saved: string;
   /** Why the saved shortcut does nothing right now. */
   savedProblem: string | null;
+  onSaved(): void;
 }
 
-export function QuickSection({ saved, savedProblem }: Props) {
+export function QuickSection({ saved, savedProblem, onSaved }: Props) {
   const name = useTheme((state) => state.theme.name);
   const [shortcut, setShown] = useState(saved);
   const [isRecording, setRecording] = useState(false);
@@ -25,6 +26,7 @@ export function QuickSection({ saved, savedProblem }: Props) {
     } catch (error) {
       setProblem(String(error));
     }
+    onSaved();
   };
 
   const record = (event: KeyboardEvent) => {

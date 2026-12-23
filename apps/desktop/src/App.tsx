@@ -15,10 +15,10 @@ import {
   start,
   useLoki,
 } from "./state/store";
+import { useNotice } from "./state/notice";
 import { Icon } from "./ui/Icon";
 import { Sprite } from "./ui/Sprite";
 
-const NOTICE_MS = 5_000;
 
 export function App() {
   const session = useLoki((state) => state.session);
@@ -82,12 +82,7 @@ function Blocked({ error, refusal }: { error: string | null; refusal: string | n
 }
 
 function Notice() {
-  const notice = useLoki((state) => state.notice);
-  useEffect(() => {
-    if (!notice) return;
-    const timer = setTimeout(dismissNotice, NOTICE_MS);
-    return () => clearTimeout(timer);
-  }, [notice]);
+  const notice = useNotice();
 
   return (
     <div role="status">

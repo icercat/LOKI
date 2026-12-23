@@ -9,10 +9,11 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+let shown = 0;
 const show = (component: object, isLive = true, onSend = vi.fn(async () => true)) => {
   const [part] = splitReply(`\`\`\`ui\n${JSON.stringify(component)}\n\`\`\`\n`);
   const components: Component[] = part?.kind === "ui" ? part.components : [];
-  render(<Components components={components} isOpen={false} isLive={isLive} onSend={onSend} />);
+  render(<Components id={`test-${++shown}`} components={components} isOpen={false} isLive={isLive} onSend={onSend} />);
   return onSend;
 };
 
@@ -94,4 +95,28 @@ it("reads a chart's values from the keyboard", () => {
   expect(last.getAttribute("tabindex")).toBe("0");
   fireEvent.keyDown(last, { key: "ArrowLeft" });
   expect(screen.getByRole("img", { name: "一 1 元" }).getAttribute("tabindex")).toBe("0");
+});
+
+it("survives any id the model picks for a field", async () => {
+  const onSend = show({ type: "form", fields: [{ id: "constructor", label: "名字", value: "小明" }] });
+  await act(async () => fireEvent.click(button("送出")));
+  expect(onSend).toHaveBeenCalledWith("名字：小明");
+});
+
+it("sends the value a slider shows", async () => {
+  const field = { id: "d", label: "天數", kind: "range", min: 1, max: 10, value: 50 };
+  const onSend = show({ type: "form", fields: [field] });
+  await act(async () => fireEvent.click(button("送出")));
+  expect(onSend).toHaveBeenCalledWith("天數：10");
+});
+
+it("keeps a timer going while its conversation is closed", () => {
+  vi.useFakeTimers();
+  const timer = <Components id="kept" components={[{ type: "timer", seconds: 60 }]} isOpen={false} isLive onSend={vi.fn()} />;
+  render(timer);
+  fireEvent.click(button("開始"));
+  cleanup();
+  vi.advanceTimersByTime(20_000);
+  render(timer);
+  expect(screen.getByRole("timer").textContent).toBe("00:40");
 });

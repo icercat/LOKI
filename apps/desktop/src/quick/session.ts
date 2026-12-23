@@ -1,6 +1,9 @@
 // The small window holds one conversation while it stays open, and starts
 // another after ten quiet minutes. It never creates one just by appearing.
+import { isTimerRunning } from "../genui/Timer";
+import { loadSession } from "../lib/platform";
 import {
+  connect,
   newConversation,
   openConversation,
   request,
@@ -33,6 +36,7 @@ const keep = (id: string) =>
 
 /** Counted from the last thing said, by either side. */
 function isRecent(kept: Kept, now: number): boolean {
+  if (isTimerRunning()) return true;
   const { openId, turns } = useLoki.getState();
   const last = openId === kept.id ? turns.at(-1) : undefined;
   if (last && last.finished_at === null) return true;
@@ -58,10 +62,10 @@ async function reopen(id: string): Promise<void> {
 }
 
 /** Shows the kept conversation, or nothing when it has gone quiet. */
-export async function resumeQuick(now = Date.now()): Promise<void> {
+export async function resumeQuick(now = Date.now(), isStale = false): Promise<void> {
   const kept = read();
   if (!kept || !isRecent(kept, now)) startOver();
-  else if (useLoki.getState().openId !== kept.id) await reopen(kept.id);
+  else if (useLoki.getState().openId !== kept.id || isStale) await reopen(kept.id);
 }
 
 export async function sendQuick(text: string): Promise<boolean> {
@@ -75,8 +79,27 @@ export async function sendQuick(text: string): Promise<boolean> {
 
 export function claimQuickHome(): void {
   setHome({
-    resume: () => resumeQuick(),
+    // What was said while the connection was down is missing here.
+    resume: () => resumeQuick(Date.now(), true),
     lost: async () => startOver(),
     remembers: false,
   });
+}
+
+const LOOK_AGAIN_MS = 2_000;
+
+/** A setting changed in the main window may start the host at another address. */
+export async function followHost(): Promise<void> {
+  const known = useLoki.getState().session;
+  const session = await loadSession().catch(() => null);
+  const isSame = session?.url === known?.url && session?.token === known?.token;
+  if (session && (!isSame || session.error !== known?.error)) connect(session);
+}
+
+/** Asks where the host is for as long as it cannot be reached. */
+export function watchHost(): () => void {
+  const timer = setInterval(() => {
+    if (useLoki.getState().link !== "online") void followHost();
+  }, LOOK_AGAIN_MS);
+  return () => clearInterval(timer);
 }

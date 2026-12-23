@@ -7,6 +7,9 @@ use serde_json::Value;
 /// The guide may take one part in this many of the context.
 const GUIDE_SHARE: usize = 7;
 
+/// JSON broken over several lines is dropped, not taken for words.
+const LEFTOVER: [char; 4] = ['[', ']', '}', '"'];
+
 /// What a reader sees of a component, in reading order.
 const SHOWN: &[&str] = &[
     "title", "prompt", "time", "label", "value", "change", "unit", "text", "note", "columns",
@@ -67,7 +70,8 @@ fn is_opening(line: &str) -> bool {
 pub(crate) fn prose(reply: &str) -> String {
     let mut is_inside = false;
     let mut kept = Vec::new();
-    for line in reply.lines() {
+    let mut lines = reply.lines();
+    while let Some(line) = lines.next() {
         let trimmed = line.trim();
         if !is_inside {
             is_inside = is_opening(trimmed);
@@ -83,10 +87,16 @@ pub(crate) fn prose(reply: &str) -> String {
                 words(&component, &mut found);
                 kept.push(found.join(", "));
             }
-        } else if !trimmed.is_empty() {
-            is_inside = false;
+        } else if !trimmed.is_empty() && !trimmed.starts_with(LEFTOVER) {
+            let is_fence = trimmed.starts_with("```") || trimmed.starts_with("~~~");
+            // A stray remark with more components after it does not end the block.
+            let goes_on = lines
+                .clone()
+                .find(|later| !later.trim().is_empty())
+                .is_some_and(|later| later.trim().starts_with('{'));
+            is_inside = !is_fence && goes_on;
             // Without a closing fence, this is already the next sentence.
-            if !trimmed.starts_with("```") && !trimmed.starts_with("~~~") {
+            if !is_fence && !goes_on {
                 kept.push(line.to_owned());
             }
         }
@@ -118,6 +128,7 @@ mod tests {
             format!("~~~ui\n{card}\n~~~\nafter"),
             format!("```ui\n{card}```\nafter"),
             format!("```ui\n{card}\nafter"),
+            format!("```ui\nstray\n{card}\n```\nafter"),
         ] {
             assert_eq!(prose(&reply), "A\nafter", "{reply}");
         }

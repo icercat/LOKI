@@ -2,6 +2,7 @@ import { TURN_ERRORS } from "../../lib/explain";
 import { useTheme } from "../../lib/theme";
 import type { TurnStatus } from "../../protocol/TurnStatus";
 import type { TurnView } from "../../protocol/TurnView";
+import { isFinished } from "../../state/reduce";
 import { Reply } from "./Reply";
 import { ToolCard } from "./ToolCard";
 
@@ -20,7 +21,13 @@ export function Answer({ turn, isLive }: { turn: TurnView; isLive: boolean }) {
   const waiting = !isTalking && PROGRESS[turn.status];
   return (
     <>
-      <Reply text={turn.reply_text} name={name} isLive={isLive} />
+      <Reply
+        turnId={turn.id}
+        text={turn.reply_text}
+        name={name}
+        isLive={isLive}
+        isDone={isFinished(turn.status)}
+      />
       {waiting && (
         <p className="waiting" role="status">
           {waiting}
