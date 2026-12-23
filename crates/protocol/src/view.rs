@@ -82,6 +82,8 @@ pub enum ErrorKind {
     MessageTooLong,
     ContextFailed,
     HostStopped,
+    /// The host itself broke off, for example because the disk is full.
+    HostFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -23,14 +23,15 @@ export interface ModelSettings {
   kind: "scripted" | "openai_compatible";
   base_url: string;
   model: string;
-  has_key: boolean;
+  /** The only address the stored key is for. */
+  key_url: string | null;
 }
 
 export interface ModelChange {
   kind: ModelSettings["kind"];
   base_url: string;
   model: string;
-  /** `null` keeps the stored key, an empty string removes it. */
+  /** `null` uses the stored key, if it was entered for this address. */
   api_key: string | null;
 }
 

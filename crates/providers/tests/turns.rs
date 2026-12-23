@@ -309,7 +309,7 @@ async fn deleting_a_conversation_mid_reply_removes_everything() {
     let turn = say(&engine, &conversation, "slow");
     while !matches!(events.recv().await.unwrap(), Event::Delta { .. }) {}
     engine.delete_conversation(&conversation).unwrap();
-    engine.shut_down().await;
+    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     assert!(engine.store().trace(&turn.id).unwrap().is_empty());
     assert!(engine.store().conversations().unwrap().is_empty());
     // The engine still works.
@@ -359,4 +359,44 @@ fn an_unused_conversation_is_reused() {
     let store = Store::in_memory().unwrap();
     let first = store.create_conversation().unwrap();
     assert_eq!(store.create_conversation().unwrap().id, first.id);
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutting_down_leaves_no_worker_behind() {
+    let (engine, conversation) = engine();
+    let mut events = engine.subscribe();
+    let first = say(&engine, &conversation, "slow");
+    let second = say(&engine, &conversation, "hi");
+    until(&mut events, &first.id, |s| s == TurnStatus::Streaming).await;
+
+    engine.shut_down().await;
+    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    let status = |id: &str| engine.store().turn(id).unwrap().status;
+    assert_eq!(status(&first.id), TurnStatus::Cancelled);
+    assert_eq!(
+        status(&second.id),
+        TurnStatus::Queued,
+        "left for the next host"
+    );
+    let late = say(&engine, &conversation, "late");
+    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    assert_eq!(status(&late.id), TurnStatus::Queued);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_left_behind_can_still_be_stopped() {
+    let (engine, conversation) = engine();
+    let mut events = engine.subscribe();
+    let turn = say(&engine, &conversation, "hi");
+    until(&mut events, &turn.id, TurnStatus::is_terminal).await;
+    // As if the final write had failed.
+    engine
+        .store()
+        .set_status(&turn.id, TurnStatus::Streaming)
+        .unwrap();
+    engine.cancel_turn(&turn.id).unwrap();
+    assert_eq!(
+        engine.store().turn(&turn.id).unwrap().status,
+        TurnStatus::Cancelled
+    );
 }

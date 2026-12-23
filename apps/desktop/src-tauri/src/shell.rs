@@ -1,17 +1,19 @@
 //! Owns the host that runs inside the app and the choice of which host to use.
 
 use std::{
-    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
+    collections::HashMap,
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
     path::PathBuf,
 };
 
 use loki_providers::build_slots;
 use loki_server::{Host, HostConfig, HostError, HostOptions, load_secrets, store_secret};
 use serde::Serialize;
+use toml::Table;
 use uuid::Uuid;
 
 use crate::{
-    model::{self, ModelChange, ModelSettings},
+    model::{self, ModelChange, ModelSettings, StoredKey},
     prefs::{self, Mode, Prefs},
 };
 
@@ -47,13 +49,15 @@ pub struct Shell {
 fn explain(error: &HostError) -> String {
     match error {
         HostError::InUse(_) => "另一個 Loki 正在使用這份資料，請先關閉它".into(),
-        HostError::Listen { address, .. } => {
-            format!("連接埠 {} 已被其他程式使用", address.port())
-        }
+        HostError::Listen { address, .. } => port_taken(address.port()),
         HostError::Config(error) => format!("設定檔有誤：{error}"),
         HostError::Slot(error) => format!("設定檔有誤：{error}"),
         other => format!("無法開啟資料：{other}"),
     }
+}
+
+fn port_taken(port: u16) -> String {
+    format!("連接埠 {port} 已被其他程式使用")
 }
 
 fn describe(error: impl std::fmt::Display) -> String {
@@ -85,13 +89,16 @@ impl Shell {
         }
     }
 
+    fn shared_port(&self) -> Result<u16, HostError> {
+        Ok(HostConfig::load(&self.data_dir)?.server.listen.port())
+    }
+
     async fn start_host(&mut self) -> Result<SocketAddr, HostError> {
         if let Some(host) = &self.host {
             return Ok(host.address());
         }
         let listen = if self.prefs.sharing {
-            let port = HostConfig::load(&self.data_dir)?.server.listen.port();
-            SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, self.shared_port()?))
         } else {
             SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
         };
@@ -177,11 +184,19 @@ impl Shell {
 
     pub async fn set_sharing(&mut self, sharing: bool) -> Result<Session, String> {
         let before = self.prefs.clone();
+        if sharing {
+            // Find out before stopping the host that works.
+            let port = self.shared_port().map_err(|error| explain(&error))?;
+            TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).map_err(|_| port_taken(port))?;
+        }
         self.stop_host().await;
         self.prefs.sharing = sharing;
         if let Err(error) = self.start_host().await {
             // The port was taken: go back to the arrangement that worked.
             self.prefs = before;
+            if let Err(error) = self.start_host().await {
+                tracing::error!(%error, "the earlier host did not come back");
+            }
             return Err(explain(&error));
         }
         self.save_prefs(self.prefs.clone())?;
@@ -201,7 +216,7 @@ impl Shell {
         Settings {
             mode: self.prefs.mode,
             remote_url: self.prefs.remote_url.clone(),
-            model: model::describe(&table, &secrets),
+            model: model::describe(&table, self.stored_key(&table, &secrets).as_ref()),
             sharing: self.prefs.sharing,
             addresses,
             data_dir: self.data_dir.display().to_string(),
@@ -211,8 +226,9 @@ impl Shell {
     pub async fn apply_model(&mut self, change: ModelChange) -> Result<Session, String> {
         let config = HostConfig::load(&self.data_dir).map_err(|error| error.to_string())?;
         let secrets = load_secrets(&self.data_dir).map_err(|error| error.to_string())?;
-        let table = model::changed(&config.model, &change);
-        let new_key = change.api_key.as_deref().filter(|key| !key.is_empty());
+        let stored = self.stored_key(&config.model, &secrets);
+        let table = model::changed(&config.model, &change, stored.as_ref());
+        let new_key = change.api_key.as_deref();
 
         // Refuse a bad form before anything is written or stopped.
         let secret = |name: &str| match new_key {
@@ -224,9 +240,21 @@ impl Shell {
         build_slots(&table, &config.context, &secret)
             .map_err(|error| format!("設定不正確：{}", error.message))?;
 
-        if !table.contains_key("api_key_env") || new_key.is_some() {
+        if new_key.is_some() {
             store_secret(&self.data_dir, model::KEY_NAME, new_key).map_err(describe)?;
         }
+        // Kept across a switch to another source, for this address only.
+        let key_url = match new_key {
+            Some(_) => Some(change.base_url.clone()),
+            None => stored
+                .filter(|key| key.name == model::KEY_NAME)
+                .map(|key| key.url)
+                .or_else(|| self.prefs.key_url.clone()),
+        };
+        self.save_prefs(Prefs {
+            key_url,
+            ..self.prefs.clone()
+        })?;
         HostConfig::replace_model(&self.data_dir, &table).map_err(describe)?;
         self.stop_host().await;
         Ok(self.session().await)
@@ -236,7 +264,13 @@ impl Shell {
     pub fn key_for(&self, base_url: &str) -> Option<String> {
         let config = HostConfig::load(&self.data_dir).ok()?;
         let secrets = load_secrets(&self.data_dir).ok()?;
-        model::key_for(&config.model, &secrets, base_url)
+        self.stored_key(&config.model, &secrets)
+            .filter(|key| key.is_for(base_url))
+            .map(|key| key.value)
+    }
+
+    fn stored_key(&self, table: &Table, secrets: &HashMap<String, String>) -> Option<StoredKey> {
+        model::stored_key(table, secrets, self.prefs.key_url.as_deref())
     }
 }
 
@@ -249,7 +283,7 @@ mod tests {
             kind: "openai_compatible".into(),
             base_url: "http://127.0.0.1:11434/v1".into(),
             model: model.into(),
-            api_key: Some(String::new()),
+            api_key: None,
         }
     }
 
@@ -292,6 +326,49 @@ mod tests {
         let session = shell.apply_model(ollama("m")).await.unwrap();
         assert_eq!(session.error, None);
         assert_eq!(shell.settings().model.model, "m");
+        shell.stop_host().await;
+    }
+
+    #[tokio::test]
+    async fn a_key_survives_a_switch_away_and_back_but_serves_one_address() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut shell = Shell::new(folder.path().to_owned());
+        let service = |api_key: Option<&str>| ModelChange {
+            base_url: "https://one.example/v1".into(),
+            api_key: api_key.map(str::to_owned),
+            ..ollama("m")
+        };
+        shell.apply_model(service(Some("secret"))).await.unwrap();
+        shell.apply_model(ollama("m")).await.unwrap();
+        assert_eq!(shell.key_for("http://127.0.0.1:11434/v1"), None);
+        assert_eq!(
+            shell.key_for("https://one.example/v1").as_deref(),
+            Some("secret")
+        );
+
+        let session = shell.apply_model(service(None)).await.unwrap();
+        assert_eq!(session.error, None);
+        shell.stop_host().await;
+    }
+
+    #[tokio::test]
+    async fn a_taken_port_leaves_the_private_host_running() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut shell = Shell::new(folder.path().to_owned());
+        let before = shell.session().await;
+        let taken = TcpListener::bind("0.0.0.0:0").unwrap();
+        let path = HostConfig::path(folder.path());
+        let text = std::fs::read_to_string(&path).unwrap();
+        let port = taken.local_addr().unwrap().port().to_string();
+        std::fs::write(
+            &path,
+            text.replace("127.0.0.1:8765", &format!("127.0.0.1:{port}")),
+        )
+        .unwrap();
+
+        assert!(shell.set_sharing(true).await.unwrap_err().contains(&port));
+        assert_eq!(shell.session().await.url, before.url);
+        assert!(!shell.settings().sharing);
         shell.stop_host().await;
     }
 }

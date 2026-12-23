@@ -14,7 +14,8 @@ pub struct ModelSettings {
     pub kind: String,
     pub base_url: String,
     pub model: String,
-    pub has_key: bool,
+    /// The only address the stored key is for.
+    pub key_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -22,8 +23,26 @@ pub struct ModelChange {
     pub kind: String,
     pub base_url: String,
     pub model: String,
-    /// `None` keeps the stored key, an empty string removes it.
+    /// `None` uses the stored key, if it was entered for this address.
     pub api_key: Option<String>,
+}
+
+/// An API key and the one address it may be sent to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredKey {
+    pub url: String,
+    pub name: String,
+    pub value: String,
+}
+
+impl StoredKey {
+    pub fn is_for(&self, base_url: &str) -> bool {
+        same_address(&self.url, base_url)
+    }
+}
+
+fn same_address(one: &str, other: &str) -> bool {
+    one.trim_end_matches('/') == other.trim_end_matches('/')
 }
 
 fn text(table: &Table, name: &str) -> String {
@@ -34,57 +53,47 @@ fn text(table: &Table, name: &str) -> String {
         .to_owned()
 }
 
-fn same_service(table: &Table, base_url: &str) -> bool {
-    text(table, "kind") == OPENAI
-        && text(table, "base_url").trim_end_matches('/') == base_url.trim_end_matches('/')
-}
-
-/// The key the current model uses, if it has one.
-fn current_key(table: &Table, secrets: &HashMap<String, String>) -> Option<String> {
-    let name = table.get("api_key_env")?.as_str()?;
-    std::env::var(name)
+/// The key the current model uses, or the one kept from an earlier service.
+pub fn stored_key(
+    table: &Table,
+    secrets: &HashMap<String, String>,
+    kept_for: Option<&str>,
+) -> Option<StoredKey> {
+    let (url, name) = match table.get("api_key_env").and_then(Value::as_str) {
+        Some(name) => (text(table, "base_url"), name.to_owned()),
+        None => (kept_for?.to_owned(), KEY_NAME.to_owned()),
+    };
+    let value = std::env::var(&name)
         .ok()
-        .or_else(|| secrets.get(name).cloned())
-        .filter(|key| !key.is_empty())
+        .or_else(|| secrets.get(&name).cloned())
+        .filter(|key| !key.is_empty())?;
+    Some(StoredKey { url, name, value })
 }
 
-/// The stored key, only for the address it was entered for.
-pub fn key_for(table: &Table, secrets: &HashMap<String, String>, base_url: &str) -> Option<String> {
-    same_service(table, base_url)
-        .then(|| current_key(table, secrets))
-        .flatten()
-}
-
-pub fn describe(table: &Table, secrets: &HashMap<String, String>) -> ModelSettings {
+pub fn describe(table: &Table, key: Option<&StoredKey>) -> ModelSettings {
     ModelSettings {
         kind: text(table, "kind"),
         base_url: text(table, "base_url"),
         model: text(table, "model"),
-        has_key: current_key(table, secrets).is_some(),
+        key_url: key.map(|key| key.url.clone()),
     }
 }
 
 /// Fine tuning written by hand survives a change of model on one service.
-pub fn changed(table: &Table, change: &ModelChange) -> Table {
+pub fn changed(table: &Table, change: &ModelChange, key: Option<&StoredKey>) -> Table {
     if change.kind == SCRIPTED {
         return Table::from_iter([("kind".to_owned(), SCRIPTED.into())]);
     }
-    let mut next = if same_service(table, &change.base_url) {
-        table.clone()
-    } else {
-        Table::new()
-    };
+    let is_same =
+        text(table, "kind") == OPENAI && same_address(&text(table, "base_url"), &change.base_url);
+    let mut next = if is_same { table.clone() } else { Table::new() };
     next.insert("kind".into(), OPENAI.into());
     next.insert("base_url".into(), change.base_url.as_str().into());
     next.insert("model".into(), change.model.as_str().into());
-    match change.api_key.as_deref() {
-        Some("") => {
-            next.remove("api_key_env");
-        }
-        Some(_) => {
-            next.insert("api_key_env".into(), KEY_NAME.into());
-        }
-        None => {}
+    if change.api_key.is_some() {
+        next.insert("api_key_env".into(), KEY_NAME.into());
+    } else if let Some(key) = key.filter(|key| key.is_for(&change.base_url)) {
+        next.insert("api_key_env".into(), key.name.as_str().into());
     }
     next
 }
@@ -93,17 +102,19 @@ pub fn changed(table: &Table, change: &ModelChange) -> Table {
 mod tests {
     use super::*;
 
+    const ONE: &str = "https://one.example/v1";
+    const TWO: &str = "https://two.example/v1";
+
     fn service() -> Table {
-        toml::from_str(
-            r#"
-            kind = "openai_compatible"
-            base_url = "https://one.example/v1"
-            model = "a"
-            temperature = 0.6
-            api_key_env = "LOKI_TEST_KEY"
-            "#,
-        )
+        toml::from_str(&format!(
+            "kind = \"openai_compatible\"\nbase_url = \"{ONE}\"\nmodel = \"a\"\n\
+             temperature = 0.6\napi_key_env = \"LOKI_TEST_KEY\""
+        ))
         .unwrap()
+    }
+
+    fn secrets() -> HashMap<String, String> {
+        HashMap::from([("LOKI_TEST_KEY".to_owned(), "secret".to_owned())])
     }
 
     fn change(base_url: &str, api_key: Option<&str>) -> ModelChange {
@@ -117,7 +128,8 @@ mod tests {
 
     #[test]
     fn the_same_service_keeps_its_tuning_and_key() {
-        let next = changed(&service(), &change("https://one.example/v1", None));
+        let key = stored_key(&service(), &secrets(), None);
+        let next = changed(&service(), &change(ONE, None), key.as_ref());
         assert_eq!(text(&next, "model"), "b");
         assert_eq!(text(&next, "api_key_env"), "LOKI_TEST_KEY");
         assert!(next.contains_key("temperature"));
@@ -125,22 +137,16 @@ mod tests {
 
     #[test]
     fn a_stored_key_never_follows_to_another_address() {
-        let secrets = HashMap::from([("LOKI_TEST_KEY".to_owned(), "secret".to_owned())]);
-        let next = changed(&service(), &change("https://two.example/v1", None));
+        let key = stored_key(&service(), &secrets(), None).unwrap();
+        assert!(key.is_for("https://one.example/v1/"));
+        assert!(!key.is_for(TWO));
+        let next = changed(&service(), &change(TWO, None), Some(&key));
         assert!(!next.contains_key("api_key_env"));
-        assert_eq!(
-            key_for(&service(), &secrets, "https://one.example/v1/").as_deref(),
-            Some("secret")
-        );
-        assert_eq!(
-            key_for(&service(), &secrets, "https://two.example/v1"),
-            None
-        );
     }
 
     #[test]
-    fn an_empty_key_removes_it() {
-        let next = changed(&service(), &change("https://one.example/v1", Some("")));
-        assert!(!next.contains_key("api_key_env"));
+    fn a_new_key_is_stored_under_the_apps_own_name() {
+        let next = changed(&service(), &change(TWO, Some("new")), None);
+        assert_eq!(text(&next, "api_key_env"), KEY_NAME);
     }
 }

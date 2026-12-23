@@ -379,12 +379,7 @@ impl Store {
         for turn in &unfinished {
             let error = TurnError {
                 kind: ErrorKind::HostStopped,
-                stage: match turn.status {
-                    TurnStatus::Queued => Stage::Queue,
-                    TurnStatus::BuildingContext => Stage::Context,
-                    TurnStatus::Streaming => Stage::Stream,
-                    _ => Stage::Model,
-                },
+                stage: stage_of(turn.status),
                 detail: "the host stopped before this reply finished".into(),
             };
             let outcome = Outcome {
@@ -401,6 +396,16 @@ impl Store {
             self.finish_turn(&turn.id, &outcome, step)?;
         }
         Ok(unfinished.len())
+    }
+}
+
+/// Where a turn with this status was when it broke off.
+pub(crate) fn stage_of(status: TurnStatus) -> Stage {
+    match status {
+        TurnStatus::Queued => Stage::Queue,
+        TurnStatus::BuildingContext => Stage::Context,
+        TurnStatus::CallingModel => Stage::Model,
+        _ => Stage::Stream,
     }
 }
 

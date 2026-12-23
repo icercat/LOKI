@@ -135,6 +135,16 @@ fn write_whole(path: &Path, text: &str, owner_only: bool) -> Result<(), ConfigEr
     fs::rename(&draft, path).map_err(io_error(path))
 }
 
+/// Empty when there is no file. Windows editors may start it with a byte order
+/// mark, which would otherwise become part of the first name.
+fn read_secrets(path: &Path) -> Result<String, ConfigError> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text.trim_start_matches('\u{feff}').to_owned()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(io_error(path)(error)),
+    }
+}
+
 /// Sets one line of the secrets file, or removes it when `value` is `None`.
 pub fn store_secret(data_dir: &Path, name: &str, value: Option<&str>) -> Result<(), ConfigError> {
     let path = data_dir.join(SECRETS_FILE);
@@ -144,11 +154,7 @@ pub fn store_secret(data_dir: &Path, name: &str, value: Option<&str>) -> Result<
             message: format!("{name} must not contain quotes or line breaks"),
         });
     }
-    let current = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(io_error(&path)(error)),
-    };
+    let current = read_secrets(&path)?;
     let names_it = |line: &&str| {
         line.trim_start()
             .trim_start_matches("export ")
@@ -179,16 +185,13 @@ pub(crate) fn load_personality(data_dir: &Path) -> Result<String, ConfigError> {
 /// the file beside the config is read too. The real environment wins.
 pub fn load_secrets(data_dir: &Path) -> Result<HashMap<String, String>, ConfigError> {
     let path = data_dir.join(SECRETS_FILE);
-    if !path.exists() {
-        return Ok(HashMap::new());
-    }
+    let text = read_secrets(&path)?;
     let invalid = |_: dotenvy::Error| ConfigError::Invalid {
         path: path.clone(),
         // The parser's own message would quote the line, key included.
         message: "expected lines like NAME=value".into(),
     };
-    dotenvy::from_path_iter(&path)
-        .map_err(invalid)?
+    dotenvy::from_read_iter(text.as_bytes())
         .collect::<Result<_, _>>()
         .map_err(invalid)
 }
@@ -216,7 +219,11 @@ mod tests {
     #[test]
     fn a_secret_is_set_replaced_and_removed_without_touching_others() {
         let folder = tempfile::tempdir().unwrap();
-        fs::write(folder.path().join(SECRETS_FILE), "OTHER=1\nKEY=old\n").unwrap();
+        fs::write(
+            folder.path().join(SECRETS_FILE),
+            "\u{feff}OTHER=1\nKEY=old\n",
+        )
+        .unwrap();
         store_secret(folder.path(), "KEY", Some("a b$#c")).unwrap();
         let secrets = load_secrets(folder.path()).unwrap();
         assert_eq!(secrets["KEY"], "a b$#c");

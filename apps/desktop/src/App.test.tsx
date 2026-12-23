@@ -15,7 +15,7 @@ const session: Session = {
 const settings: Settings = {
   mode: "embedded",
   remote_url: "",
-  model: { kind: "openai_compatible", base_url: "https://one.example/v1", model: "a", has_key: true },
+  model: { kind: "openai_compatible", base_url: "https://one.example/v1", model: "a", key_url: "https://one.example/v1" },
   sharing: false,
   addresses: [],
   data_dir: "/tmp",
@@ -148,7 +148,7 @@ it("never carries a stored key to a new address", async () => {
   fireEvent.click(apply);
   await waitFor(() =>
     expect(shell.applyModel).toHaveBeenCalledWith(
-      expect.objectContaining({ base_url: "https://two.example/v1", api_key: "" }),
+      expect.objectContaining({ base_url: "https://two.example/v1", api_key: null }),
     ),
   );
 });
@@ -164,6 +164,24 @@ it("connects to another host, and stays put when the token cannot be stored", as
   expect((await screen.findByText("無法把權杖存進系統的鑰匙圈")).getAttribute("role")).toBe("alert");
   expect(shell.useRemoteHost).toHaveBeenCalledWith("ws://192.168.1.5:8765/v1/ws", "loki_x");
   expect(useLoki.getState().session?.mode).toBe("embedded");
+});
+
+it("lets sharing be turned off when the host could not start", async () => {
+  shell.loadSettings.mockResolvedValue({ ...settings, sharing: true });
+  useLoki.setState({ session: { ...session, error: "連接埠 8765 已被其他程式使用" }, settingsOpen: true });
+  render(<App />);
+  const toggle = await screen.findByRole("switch", { name: "允許區網連線" });
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(screen.queryByLabelText("裝置名稱")).toBeNull();
+});
+
+it("forgets a typed key when the address changes", async () => {
+  useLoki.setState({ settingsOpen: true });
+  render(<App />);
+  const key = (await screen.findByLabelText("API 金鑰")) as HTMLInputElement;
+  fireEvent.change(key, { target: { value: "sk-a" } });
+  fireEvent.change(screen.getByLabelText("網址"), { target: { value: "https://two.example/v1" } });
+  expect(key.value).toBe("");
 });
 
 it("explains a host that could not start", () => {

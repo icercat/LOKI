@@ -3,11 +3,12 @@ import { HostLink, type LinkState, RequestError, type Welcome } from "../lib/soc
 import { loadSession, type Session } from "../lib/platform";
 import type { ServerMessage } from "../protocol/ServerMessage";
 import type { TurnView } from "../protocol/TurnView";
-import { EMPTY, isFinished, reduce, type Timeline } from "./reduce";
+import { EMPTY, reduce, type Timeline } from "./reduce";
 
 const LAST_OPEN = "loki.last-open";
 const DRAFT = "loki.draft.";
 const STATUS_EVERY_MS = 20_000;
+const RECONNECT_MS = 20_000;
 
 export interface LokiState extends Timeline {
   session: Session | null;
@@ -41,6 +42,8 @@ function receive(message: ServerMessage): void {
   set(reduce(before, message));
   const after = get();
   if (after.stale && !before.stale && after.openId) void openConversation(after.openId);
+  // Steps may have been missed along with whatever made a new copy necessary.
+  if (message.type === "conversation.snapshot" && after.inspecting) void inspect(after.inspecting);
   if (message.type === "conversation.removed" && before.openId === message.data.id) {
     void openLatest();
   }
@@ -131,6 +134,41 @@ export async function deleteConversation(id: string): Promise<void> {
   if (done) localStorage.removeItem(DRAFT + id);
 }
 
+/** Resolves when the link is back, or rejects when it will not be soon. */
+function reconnected(): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const settle = (isBack: boolean) => {
+      clearTimeout(timer);
+      unsubscribe();
+      if (isBack) resolve();
+      else reject(new RequestError("offline", "the host did not come back"));
+    };
+    const timer = setTimeout(() => settle(false), RECONNECT_MS);
+    const check = (state: LinkState) => {
+      if (state === "online") settle(true);
+      else if (state === "refused") settle(false);
+    };
+    const unsubscribe = useLoki.subscribe((state) => check(state.link));
+    check(get().link);
+  });
+}
+
+/**
+ * An answer lost with the connection says nothing about whether the host took
+ * the message, so the same message is sent again. The host knows its id and
+ * never takes it twice.
+ */
+async function delivered(message: Parameters<typeof ask>[0]): Promise<ServerMessage> {
+  try {
+    return await ask(message);
+  } catch (error) {
+    const isLost = error instanceof RequestError && ["offline", "timeout"].includes(error.code);
+    if (!isLost) throw error;
+    await reconnected();
+    return ask(message);
+  }
+}
+
 /** Shows the message at once; the host's version replaces it. */
 function placeholder(id: string, conversationId: string, text: string): TurnView {
   const { turns, welcome } = get();
@@ -158,7 +196,7 @@ export async function sendMessage(text: string): Promise<boolean> {
   const turn = placeholder(id, conversationId, text.trim());
   set((state) => ({ turns: [...state.turns, turn] }));
   const accepted = await attempt(() =>
-    ask({ type: "turn.start", data: { turn_id: id, conversation_id: conversationId, text } }),
+    delivered({ type: "turn.start", data: { turn_id: id, conversation_id: conversationId, text } }),
   );
   if (!accepted) set((state) => ({ turns: state.turns.filter((item) => item.id !== id) }));
   return accepted !== null;
@@ -167,8 +205,12 @@ export async function sendMessage(text: string): Promise<boolean> {
 export const stopTurn = (id: string) =>
   attempt(() => ask({ type: "turn.cancel", data: { turn_id: id } }));
 
+const retries = new Map<string, string>();
+
 export async function retryTurn(turn: TurnView): Promise<void> {
-  const id = crypto.randomUUID();
+  // A second click repeats the first request, which the host accepts once.
+  const id = retries.get(turn.id) ?? crypto.randomUUID();
+  retries.set(turn.id, id);
   await attempt(() => ask({ type: "turn.retry", data: { turn_id: id, retry_of: turn.id } }));
   if (get().inspecting === turn.id) set({ inspecting: id });
 }
@@ -176,16 +218,12 @@ export async function retryTurn(turn: TurnView): Promise<void> {
 export async function inspect(turnId: string | null): Promise<void> {
   set({ inspecting: turnId });
   if (!turnId) return;
-  const turn = get().turns.find((item) => item.id === turnId);
-  const steps = get().traces[turnId];
-  const complete = steps?.[0]?.seq === 0 && turn && !isFinished(turn.status);
-  if (!complete) await attempt(() => ask({ type: "turn.trace", data: { turn_id: turnId } }));
+  await attempt(() => ask({ type: "turn.trace", data: { turn_id: turnId } }));
 }
 
 export const request = ask;
 export const openSettings = (settingsOpen: boolean) => set({ settingsOpen });
 export const dismissNotice = () => set({ notice: null });
-export const showNotice = (notice: string) => set({ notice });
 
 export const readDraft = (id: string) => localStorage.getItem(DRAFT + id) ?? "";
 export function saveDraft(id: string, text: string): void {

@@ -15,6 +15,7 @@ use rusqlite::Connection;
 use thiserror::Error;
 
 pub use devices::new_token;
+pub(crate) use turns::stage_of;
 pub use turns::{Accepted, NewTurn, Outcome};
 
 const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];

@@ -81,6 +81,15 @@ function addDelta(
 }
 
 /** Applies one message from the host. Pure, so it is easy to test. */
+/** A live step can overtake the stored copy that was asked for before it. */
+function mergeSteps(
+  state: Timeline,
+  { turn_id, steps }: { turn_id: string; steps: TraceStep[] },
+): TraceStep[] {
+  const newer = (state.traces[turn_id] ?? []).filter(({ seq }) => seq >= steps.length);
+  return [...steps, ...newer];
+}
+
 export function reduce(state: Timeline, message: ServerMessage): Timeline {
   switch (message.type) {
     case "conversation.list":
@@ -111,7 +120,7 @@ export function reduce(state: Timeline, message: ServerMessage): Timeline {
     case "turn.trace":
       return {
         ...state,
-        traces: { ...state.traces, [message.data.turn_id]: message.data.steps },
+        traces: { ...state.traces, [message.data.turn_id]: mergeSteps(state, message.data) },
       };
     case "status":
       return { ...state, status: message.data.status };

@@ -18,6 +18,7 @@ export const TURN_ERRORS: Record<ErrorKind, Explanation> = {
   interrupted: { title: "回覆中途斷線", fix: "已收到的文字保留在上方" },
   message_too_long: { title: "訊息超過模型的長度上限", fix: "縮短內容，分成幾則送出" },
   context_failed: { title: "無法整理先前的對話", fix: "重試，或開啟新對話" },
+  host_failed: { title: "主機無法儲存這則回覆", fix: "檢查磁碟空間後重試" },
   host_stopped: { title: "Loki 在回覆完成前關閉", fix: "已收到的文字保留在上方" },
 };
 

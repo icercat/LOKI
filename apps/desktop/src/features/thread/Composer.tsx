@@ -30,7 +30,9 @@ export function Composer({ conversationId }: { conversationId: string }) {
     const sent = text;
     setText("");
     // Give the text back if the host did not take it.
-    if (!(await sendMessage(sent))) setText((typed) => typed || sent);
+    if (await sendMessage(sent)) return;
+    if (!readDraft(conversationId)) saveDraft(conversationId, sent);
+    setText((typed) => typed || sent);
   };
 
   const onKeyDown = (event: KeyboardEvent) => {

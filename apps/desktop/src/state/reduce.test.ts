@@ -88,3 +88,14 @@ it("groups attempts and marks the ones that ended early as branches", () => {
   expect(moments.map(({ current }) => current.id)).toEqual(["c", "d"]);
   expect(moments.map(({ branches }) => branches.map(({ id }) => id))).toEqual([["a", "b"], ["d"]]);
 });
+
+it("keeps live steps that overtook the stored trace", () => {
+  const step = (seq: number) =>
+    ({ turn_id: "t1", seq, elapsed_ms: seq, detail: { kind: "received", device: "mac" } }) as const;
+  const state = play(
+    open,
+    { type: "turn.step", data: { conversation_id: "c1", step: step(2) } } as ServerMessage,
+    { type: "turn.trace", data: { turn_id: "t1", steps: [step(0), step(1)] } } as ServerMessage,
+  );
+  expect(state.traces.t1?.map(({ seq }) => seq)).toEqual([0, 1, 2]);
+});

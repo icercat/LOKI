@@ -43,8 +43,8 @@ export function Settings() {
       <div className="settings-body">
         {values?.mode === "embedded" && <ModelSection saved={values.model} onApplied={adopt} />}
         {(values || !isDesktop) && <HostSection values={values} onChanged={adopt} />}
-        {values?.mode === "embedded" && isOwner && (
-          <DeviceSection values={values} onChanged={adopt} />
+        {values?.mode === "embedded" && (
+          <DeviceSection values={values} canManage={isOwner} onChanged={adopt} />
         )}
         {values && (
           <section className="settings-section">

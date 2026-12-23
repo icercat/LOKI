@@ -22,6 +22,8 @@ pub struct Prefs {
     pub mode: Mode,
     pub remote_url: String,
     pub sharing: bool,
+    /// The address the stored API key was entered for.
+    pub key_url: Option<String>,
 }
 
 impl Prefs {
@@ -66,6 +68,7 @@ mod tests {
             mode: Mode::Remote,
             remote_url: "ws://192.168.1.5:8765/v1/ws".into(),
             sharing: true,
+            key_url: None,
         };
         prefs.save(folder.path()).unwrap();
         assert_eq!(Prefs::load(folder.path()), prefs);

@@ -2,34 +2,38 @@ import { type FormEvent, useCallback, useEffect, useState } from "react";
 import type { Device } from "../../protocol/Device";
 import { clock } from "../../lib/format";
 import { type Session, type Settings, setSharing } from "../../lib/platform";
-import { request, showNotice } from "../../state/store";
+import { request } from "../../state/store";
 import { CopyButton } from "../../ui/CopyButton";
 
 interface Props {
   values: Settings;
+  /** Needs a running host; sharing itself can be changed without one. */
+  canManage: boolean;
   onChanged(session: Session): void;
 }
 
-export function DeviceSection({ values, onChanged }: Props) {
+export function DeviceSection({ values, canManage, onChanged }: Props) {
   const [devices, setDevices] = useState<readonly Device[]>([]);
   const [added, setAdded] = useState<{ name: string; token: string } | null>(null);
   const [name, setName] = useState("");
   const [isBusy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     const answer = await request({ type: "device.list" });
     if (answer.type === "device.list") setDevices(answer.data.items);
   }, []);
   useEffect(() => {
-    refresh().catch(() => undefined);
-  }, [refresh]);
+    if (canManage) refresh().catch(() => undefined);
+  }, [canManage, refresh]);
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
+    setProblem(null);
     try {
       await action();
     } catch (error) {
-      showNotice(typeof error === "string" ? error : "主機無法完成這個動作");
+      setProblem(typeof error === "string" ? error : "主機無法完成這個動作");
     } finally {
       setBusy(false);
     }
@@ -80,6 +84,11 @@ export function DeviceSection({ values, onChanged }: Props) {
           onClick={() => run(async () => onChanged(await setSharing(!values.sharing)))}
         />
       </div>
+      {problem && (
+        <p className="settings-error" role="alert">
+          {problem}
+        </p>
+      )}
       {devices.map((device) => (
         <div className="setting-row" key={device.id}>
           <div>
@@ -111,19 +120,21 @@ export function DeviceSection({ values, onChanged }: Props) {
           </div>
         </div>
       )}
-      <form className="inline-form" onSubmit={add}>
-        <input
-          className="input"
-          value={name}
-          aria-label="裝置名稱"
-          placeholder="裝置名稱"
-          maxLength={40}
-          onChange={(event) => setName(event.target.value)}
-        />
-        <button type="submit" className="button" disabled={!name.trim() || isBusy}>
-          新增裝置
-        </button>
-      </form>
+      {canManage && (
+        <form className="inline-form" onSubmit={add}>
+          <input
+            className="input"
+            value={name}
+            aria-label="裝置名稱"
+            placeholder="裝置名稱"
+            maxLength={40}
+            onChange={(event) => setName(event.target.value)}
+          />
+          <button type="submit" className="button" disabled={!name.trim() || isBusy}>
+            新增裝置
+          </button>
+        </form>
+      )}
     </section>
   );
 }

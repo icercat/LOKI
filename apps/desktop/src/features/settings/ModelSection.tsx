@@ -56,15 +56,14 @@ interface Props {
 
 export function ModelSection({ saved, onApplied }: Props) {
   const [source, setSource] = useState(() => sourceOf(saved));
-  const [otherUrl, setOtherUrl] = useState(source === "other" ? saved.base_url : "");
+  const [otherUrl, setOtherUrl] = useState(source === "other" ? saved.base_url : (saved.key_url ?? ""));
   const [model, setModel] = useState(saved.model);
   const [key, setKey] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [isApplying, setApplying] = useState(false);
 
   const baseUrl = source === "ollama" ? OLLAMA_URL : otherUrl.trim();
-  // The stored key belongs to the stored address and goes nowhere else.
-  const keepsKey = saved.has_key && baseUrl === saved.base_url;
+  const hasStoredKey = saved.key_url !== null && baseUrl === saved.key_url;
   const lookup = useModels(source === "scripted" ? null : baseUrl, key);
   const models = lookup.state === "found" ? lookup.models : [];
 
@@ -78,7 +77,7 @@ export function ModelSection({ saved, onApplied }: Props) {
         kind: source === "scripted" ? "scripted" : "openai_compatible",
         base_url: baseUrl,
         model: model.trim(),
-        api_key: key ?? (keepsKey ? null : ""),
+        api_key: key,
       });
       setKey(null);
       onApplied(session);
@@ -101,6 +100,7 @@ export function ModelSection({ saved, onApplied }: Props) {
         value={source}
         onChange={(next) => {
           setSource(next);
+          setKey(null);
           setModel(next === sourceOf(saved) ? saved.model : "");
           setProblem(null);
         }}
@@ -121,7 +121,11 @@ export function ModelSection({ saved, onApplied }: Props) {
                 value={otherUrl}
                 placeholder="https://api.example.com/v1"
                 spellCheck={false}
-                onChange={(event) => setOtherUrl(event.target.value)}
+                onChange={(event) => {
+                  setOtherUrl(event.target.value);
+                  // A key typed for one address is never offered to the next.
+                  setKey(null);
+                }}
               />
             </label>
             <label className="field">
@@ -131,7 +135,7 @@ export function ModelSection({ saved, onApplied }: Props) {
                 type="password"
                 autoComplete="off"
                 value={key ?? ""}
-                placeholder={keepsKey ? "已儲存" : "不需要時留空"}
+                placeholder={hasStoredKey ? "已儲存" : "不需要時留空"}
                 onChange={(event) => setKey(event.target.value || null)}
               />
             </label>
