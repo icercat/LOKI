@@ -4,9 +4,10 @@
 use std::{
     str::FromStr,
     sync::{
-        Mutex as SyncMutex, PoisonError,
+        Mutex as SyncMutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
+    time::Duration,
 };
 
 use tauri::{
@@ -19,6 +20,10 @@ use tokio::sync::Mutex;
 use crate::{place, shell::Shell};
 
 const LABEL: &str = "quick";
+/// Tells its page to start or stop listening.
+const TALK: &str = "quick-talk";
+/// Shorter than this is a press, longer means to talk.
+const HOLD: Duration = Duration::from_millis(350);
 const SHOWN: &str = "quick-shown";
 const WIDTH: f64 = 640.0;
 const HEIGHTS: std::ops::RangeInclusive<f64> = 64.0..=560.0;
@@ -31,9 +36,14 @@ pub struct Quick {
     /// Why the chosen shortcut does nothing.
     problem: SyncMutex<Option<String>>,
     changing: Mutex<()>,
+    hold: SyncMutex<Hold>,
 }
 
 impl Quick {
+    fn hold(&self) -> MutexGuard<'_, Hold> {
+        self.hold.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn note(&self, problem: Option<String>) {
         *self.problem.lock().unwrap_or_else(PoisonError::into_inner) = problem;
     }
@@ -94,15 +104,83 @@ fn place(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
     place::put(window, PhysicalPosition::new(left, top), size, scale)
 }
 
-fn toggle(app: &AppHandle) -> tauri::Result<()> {
+/// What the shortcut's keys are doing. A press opens the window. Held down, it
+/// listens until the keys are let go. A short press on an open window closes it.
+#[derive(Debug, Default)]
+struct Hold {
+    press: u32,
+    is_down: bool,
+    is_talking: bool,
+    was_open: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LetGo {
+    StopTalking,
+    Close,
+    Nothing,
+}
+
+impl Hold {
+    /// Names this press, to ask later whether it still lasts.
+    fn press(&mut self, was_open: bool) -> u32 {
+        *self = Self {
+            press: self.press.wrapping_add(1),
+            is_down: true,
+            is_talking: false,
+            was_open,
+        };
+        self.press
+    }
+
+    fn starts_talking(&mut self, press: u32) -> bool {
+        self.is_talking = self.is_down && self.press == press;
+        self.is_talking
+    }
+
+    fn let_go(&mut self) -> LetGo {
+        let was_down = std::mem::take(&mut self.is_down);
+        if std::mem::take(&mut self.is_talking) {
+            LetGo::StopTalking
+        } else if was_down && self.was_open {
+            LetGo::Close
+        } else {
+            LetGo::Nothing
+        }
+    }
+}
+
+fn on_press(app: &AppHandle) -> tauri::Result<()> {
     let Some(window) = window(app) else {
         return Ok(());
     };
-    let has_focus = app.state::<Quick>().has_focus.load(Relaxed);
-    if has_focus && window.is_visible()? {
-        return window.hide();
+    let quick = app.state::<Quick>();
+    let was_open = quick.has_focus.load(Relaxed) && window.is_visible()?;
+    let press = quick.hold().press(was_open);
+    if !was_open {
+        show(app, &window)?;
     }
-    place(app, &window)?;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(HOLD).await;
+        if app.state::<Quick>().hold().starts_talking(press) {
+            let _ = app.emit_to(LABEL, TALK, true);
+        }
+    });
+    Ok(())
+}
+
+fn on_release(app: &AppHandle) -> tauri::Result<()> {
+    let let_go = app.state::<Quick>().hold().let_go();
+    match let_go {
+        LetGo::StopTalking => app.emit_to(LABEL, TALK, false),
+        LetGo::Close => window(app).map_or(Ok(()), |window| window.hide()),
+        LetGo::Nothing => Ok(()),
+    }
+}
+
+fn show(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
+    place(app, window)?;
     window.show()?;
     window.set_focus()?;
     app.emit_to(LABEL, SHOWN, ())
@@ -136,9 +214,11 @@ fn listen(app: &AppHandle, shortcut: &str) -> Result<(), String> {
     prepare(app).map_err(|error| format!("無法開啟快速對話：{error}"))?;
     app.global_shortcut()
         .on_shortcut(keys, |app, _, event| {
-            if event.state() == ShortcutState::Pressed
-                && let Err(problem) = toggle(app)
-            {
+            let done = match event.state() {
+                ShortcutState::Pressed => on_press(app),
+                ShortcutState::Released => on_release(app),
+            };
+            if let Err(problem) = done {
                 tracing::warn!(%problem, "the quick window did not open");
             }
         })
@@ -227,6 +307,21 @@ pub fn size_quick(app: AppHandle, height: f64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_press_opens_or_closes_and_a_long_one_listens() {
+        let mut hold = Hold::default();
+        let first = hold.press(false);
+        assert_eq!(hold.let_go(), LetGo::Nothing);
+        assert!(!hold.starts_talking(first));
+        hold.press(true);
+        assert!(!hold.starts_talking(first));
+        assert_eq!(hold.let_go(), LetGo::Close);
+        let long = hold.press(true);
+        assert!(hold.starts_talking(long));
+        assert_eq!(hold.let_go(), LetGo::StopTalking);
+        assert_eq!(hold.let_go(), LetGo::Nothing);
+    }
     use crate::prefs::DEFAULT_SHORTCUT;
 
     #[test]

@@ -86,3 +86,19 @@ kind = "off"
 # format = "wav"                       # wav、mp3、flac 或 aac
 # api_key_env = "LOKI_VOICE_API_KEY"   # 需要金鑰時才加，金鑰寫在同一資料夾的 .env
 # extra = { language = "Chinese" }     # 服務自己的設定，原樣送出
+
+# 聽寫：按住麥克風說話，放開就送出。
+[hearing]
+kind = "off"
+
+# 建議：CrispASR + Cohere Transcribe 2 Nano，只用 CPU，約占 1 GB 記憶體。
+# 下載 Windows 的 cpu 版與 q8_0 模型，啟動後以下列內容取代上面的 [hearing]：
+#   crispasr --server -m cohere-transcribe-2-nano-q8_0.gguf --host 127.0.0.1 --port 8092
+#
+# [hearing]
+# kind = "openai_compatible"           # 任何有 /v1/audio/transcriptions 的服務
+# base_url = "http://127.0.0.1:8092/v1"
+# language = "zh"                      # 不寫時由服務判斷
+# traditional = true                   # 中文一律寫成台灣用字
+# model = "whisper-1"                  # 服務有多個模型時才需要
+# api_key_env = "LOKI_HEARING_API_KEY" # 需要金鑰時才加，金鑰寫在同一資料夾的 .env

@@ -273,6 +273,19 @@ async fn status_and_errors_are_specific() {
 
 /// Acceptance: no key or token in the database, trace or config.
 #[tokio::test]
+async fn a_minute_of_talking_fits_and_a_host_that_cannot_hear_says_so() {
+    let folder = tempfile::tempdir().unwrap();
+    let host = start(folder.path()).await.unwrap();
+    let (mut client, _) = Client::connect(&host, OWNER).await;
+    let status = client.ask("status.get", Value::Null).await;
+    assert_eq!(status["data"]["status"]["can_hear"], false);
+    let minute = "A".repeat(60 * 32_000 / 3 * 4);
+    let recording = json!({"audio": minute, "media_type": "audio/wav"});
+    let answer = client.ask("transcript.get", recording).await;
+    assert_eq!(answer["data"]["code"], "no_hearing");
+}
+
+#[tokio::test]
 async fn secrets_never_reach_the_disk_in_the_clear() {
     const KEY: &str = "sk-very-secret-key";
     let folder = TempDir::new().unwrap();

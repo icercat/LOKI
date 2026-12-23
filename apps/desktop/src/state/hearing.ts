@@ -1,0 +1,141 @@
+// Hold to talk: records while held, then asks the host what was said.
+import { create } from "zustand";
+import { RequestError } from "../lib/socket";
+import { encodeWav, SAMPLE_RATE, samplesOf, toBase64 } from "../lib/wav";
+import { stopReading } from "./speech";
+import { notify, request } from "./store";
+
+/** What one message to the host has room for. */
+export const LONGEST_MS = 60_000;
+/** Shorter than this is a slip of the finger. */
+const SHORTEST_S = 0.3;
+const TRANSCRIPT_TIMEOUT_MS = 70_000;
+
+type Phase = "idle" | "opening" | "listening" | "writing";
+
+export const useHearing = create<{ phase: Phase }>(() => ({ phase: "idle" }));
+const enter = (phase: Phase) => useHearing.setState({ phase });
+
+interface Session {
+  isOver: boolean;
+  stream: MediaStream | null;
+  recorder: MediaRecorder | null;
+  meter: { context: AudioContext; analyser: AnalyserNode } | null;
+  limit: ReturnType<typeof setTimeout> | undefined;
+}
+
+let session: Session | null = null;
+
+const reasonOf = (error: unknown): string => {
+  const name = error instanceof Error ? error.name : "";
+  if (name === "NotAllowedError") return "麥克風沒有開放給 Loki，可在系統的隱私權設定開啟";
+  if (name === "NotFoundError") return "找不到麥克風";
+  if (error instanceof RequestError) {
+    if (error.code === "hearing_failed") return "聽寫服務沒有回應，確認它正在執行";
+    if (error.code === "no_hearing") return "先在設定開啟聽寫";
+    if (error.code === "offline") return "目前沒有連線，稍候再試";
+  }
+  return "無法聽寫，再試一次";
+};
+
+function release(done: Session): void {
+  clearTimeout(done.limit);
+  for (const track of done.stream?.getTracks() ?? []) track.stop();
+  void done.meter?.context.close().catch(() => undefined);
+}
+
+/** How loud it is right now, from 0 to 1. */
+export function loudness(): number {
+  const analyser = session?.meter?.analyser;
+  if (!analyser) return 0;
+  const samples = new Float32Array(analyser.fftSize);
+  analyser.getFloatTimeDomainData(samples);
+  const power = samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length;
+  return Math.min(1, Math.sqrt(power) * 6);
+}
+
+function measure(stream: MediaStream): Session["meter"] {
+  try {
+    const context = new AudioContext();
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 512;
+    context.createMediaStreamSource(stream).connect(analyser);
+    return { context, analyser };
+  } catch {
+    return null; // Only the level display is lost.
+  }
+}
+
+async function write(recorded: Blob): Promise<string> {
+  const samples = await samplesOf(recorded);
+  if (samples.length < SHORTEST_S * SAMPLE_RATE) return "";
+  const audio = toBase64(encodeWav(samples.subarray(0, (LONGEST_MS / 1000) * SAMPLE_RATE)));
+  const answer = await request(
+    { type: "transcript.get", data: { audio, media_type: "audio/wav" } },
+    TRANSCRIPT_TIMEOUT_MS,
+  );
+  return answer.type === "transcript" ? answer.data.text.trim() : "";
+}
+
+/** Records until `stopListening`, then hands over the words, if there are any. */
+export async function startListening(deliver: (text: string) => unknown): Promise<void> {
+  if (useHearing.getState().phase !== "idle") return;
+  stopReading();
+  enter("opening");
+  const current: Session = {
+    isOver: false,
+    stream: null,
+    recorder: null,
+    meter: null,
+    limit: undefined,
+  };
+  session = current;
+  try {
+    if (!navigator.mediaDevices) throw new DOMException("", "NotFoundError");
+    current.stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+    });
+    if (current.isOver) return release(current);
+    const pieces: Blob[] = [];
+    const recorder = new MediaRecorder(current.stream);
+    current.recorder = recorder;
+    recorder.ondataavailable = ({ data }) => pieces.push(data);
+    recorder.onstop = () => {
+      release(current);
+      if (current.isOver) return;
+      session = null;
+      enter("writing");
+      void write(new Blob(pieces, { type: recorder.mimeType }))
+        .then((text) => (text ? deliver(text) : notify("沒有聽到說話的聲音")))
+        .catch((error: unknown) => notify(reasonOf(error)))
+        .finally(() => enter("idle"));
+    };
+    recorder.start();
+    current.meter = measure(current.stream);
+    current.limit = setTimeout(stopListening, LONGEST_MS);
+    enter("listening");
+  } catch (error) {
+    release(current);
+    if (current.isOver) return;
+    session = null;
+    enter("idle");
+    notify(reasonOf(error));
+  }
+}
+
+/** Let go: write down what was said. */
+export function stopListening(): void {
+  if (session?.recorder?.state === "recording") session.recorder.stop();
+  else cancelListening(); // The microphone had not even opened.
+}
+
+/** Throws the recording away. */
+export function cancelListening(): void {
+  if (!session) return;
+  const dropped = session;
+  session = null;
+  dropped.isOver = true;
+  if (dropped.recorder?.state === "recording") dropped.recorder.stop();
+  else release(dropped);
+  enter("idle");
+}

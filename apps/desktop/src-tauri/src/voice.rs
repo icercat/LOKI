@@ -1,4 +1,5 @@
-//! The voice form, translated to and from the host's `[voice]` table.
+//! The voice and hearing forms, translated to and from the host's `[voice]`
+//! and `[hearing]` tables.
 
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};

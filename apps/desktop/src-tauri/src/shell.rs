@@ -9,7 +9,7 @@ use std::{
 };
 
 use loki_core::{StoreError, slots::Onlooker};
-use loki_providers::{VoiceSetting, build_onlooker, build_slots, build_voice};
+use loki_providers::{VoiceSetting, build_hearing, build_onlooker, build_slots, build_voice};
 use loki_server::{
     Host, HostConfig, HostError, HostOptions, load_personality, load_secrets, store_secret,
 };
@@ -43,6 +43,7 @@ pub struct Settings {
     model: ModelSettings,
     memory: MemorySettings,
     voice: VoiceSettings,
+    hearing: VoiceSettings,
     avatar: AvatarPrefs,
     watch: WatchPrefs,
     shortcut: String,
@@ -353,8 +354,8 @@ impl Shell {
         // A broken config is reported by the session; here it reads as empty.
         let config = HostConfig::load(&self.data_dir).ok();
         let secrets = load_secrets(&self.data_dir).unwrap_or_default();
-        let (table, memory, voice) = config
-            .map(|config| (config.model, config.memory, config.voice))
+        let (table, memory, voice, hearing) = config
+            .map(|config| (config.model, config.memory, config.voice, config.hearing))
             .unwrap_or_default();
         let port = self.host.as_ref().map(|host| host.address().port());
         let addresses = match (self.prefs.sharing, network_address(), port) {
@@ -367,6 +368,7 @@ impl Shell {
             model: model::describe(&table, self.stored_key(&table, &secrets).as_ref()),
             memory: memory::describe(&memory),
             voice: voice::describe(&voice),
+            hearing: voice::describe(&hearing),
             avatar: self.prefs.avatar,
             watch: self.prefs.watch.clone(),
             shortcut: self.prefs.shortcut().to_owned(),
@@ -456,6 +458,21 @@ impl Shell {
         let table = voice::changed(&config.voice, &change);
         self.check_voice(&table, &secrets)?;
         HostConfig::replace_table(&self.data_dir, "voice", &table).map_err(describe)?;
+        self.stop_host().await;
+        Ok(self.session().await)
+    }
+
+    pub async fn apply_hearing(&mut self, change: VoiceSettings) -> Result<Session, String> {
+        let config = HostConfig::load(&self.data_dir).map_err(|error| error.to_string())?;
+        let secrets = load_secrets(&self.data_dir).map_err(|error| error.to_string())?;
+        let table = voice::changed(&config.hearing, &change);
+        let secret = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .or_else(|| secrets.get(name).cloned())
+        };
+        build_hearing(&table, &secret).map_err(|error| format!("設定不正確：{}", error.message))?;
+        HostConfig::replace_table(&self.data_dir, "hearing", &table).map_err(describe)?;
         self.stop_host().await;
         Ok(self.session().await)
     }

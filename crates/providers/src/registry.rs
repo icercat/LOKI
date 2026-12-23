@@ -1,7 +1,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use loki_core::slots::{ContextBuilder, Embedder, ModelProvider, Onlooker, Speaker, TokenCounter};
+use loki_core::slots::{
+    ContextBuilder, Embedder, ModelProvider, Onlooker, Speaker, TokenCounter, Transcriber,
+};
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 use toml::Table;
@@ -9,7 +11,8 @@ use toml::Table;
 use crate::{
     HeuristicCounter, Lexical, LlamaCppSpeaker, LlamaCppSpeakerConfig, OpenAiCompatible,
     OpenAiConfig, OpenAiEmbedder, OpenAiEmbedderConfig, OpenAiOnlooker, OpenAiSpeaker,
-    OpenAiSpeakerConfig, RecentMessages, Scripted, ScriptedConfig,
+    OpenAiSpeakerConfig, OpenAiTranscriber, OpenAiTranscriberConfig, RecentMessages, Scripted,
+    ScriptedConfig,
 };
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -197,6 +200,34 @@ pub fn build_voice(
     };
     build().map_err(|message| SlotError {
         slot: "voice",
+        message,
+    })
+}
+
+/// No table means the microphone stays off.
+pub fn build_hearing(
+    table: &Table,
+    secret: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<Arc<dyn Transcriber>>, SlotError> {
+    let build = || {
+        if table.is_empty() {
+            return Ok(None);
+        }
+        let (kind, rest) = split_kind(table)?;
+        match kind.as_str() {
+            "off" => Ok(None),
+            "openai_compatible" => {
+                let config: OpenAiTranscriberConfig = parse(rest)?;
+                let key = key_of(config.api_key_env.as_deref(), secret)?;
+                Ok(Some(Arc::new(OpenAiTranscriber::new(config, key)?) as _))
+            }
+            other => Err(format!(
+                "kind: unknown \"{other}\", expected openai_compatible or off"
+            )),
+        }
+    };
+    build().map_err(|message| SlotError {
+        slot: "hearing",
         message,
     })
 }

@@ -123,6 +123,7 @@ fn main() {
             commands::open_data_folder,
             commands::apply_memory,
             commands::apply_voice,
+            commands::apply_hearing,
             commands::theme,
             commands::themes,
             commands::theme_avatar,

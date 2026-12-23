@@ -96,6 +96,11 @@ pub async fn apply_voice(shell: Shared<'_>, change: VoiceSettings) -> Result<Ses
     shell.lock().await.apply_voice(change).await
 }
 
+#[tauri::command]
+pub async fn apply_hearing(shell: Shared<'_>, change: VoiceSettings) -> Result<Session, String> {
+    shell.lock().await.apply_hearing(change).await
+}
+
 /// Windows other than the caller learn about a new look through this.
 const THEME_CHANGED: &str = "theme-changed";
 

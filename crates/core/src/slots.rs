@@ -302,6 +302,25 @@ pub trait Speaker: Send + Sync {
     async fn speak(&self, text: &str) -> Result<Speech, SpeakError>;
 }
 
+/// A short recording of someone talking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recording {
+    pub audio: Vec<u8>,
+    /// For example `audio/wav`.
+    pub media_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{0}")]
+pub struct HearError(pub String);
+
+/// Writes down what is said.
+#[async_trait]
+pub trait Transcriber: Send + Sync {
+    /// Empty when nothing was said.
+    async fn transcribe(&self, recording: Recording) -> Result<String, HearError>;
+}
+
 /// What is on the screen right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Glimpse {

@@ -274,4 +274,7 @@ pub struct HostStatus {
     /// Whether replies can be read aloud.
     #[serde(default)]
     pub can_speak: bool,
+    /// Whether recordings are understood.
+    #[serde(default)]
+    pub can_hear: bool,
 }

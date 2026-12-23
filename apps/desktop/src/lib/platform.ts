@@ -16,6 +16,7 @@ export interface Settings {
   model: ModelSettings;
   memory: MemorySettings;
   voice: VoiceSettings;
+  hearing: HearingSettings;
   avatar: AvatarSettings;
   watch: WatchSettings;
   /** Opens the quick window from anywhere. Empty when turned off. */
@@ -45,6 +46,11 @@ export interface MemorySettings {
 /** Other kinds can be set up in the config file and are left alone here. */
 export interface VoiceSettings {
   kind: "off" | "llama_cpp" | "openai_compatible";
+  base_url: string;
+}
+
+export interface HearingSettings {
+  kind: "off" | "openai_compatible";
   base_url: string;
 }
 
@@ -112,6 +118,8 @@ export const listModels = (baseUrl: string, apiKey: string | null) =>
 export const applyMemory = (change: MemorySettings) =>
   invoke<Session>("apply_memory", { change });
 export const applyVoice = (change: VoiceSettings) => invoke<Session>("apply_voice", { change });
+export const applyHearing = (change: HearingSettings) =>
+  invoke<Session>("apply_hearing", { change });
 export const setAvatar = (shown: boolean, size: number) =>
   invoke<AvatarSettings>("set_avatar", { shown, size });
 export const setWatch = (watch: WatchSettings) => invoke<WatchSettings>("set_watch", { watch });
@@ -127,6 +135,9 @@ export const hideQuick = () => invoke<void>("hide_quick");
 /** Grows upwards from the bottom edge, which stays where it is. */
 export const sizeQuick = (height: number) => invoke<void>("size_quick", { height });
 export const onQuickShown = (follow: () => void) => listen<null>("quick-shown", () => follow());
+/** The shortcut is held down to talk (`true`) or has been let go. */
+export const onQuickTalk = (follow: (isTalking: boolean) => void) =>
+  listen<boolean>("quick-talk", ({ payload }) => follow(payload));
 export const openDataFolder = () => invoke<void>("open_data_folder");
 
 /** Accepts `192.168.1.5`, `host:8765`, `http://…` or a full ws address. */

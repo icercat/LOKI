@@ -47,6 +47,8 @@ pub struct HostConfig {
     #[serde(default)]
     pub voice: Table,
     #[serde(default)]
+    pub hearing: Table,
+    #[serde(default)]
     pub tools: ToolsConfig,
     #[serde(default)]
     pub reply: ReplyConfig,

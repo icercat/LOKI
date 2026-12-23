@@ -62,6 +62,13 @@ pub enum ClientMessage {
     /// is still being written.
     #[serde(rename = "speech.get")]
     SpeechGet { text: String },
+    /// Asks what was said in a short recording.
+    #[serde(rename = "transcript.get")]
+    TranscriptGet {
+        /// Base64.
+        audio: String,
+        media_type: String,
+    },
     #[serde(rename = "status.get")]
     StatusGet,
     #[serde(rename = "device.add")]
@@ -138,6 +145,9 @@ pub enum ServerMessage {
         audio: String,
         media_type: String,
     },
+    /// Empty when nothing was said.
+    #[serde(rename = "transcript")]
+    Transcript { text: String },
     #[serde(rename = "avatar.play")]
     AvatarPlay { action: String },
     #[serde(rename = "status")]

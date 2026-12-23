@@ -11,7 +11,11 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use loki_core::{EngineError, Event, StoreError, slots::ModelError, store::NewTurn};
+use loki_core::{
+    EngineError, Event, StoreError,
+    slots::{ModelError, Recording},
+    store::NewTurn,
+};
 use loki_protocol::{
     ClientEnvelope, ClientMessage, HostStatus, ModelState, PROTOCOL_VERSION, ServerEnvelope,
     ServerMessage,
@@ -23,7 +27,8 @@ use tokio::{
 
 use crate::host::HostState;
 
-const MAX_MESSAGE_BYTES: usize = 512 * 1024;
+/// Room for a minute of talking: 16 kHz, 16 bits, in Base64.
+const MAX_MESSAGE_BYTES: usize = 3 * 1024 * 1024;
 const MAX_NAME_CHARS: usize = 40;
 const MAX_SPOKEN_CHARS: usize = 600;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -186,6 +191,13 @@ impl Connection {
                                 let (state, slow) = (Arc::clone(&self.state), slow.clone());
                                 tokio::spawn(async move {
                                     let _ = slow.send((id, speech(&state, &text).await));
+                                });
+                                continue;
+                            }
+                            if let ClientMessage::TranscriptGet { audio, media_type } = envelope.message {
+                                let (state, slow) = (Arc::clone(&self.state), slow.clone());
+                                tokio::spawn(async move {
+                                    let _ = slow.send((id, transcript(&state, &audio, media_type).await));
                                 });
                                 continue;
                             }
@@ -403,7 +415,9 @@ async fn handle(
         // The connection itself takes note of this one.
         ClientMessage::ActivityWatch { .. } => ServerMessage::Ok,
         // Answered separately because it waits for the model service.
-        ClientMessage::StatusGet | ClientMessage::SpeechGet { .. } => ServerMessage::Ok,
+        ClientMessage::StatusGet
+        | ClientMessage::SpeechGet { .. }
+        | ClientMessage::TranscriptGet { .. } => ServerMessage::Ok,
         ClientMessage::DeviceAdd { name } => match clean_name(&name) {
             Some(name) => {
                 let (device, token) = engine.store().add_device(&name).await?;
@@ -446,6 +460,26 @@ async fn speech(state: &HostState, text: &str) -> ServerMessage {
     }
 }
 
+async fn transcript(state: &HostState, audio: &str, media_type: String) -> ServerMessage {
+    let Some(transcriber) = &state.transcriber else {
+        return error("no_hearing", "this host cannot hear");
+    };
+    let audio = match STANDARD.decode(audio) {
+        Ok(audio) if !audio.is_empty() => audio,
+        _ => return error("bad_message", "not a recording"),
+    };
+    match transcriber
+        .transcribe(Recording { audio, media_type })
+        .await
+    {
+        Ok(text) => ServerMessage::Transcript { text },
+        Err(problem) => {
+            tracing::warn!(%problem, "could not hear");
+            error("hearing_failed", &problem.to_string())
+        }
+    }
+}
+
 async fn status(state: &HostState) -> ServerMessage {
     let model = state.engine.model();
     let descriptor = model.descriptor();
@@ -464,6 +498,7 @@ async fn status(state: &HostState) -> ServerMessage {
             model_state,
             context_tokens: descriptor.context_tokens,
             can_speak: state.speaker.is_some(),
+            can_hear: state.transcriber.is_some(),
         },
     }
 }

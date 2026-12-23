@@ -5,4 +5,8 @@ export type HostStatus = { host_name: string, version: string, model_slot: strin
 /**
  * Whether replies can be read aloud.
  */
-can_speak: boolean, };
+can_speak: boolean, 
+/**
+ * Whether recordings are understood.
+ */
+can_hear: boolean, };
