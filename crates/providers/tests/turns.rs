@@ -107,6 +107,7 @@ fn engine_with(store: Sqlite, context: &str, embedder: Option<Arc<dyn Embedder>>
         },
         EngineSettings {
             system_prompt: "You are Loki.".into(),
+            components: false,
         },
     )
 }
@@ -115,6 +116,37 @@ async fn engine() -> (Engine, String) {
     let engine = engine_on(Sqlite::in_memory().unwrap(), "");
     let conversation = engine.create_conversation().await.unwrap();
     (engine, conversation.id)
+}
+
+#[tokio::test]
+async fn the_model_hears_about_components_only_when_the_app_can_draw_them() {
+    for components in [true, false] {
+        let store: Arc<dyn loki_core::Store> = Arc::new(Sqlite::in_memory().unwrap());
+        let config: ScriptedConfig = toml::from_str("").unwrap();
+        let engine = Engine::new(
+            Parts {
+                store,
+                model: Arc::new(Scripted::from_script(config, SCRIPT).unwrap()),
+                context: Arc::new(RecentMessages::new(Box::new(HeuristicCounter))),
+                tools: Vec::new(),
+                memories: None,
+            },
+            EngineSettings {
+                system_prompt: "You are Loki.".into(),
+                components,
+            },
+        );
+        let conversation = engine.create_conversation().await.unwrap();
+        let mut events = engine.subscribe();
+        let turn = say(&engine, &conversation.id, "hello").await;
+        until(&mut events, &turn.id, |status| {
+            status == TurnStatus::Completed
+        })
+        .await;
+        let steps = engine.store().trace(&turn.id).await.unwrap();
+        let sent = serde_json::to_string(&steps).unwrap();
+        assert_eq!(sent.contains("```ui"), components);
+    }
 }
 
 async fn say(engine: &Engine, conversation: &str, text: &str) -> TurnView {

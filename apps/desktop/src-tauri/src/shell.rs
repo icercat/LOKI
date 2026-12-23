@@ -45,6 +45,7 @@ pub struct Settings {
     voice: VoiceSettings,
     avatar: AvatarPrefs,
     watch: WatchPrefs,
+    shortcut: String,
     sharing: bool,
     addresses: Vec<String>,
     data_dir: String,
@@ -143,6 +144,17 @@ impl Shell {
     pub fn save_avatar(&mut self, avatar: AvatarPrefs) -> Result<(), String> {
         self.save_prefs(Prefs {
             avatar,
+            ..self.prefs.clone()
+        })
+    }
+
+    pub fn shortcut(&self) -> &str {
+        self.prefs.shortcut()
+    }
+
+    pub fn save_shortcut(&mut self, shortcut: &str) -> Result<(), String> {
+        self.save_prefs(Prefs {
+            shortcut: Some(shortcut.to_owned()),
             ..self.prefs.clone()
         })
     }
@@ -356,6 +368,7 @@ impl Shell {
             voice: voice::describe(&voice),
             avatar: self.prefs.avatar,
             watch: self.prefs.watch.clone(),
+            shortcut: self.prefs.shortcut().to_owned(),
             sharing: self.prefs.sharing,
             addresses,
             data_dir: self.data_dir.display().to_string(),

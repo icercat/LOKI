@@ -9,6 +9,7 @@ use tokio::sync::{Mutex, Notify, OnceCell};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    components::prose,
     slots::{EmbedError, Embedder, Purpose},
     store::{NewMemory, Store, StoreError, StoredMemory, Vector},
 };
@@ -75,7 +76,7 @@ fn retell(turn: &TurnView) -> String {
     format!(
         "User: {}\nAssistant: {}",
         clip(&turn.user_text, USER_CHARS),
-        clip(&turn.reply_text, REPLY_CHARS)
+        clip(&prose(&turn.reply_text), REPLY_CHARS)
     )
 }
 

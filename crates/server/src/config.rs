@@ -48,6 +48,21 @@ pub struct HostConfig {
     pub voice: Table,
     #[serde(default)]
     pub tools: ToolsConfig,
+    #[serde(default)]
+    pub reply: ReplyConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ReplyConfig {
+    /// Charts, forms and the like. Describing them takes the model about 700 tokens.
+    pub components: bool,
+}
+
+impl Default for ReplyConfig {
+    fn default() -> Self {
+        Self { components: true }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

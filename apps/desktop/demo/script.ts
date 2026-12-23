@@ -1,0 +1,203 @@
+import type { StepDetail } from "../src/protocol/StepDetail";
+import type { TurnError } from "../src/protocol/TurnError";
+
+export interface Line {
+  match: RegExp;
+  reply: string;
+  reasoning?: string;
+  tool?: { name: string; arguments: Record<string, string>; asks: boolean; output: string };
+  /** What to say when the tool was not allowed. */
+  denied?: string;
+  /** Stops here with this error. */
+  fails?: TurnError;
+  /** Milliseconds between pieces. */
+  pace?: number;
+  remembers?: boolean;
+}
+
+const ui = (...components: object[]): string =>
+  ["```ui", ...components.map((component) => JSON.stringify(component)), "```"].join("\n");
+
+export const LINES: Line[] = [
+  {
+    match: /斷線/,
+    reply: "話說到一半，線路被剪斷，這條分支到此為",
+    pace: 60,
+    fails: { kind: "interrupted", stage: "stream", detail: "connection closed mid-reply" },
+  },
+  {
+    match: /網頁|展覽/,
+    tool: {
+      name: "read_web_page",
+      arguments: { url: "https://example.com/exhibitions" },
+      asks: true,
+      output: "Three exhibitions this weekend.",
+    },
+    reply: `這個週末有三個展，離你最近的是攝影展。\n\n${ui(
+      {
+        type: "timeline",
+        title: "週六路線",
+        items: [
+          { time: "10:30", title: "街角攝影展", note: "人最少的時段，看一小時" },
+          { time: "12:00", title: "午餐", note: "展場後面的麵店" },
+          { time: "13:30", title: "陶藝市集", note: "只收現金" },
+        ],
+      },
+      { type: "choices", prompt: "要我接著做什麼？", options: ["改成週日", "列出要帶的東西"] },
+    )}`,
+    denied: "好，不讀。你可以把內容貼給我。",
+  },
+  {
+    match: /記住/,
+    tool: { name: "remember", arguments: { text: "{message}" }, asks: false, output: "remembered" },
+    remembers: true,
+    reply: "記下來了。換一段對話我也會記得。",
+  },
+  {
+    match: /旅行|京都|行程|規劃/,
+    reasoning: "先問清楚預算和天數，再排行程。用表單比一題一題問快。",
+    reply: `先給我幾個條件，我再排。\n\n${ui({
+      type: "form",
+      title: "京都行程",
+      fields: [
+        { id: "days", label: "天數", kind: "range", min: 2, max: 7, value: 4 },
+        { id: "date", label: "出發日", kind: "date", value: "2027-03-26" },
+        { id: "pace", label: "步調", kind: "select", options: ["悠閒", "剛好", "塞滿"], value: "剛好" },
+        { id: "food", label: "幫我找餐廳", kind: "toggle", value: true },
+      ],
+      submit: "開始排行程",
+    })}`,
+  },
+  {
+    match: /天數：/,
+    reply: `收到。櫻花大約在那週盛開，清晨先去熱門的地方。\n\n${ui(
+      {
+        type: "timeline",
+        title: "第一天",
+        items: [
+          { time: "07:00", title: "清水寺", note: "開門就進去，九點後人潮變多" },
+          { time: "10:30", title: "二年坂散步" },
+          { time: "13:00", title: "錦市場", note: "午餐邊走邊吃" },
+          { time: "17:30", title: "鴨川看夕陽" },
+        ],
+      },
+      {
+        type: "checklist",
+        title: "出發前",
+        items: [
+          { text: "訂清水寺附近的住宿" },
+          { text: "買交通卡", done: true },
+          { text: "確認護照效期" },
+        ],
+      },
+    )}`,
+  },
+  {
+    match: /花費|支出|花了|記帳/,
+    reply: `這週比上週少花 640 元，省在外送。\n\n${ui(
+      {
+        type: "stats",
+        items: [
+          { label: "本週", value: "NT$ 3,820", change: "少 640", trend: "down" },
+          { label: "每天平均", value: "NT$ 546" },
+          { label: "本月剩下", value: "NT$ 7,410" },
+        ],
+      },
+      {
+        type: "chart",
+        kind: "bar",
+        title: "每天花費",
+        unit: "元",
+        points: [
+          { label: "一", value: 420 },
+          { label: "二", value: 380 },
+          { label: "三", value: 910 },
+          { label: "四", value: 260 },
+          { label: "五", value: 740 },
+          { label: "六", value: 860 },
+          { label: "日", value: 250 },
+        ],
+      },
+    )}\n\n週三那 910 元有一半是書。`,
+  },
+  {
+    match: /比較|顯示卡|模型/,
+    reply: `32 GB 顯示記憶體放得下前兩個，日常聊天選第一個。\n\n${ui({
+      type: "table",
+      title: "放進 32 GB 顯示卡",
+      columns: ["大小", "檔案", "適合"],
+      rows: [
+        ["27B", "18 GB", "聊天、用工具"],
+        ["14B", "9 GB", "邊玩遊戲邊用"],
+        ["70B", "42 GB", "放不下"],
+      ],
+    })}`,
+  },
+  {
+    match: /專心|計時|番茄/,
+    reply: `手機翻面，開始。\n\n${ui({ type: "timer", title: "專心寫作", seconds: 1500 })}`,
+  },
+  {
+    match: /體溫|睡|趨勢/,
+    reply: `週末補眠後，平均回到七小時。\n\n${ui({
+      type: "chart",
+      kind: "line",
+      title: "睡眠時間",
+      unit: "小時",
+      points: [
+        { label: "一", value: 6.2 },
+        { label: "二", value: 5.8 },
+        { label: "三", value: 6.5 },
+        { label: "四", value: 6.1 },
+        { label: "五", value: 7 },
+        { label: "六", value: 8.4 },
+        { label: "日", value: 8.1 },
+      ],
+    })}`,
+  },
+  {
+    match: /幾點|時間/,
+    tool: { name: "current_time", arguments: {}, asks: false, output: "{now}" },
+    reply: "現在是 {now}。",
+  },
+  {
+    match: /你是誰|你好|嗨|哈囉/,
+    reply: `Loki。住在你的電腦裡，不是搶王座的那個。\n\n${ui({
+      type: "choices",
+      prompt: "可以從這裡開始",
+      options: ["幫我規劃京都旅行", "這週花了多少錢", "陪我專心 25 分鐘", "週末有什麼展覽"],
+    })}`,
+  },
+  {
+    match: /.*/,
+    reply: `這裡的回覆是預先寫好的。試試下面幾句。\n\n${ui({
+      type: "choices",
+      options: ["幫我規劃京都旅行", "這週花了多少錢", "陪我專心 25 分鐘", "假裝斷線"],
+    })}`,
+  },
+];
+
+export interface Past {
+  title: string;
+  /** Hours before now. */
+  ago: number;
+  said: string[];
+}
+
+export const PAST: Past[] = [
+  { title: "這週花了多少錢", ago: 0.4, said: ["記住我每週預算是 4,500 元", "這週花了多少錢"] },
+  { title: "比較 32 GB 顯示卡能跑的模型", ago: 5, said: ["比較 32 GB 顯示卡能跑的模型"] },
+  { title: "週末有什麼展覽", ago: 26, said: ["週末有什麼展覽"] },
+  { title: "睡眠趨勢", ago: 50, said: ["我最近的睡眠趨勢"] },
+];
+
+export const MEMORIES = ["每週預算是 4,500 元", "對花生過敏", "喜歡早上寫作，下午開會"];
+
+export const lineFor = (text: string): Line => LINES.find(({ match }) => match.test(text)) as Line;
+
+export function fill(text: string, message: string): string {
+  const now = new Date().toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit" });
+  return text.replaceAll("{now}", now).replaceAll("{message}", message);
+}
+
+export type Detail = StepDetail;

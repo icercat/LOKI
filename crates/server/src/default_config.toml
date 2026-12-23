@@ -59,6 +59,10 @@ enabled = true
 web = true
 folders = []                           # 開放讀取的資料夾，例如 ["/Users/me/notes"]，讀取時不會再問
 
+# 回覆裡的圖表、表單與按鈕。說明這些元件約占 700 tokens，模型的長度上限很小時可以關閉。
+[reply]
+components = true
+
 # 語音：把回覆念出來。
 [voice]
 kind = "off"

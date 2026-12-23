@@ -63,6 +63,51 @@ first_token_ms = 1400
 delta_ms = 130
 
 [[reply]]
+match = "行程"
+text = """
+先給我幾個條件，我再排。
+
+```ui
+{"type":"form","title":"京都行程","fields":[{"id":"days","label":"天數","kind":"range","min":2,"max":7,"value":4},{"id":"pace","label":"步調","kind":"select","options":["悠閒","剛好","塞滿"],"value":"剛好"},{"id":"food","label":"幫我找餐廳","kind":"toggle","value":true}],"submit":"開始排行程"}
+```
+"""
+delta_ms = 14
+
+[[reply]]
+match = "天數："
+text = """
+第一天這樣走。
+
+```ui
+{"type":"timeline","title":"第一天","items":[{"time":"07:00","title":"清水寺","note":"九點後人潮變多"},{"time":"10:30","title":"二年坂散步"},{"time":"13:00","title":"錦市場","note":"午餐邊走邊吃"}]}
+{"type":"checklist","title":"出發前","items":[{"text":"訂住宿"},{"text":"確認護照效期"}]}
+```
+"""
+delta_ms = 14
+
+[[reply]]
+match = "花費"
+text = """
+這是示範用的數字，不是你的帳。
+
+```ui
+{"type":"stats","items":[{"label":"本週","value":"NT$ 3,820","change":"少 640","trend":"down"},{"label":"每天平均","value":"NT$ 546"}]}
+{"type":"chart","kind":"bar","title":"每天花費","unit":"元","points":[{"label":"一","value":420},{"label":"二","value":380},{"label":"三","value":910},{"label":"四","value":260},{"label":"五","value":740},{"label":"六","value":860},{"label":"日","value":250}]}
+```
+"""
+delta_ms = 14
+
+[[reply]]
+match = "計時"
+text = """
+開始。
+
+```ui
+{"type":"timer","title":"專心","seconds":1500}
+```
+"""
+
+[[reply]]
 match = "你是誰"
 text = "Loki。住在你的電腦裡，不是那個收集紀錄檔的，也沒有搶過誰的王座。目前這副腦袋是模擬的，接上真正的模型會聰明一點。"
 

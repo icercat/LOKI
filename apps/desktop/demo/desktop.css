@@ -1,0 +1,20 @@
+:root { color-scheme: light dark; --wall: light-dark(#dfe3e8, #1c2026); --bar: light-dark(#fbfbfc, #14171b); --ink: light-dark(#22262c, #e4e7eb); --line: light-dark(#c9ced5, #30353d); }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+#desktop { position: relative; height: 100dvh; overflow: hidden; background: var(--wall); font: 13px/1.4 system-ui, sans-serif; }
+#window { position: absolute; inset: 28px 28px 28px 28px; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--bar); box-shadow: 0 18px 50px rgb(0 0 0 / 0.18); }
+#window header { display: flex; align-items: center; justify-content: space-between; height: 36px; flex: none; padding: 0 6px 0 14px; color: var(--ink); }
+#ask { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+#ask:hover { background: var(--line); }
+#ask:focus-visible { outline: 2px solid; }
+kbd { font: inherit; opacity: 0.7; }
+iframe { border: 0; background: transparent; color-scheme: inherit; }
+#app { flex: 1; width: 100%; min-height: 0; }
+#avatar { position: absolute; right: 40px; bottom: 0; }
+#quick { position: absolute; left: 50%; bottom: 96px; width: min(640px, calc(100% - 24px)); transform: translateX(-50%); }
+[hidden] { display: none !important; }
+#desktop[data-view="app"] #window { inset: 0; border: 0; border-radius: 0; }
+#desktop[data-view="app"] #window header, #desktop[data-view="avatar"] #window, #desktop[data-view="quick"] #window, #desktop[data-view="app"] #avatar, #desktop[data-view="quick"] #avatar { display: none; }
+@media (max-width: 820px) { #window { inset: 0; border: 0; border-radius: 0; } kbd { display: none; } #avatar { right: 0; } }

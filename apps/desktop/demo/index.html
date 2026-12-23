@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <title>Loki 互動版</title>
+    <meta
+      name="claude:search"
+      content="A working replica of Loki, a desktop AI agent app, in Traditional Chinese. Chat, open past conversations, answer a tool request, change settings, talk to the character on the desktop and open the quick window with a shortcut. Replies are scripted and can contain charts, forms, timers and other components. Also an interactive demo, app prototype or clickable mock-up."
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="./desktop.css" />
+  </head>
+  <body>
+    <main id="desktop">
+      <section id="window" aria-label="Loki">
+        <header>
+          <span>Loki</span>
+          <button type="button" id="ask" title="快速對話">快速對話<kbd>Ctrl Shift 空白鍵</kbd></button>
+        </header>
+        <iframe id="app" title="Loki" src="./app.html"></iframe>
+      </section>
+      <iframe id="avatar" title="桌面角色" src="./avatar.html"></iframe>
+      <iframe id="quick" title="快速對話" src="./quick.html" hidden></iframe>
+    </main>
+    <script type="module" src="./desktop.ts"></script>
+  </body>
+</html>

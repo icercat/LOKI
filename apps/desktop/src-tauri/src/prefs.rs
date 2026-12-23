@@ -5,6 +5,7 @@ use std::{fs, io, path::Path};
 use serde::{Deserialize, Serialize};
 
 const PREFS_FILE: &str = "app.json";
+pub const DEFAULT_SHORTCUT: &str = "CommandOrControl+Shift+Space";
 const KEYCHAIN_SERVICE: &str = "com.icercat.loki";
 const KEYCHAIN_USER: &str = "remote-host";
 
@@ -28,6 +29,15 @@ pub struct Prefs {
     pub theme: String,
     pub avatar: AvatarPrefs,
     pub watch: WatchPrefs,
+    /// Opens the quick window. `None` until the user chooses.
+    pub shortcut: Option<String>,
+}
+
+impl Prefs {
+    /// Empty when the user turned it off.
+    pub fn shortcut(&self) -> &str {
+        self.shortcut.as_deref().unwrap_or(DEFAULT_SHORTCUT)
+    }
 }
 
 /// The character on the desktop.
@@ -114,6 +124,7 @@ mod tests {
     fn choices_survive_a_restart_and_a_broken_file_means_defaults() {
         let folder = tempfile::tempdir().unwrap();
         assert_eq!(Prefs::load(folder.path()), Prefs::default());
+        assert_eq!(Prefs::default().shortcut(), DEFAULT_SHORTCUT);
         let prefs = Prefs {
             mode: Mode::Remote,
             remote_url: "ws://192.168.1.5:8765/v1/ws".into(),
@@ -131,6 +142,7 @@ mod tests {
                 model: "eyes".into(),
                 service: "http://a/v1".into(),
             },
+            shortcut: Some(String::new()),
         };
         prefs.save(folder.path()).unwrap();
         assert_eq!(Prefs::load(folder.path()), prefs);

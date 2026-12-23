@@ -26,3 +26,4 @@ apps/desktop/src-tauri/gen/schemas/
 node_modules/
 dist/
 .DS_Store
+dist-demo/

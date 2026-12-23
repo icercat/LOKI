@@ -1,6 +1,8 @@
 //! The built-in tools, called the way the engine calls them.
 
-use std::{fs, sync::Arc};
+#[cfg(unix)]
+use std::fs;
+use std::sync::Arc;
 
 use loki_core::{
     Memories,

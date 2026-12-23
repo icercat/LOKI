@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "quick",
+  "description": "What the quick window may ask of the shell, besides the app's own commands",
+  "windows": ["quick"],
+  "permissions": [
+    "core:event:default",
+    "core:window:allow-start-dragging",
+    "opener:allow-default-urls",
+    "opener:allow-open-url"
+  ]
+}

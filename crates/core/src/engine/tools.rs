@@ -8,6 +8,7 @@ use tokio::sync::oneshot;
 
 use super::{Engine, EngineError, Event, Question};
 use crate::{
+    components::GUIDE,
     memory::{MemoryError, Recalled, day_of},
     now_ms,
     slots::{MemoryNote, Tool, ToolCall, ToolSpec},
@@ -68,6 +69,9 @@ impl Engine {
         if has_tools {
             prompt.push(' ');
             prompt.push_str(TOOL_RULES);
+        }
+        if self.shared.settings.components {
+            prompt.push_str(GUIDE);
         }
         prompt
     }

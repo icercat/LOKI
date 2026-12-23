@@ -59,6 +59,8 @@ pub enum EngineError {
 
 pub struct EngineSettings {
     pub system_prompt: String,
+    /// Tells the model about the components an app can draw in a reply.
+    pub components: bool,
 }
 
 /// The replaceable parts an engine works with.

@@ -7,6 +7,7 @@ mod commands;
 mod memory;
 mod model;
 mod prefs;
+mod quick;
 mod screen;
 mod shell;
 mod theme;
@@ -66,6 +67,7 @@ fn main() {
             open_main(app);
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let data_dir = std::env::var_os(DATA_DIR_ENV)
                 .map(PathBuf::from)
@@ -73,6 +75,9 @@ fn main() {
                 .ok_or("this system has no folder for app data")?;
             let shell = Shell::new(data_dir);
             let prefs = shell.avatar();
+            if let Err(problem) = quick::listen(app.handle(), shell.shortcut()) {
+                tracing::warn!(%problem, "opening without the shortcut");
+            }
             app.manage(Mutex::new(shell));
             app.manage(avatar::Stand::default());
             app.manage(watch::Watch::default());
@@ -96,11 +101,14 @@ fn main() {
             let app = window.app_handle();
             if let WindowEvent::CloseRequested { api, .. } = event
                 && window.label() == "main"
-                && app.get_webview_window("avatar").is_some()
             {
-                // The avatar stays and can bring the window back.
-                api.prevent_close();
-                let _ = window.hide();
+                if app.get_webview_window("avatar").is_some() {
+                    // The avatar stays and can bring the window back.
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    quick::close(app);
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -125,6 +133,9 @@ fn main() {
             commands::avatar_bubble,
             commands::avatar_menu,
             commands::open_main,
+            quick::set_shortcut,
+            quick::hide_quick,
+            quick::size_quick,
             watch::set_watch,
             watch::look_now,
             watch::last_look,

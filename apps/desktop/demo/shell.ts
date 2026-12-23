@@ -1,0 +1,180 @@
+import type {
+  AvatarSettings,
+  Look,
+  MemorySettings,
+  ModelChange,
+  Session,
+  Settings,
+  VoiceSettings,
+  WatchSettings,
+} from "../src/lib/platform";
+import type { Character, Theme, ThemeDraft } from "../src/lib/theme";
+import loki from "../src-tauri/themes/loki/theme.json";
+import sheet from "../src-tauri/themes/loki/sheet.png";
+import prompt from "../src-tauri/themes/avatar-prompt.md?raw";
+
+/** What the shell asks of the desktop around it. */
+export interface Desktop {
+  tell(event: string, payload: unknown): void;
+  showAvatar(avatar: AvatarSettings): void;
+  sizeBubble(isShown: boolean): void;
+  sizeQuick(height: number): void;
+  showQuick(isShown: boolean): void;
+  openMain(): void;
+}
+
+type Args = Record<string, unknown>;
+
+const SESSION: Session = {
+  mode: "embedded",
+  url: "ws://demo/v1/ws",
+  token: "",
+  device_name: "這台電腦",
+  error: null,
+};
+
+const LOOK: Look = {
+  at: Date.now() - 180_000,
+  took_ms: 900,
+  picture: null,
+  outcome: { kind: "said", text: "測試紅了一個，左邊是 2，右邊是 1" },
+};
+
+/** The commands of the real shell, kept in this page only. */
+export class DemoShell {
+  settings: Settings = {
+    mode: "embedded",
+    remote_url: "",
+    model: { kind: "openai_compatible", base_url: "http://127.0.0.1:11434/v1", model: "qwen3.8:27b", key_url: null },
+    memory: { kind: "lexical", base_url: "", model: "" },
+    voice: { kind: "off", base_url: "" },
+    avatar: { shown: true, size: 150 },
+    watch: { enabled: false, every_minutes: 5, model: "", service: "" },
+    shortcut: "CommandOrControl+Shift+Space",
+    sharing: false,
+    addresses: [],
+    data_dir: "",
+  };
+  private themes: Theme[] = [
+    { ...loki, id: "loki", built_in: true, personality: null, avatar_prompt: prompt.replaceAll("{appearance}", loki.appearance) },
+  ];
+  private theme = "loki";
+
+  constructor(private readonly desktop: Desktop) {}
+
+  /** Throws a message for the user, as the real commands do. */
+  run(command: string, args: Args): unknown {
+    switch (command) {
+      case "session":
+        return SESSION;
+      case "settings":
+        return this.settings;
+      case "use_embedded_host":
+        return SESSION;
+      case "use_remote_host":
+      case "open_data_folder":
+      case "import_sheet":
+        throw "展示頁無法使用這個功能";
+      case "list_models":
+        return ["qwen3.8:27b", "qwen3.6:27b", "gemma4:e2b"];
+      case "theme":
+        return this.themes.find(({ id }) => id === this.theme);
+      case "themes":
+        return this.themes;
+      case "theme_avatar":
+        return { ...loki.avatar, source: sheet } satisfies Character;
+      case "look_now":
+      case "last_look":
+        return this.look(command === "look_now");
+      default:
+        return this.apply(command, args);
+    }
+  }
+
+  private look(isNew: boolean): Look {
+    const look = isNew ? { ...LOOK, at: Date.now() } : LOOK;
+    if (isNew) this.desktop.tell("watch-looked", look);
+    return look;
+  }
+
+  private apply(command: string, args: Args): unknown {
+    const { desktop } = this;
+    switch (command) {
+      case "apply_model": {
+        const { kind, base_url, model } = args.change as ModelChange;
+        this.settings = { ...this.settings, model: { kind, base_url, model, key_url: null } };
+        return SESSION;
+      }
+      case "apply_memory":
+        this.settings = { ...this.settings, memory: args.change as MemorySettings };
+        return SESSION;
+      case "apply_voice":
+        this.settings = { ...this.settings, voice: args.change as VoiceSettings };
+        return SESSION;
+      case "set_sharing": {
+        const sharing = Boolean(args.sharing);
+        this.settings = { ...this.settings, sharing, addresses: sharing ? ["192.168.1.20:8765"] : [] };
+        return SESSION;
+      }
+      case "set_avatar": {
+        const avatar = { shown: Boolean(args.shown), size: Number(args.size) };
+        this.settings = { ...this.settings, avatar };
+        desktop.showAvatar(avatar);
+        desktop.tell("avatar-changed", avatar);
+        return avatar;
+      }
+      case "set_watch": {
+        const watch = { ...(args.watch as WatchSettings), service: this.settings.model.base_url };
+        this.settings = { ...this.settings, watch };
+        desktop.tell("watch-changed", watch);
+        return watch;
+      }
+      case "set_shortcut":
+        this.settings = { ...this.settings, shortcut: String(args.shortcut) };
+        return this.settings.shortcut;
+      default:
+        return this.arrange(command, args);
+    }
+  }
+
+  private arrange(command: string, args: Args): unknown {
+    const { desktop } = this;
+    switch (command) {
+      case "use_theme":
+        this.theme = String(args.id);
+        desktop.tell("theme-changed", null);
+        return SESSION;
+      case "save_theme":
+        return this.saveTheme(args.draft as ThemeDraft);
+      case "delete_theme":
+        this.themes = this.themes.filter(({ id, built_in }) => built_in || id !== args.id);
+        this.theme = "loki";
+        desktop.tell("theme-changed", null);
+        return SESSION;
+      case "avatar_bubble":
+        return desktop.sizeBubble(Boolean(args.shown));
+      case "open_main":
+        desktop.openMain();
+        return desktop.tell("open-conversation", args.conversation ?? null);
+      case "size_quick":
+        return desktop.sizeQuick(Number(args.height));
+      case "hide_quick":
+        return desktop.showQuick(false);
+      default:
+        return null;
+    }
+  }
+
+  private saveTheme({ id, personality, ...draft }: ThemeDraft): Theme {
+    const theme: Theme = {
+      ...draft,
+      id: id ?? crypto.randomUUID(),
+      built_in: false,
+      personality,
+      avatar_prompt: prompt.replaceAll("{appearance}", draft.appearance),
+    };
+    this.themes = [...this.themes.filter((known) => known.id !== theme.id), theme];
+    this.desktop.tell("theme-changed", null);
+    return theme;
+  }
+}

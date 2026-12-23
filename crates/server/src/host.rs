@@ -140,6 +140,7 @@ impl Host {
         let slots = build_slots(&config.model, &config.context, &config.memory, &secret)?;
         let settings = EngineSettings {
             system_prompt: load_personality(&data_dir, personality.as_deref())?,
+            components: config.reply.components,
         };
 
         let store = open_store(&config.storage, &data_dir, &secret).await?;

@@ -18,6 +18,8 @@ export interface Settings {
   voice: VoiceSettings;
   avatar: AvatarSettings;
   watch: WatchSettings;
+  /** Opens the quick window from anywhere. Empty when turned off. */
+  shortcut: string;
   sharing: boolean;
   /** Addresses other devices can use, when sharing. */
   addresses: string[];
@@ -117,6 +119,12 @@ export const onLooked = (follow: (look: Look) => void) =>
   listen<Look>("watch-looked", ({ payload }) => follow(payload));
 export const onWatchChanged = (follow: (watch: WatchSettings) => void) =>
   listen<WatchSettings>("watch-changed", ({ payload }) => follow(payload));
+/** Rejects with a message to show when another program has the keys. */
+export const setShortcut = (shortcut: string) => invoke<string>("set_shortcut", { shortcut });
+export const hideQuick = () => invoke<void>("hide_quick");
+/** Grows upwards from the bottom edge, which stays where it is. */
+export const sizeQuick = (height: number) => invoke<void>("size_quick", { height });
+export const onQuickShown = (follow: () => void) => listen<null>("quick-shown", () => follow());
 export const openDataFolder = () => invoke<void>("open_data_folder");
 
 /** Accepts `192.168.1.5`, `host:8765`, `http://…` or a full ws address. */
