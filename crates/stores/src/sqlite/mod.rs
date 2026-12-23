@@ -3,6 +3,7 @@
 
 mod conversations;
 mod devices;
+mod memories;
 mod turns;
 
 use std::{
@@ -16,7 +17,7 @@ use rusqlite::Connection;
 use crate::error::Fail;
 use loki_core::StoreError;
 
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("memories.sql")];
 
 pub struct Sqlite {
     connection: Mutex<Connection>,

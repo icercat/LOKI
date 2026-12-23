@@ -8,8 +8,10 @@ use std::{
 };
 
 use axum::{Router, routing::get};
-use loki_core::{Engine, EngineSettings, Store, StoreError, store::fail_unfinished};
-use loki_providers::{SlotError, build_slots};
+use loki_core::{
+    Engine, EngineSettings, Memories, Parts, Store, StoreError, store::fail_unfinished,
+};
+use loki_providers::{AvatarStage, SlotError, build_slots, build_tools};
 use loki_stores::open_store;
 use thiserror::Error;
 use tokio::{net::TcpListener, task::JoinHandle};
@@ -57,6 +59,7 @@ pub struct HostOptions {
 
 pub(crate) struct HostState {
     pub engine: Engine,
+    pub stage: Arc<AvatarStage>,
     pub host_name: String,
     pub owner_token: Option<String>,
     pub allowed_origins: Vec<String>,
@@ -118,7 +121,7 @@ impl Host {
         let config = HostConfig::load(&data_dir)?;
         let secrets = load_secrets(&data_dir)?;
         let secret = |name: &str| secret_from(&secrets, name);
-        let slots = build_slots(&config.model, &config.context, &secret)?;
+        let slots = build_slots(&config.model, &config.context, &config.memory, &secret)?;
         let settings = EngineSettings {
             system_prompt: load_personality(&data_dir)?,
         };
@@ -130,13 +133,35 @@ impl Host {
             tracing::info!(unfinished, "marked replies cut short by the last exit");
         }
 
+        let stage = Arc::<AvatarStage>::default();
+        let memories = slots.memory.map(|memory| {
+            Arc::new(Memories::new(
+                Arc::clone(&store),
+                memory.embedder,
+                memory.limit,
+            ))
+        });
+        let tools =
+            build_tools(&config.tools, memories.as_ref(), &stage).map_err(|message| SlotError {
+                slot: "tools",
+                message,
+            })?;
+        let parts = Parts {
+            store,
+            model: slots.model,
+            context: slots.context,
+            tools,
+            memories,
+        };
+
         let address = listen.unwrap_or(config.server.listen);
         let listening = |source| HostError::Listen { address, source };
         let listener = TcpListener::bind(address).await.map_err(listening)?;
         let address = listener.local_addr().map_err(listening)?;
 
         let state = Arc::new(HostState {
-            engine: Engine::new(store, slots.model, slots.context, settings),
+            engine: Engine::new(parts, settings),
+            stage,
             host_name: gethostname::gethostname().to_string_lossy().into_owned(),
             owner_token,
             allowed_origins: APP_ORIGINS

@@ -52,6 +52,47 @@ pub struct Outcome<'a> {
     pub usage: Option<Usage>,
 }
 
+pub struct NewMemory<'a> {
+    pub text: &'a str,
+    /// The exchange it retells, or `None` for something Loki was asked to keep.
+    pub turn_id: Option<&'a str>,
+    pub vector: Option<Vector<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Vector<'a> {
+    pub embedder: &'a str,
+    pub values: &'a [f32],
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredMemory {
+    pub id: String,
+    pub text: String,
+    /// Conversation and position of the exchange it retells.
+    pub place: Option<(String, u32)>,
+    pub created_at: i64,
+    /// Empty until it has been embedded.
+    pub embedder: String,
+    pub vector: Vec<f32>,
+}
+
+pub fn vector_to_bytes(values: &[f32]) -> Vec<u8> {
+    values
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
+}
+
+pub fn vector_from_bytes(bytes: &[u8]) -> Vec<f32> {
+    bytes
+        .as_chunks()
+        .0
+        .iter()
+        .map(|chunk| f32::from_le_bytes(*chunk))
+        .collect()
+}
+
 /// Every method that writes does so completely or not at all.
 #[async_trait]
 pub trait Store: Send + Sync {
@@ -102,6 +143,15 @@ pub trait Store: Send + Sync {
         position: u32,
     ) -> Result<Vec<StoredMessage>, StoreError>;
 
+    /// Deleting the exchange's conversation deletes the memory too. Retelling an
+    /// exchange twice, or one that is gone, saves nothing and returns `None`.
+    async fn add_memory(&self, new: &NewMemory<'_>) -> Result<Option<StoredMemory>, StoreError>;
+    async fn memories(&self) -> Result<Vec<StoredMemory>, StoreError>;
+    async fn set_vector(&self, id: &str, vector: Vector<'_>) -> Result<(), StoreError>;
+    async fn delete_memory(&self, id: &str) -> Result<(), StoreError>;
+    /// Finished exchanges that no memory retells yet, oldest first.
+    async fn unremembered(&self, limit: u32) -> Result<Vec<TurnView>, StoreError>;
+
     /// Returns the device and its token. Only the token's hash is stored.
     async fn add_device(&self, name: &str) -> Result<(Device, String), StoreError>;
     async fn devices(&self) -> Result<Vec<Device>, StoreError>;
@@ -143,6 +193,7 @@ pub(crate) fn stage_of(status: TurnStatus) -> Stage {
         TurnStatus::Queued => Stage::Queue,
         TurnStatus::BuildingContext => Stage::Context,
         TurnStatus::CallingModel => Stage::Model,
+        TurnStatus::AwaitingApproval | TurnStatus::RunningTool => Stage::Tool,
         _ => Stage::Stream,
     }
 }

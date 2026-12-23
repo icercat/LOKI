@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use eventsource_stream::Eventsource;
 use futures::{Stream, StreamExt, stream};
 use loki_core::slots::{
-    FinishReason, ModelDescriptor, ModelError, ModelEvent, ModelHealth, ModelProvider,
-    ModelRequest, ModelStream, TimeoutPhase, WireRequest,
+    FinishReason, ModelDescriptor, ModelError, ModelEvent, ModelHealth, ModelMessage,
+    ModelProvider, ModelRequest, ModelStream, TimeoutPhase, ToolCall, ToolSpec, WireRequest,
 };
 use loki_protocol::Usage;
 use reqwest::{Client, RequestBuilder, Response, StatusCode, header::RETRY_AFTER};
@@ -34,6 +34,9 @@ pub struct OpenAiConfig {
     /// Sent only when set. Ollama turns thinking off with "none".
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    /// Turn off for a model that writes tool calls as plain text.
+    #[serde(default = "default_tools")]
+    pub tools: bool,
     #[serde(default = "default_connect")]
     pub connect_timeout_seconds: u64,
     #[serde(default = "default_first_token")]
@@ -47,6 +50,9 @@ fn default_context() -> u32 {
 }
 fn default_output() -> u32 {
     2_048
+}
+fn default_tools() -> bool {
+    true
 }
 fn default_connect() -> u64 {
     10
@@ -92,6 +98,34 @@ struct Delta {
     reasoning: Option<String>,
     #[serde(default)]
     reasoning_content: Option<String>,
+    #[serde(default)]
+    tool_calls: Option<Vec<CallPiece>>,
+}
+
+/// The first piece of a call has its name; the arguments follow in pieces.
+#[derive(Deserialize)]
+struct CallPiece {
+    #[serde(default)]
+    index: Option<usize>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    function: Option<FunctionPiece>,
+}
+
+#[derive(Deserialize)]
+struct FunctionPiece {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    arguments: Option<Value>,
+}
+
+struct Call {
+    index: Option<usize>,
+    id: Option<String>,
+    name: String,
+    arguments: String,
 }
 
 #[derive(Deserialize)]
@@ -113,7 +147,7 @@ struct ListedModel {
     id: String,
 }
 
-fn checked_base_url(raw: &str) -> Result<String, String> {
+pub(crate) fn checked_base_url(raw: &str) -> Result<String, String> {
     let url = reqwest::Url::parse(raw).map_err(|error| format!("base_url: {error}"))?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err("base_url: must start with http:// or https://".into());
@@ -124,7 +158,7 @@ fn checked_base_url(raw: &str) -> Result<String, String> {
     Ok(raw.trim_end_matches('/').to_owned())
 }
 
-fn client(connect_timeout: Duration) -> Result<Client, String> {
+pub(crate) fn client(connect_timeout: Duration) -> Result<Client, String> {
     Client::builder()
         .connect_timeout(connect_timeout)
         .build()
@@ -132,7 +166,7 @@ fn client(connect_timeout: Duration) -> Result<Client, String> {
 }
 
 /// The whole error chain: reqwest hides "connection refused" in its source.
-fn describe(error: &reqwest::Error) -> String {
+pub(crate) fn describe(error: &reqwest::Error) -> String {
     let mut parts = vec![error.to_string()];
     let mut source = std::error::Error::source(error);
     while let Some(inner) = source {
@@ -143,7 +177,7 @@ fn describe(error: &reqwest::Error) -> String {
     parts.join(": ")
 }
 
-fn sending_failed(error: &reqwest::Error) -> ModelError {
+pub(crate) fn sending_failed(error: &reqwest::Error) -> ModelError {
     if error.is_timeout() {
         return ModelError::TimedOut {
             phase: TimeoutPhase::Connect,
@@ -154,7 +188,7 @@ fn sending_failed(error: &reqwest::Error) -> ModelError {
     }
 }
 
-async fn checked(response: Response) -> Result<Response, ModelError> {
+pub(crate) async fn checked(response: Response) -> Result<Response, ModelError> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);
@@ -198,7 +232,7 @@ async fn fetch_models(
     Ok(list.data.into_iter().map(|model| model.id).collect())
 }
 
-fn authorized(request: RequestBuilder, key: Option<&str>) -> RequestBuilder {
+pub(crate) fn authorized(request: RequestBuilder, key: Option<&str>) -> RequestBuilder {
     match key {
         Some(key) => request.bearer_auth(key),
         None => request,
@@ -211,6 +245,56 @@ pub async fn list_models(base_url: &str, key: Option<&str>) -> Result<Vec<String
     let base_url = checked_base_url(base_url).map_err(invalid)?;
     let client = client(HEALTH_TIMEOUT).map_err(invalid)?;
     fetch_models(&client, &base_url, key).await
+}
+
+pub(crate) fn wire_message(message: &ModelMessage) -> Value {
+    let mut wire = json!({ "role": message.role.as_str(), "content": message.content });
+    if !message.tool_calls.is_empty() {
+        wire["tool_calls"] = message
+            .tool_calls
+            .iter()
+            .map(|call| {
+                // Some services reject a history with arguments that do not parse.
+                let is_json = serde_json::from_str::<Value>(&call.arguments).is_ok();
+                let arguments = if is_json { &call.arguments } else { "{}" };
+                json!({
+                    "id": call.id,
+                    "type": "function",
+                    "function": { "name": call.name, "arguments": arguments },
+                })
+            })
+            .collect();
+    }
+    if let Some(id) = &message.tool_call_id {
+        wire["tool_call_id"] = json!(id);
+    }
+    wire
+}
+
+pub(crate) fn wire_tool(tool: &ToolSpec) -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": tool.parameters,
+        },
+    })
+}
+
+/// There is no standard code for this, only the service's own words.
+fn refuses_tools(error: &ModelError) -> bool {
+    let ModelError::Rejected { status, body } = error else {
+        return false;
+    };
+    let body = body.to_lowercase();
+    matches!(status, 400 | 404 | 422 | 501)
+        && ["tool", "function call"]
+            .iter()
+            .any(|word| body.contains(word))
+        && ["support", "not enabled", "requires", "unavailable"]
+            .iter()
+            .any(|word| body.contains(word))
 }
 
 impl OpenAiCompatible {
@@ -230,11 +314,7 @@ impl OpenAiCompatible {
     }
 
     fn body(&self, request: &ModelRequest) -> Value {
-        let messages: Vec<_> = request
-            .messages
-            .iter()
-            .map(|m| json!({ "role": m.role.as_str(), "content": m.content }))
-            .collect();
+        let messages: Vec<_> = request.messages.iter().map(wire_message).collect();
         let mut body = json!({
             "model": self.config.model,
             "messages": messages,
@@ -246,6 +326,9 @@ impl OpenAiCompatible {
             // f32 → f64 would turn 0.6 into 0.6000000238418579 in the trace.
             let rounded = (f64::from(temperature) * 1000.0).round() / 1000.0;
             body["temperature"] = json!(rounded);
+        }
+        if self.config.tools && !request.tools.is_empty() {
+            body["tools"] = request.tools.iter().map(wire_tool).collect();
         }
         if let Some(effort) = &self.config.reasoning_effort {
             body["reasoning_effort"] = json!(effort);
@@ -290,6 +373,7 @@ impl ModelProvider for OpenAiCompatible {
     async fn stream_chat(&self, request: ModelRequest) -> Result<ModelStream, ModelError> {
         let WireRequest { endpoint, body } = self.wire_request(&request);
         let first_token = Duration::from_secs(self.config.first_token_timeout_seconds);
+        let sends_tools = body.get("tools").is_some();
         let request = authorized(self.client.post(endpoint), self.api_key.as_deref()).json(&body);
         let response = tokio::time::timeout(first_token, request.send())
             .await
@@ -297,7 +381,13 @@ impl ModelProvider for OpenAiCompatible {
                 phase: TimeoutPhase::FirstToken,
             })?
             .map_err(|error| sending_failed(&error))?;
-        let response = checked(response).await?;
+        let response = checked(response).await.map_err(|error| {
+            if sends_tools && refuses_tools(&error) {
+                ModelError::ToolsUnsupported
+            } else {
+                error
+            }
+        })?;
         let idle = Duration::from_secs(self.config.idle_timeout_seconds);
         Ok(decode(response.bytes_stream(), first_token, idle).boxed())
     }
@@ -308,6 +398,7 @@ struct Decoder<S> {
     ready: VecDeque<Result<ModelEvent, ModelError>>,
     finish: Option<FinishReason>,
     usage: Option<Usage>,
+    calls: Vec<Call>,
     started: bool,
     done: bool,
 }
@@ -328,6 +419,7 @@ where
         ready: VecDeque::new(),
         finish: None,
         usage: None,
+        calls: Vec::new(),
         started: false,
         done: false,
     };
@@ -366,6 +458,13 @@ impl<S> Decoder<S> {
     fn end(&mut self) {
         match self.finish.take() {
             Some(finish) => {
+                for (place, call) in std::mem::take(&mut self.calls).into_iter().enumerate() {
+                    self.ready.push_back(Ok(ModelEvent::ToolCall(ToolCall {
+                        id: call.id.unwrap_or_else(|| format!("call_{place}")),
+                        name: call.name,
+                        arguments: call.arguments,
+                    })));
+                }
                 self.ready.push_back(Ok(ModelEvent::Completed {
                     finish,
                     usage: self.usage,
@@ -408,6 +507,7 @@ impl<S> Decoder<S> {
             content,
             reasoning,
             reasoning_content,
+            tool_calls,
         } = choice.delta;
         if let Some(text) = reasoning
             .or(reasoning_content)
@@ -420,12 +520,53 @@ impl<S> Decoder<S> {
             self.started = true;
             self.ready.push_back(Ok(ModelEvent::TextDelta(text)));
         }
+        for piece in tool_calls.into_iter().flatten() {
+            self.started = true;
+            self.accept_call(piece);
+        }
         if let Some(reason) = choice.finish_reason {
             self.finish = Some(match reason.as_str() {
                 "stop" => FinishReason::Stop,
                 "length" => FinishReason::Length,
                 _ => FinishReason::Other(reason),
             });
+        }
+    }
+
+    /// Pieces belong together by index. Services that leave it out send every
+    /// call whole, or continue the last one without repeating its id.
+    fn accept_call(&mut self, piece: CallPiece) {
+        let id = piece.id.filter(|id| !id.is_empty());
+        let (name, arguments) = piece
+            .function
+            .map_or((None, None), |function| (function.name, function.arguments));
+        let known = match piece.index {
+            Some(index) => self.calls.iter().position(|call| call.index == Some(index)),
+            None if id.is_some() => self.calls.iter().position(|call| call.id == id),
+            None if name.is_some() => None,
+            None => self.calls.len().checked_sub(1),
+        };
+        let place = known.unwrap_or_else(|| {
+            self.calls.push(Call {
+                index: piece.index,
+                id: None,
+                name: String::new(),
+                arguments: String::new(),
+            });
+            self.calls.len() - 1
+        });
+        let call = &mut self.calls[place];
+        if call.id.is_none() {
+            call.id = id;
+        }
+        if let Some(name) = name.filter(|_| call.name.is_empty()) {
+            call.name = name;
+        }
+        match arguments {
+            Some(Value::String(text)) => call.arguments.push_str(&text),
+            None | Some(Value::Null) => {}
+            // A few servers send the object itself.
+            Some(whole) => call.arguments = whole.to_string(),
         }
     }
 }

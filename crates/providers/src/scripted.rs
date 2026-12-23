@@ -6,11 +6,13 @@ use async_trait::async_trait;
 use futures::{StreamExt, stream};
 use loki_core::slots::{
     FinishReason, ModelDescriptor, ModelError, ModelEvent, ModelHealth, ModelProvider,
-    ModelRequest, ModelStream, Role, TimeoutPhase, WireRequest,
+    ModelRequest, ModelStream, Role, TimeoutPhase, ToolCall, WireRequest,
 };
 use loki_protocol::Usage;
 use serde::Deserialize;
 use serde_json::json;
+
+use crate::openai::{wire_message, wire_tool};
 
 const DEFAULT_SCRIPT: &str = include_str!("default_script.toml");
 const CHARS_PER_DELTA: usize = 2;
@@ -49,6 +51,9 @@ struct Reply {
     matches: Option<String>,
     /// `{message}` is the new message, `{previous}` the user message before it.
     text: String,
+    /// A tool to ask for first. Skipped when the tool is not on offer.
+    #[serde(default)]
+    tool: Option<ScriptedCall>,
     #[serde(default)]
     reasoning: String,
     #[serde(default = "default_first_token")]
@@ -57,6 +62,16 @@ struct Reply {
     delta_ms: u64,
     #[serde(default)]
     fail: Option<Failure>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptedCall {
+    name: String,
+    #[serde(default)]
+    arguments: toml::Table,
+    /// What to say with the tool's answer in `{result}`.
+    then: String,
 }
 
 fn default_first_token() -> u64 {
@@ -175,14 +190,14 @@ impl ModelProvider for Scripted {
     }
 
     fn wire_request(&self, request: &ModelRequest) -> WireRequest {
-        let messages: Vec<_> = request
-            .messages
-            .iter()
-            .map(|m| json!({ "role": m.role.as_str(), "content": m.content }))
-            .collect();
+        let messages: Vec<_> = request.messages.iter().map(wire_message).collect();
+        let mut body = json!({ "model": "scripted", "messages": messages });
+        if !request.tools.is_empty() {
+            body["tools"] = request.tools.iter().map(wire_tool).collect();
+        }
         WireRequest {
             endpoint: "scripted".into(),
-            body: json!({ "model": "scripted", "messages": messages }),
+            body,
         }
     }
 
@@ -196,8 +211,21 @@ impl ModelProvider for Scripted {
         let message = said.next().unwrap_or_default();
         let previous = said.next().unwrap_or("…");
         let reply = self.pick(message).clone();
-        let text = reply
-            .text
+        let result = request
+            .messages
+            .last()
+            .filter(|message| message.role == Role::Tool)
+            .map(|message| message.content.as_str());
+        let offered = reply
+            .tool
+            .as_ref()
+            .filter(|call| request.tools.iter().any(|tool| tool.name == call.name));
+        let (template, call) = match (result, &reply.tool, offered) {
+            (Some(result), Some(call), _) => (call.then.replace("{result}", result), None),
+            (None, _, Some(call)) => (String::new(), Some(call)),
+            _ => (reply.text.clone(), None),
+        };
+        let text = template
             .replace("{previous}", previous)
             .replace("{message}", message);
 
@@ -222,6 +250,16 @@ impl ModelProvider for Scripted {
                 }),
             }),
         };
+        let call = call.map(|call| {
+            // Text arguments may quote the message, like the reply does.
+            let arguments = json!(call.arguments).to_string();
+            let quoted = json!(message).to_string();
+            Ok(ModelEvent::ToolCall(ToolCall {
+                id: format!("call_{}", request.messages.len()),
+                name: call.name.clone(),
+                arguments: arguments.replace("{message}", quoted.trim_matches('"')),
+            }))
+        });
         let events: VecDeque<_> = pieces(&reply.reasoning)
             .into_iter()
             .map(|piece| Ok(ModelEvent::ReasoningDelta(piece)))
@@ -230,6 +268,7 @@ impl ModelProvider for Scripted {
                     .into_iter()
                     .map(|piece| Ok(ModelEvent::TextDelta(piece))),
             )
+            .chain(call)
             .chain(std::iter::once(last))
             .collect();
 

@@ -31,6 +31,26 @@ match = "剛才"
 text = "你剛才說的是「{previous}」。記得清楚，想賴也賴不掉。"
 
 [[reply]]
+match = "幾點"
+text = "手邊沒有時鐘。"
+tool = { name = "current_time", then = "現在是 {result}。" }
+
+[[reply]]
+match = "記住"
+text = "記憶已關閉，這件事只留在這段對話裡。"
+tool = { name = "remember", arguments = { text = "{message}" }, then = "記下來了。換一段對話我也會記得。" }
+
+[[reply]]
+match = "網頁"
+text = "讀網頁的工具已關閉。"
+tool = { name = "read_web_page", arguments = { url = "https://example.com/" }, then = "結果如下：\n\n{result}" }
+
+[[reply]]
+match = "開心"
+text = "桌面上沒有角色，只好用文字開心：耶。"
+tool = { name = "play_action", arguments = { action = "happy" }, then = "你看，跳起來了。" }
+
+[[reply]]
 match = "想一想"
 reasoning = "使用者要我想一想。先假裝沉思，再給一個聽起來深刻的答案。"
 text = "想過了。答案是先吃飯，其他的飯後再議。"

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{Conversation, Device, HostStatus, TraceStep, TurnView};
+use crate::{Conversation, Device, HostStatus, Memory, TraceStep, TurnView};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -43,6 +43,21 @@ pub enum ClientMessage {
     TurnRetry { turn_id: String, retry_of: String },
     #[serde(rename = "turn.trace")]
     TurnTrace { turn_id: String },
+    /// Answers a tool request. Late answers do nothing.
+    #[serde(rename = "turn.approve")]
+    TurnApprove {
+        turn_id: String,
+        call_id: String,
+        allow: bool,
+    },
+    #[serde(rename = "memory.list")]
+    MemoryList,
+    #[serde(rename = "memory.remove")]
+    MemoryRemove { id: String },
+    /// Sent by an avatar: follow every conversation, and offer the model these
+    /// extra actions while this connection lasts.
+    #[serde(rename = "activity.watch")]
+    ActivityWatch { actions: Vec<String> },
     #[serde(rename = "status.get")]
     StatusGet,
     #[serde(rename = "device.add")]
@@ -106,6 +121,15 @@ pub enum ServerMessage {
         turn_id: String,
         steps: Vec<TraceStep>,
     },
+    #[serde(rename = "memory.list")]
+    MemoryList {
+        items: Vec<Memory>,
+        /// How many past exchanges can be recalled.
+        exchanges: u32,
+        source: String,
+    },
+    #[serde(rename = "avatar.play")]
+    AvatarPlay { action: String },
     #[serde(rename = "status")]
     Status { status: HostStatus },
     #[serde(rename = "device.list")]

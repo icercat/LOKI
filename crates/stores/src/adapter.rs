@@ -59,6 +59,21 @@ macro_rules! adapter {
             async fn history_before(&self, conversation_id: &str, position: u32) -> Result<Vec<loki_core::slots::StoredMessage>, loki_core::StoreError> {
                 Ok(<$adapter>::history_before(self, conversation_id, position)$($wait)*?)
             }
+            async fn add_memory(&self, new: &loki_core::store::NewMemory<'_>) -> Result<Option<loki_core::store::StoredMemory>, loki_core::StoreError> {
+                Ok(<$adapter>::add_memory(self, new)$($wait)*?)
+            }
+            async fn memories(&self) -> Result<Vec<loki_core::store::StoredMemory>, loki_core::StoreError> {
+                Ok(<$adapter>::memories(self)$($wait)*?)
+            }
+            async fn set_vector(&self, id: &str, vector: loki_core::store::Vector<'_>) -> Result<(), loki_core::StoreError> {
+                Ok(<$adapter>::set_vector(self, id, vector)$($wait)*?)
+            }
+            async fn delete_memory(&self, id: &str) -> Result<(), loki_core::StoreError> {
+                Ok(<$adapter>::delete_memory(self, id)$($wait)*?)
+            }
+            async fn unremembered(&self, limit: u32) -> Result<Vec<loki_protocol::TurnView>, loki_core::StoreError> {
+                Ok(<$adapter>::unremembered(self, limit)$($wait)*?)
+            }
             async fn add_device(&self, name: &str) -> Result<(loki_protocol::Device, String), loki_core::StoreError> {
                 Ok(<$adapter>::add_device(self, name)$($wait)*?)
             }

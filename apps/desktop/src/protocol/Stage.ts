@@ -3,4 +3,4 @@
 /**
  * Where a turn was when it stopped.
  */
-export type Stage = "queue" | "context" | "model" | "stream";
+export type Stage = "queue" | "context" | "model" | "stream" | "tool";

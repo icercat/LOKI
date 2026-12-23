@@ -277,7 +277,7 @@ async fn secrets_never_reach_the_disk_in_the_clear() {
     let model = "kind = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\napi_key_env = \"LOKI_TEST_ONLY_KEY\""
         .parse()
         .unwrap();
-    HostConfig::replace_model(folder.path(), &model).unwrap();
+    HostConfig::replace_table(folder.path(), "model", &model).unwrap();
     let error = start(folder.path()).await.err().unwrap().to_string();
     assert!(error.contains("LOKI_TEST_ONLY_KEY is not set"), "{error}");
 
@@ -307,5 +307,68 @@ async fn secrets_never_reach_the_disk_in_the_clear() {
         checked += 1;
     }
     assert!(checked >= 2);
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn an_avatar_follows_every_conversation_and_can_be_asked_to_move() {
+    let folder = TempDir::new().unwrap();
+    let host = start(folder.path()).await.unwrap();
+    let (mut avatar, _) = Client::connect(&host, OWNER).await;
+    let watch = json!({"actions": ["happy"]});
+    assert_eq!(avatar.ask("activity.watch", watch).await["type"], "ok");
+
+    let (mut owner, _) = Client::connect(&host, OWNER).await;
+    let conversation = owner.new_conversation().await;
+    owner.say(&conversation, "t1", "開心一點").await;
+    loop {
+        let message = avatar.next().await.expect("the avatar to be told");
+        if message["type"] == "avatar.play" {
+            assert_eq!(message["data"]["action"], "happy");
+            break;
+        }
+    }
+    assert!(
+        avatar.finished("t1").await["reply_text"]
+            .as_str()
+            .unwrap()
+            .contains("跳")
+    );
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn a_page_is_only_read_after_a_yes_and_facts_can_be_managed() {
+    let folder = TempDir::new().unwrap();
+    let host = start(folder.path()).await.unwrap();
+    let (mut owner, _) = Client::connect(&host, OWNER).await;
+    let conversation = owner.new_conversation().await;
+    owner.say(&conversation, "t1", "讀這個網頁").await;
+    let pending = loop {
+        let message = owner.next().await.expect("a question");
+        let pending = &message["data"]["turn"]["pending"];
+        if !pending.is_null() {
+            break pending.clone();
+        }
+    };
+    assert_eq!(pending["name"], "read_web_page");
+    let no = json!({"turn_id": "t1", "call_id": pending["call_id"], "allow": false});
+    owner.ask("turn.approve", no).await;
+    let done = owner.finished("t1").await;
+    assert!(
+        done["reply_text"]
+            .as_str()
+            .unwrap()
+            .contains("did not allow")
+    );
+
+    owner.say(&conversation, "t2", "記住我住台南").await;
+    owner.finished("t2").await;
+    let list = owner.ask("memory.list", Value::Null).await;
+    let fact = &list["data"]["items"][0];
+    assert_eq!(fact["text"], "記住我住台南");
+    owner.ask("memory.remove", json!({"id": fact["id"]})).await;
+    let list = owner.ask("memory.list", Value::Null).await;
+    assert_eq!(list["data"]["items"], json!([]));
     host.stop().await;
 }

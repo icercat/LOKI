@@ -49,12 +49,37 @@ pub struct WireRequest {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelRequest {
     pub messages: Vec<ModelMessage>,
+    /// What the model may ask for. Empty when it may only talk.
+    pub tools: Vec<ToolSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelMessage {
     pub role: Role,
     pub content: String,
+    /// Only on assistant messages that asked for tools.
+    pub tool_calls: Vec<ToolCall>,
+    /// Only on tool messages: the call this answers.
+    pub tool_call_id: Option<String>,
+}
+
+impl ModelMessage {
+    pub fn new(role: Role, content: impl Into<String>) -> Self {
+        Self {
+            role,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    /// JSON as the model wrote it, which may be broken.
+    pub arguments: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +87,7 @@ pub enum Role {
     System,
     User,
     Assistant,
+    Tool,
 }
 
 impl Role {
@@ -70,6 +96,7 @@ impl Role {
             Self::System => "system",
             Self::User => "user",
             Self::Assistant => "assistant",
+            Self::Tool => "tool",
         }
     }
 }
@@ -79,6 +106,8 @@ pub enum ModelEvent {
     TextDelta(String),
     /// Model thinking. Kept in the trace, never part of the reply or later prompts.
     ReasoningDelta(String),
+    /// Whole, never in pieces. Several may come before `Completed`.
+    ToolCall(ToolCall),
     /// Exactly once, always last on success.
     Completed {
         finish: FinishReason,
@@ -120,6 +149,9 @@ pub enum ModelError {
     RateLimited { retry_after: Option<Duration> },
     #[error("timed out ({phase:?})")]
     TimedOut { phase: TimeoutPhase },
+    /// The model cannot use tools; asking again without them may work.
+    #[error("the model does not support tools")]
+    ToolsUnsupported,
     #[error("HTTP {status}")]
     Rejected { status: u16, body: String },
     #[error("{detail}")]
@@ -136,6 +168,7 @@ pub trait ContextBuilder: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredMessage {
     pub id: String,
+    pub position: u32,
     pub role: Role,
     pub content: String,
 }
@@ -146,7 +179,19 @@ pub struct ContextInput {
     /// Oldest first. Excludes the new message.
     pub history: Vec<StoredMessage>,
     pub user_message: String,
+    /// Best match first. Left out when there is no room.
+    pub memories: Vec<MemoryNote>,
     pub budget_tokens: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryNote {
+    pub id: String,
+    pub text: String,
+    /// The day it was made, as `2026-12-24`.
+    pub day: String,
+    /// Where it was said, when that was in this same conversation.
+    pub position: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +200,8 @@ pub struct BuiltContext {
     /// Ids of the history messages that made it in, oldest first.
     pub included: Vec<String>,
     pub omitted: u32,
+    /// Ids of the memories that made it in.
+    pub remembered: Vec<String>,
     pub estimated_tokens: u32,
 }
 
@@ -170,4 +217,70 @@ pub enum ContextError {
 /// Local and infallible by design; never a remote call.
 pub trait TokenCounter: Send + Sync {
     fn count(&self, text: &str) -> u32;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolSpec {
+    pub name: String,
+    /// For the model: what it does and when to use it.
+    pub description: String,
+    /// A JSON Schema object.
+    pub parameters: Value,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolOutput {
+    pub text: String,
+    /// An action for the avatar to play.
+    pub play: Option<String>,
+}
+
+impl From<String> for ToolOutput {
+    fn from(text: String) -> Self {
+        Self { text, play: None }
+    }
+}
+
+/// Told to the model, which may then try something else.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{0}")]
+pub struct ToolError(pub String);
+
+#[async_trait]
+pub trait Tool: Send + Sync {
+    /// `None` while the tool is of no use, for example without an avatar.
+    fn spec(&self) -> Option<ToolSpec>;
+
+    /// True for anything that changes or reaches beyond Loki's own data.
+    fn needs_approval(&self) -> bool {
+        false
+    }
+
+    /// Dropping the future cancels the call.
+    async fn call(&self, arguments: Value) -> Result<ToolOutput, ToolError>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// A question to search with.
+    Query,
+    /// Something to be found later.
+    Document,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{0}")]
+pub struct EmbedError(pub String);
+
+/// Turns text into vectors that lie close together when the meaning does.
+#[async_trait]
+pub trait Embedder: Send + Sync {
+    /// Vectors are only comparable under the same id.
+    fn id(&self) -> String;
+
+    /// Below this cosine similarity two texts have nothing to do with each other.
+    fn min_score(&self) -> f32;
+
+    /// One vector per text, in order, all of the same length.
+    async fn embed(&self, texts: &[String], purpose: Purpose) -> Result<Vec<Vec<f32>>, EmbedError>;
 }

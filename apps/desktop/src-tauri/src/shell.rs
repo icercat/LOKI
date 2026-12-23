@@ -241,7 +241,7 @@ impl Shell {
                 .ok()
                 .or_else(|| secrets.get(name).cloned()),
         };
-        build_slots(&table, &config.context, &secret)
+        build_slots(&table, &config.context, &config.memory, &secret)
             .map_err(|error| format!("設定不正確：{}", error.message))?;
 
         if new_key.is_some() {
@@ -259,7 +259,7 @@ impl Shell {
             key_url,
             ..self.prefs.clone()
         })?;
-        HostConfig::replace_model(&self.data_dir, &table).map_err(describe)?;
+        HostConfig::replace_table(&self.data_dir, "model", &table).map_err(describe)?;
         self.stop_host().await;
         Ok(self.session().await)
     }

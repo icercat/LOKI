@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use loki_providers::ToolsConfig;
 use loki_stores::StorageConfig;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -18,6 +19,9 @@ const PERSONALITY_FILE: &str = "personality.md";
 pub const SECRETS_FILE: &str = ".env";
 
 const DEFAULT_CONFIG: &str = include_str!("default_config.toml");
+/// The default personality used to end with this. It is no longer true.
+const RETIRED_LINE: &str = "You can talk and remember this conversation. You cannot use tools, \
+control devices, or recall other conversations.\n";
 const DEFAULT_PERSONALITY: &str = include_str!("default_personality.md");
 
 #[derive(Debug, Error)]
@@ -37,6 +41,11 @@ pub struct HostConfig {
     pub storage: StorageConfig,
     pub model: Table,
     pub context: Table,
+    /// Older files have neither of these and get the defaults.
+    #[serde(default)]
+    pub memory: Table,
+    #[serde(default)]
+    pub tools: ToolsConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,9 +92,9 @@ impl HostConfig {
         })
     }
 
-    /// Replaces the `[model]` table and leaves the rest of the file, comments
-    /// included, as the owner wrote it.
-    pub fn replace_model(data_dir: &Path, model: &Table) -> Result<(), ConfigError> {
+    /// Replaces one table, such as `[model]`, and leaves the rest of the file,
+    /// comments included, as the owner wrote it.
+    pub fn replace_table(data_dir: &Path, name: &str, table: &Table) -> Result<(), ConfigError> {
         let path = Self::path(data_dir);
         let invalid = |message: String| ConfigError::Invalid {
             path: path.clone(),
@@ -95,19 +104,19 @@ impl HostConfig {
         let mut document: DocumentMut = text
             .parse()
             .map_err(|error: toml_edit::TomlError| invalid(error.message().to_owned()))?;
-        let replacement: DocumentMut = toml::to_string(model)
+        let replacement: DocumentMut = toml::to_string(table)
             .map_err(|error| invalid(error.to_string()))?
             .parse()
             .map_err(|error: toml_edit::TomlError| invalid(error.message().to_owned()))?;
 
         let mut table = replacement.as_table().clone();
-        if let Some(current) = document.get("model").and_then(Item::as_table) {
+        if let Some(current) = document.get(name).and_then(Item::as_table) {
             *table.decor_mut() = current.decor().clone();
             if let Some(position) = current.position() {
                 table.set_position(position);
             }
         }
-        document["model"] = Item::Table(table);
+        document[name] = Item::Table(table);
         write_whole(&path, &document.to_string(), false)
     }
 }
@@ -181,7 +190,13 @@ pub fn store_secret(data_dir: &Path, name: &str, value: Option<&str>) -> Result<
 }
 
 pub(crate) fn load_personality(data_dir: &Path) -> Result<String, ConfigError> {
-    let text = read_or_create(&data_dir.join(PERSONALITY_FILE), DEFAULT_PERSONALITY)?;
+    let path = data_dir.join(PERSONALITY_FILE);
+    let mut text = read_or_create(&path, DEFAULT_PERSONALITY)?;
+    // Only a file nobody has edited is brought up to date.
+    if text.strip_suffix(RETIRED_LINE) == Some(DEFAULT_PERSONALITY) {
+        write_whole(&path, DEFAULT_PERSONALITY, false)?;
+        text = DEFAULT_PERSONALITY.to_owned();
+    }
     Ok(text.trim().to_owned())
 }
 
@@ -239,7 +254,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let before = HostConfig::load(folder.path()).unwrap();
         let model: Table = toml::from_str("kind = \"openai_compatible\"\nmodel = \"m\"").unwrap();
-        HostConfig::replace_model(folder.path(), &model).unwrap();
+        HostConfig::replace_table(folder.path(), "model", &model).unwrap();
 
         let after = HostConfig::load(folder.path()).unwrap();
         assert_eq!(after.model, model);
@@ -248,6 +263,34 @@ mod tests {
         assert!(text.contains("# Loki 的設定"));
         assert!(text.contains("# api_key_env"));
         assert!(text.find("[model]") < text.find("[context]"));
+    }
+
+    #[test]
+    fn only_an_unedited_personality_is_brought_up_to_date() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(PERSONALITY_FILE);
+        fs::write(&path, format!("{DEFAULT_PERSONALITY}{RETIRED_LINE}")).unwrap();
+        assert_eq!(
+            load_personality(folder.path()).unwrap(),
+            DEFAULT_PERSONALITY.trim()
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), DEFAULT_PERSONALITY);
+
+        let mine = format!("Be brief.\n{RETIRED_LINE}");
+        fs::write(&path, &mine).unwrap();
+        assert_eq!(load_personality(folder.path()).unwrap(), mine.trim());
+    }
+
+    #[test]
+    fn a_table_can_be_added_to_an_older_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let old = "[server]\nlisten = \"127.0.0.1:0\"\n[model]\nkind = \"scripted\"\n[context]\n";
+        fs::write(HostConfig::path(folder.path()), old).unwrap();
+        let config = HostConfig::load(folder.path()).unwrap();
+        assert!(config.memory.is_empty() && config.tools.enabled);
+        let memory: Table = toml::from_str("kind = \"off\"").unwrap();
+        HostConfig::replace_table(folder.path(), "memory", &memory).unwrap();
+        assert_eq!(HostConfig::load(folder.path()).unwrap().memory, memory);
     }
 
     #[test]

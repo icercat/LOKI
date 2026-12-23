@@ -37,3 +37,24 @@ kind = "scripted"
 [context]
 kind = "recent_messages"
 token_counter = "heuristic"
+
+# 記憶：每次回覆前，從過去的對話和記住的事裡找出相關內容。
+# lexical 比對用字，不需要任何服務；off 關閉記憶。
+[memory]
+kind = "lexical"
+recall = 6                             # 每次最多帶入幾則
+
+# 用嵌入模型依意思尋找時，以下列內容取代上面的 [memory]：
+#
+# [memory]
+# kind = "openai_compatible"
+# base_url = "http://127.0.0.1:11434/v1"
+# model = "snowflake-arctic-embed2"
+# api_key_env = "LOKI_MEMORY_API_KEY"  # 需要金鑰時才加，金鑰寫在同一資料夾的 .env
+# min_score = 0.3                      # 相似度低於這個值就不帶入
+
+# Loki 能用的工具。讀網頁和刪除記憶前，都會先問過你。
+[tools]
+enabled = true
+web = true
+folders = []                           # 開放讀取的資料夾，例如 ["/Users/me/notes"]，讀取時不會再問

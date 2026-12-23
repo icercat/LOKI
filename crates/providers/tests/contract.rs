@@ -3,8 +3,8 @@
 
 use futures::StreamExt;
 use loki_core::slots::{
-    ContextBuilder, ContextError, ContextInput, ModelEvent, ModelMessage, ModelProvider,
-    ModelRequest, Role, StoredMessage, TokenCounter,
+    ContextBuilder, ContextError, ContextInput, MemoryNote, ModelEvent, ModelMessage,
+    ModelProvider, ModelRequest, Role, StoredMessage, TokenCounter,
 };
 use loki_providers::{
     HeuristicCounter, OpenAiCompatible, OpenAiConfig, RecentMessages, Scripted, ScriptedConfig,
@@ -17,10 +17,8 @@ use wiremock::{
 
 fn request(text: &str) -> ModelRequest {
     ModelRequest {
-        messages: vec![ModelMessage {
-            role: Role::User,
-            content: text.into(),
-        }],
+        messages: vec![ModelMessage::new(Role::User, text)],
+        tools: Vec::new(),
     }
 }
 
@@ -67,6 +65,7 @@ async fn context_contract(builder: &dyn ContextBuilder) {
     let history: Vec<_> = (0..40)
         .map(|index| StoredMessage {
             id: index.to_string(),
+            position: index / 2,
             role: if index % 2 == 0 {
                 Role::User
             } else {
@@ -75,10 +74,20 @@ async fn context_contract(builder: &dyn ContextBuilder) {
             content: format!("message number {index}"),
         })
         .collect();
+    let memories: Vec<_> = (0..4)
+        .map(|index| MemoryNote {
+            id: format!("m{index}"),
+            text: format!("memory {index}"),
+            day: "2026-12-24".into(),
+            // The first one retells the newest exchange of this conversation.
+            position: (index == 0).then_some(19),
+        })
+        .collect();
     let input = |budget_tokens| ContextInput {
         system_prompt: "system".into(),
         history: history.clone(),
         user_message: "newest".into(),
+        memories: memories.clone(),
         budget_tokens,
     };
 
@@ -95,7 +104,10 @@ async fn context_contract(builder: &dyn ContextBuilder) {
             "no orphaned replies"
         );
     }
-    assert_eq!(builder.build(input(10_000)).await.unwrap().omitted, 0);
+    let roomy = builder.build(input(10_000)).await.unwrap();
+    assert_eq!(roomy.omitted, 0);
+    assert_eq!(roomy.remembered, ["m1", "m2", "m3"], "nothing twice");
+    assert!(roomy.messages[0].content.contains("memory 1"));
     assert!(matches!(
         builder.build(input(3)).await,
         Err(ContextError::MessageTooLong { .. })

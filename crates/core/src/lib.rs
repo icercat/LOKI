@@ -2,10 +2,12 @@
 //! Knows nothing about model vendors, databases or network frameworks.
 
 pub mod engine;
+pub mod memory;
 pub mod slots;
 pub mod store;
 
-pub use engine::{Engine, EngineError, EngineSettings, Event};
+pub use engine::{Engine, EngineError, EngineSettings, Event, Parts};
+pub use memory::Memories;
 pub use store::{Store, StoreError};
 
 use std::time::{SystemTime, UNIX_EPOCH};

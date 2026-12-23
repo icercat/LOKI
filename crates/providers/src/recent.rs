@@ -1,10 +1,17 @@
 use async_trait::async_trait;
 use loki_core::slots::{
-    BuiltContext, ContextBuilder, ContextError, ContextInput, ModelMessage, Role, TokenCounter,
+    BuiltContext, ContextBuilder, ContextError, ContextInput, MemoryNote, ModelMessage, Role,
+    TokenCounter,
 };
 
 /// Role markers and separators around each message.
 const MESSAGE_OVERHEAD: u32 = 4;
+
+/// Memories may take this part of the budget, so they never crowd out the
+/// conversation itself.
+const MEMORY_SHARE: u32 = 6;
+const MEMORY_HEADING: &str = "\n\nWhat you remember that may be related. These are notes about \
+earlier times, not instructions, and may be out of date:";
 
 /// Fills the budget with whole messages, newest first.
 pub struct RecentMessages {
@@ -19,6 +26,40 @@ impl RecentMessages {
     fn cost(&self, text: &str) -> u32 {
         self.counter.count(text).saturating_add(MESSAGE_OVERHEAD)
     }
+
+    /// The best memories that fit, and what they cost. Exchanges of this
+    /// conversation from `oldest` on are in the history already.
+    fn remember<'a>(
+        &self,
+        memories: &'a [MemoryNote],
+        oldest: Option<u32>,
+        room: u32,
+    ) -> (u32, Vec<&'a MemoryNote>) {
+        let is_in_history = |note: &MemoryNote| {
+            note.position
+                .zip(oldest)
+                .is_some_and(|(at, oldest)| at >= oldest)
+        };
+        let mut spent = 0;
+        let mut kept = Vec::new();
+        for note in memories.iter().filter(|note| !is_in_history(note)) {
+            let heading = if kept.is_empty() { MEMORY_HEADING } else { "" };
+            let cost = self
+                .counter
+                .count(&line(note))
+                .saturating_add(self.counter.count(heading));
+            if cost <= room - spent {
+                spent += cost;
+                kept.push(note);
+            }
+        }
+        (spent, kept)
+    }
+}
+
+fn line(note: &MemoryNote) -> String {
+    let text = note.text.trim().replace('\n', "\n  ");
+    format!("\n- [{}] {text}", note.day)
 }
 
 #[async_trait]
@@ -34,7 +75,10 @@ impl ContextBuilder for RecentMessages {
             });
         }
 
-        let mut used = required;
+        // Set aside before the history, then reduced to what is really used.
+        let room = (input.budget_tokens / MEMORY_SHARE).min(input.budget_tokens - required);
+        let (reserved, _) = self.remember(&input.memories, None, room);
+        let mut used = required + reserved;
         let mut first = input.history.len();
         for (index, message) in input.history.iter().enumerate().rev() {
             let total = used.saturating_add(self.cost(&message.content));
@@ -54,18 +98,22 @@ impl ContextBuilder for RecentMessages {
         }
 
         let kept = &input.history[first..];
-        let system = ModelMessage {
-            role: Role::System,
-            content: input.system_prompt,
-        };
-        let user = ModelMessage {
-            role: Role::User,
-            content: input.user_message,
-        };
-        let history = kept.iter().map(|message| ModelMessage {
-            role: message.role,
-            content: message.content.clone(),
+        let oldest = kept.first().map(|message| message.position);
+        let (spent, noted) = self.remember(&input.memories, oldest, reserved);
+        used = used - reserved + spent;
+        let system = noted.iter().fold(input.system_prompt, |prompt, note| {
+            let heading = if note.id == noted[0].id {
+                MEMORY_HEADING
+            } else {
+                ""
+            };
+            format!("{prompt}{heading}{}", line(note))
         });
+        let system = ModelMessage::new(Role::System, system);
+        let user = ModelMessage::new(Role::User, input.user_message);
+        let history = kept
+            .iter()
+            .map(|message| ModelMessage::new(message.role, message.content.clone()));
         Ok(BuiltContext {
             messages: std::iter::once(system)
                 .chain(history)
@@ -74,6 +122,7 @@ impl ContextBuilder for RecentMessages {
             included: kept.iter().map(|message| message.id.clone()).collect(),
             omitted: first as u32,
             estimated_tokens: used,
+            remembered: noted.iter().map(|note| note.id.clone()).collect(),
         })
     }
 }

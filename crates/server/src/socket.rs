@@ -162,6 +162,8 @@ impl Connection {
         let mut check = interval(CHECK_EVERY);
         let mut heard_at = Instant::now();
         let mut opened: Option<String> = None;
+        // Set for an avatar, which follows every conversation.
+        let mut on_stage = None;
 
         loop {
             tokio::select! {
@@ -189,6 +191,9 @@ impl Connection {
                             if let ClientMessage::ConversationOpen { id } = &envelope.message {
                                 opened = Some(id.clone());
                             }
+                            if let ClientMessage::ActivityWatch { actions } = &envelope.message {
+                                on_stage = Some(self.state.stage.enter(actions.clone()));
+                            }
                             let answer = handle(&self.state, peer, envelope.message)
                                 .await
                                 .unwrap_or_else(|problem| describe(&problem));
@@ -201,7 +206,7 @@ impl Connection {
                 Some((id, answer)) = slow_answers.recv() => self.send(id, answer).await?,
                 event = events.recv() => match event {
                     Ok(event) => {
-                        if let Some(message) = relayed(event, opened.as_deref()) {
+                        if let Some(message) = relayed(event, opened.as_deref(), on_stage.is_some()) {
                             self.send(None, message).await?;
                         }
                     }
@@ -260,15 +265,17 @@ fn describe(problem: &EngineError) -> ServerMessage {
     error(code, &problem.to_string())
 }
 
-/// Conversation details go only to connections that have it open.
-fn relayed(event: Event, opened: Option<&str>) -> Option<ServerMessage> {
+/// Conversation details go only to connections that have it open, and what an
+/// avatar needs to connections that have one.
+fn relayed(event: Event, opened: Option<&str>, has_avatar: bool) -> Option<ServerMessage> {
     let is_open = |id: &str| opened == Some(id);
     Some(match event {
         Event::ConversationChanged(conversation) => {
             ServerMessage::ConversationChanged { conversation }
         }
         Event::ConversationRemoved(id) => ServerMessage::ConversationRemoved { id },
-        Event::TurnStatus(turn) if is_open(&turn.conversation_id) => {
+        Event::AvatarPlay(action) if has_avatar => ServerMessage::AvatarPlay { action },
+        Event::TurnStatus(turn) if has_avatar || is_open(&turn.conversation_id) => {
             ServerMessage::TurnStatus { turn }
         }
         Event::Delta {
@@ -276,7 +283,7 @@ fn relayed(event: Event, opened: Option<&str>) -> Option<ServerMessage> {
             conversation_id,
             offset,
             text,
-        } if is_open(&conversation_id) => ServerMessage::TurnDelta {
+        } if has_avatar || is_open(&conversation_id) => ServerMessage::TurnDelta {
             turn_id,
             conversation_id,
             offset,
@@ -355,6 +362,37 @@ async fn handle(
             steps: engine.store().trace(&turn_id).await?,
             turn_id,
         },
+        ClientMessage::TurnApprove {
+            turn_id,
+            call_id,
+            allow,
+        } => {
+            engine.answer_tool(&turn_id, &call_id, allow).await;
+            ServerMessage::Ok
+        }
+        ClientMessage::MemoryList => match engine.memories() {
+            Some(memories) => {
+                let (items, exchanges) = memories.list().await?;
+                ServerMessage::MemoryList {
+                    items,
+                    exchanges: u32::try_from(exchanges).unwrap_or(u32::MAX),
+                    source: memories.source(),
+                }
+            }
+            None => ServerMessage::MemoryList {
+                items: Vec::new(),
+                exchanges: 0,
+                source: String::new(),
+            },
+        },
+        ClientMessage::MemoryRemove { id } => {
+            if let Some(memories) = engine.memories() {
+                memories.forget(&id).await?;
+            }
+            ServerMessage::Ok
+        }
+        // The connection itself takes note of this one.
+        ClientMessage::ActivityWatch { .. } => ServerMessage::Ok,
         // Answered separately because it waits for the model service.
         ClientMessage::StatusGet => ServerMessage::Ok,
         ClientMessage::DeviceAdd { name } => match clean_name(&name) {

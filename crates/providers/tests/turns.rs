@@ -3,11 +3,12 @@
 use std::sync::Arc;
 
 use loki_core::{
-    Engine, EngineError, EngineSettings, Event, StoreError, new_id,
+    Engine, EngineError, EngineSettings, Event, Memories, Parts, StoreError, new_id,
+    slots::{Embedder, Tool, ToolError, ToolOutput, ToolSpec},
     store::{NewTurn, fail_unfinished},
 };
-use loki_protocol::{ErrorKind, Stage, StepDetail, TurnStatus, TurnView};
-use loki_providers::{HeuristicCounter, RecentMessages, Scripted, ScriptedConfig};
+use loki_protocol::{ErrorKind, Stage, StepDetail, ToolOutcome, TurnStatus, TurnView};
+use loki_providers::{HeuristicCounter, Lexical, RecentMessages, Scripted, ScriptedConfig};
 use loki_stores::Sqlite;
 use tokio::sync::broadcast::Receiver;
 
@@ -37,15 +38,73 @@ match = "blank"
 text = ""
 
 [[reply]]
+match = "use echo"
+text = "no tools"
+tool = { name = "echo", arguments = { say = "a \"{message}\"" }, then = "got {result}" }
+
+[[reply]]
+match = "misuse"
+text = "no tools"
+tool = { name = "echo", then = "got {result}" }
+
+[[reply]]
+match = "ask me"
+text = "no tools"
+tool = { name = "ask_first", arguments = { say = "yes" }, then = "got {result}" }
+
+[[reply]]
 text = "echo {message} after {previous} 🙂"
 "#;
 
+/// Echoes its argument, or refuses, as asked.
+struct Echo {
+    asks: bool,
+}
+
+#[async_trait::async_trait]
+impl Tool for Echo {
+    fn spec(&self) -> Option<ToolSpec> {
+        Some(ToolSpec {
+            name: if self.asks { "ask_first" } else { "echo" }.into(),
+            description: "test".into(),
+            parameters: serde_json::json!({"type": "object"}),
+        })
+    }
+
+    fn needs_approval(&self) -> bool {
+        self.asks
+    }
+
+    async fn call(&self, arguments: serde_json::Value) -> Result<ToolOutput, ToolError> {
+        match arguments["say"].as_str() {
+            Some(text) => Ok(ToolOutput {
+                text: text.into(),
+                play: Some("happy".into()),
+            }),
+            None => Err(ToolError("say something".into())),
+        }
+    }
+}
+
 fn engine_on(store: Sqlite, context: &str) -> Engine {
+    engine_with(store, context, None)
+}
+
+fn engine_with(store: Sqlite, context: &str, embedder: Option<Arc<dyn Embedder>>) -> Engine {
+    let store: Arc<dyn loki_core::Store> = Arc::new(store);
     let config: ScriptedConfig = toml::from_str(context).unwrap();
     Engine::new(
-        Arc::new(store),
-        Arc::new(Scripted::from_script(config, SCRIPT).unwrap()),
-        Arc::new(RecentMessages::new(Box::new(HeuristicCounter))),
+        Parts {
+            memories: embedder
+                .map(|embedder| Arc::new(Memories::new(Arc::clone(&store), embedder, 6))),
+            store,
+            model: Arc::new(Scripted::from_script(config, SCRIPT).unwrap()),
+            context: Arc::new(RecentMessages::new(Box::new(HeuristicCounter))),
+            tools: vec![
+                Arc::new(Echo { asks: false }),
+                Arc::new(Echo { asks: true }),
+            ],
+        },
         EngineSettings {
             system_prompt: "You are Loki.".into(),
         },
@@ -124,7 +183,11 @@ async fn a_reply_streams_is_saved_and_leaves_a_full_trace() {
     let StepDetail::ModelCalled { body, .. } = &steps[2] else {
         panic!("{steps:?}")
     };
-    assert_eq!(body["messages"][0]["content"], "You are Loki.");
+    let system = body["messages"][0]["content"].as_str().unwrap();
+    assert!(
+        system.starts_with("You are Loki.\n\nToday is 2"),
+        "{system}"
+    );
     assert!(matches!(
         steps[3],
         StepDetail::FirstToken { reasoning: false }
@@ -394,4 +457,126 @@ async fn a_turn_left_behind_can_still_be_stopped() {
         engine.store().turn(&turn.id).await.unwrap().status,
         TurnStatus::Cancelled
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tool_runs_and_its_answer_reaches_the_model() {
+    let (engine, conversation) = engine().await;
+    let mut events = engine.subscribe();
+    let turn = say(&engine, &conversation, "use echo").await;
+    let mut played = None;
+    let done = loop {
+        match events.recv().await.unwrap() {
+            Event::AvatarPlay(action) => played = Some(action),
+            Event::TurnStatus(turn) if turn.status.is_terminal() => break turn,
+            _ => {}
+        }
+    };
+    assert_eq!(done.reply_text, "got a \"use echo\"");
+    assert_eq!(played.as_deref(), Some("happy"));
+
+    let steps = steps(&engine, &turn.id).await;
+    let calls = steps
+        .iter()
+        .filter_map(|step| match step {
+            StepDetail::ModelCalled { body, .. } => Some(body),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0]["tools"][0]["function"]["name"], "echo");
+    let messages = calls[1]["messages"].as_array().unwrap();
+    let [.., asked, answered] = messages.as_slice() else {
+        panic!("{messages:?}")
+    };
+    assert_eq!(asked["tool_calls"][0]["id"], answered["tool_call_id"]);
+    assert_eq!(answered["role"], "tool");
+    assert!(steps.iter().any(|step| matches!(
+        step,
+        StepDetail::ToolFinished {
+            outcome: ToolOutcome::Done,
+            ..
+        }
+    )));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failing_tool_is_explained_to_the_model_and_the_turn_goes_on() {
+    let (engine, conversation) = engine().await;
+    let done = ask(&engine, &conversation, "misuse").await;
+    assert_eq!(done.status, TurnStatus::Completed);
+    assert_eq!(done.reply_text, "got error: say something");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tool_that_needs_a_yes_waits_for_it() {
+    for (allow, reply) in [
+        (true, "got yes"),
+        (false, "got the user did not allow this"),
+    ] {
+        let (engine, conversation) = engine().await;
+        let mut events = engine.subscribe();
+        let turn = say(&engine, &conversation, "ask me").await;
+        let waiting = until(&mut events, &turn.id, |s| s == TurnStatus::AwaitingApproval).await;
+        let pending = waiting.pending.unwrap();
+        assert_eq!(pending.arguments["say"], "yes");
+
+        // Someone who opens the conversation now is asked too.
+        let (_, turns) = engine.snapshot(&conversation).await.unwrap();
+        assert_eq!(turns[0].pending.as_ref(), Some(&pending));
+
+        engine.answer_tool(&turn.id, "another call", true).await;
+        engine.answer_tool(&turn.id, &pending.call_id, allow).await;
+        let done = until(&mut events, &turn.id, TurnStatus::is_terminal).await;
+        assert_eq!(done.reply_text, reply);
+        assert_eq!(done.pending, None);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_ends_the_wait_for_an_answer() {
+    let (engine, conversation) = engine().await;
+    let mut events = engine.subscribe();
+    let turn = say(&engine, &conversation, "ask me").await;
+    until(&mut events, &turn.id, |s| s == TurnStatus::AwaitingApproval).await;
+    engine.cancel_turn(&turn.id).await.unwrap();
+    let done = until(&mut events, &turn.id, TurnStatus::is_terminal).await;
+    assert_eq!(done.status, TurnStatus::Cancelled);
+}
+
+#[tokio::test]
+async fn another_conversation_remembers_until_the_first_is_deleted() {
+    let engine = engine_with(Sqlite::in_memory().unwrap(), "", Some(Arc::new(Lexical)));
+    let first = engine.create_conversation().await.unwrap().id;
+    ask(&engine, &first, "我的貓叫麻糬").await;
+    let memories = engine.memories().unwrap();
+    memories.catch_up().await.unwrap();
+    memories.remember("使用者住在台南").await.unwrap();
+    let (facts, exchanges) = memories.list().await.unwrap();
+    assert_eq!((facts.len(), exchanges), (1, 1));
+
+    let second = engine.create_conversation().await.unwrap().id;
+    let turn = ask(&engine, &second, "麻糬是我的貓嗎").await;
+    let steps = steps(&engine, &turn.id).await;
+    let recalled = steps
+        .iter()
+        .find_map(|step| match step {
+            StepDetail::MemoryRecalled { items, .. } => Some(items),
+            _ => None,
+        })
+        .expect("something recalled");
+    assert_eq!(recalled.len(), 1);
+    let prompt = steps
+        .iter()
+        .find_map(|step| match step {
+            StepDetail::ModelCalled { body, .. } => Some(body.to_string()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(prompt.contains("我的貓叫麻糬") && !prompt.contains("台南"));
+
+    engine.delete_conversation(&first).await.unwrap();
+    engine.delete_conversation(&second).await.unwrap();
+    assert!(memories.recall("麻糬").await.unwrap().is_empty());
+    assert_eq!(memories.list().await.unwrap().0.len(), 1, "facts stay");
 }

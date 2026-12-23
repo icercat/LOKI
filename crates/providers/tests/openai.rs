@@ -5,7 +5,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use loki_core::slots::{
     FinishReason, ModelError, ModelEvent, ModelMessage, ModelProvider, ModelRequest, Role,
-    TimeoutPhase,
+    TimeoutPhase, ToolCall, ToolSpec,
 };
 use loki_protocol::Usage;
 use loki_providers::{OpenAiCompatible, OpenAiConfig, list_models};
@@ -23,10 +23,8 @@ fn provider(base: &str, extra: &str, key: Option<&str>) -> OpenAiCompatible {
 
 fn hello() -> ModelRequest {
     ModelRequest {
-        messages: vec![ModelMessage {
-            role: Role::User,
-            content: "hi".into(),
-        }],
+        messages: vec![ModelMessage::new(Role::User, "hi")],
+        tools: Vec::new(),
     }
 }
 
@@ -201,4 +199,73 @@ async fn the_key_is_sent_but_never_recorded() {
         list_models(&server.uri(), Some("s3cret")).await.unwrap(),
         ["other"]
     );
+}
+
+fn piece(value: Value) -> Value {
+    json!({"choices": [{"delta": {"tool_calls": [value]}}]})
+}
+
+fn calls(events: Vec<ModelEvent>) -> Vec<ToolCall> {
+    events
+        .into_iter()
+        .filter_map(|event| match event {
+            ModelEvent::ToolCall(call) => Some(call),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn puts_tool_calls_together_however_they_arrive() {
+    let call = |id: &str, name: &str, arguments: &str| ToolCall {
+        id: id.into(),
+        name: name.into(),
+        arguments: arguments.into(),
+    };
+    // OpenAI: in pieces, told apart by index.
+    let pieces = [
+        piece(json!({"index": 0, "id": "a", "function": {"name": "one", "arguments": ""}})),
+        piece(json!({"index": 0, "function": {"arguments": "{\"x\":"}})),
+        piece(json!({"index": 1, "id": "b", "function": {"name": "two", "arguments": "{}"}})),
+        piece(json!({"index": 0, "function": {"arguments": "1}"}})),
+        finish("tool_calls"),
+    ];
+    let expected = [call("a", "one", "{\"x\":1}"), call("b", "two", "{}")];
+    assert_eq!(calls(answer(sse(&pieces, true)).await.unwrap()), expected);
+
+    // Others: whole, without an index, one with an object and no id.
+    let whole = [
+        piece(json!({"id": "a", "function": {"name": "one", "arguments": "{\"x\":1}"}})),
+        piece(json!({"function": {"name": "two", "arguments": {}}})),
+        finish("stop"),
+    ];
+    let expected = [call("a", "one", "{\"x\":1}"), call("call_1", "two", "{}")];
+    assert_eq!(calls(answer(sse(&whole, true)).await.unwrap()), expected);
+}
+
+#[tokio::test]
+async fn tells_a_model_without_tools_from_a_bad_request() {
+    let with_tools = || ModelRequest {
+        tools: vec![ToolSpec {
+            name: "t".into(),
+            description: "d".into(),
+            parameters: json!({"type": "object"}),
+        }],
+        ..hello()
+    };
+    let server = MockServer::start().await;
+    let body = json!({"error": {"message": "registry/m does not support tools"}});
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(body))
+        .mount(&server)
+        .await;
+    let open = |request| {
+        let provider = provider(&server.uri(), "", None);
+        async move { provider.stream_chat(request).await.err().unwrap() }
+    };
+    assert_eq!(open(with_tools()).await, ModelError::ToolsUnsupported);
+    assert!(matches!(open(hello()).await, ModelError::Rejected { .. }));
+
+    let off = provider(&server.uri(), "tools = false", None).wire_request(&with_tools());
+    assert!(off.body.get("tools").is_none());
 }

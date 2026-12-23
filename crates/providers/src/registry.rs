@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
-use loki_core::slots::{ContextBuilder, ModelProvider, TokenCounter};
+use loki_core::slots::{ContextBuilder, Embedder, ModelProvider, TokenCounter};
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 use toml::Table;
 
 use crate::{
-    HeuristicCounter, OpenAiCompatible, OpenAiConfig, RecentMessages, Scripted, ScriptedConfig,
+    HeuristicCounter, Lexical, OpenAiCompatible, OpenAiConfig, OpenAiEmbedder,
+    OpenAiEmbedderConfig, RecentMessages, Scripted, ScriptedConfig,
 };
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -19,13 +20,25 @@ pub struct SlotError {
 pub struct Slots {
     pub model: Arc<dyn ModelProvider>,
     pub context: Arc<dyn ContextBuilder>,
+    /// `None` when Loki should not remember anything.
+    pub memory: Option<MemorySettings>,
 }
+
+pub struct MemorySettings {
+    pub embedder: Arc<dyn Embedder>,
+    /// How many memories a reply may use.
+    pub limit: usize,
+}
+
+const DEFAULT_RECALLED: i64 = 6;
+const MAX_RECALLED: i64 = 50;
 
 /// Builds every slot from its config table. `secret` looks up an environment
 /// variable, so tests and the desktop app can supply their own source.
 pub fn build_slots(
     model: &Table,
     context: &Table,
+    memory: &Table,
     secret: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Slots, SlotError> {
     Ok(Slots {
@@ -35,6 +48,10 @@ pub fn build_slots(
         })?,
         context: build_context(context).map_err(|message| SlotError {
             slot: "context",
+            message,
+        })?,
+        memory: build_memory(memory, secret).map_err(|message| SlotError {
+            slot: "memory",
             message,
         })?,
     })
@@ -48,12 +65,7 @@ fn build_model(
     match kind.as_str() {
         "openai_compatible" => {
             let config: OpenAiConfig = parse(rest)?;
-            let key = match &config.api_key_env {
-                Some(name) => {
-                    Some(secret(name).ok_or_else(|| format!("api_key_env: {name} is not set"))?)
-                }
-                None => None,
-            };
+            let key = key_of(config.api_key_env.as_deref(), secret)?;
             Ok(Arc::new(OpenAiCompatible::new(config, key)?))
         }
         "scripted" => {
@@ -64,6 +76,58 @@ fn build_model(
             "kind: unknown \"{other}\", expected openai_compatible or scripted"
         )),
     }
+}
+
+fn key_of(
+    name: Option<&str>,
+    secret: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<String>, String> {
+    name.map(|name| secret(name).ok_or_else(|| format!("api_key_env: {name} is not set")))
+        .transpose()
+}
+
+/// An empty table means the default, so older config files keep working.
+fn build_memory(
+    table: &Table,
+    secret: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<MemorySettings>, String> {
+    let (kind, mut rest) = if table.contains_key("kind") {
+        split_kind(table)?
+    } else {
+        ("lexical".to_owned(), table.clone())
+    };
+    let limit = match rest.remove("recall") {
+        Some(value) => value
+            .as_integer()
+            .filter(|limit| (1..=MAX_RECALLED).contains(limit))
+            .ok_or_else(|| format!("recall: must be a number from 1 to {MAX_RECALLED}"))?,
+        None => DEFAULT_RECALLED,
+    };
+    let embedder: Arc<dyn Embedder> = match kind.as_str() {
+        "openai_compatible" => {
+            let config: OpenAiEmbedderConfig = parse(rest)?;
+            let key = key_of(config.api_key_env.as_deref(), secret)?;
+            Arc::new(OpenAiEmbedder::new(config, key)?)
+        }
+        "lexical" | "off" => {
+            if let Some(field) = rest.keys().next() {
+                return Err(format!("{field}: unknown field"));
+            }
+            if kind == "off" {
+                return Ok(None);
+            }
+            Arc::new(Lexical)
+        }
+        other => {
+            return Err(format!(
+                "kind: unknown \"{other}\", expected lexical, openai_compatible or off"
+            ));
+        }
+    };
+    Ok(Some(MemorySettings {
+        embedder,
+        limit: limit as usize,
+    }))
 }
 
 fn build_context(table: &Table) -> Result<Arc<dyn ContextBuilder>, String> {

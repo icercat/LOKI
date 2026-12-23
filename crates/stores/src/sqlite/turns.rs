@@ -9,14 +9,15 @@ use loki_core::{
     store::{Accepted, NewTurn, Outcome, title_from},
 };
 
-const SELECT_TURN: &str = "SELECT t.id, t.conversation_id, t.position, t.attempt, t.status,
+pub(super) const SELECT_TURN: &str =
+    "SELECT t.id, t.conversation_id, t.position, t.attempt, t.status,
         u.content, coalesce(a.content, ''), t.device, t.error, t.usage, t.created_at, t.finished_at
     FROM turns t
     JOIN messages u ON u.conversation_id = t.conversation_id
         AND u.position = t.position AND u.role = 'user'
     LEFT JOIN messages a ON a.turn_id = t.id AND a.role = 'assistant'";
 
-fn read_raw(row: &Row<'_>) -> rusqlite::Result<RawTurn> {
+pub(super) fn read_raw(row: &Row<'_>) -> rusqlite::Result<RawTurn> {
     Ok(RawTurn {
         status: row.get(4)?,
         error: row.get(8)?,
@@ -32,6 +33,7 @@ fn read_raw(row: &Row<'_>) -> rusqlite::Result<RawTurn> {
             device: row.get(7)?,
             error: None,
             usage: None,
+            pending: None,
             created_at: row.get(10)?,
             finished_at: row.get(11)?,
         },
@@ -286,7 +288,7 @@ impl Sqlite {
     ) -> Result<Vec<StoredMessage>, Fail> {
         let connection = self.lock();
         let mut statement = connection.prepare_cached(
-            "SELECT id, role, content FROM messages
+            "SELECT id, role, content, position FROM messages
              WHERE conversation_id = ? AND position < ? AND complete = 1
              ORDER BY position, role = 'assistant'",
         )?;
@@ -298,6 +300,7 @@ impl Sqlite {
                     _ => Role::Assistant,
                 },
                 content: row.get(2)?,
+                position: row.get(3)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

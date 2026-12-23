@@ -10,19 +10,20 @@ use tokio_postgres::Row;
 use super::{Postgres, clean};
 use crate::error::{Fail, RawTurn};
 
-const SELECT_TURN: &str = "SELECT t.id, t.conversation_id, t.position, t.attempt, t.status,
+pub(super) const SELECT_TURN: &str =
+    "SELECT t.id, t.conversation_id, t.position, t.attempt, t.status,
         u.content, coalesce(a.content, ''), t.device, t.error, t.usage, t.created_at, t.finished_at
     FROM turns t
     JOIN messages u ON u.conversation_id = t.conversation_id
         AND u.position = t.position AND u.role = 'user'
     LEFT JOIN messages a ON a.turn_id = t.id AND a.role = 'assistant'";
 
-fn small(row: &Row, index: usize) -> Result<u32, Fail> {
+pub(super) fn small(row: &Row, index: usize) -> Result<u32, Fail> {
     let value: i64 = row.try_get(index)?;
     Ok(u32::try_from(value).map_err(|_| StoreError::Corrupt(format!("number {value}")))?)
 }
 
-fn read(row: &Row) -> Result<TurnView, Fail> {
+pub(super) fn read(row: &Row) -> Result<TurnView, Fail> {
     RawTurn {
         status: row.try_get(4)?,
         error: row.try_get(8)?,
@@ -38,6 +39,7 @@ fn read(row: &Row) -> Result<TurnView, Fail> {
             device: row.try_get(7)?,
             error: None,
             usage: None,
+            pending: None,
             created_at: row.try_get(10)?,
             finished_at: row.try_get(11)?,
         },
@@ -386,7 +388,7 @@ impl Postgres {
         self.client()
             .await?
             .query(
-                "SELECT id, role, content FROM messages
+                "SELECT id, role, content, position FROM messages
                  WHERE conversation_id = $1 AND position < $2 AND complete
                  ORDER BY position, role = 'assistant'",
                 &[&conversation_id, &i64::from(position)],
@@ -401,6 +403,7 @@ impl Postgres {
                         _ => Role::Assistant,
                     },
                     content: row.try_get(2)?,
+                    position: small(row, 3)?,
                 })
             })
             .collect()

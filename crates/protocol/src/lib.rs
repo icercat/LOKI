@@ -7,8 +7,8 @@ mod view;
 
 pub use message::{ClientEnvelope, ClientMessage, ServerEnvelope, ServerMessage};
 pub use view::{
-    Conversation, Device, ErrorKind, HostStatus, ModelState, Stage, StepDetail, TraceStep,
-    TurnError, TurnStatus, TurnView, Usage,
+    Conversation, Device, ErrorKind, HostStatus, Memory, ModelState, RecalledMemory, Stage,
+    StepDetail, ToolOutcome, ToolRequest, TraceStep, TurnError, TurnStatus, TurnView, Usage,
 };
 
 pub const PROTOCOL_VERSION: u32 = 1;

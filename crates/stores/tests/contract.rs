@@ -6,7 +6,7 @@ use std::sync::Arc;
 use loki_core::{
     Store, StoreError, new_id,
     slots::Role,
-    store::{NewTurn, Outcome, fail_unfinished},
+    store::{NewMemory, NewTurn, Outcome, Vector, fail_unfinished},
 };
 use loki_protocol::{ErrorKind, Stage, StepDetail, TurnError, TurnStatus, TurnView, Usage};
 use loki_stores::{Postgres, StorageConfig, open_store};
@@ -340,4 +340,67 @@ async fn a_postgres_database_has_one_host_at_a_time() {
     Store::claim(&second).await.unwrap();
     drop(second);
     Store::claim(&first).await.unwrap();
+}
+
+#[tokio::test]
+async fn memories_keep_their_vectors_and_leave_with_their_conversation() {
+    for database in Database::each() {
+        let store = database.open().await;
+        let conversation = store.create_conversation().await.unwrap();
+        let turn = accept(&*store, &conversation.id, "帶傘").await;
+        assert!(
+            store.unremembered(10).await.unwrap().is_empty(),
+            "not finished"
+        );
+        finish(&*store, &turn, TurnStatus::Completed, "好").await;
+        assert_eq!(store.unremembered(10).await.unwrap()[0].id, turn.id);
+
+        let vector = Vector {
+            embedder: "e",
+            values: &[0.5, -1.25],
+        };
+        let exchange = NewMemory {
+            text: "x",
+            turn_id: Some(&turn.id),
+            vector: Some(vector),
+        };
+        let saved = store.add_memory(&exchange).await.unwrap().unwrap();
+        assert_eq!(saved.place, Some((conversation.id.clone(), 0)));
+        assert_eq!(saved.created_at, turn.created_at);
+        assert_eq!(store.add_memory(&exchange).await.unwrap(), None, "once");
+        assert!(store.unremembered(10).await.unwrap().is_empty());
+
+        let fact = NewMemory {
+            text: "事實",
+            turn_id: None,
+            vector: None,
+        };
+        let fact = store.add_memory(&fact).await.unwrap().unwrap();
+        assert!(fact.vector.is_empty() && fact.place.is_none());
+        store.set_vector(&fact.id, vector).await.unwrap();
+
+        store.release().await;
+        drop(store);
+        let store = database.open().await;
+        let memories = store.memories().await.unwrap();
+        assert_eq!(memories.len(), 2);
+        assert!(
+            memories
+                .iter()
+                .all(|m| m.vector == [0.5, -1.25] && m.embedder == "e")
+        );
+
+        store.delete_conversation(&conversation.id).await.unwrap();
+        assert_eq!(store.memories().await.unwrap().len(), 1);
+        assert_eq!(
+            store.add_memory(&exchange).await.unwrap(),
+            None,
+            "its turn is gone"
+        );
+        store.delete_memory(&fact.id).await.unwrap();
+        assert!(matches!(
+            store.delete_memory(&fact.id).await,
+            Err(StoreError::NotFound)
+        ));
+    }
 }

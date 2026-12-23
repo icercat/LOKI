@@ -4,7 +4,7 @@ use toml::Table;
 fn build(model: &str, context: &str) -> Result<String, String> {
     let table = |source: &str| source.parse::<Table>().unwrap();
     let secret = |name: &str| (name == "KNOWN").then(|| "key".to_owned());
-    build_slots(&table(model), &table(context), &secret)
+    build_slots(&table(model), &table(context), &Table::new(), &secret)
         .map(|slots| slots.model.descriptor().kind)
         .map_err(|error| error.to_string())
 }
@@ -17,6 +17,22 @@ fn only_the_config_changes_between_models() {
     assert_eq!(build(SCRIPTED, CONTEXT).unwrap(), "scripted");
     let openai = "kind = \"openai_compatible\"\nbase_url = \"http://localhost/v1\"\nmodel = \"m\"\napi_key_env = \"KNOWN\"";
     assert_eq!(build(openai, CONTEXT).unwrap(), "openai_compatible");
+}
+
+#[test]
+fn memory_can_be_chosen_or_turned_off() {
+    let build = |memory: &str| {
+        let table = |source: &str| source.parse::<Table>().unwrap();
+        build_slots(&table(SCRIPTED), &table(CONTEXT), &table(memory), &|_| None)
+            .map(|slots| slots.memory.map(|memory| memory.embedder.id()))
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(build("").unwrap().as_deref(), Some("lexical"));
+    assert_eq!(build("kind = \"off\"").unwrap(), None);
+    let service = "kind = \"openai_compatible\"\nbase_url = \"http://x\"\nmodel = \"e\"";
+    assert_eq!(build(service).unwrap().as_deref(), Some("e"));
+    assert!(build("recall = 0").unwrap_err().contains("[memory] recall"));
+    assert!(build("kind = \"lexical\"\nmodel = \"x\"").is_err());
 }
 
 #[test]

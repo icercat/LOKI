@@ -21,6 +21,9 @@ pub enum TurnStatus {
     BuildingContext,
     CallingModel,
     Streaming,
+    /// A tool the model asked for waits for the user's yes or no.
+    AwaitingApproval,
+    RunningTool,
     Completed,
     Failed,
     Cancelled,
@@ -37,6 +40,8 @@ impl TurnStatus {
             Self::BuildingContext => "building_context",
             Self::CallingModel => "calling_model",
             Self::Streaming => "streaming",
+            Self::AwaitingApproval => "awaiting_approval",
+            Self::RunningTool => "running_tool",
             Self::Completed => "completed",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
@@ -49,6 +54,8 @@ impl TurnStatus {
             "building_context" => Self::BuildingContext,
             "calling_model" => Self::CallingModel,
             "streaming" => Self::Streaming,
+            "awaiting_approval" => Self::AwaitingApproval,
+            "running_tool" => Self::RunningTool,
             "completed" => Self::Completed,
             "failed" => Self::Failed,
             "cancelled" => Self::Cancelled,
@@ -66,6 +73,7 @@ pub enum Stage {
     Context,
     Model,
     Stream,
+    Tool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -77,6 +85,7 @@ pub enum ErrorKind {
     RateLimited,
     TimedOut,
     Rejected,
+    ToolsUnsupported,
     InvalidResponse,
     Interrupted,
     MessageTooLong,
@@ -102,6 +111,44 @@ pub struct Usage {
     pub output_tokens: u32,
 }
 
+/// A tool the model wants to use, and what it wants to pass.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ToolRequest {
+    pub call_id: String,
+    pub name: String,
+    pub arguments: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolOutcome {
+    Done,
+    Failed,
+    /// The user said no.
+    Denied,
+}
+
+/// Something Loki was asked to keep.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Memory {
+    pub id: String,
+    pub text: String,
+    #[ts(type = "number")]
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RecalledMemory {
+    pub text: String,
+    pub score: f32,
+    #[ts(type = "number")]
+    pub created_at: i64,
+}
+
 /// One attempt at answering one user message. Attempts that share a
 /// `position` answer the same message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -117,6 +164,9 @@ pub struct TurnView {
     pub device: String,
     pub error: Option<TurnError>,
     pub usage: Option<Usage>,
+    /// Set while `status` is `awaiting_approval`.
+    #[serde(default)]
+    pub pending: Option<ToolRequest>,
     #[ts(type = "number")]
     pub created_at: i64,
     #[ts(type = "number | null")]
@@ -141,6 +191,13 @@ pub enum StepDetail {
     Received {
         device: String,
     },
+    MemoryRecalled {
+        /// Which embedder compared them.
+        source: String,
+        items: Vec<RecalledMemory>,
+        /// The reply goes on without memories when they cannot be searched.
+        error: Option<String>,
+    },
     ContextBuilt {
         included: u32,
         omitted: u32,
@@ -155,6 +212,15 @@ pub enum StepDetail {
     },
     FirstToken {
         reasoning: bool,
+    },
+    ToolRequested {
+        call: ToolRequest,
+        needs_approval: bool,
+    },
+    ToolFinished {
+        call_id: String,
+        outcome: ToolOutcome,
+        output: String,
     },
     Completed {
         finish: String,
