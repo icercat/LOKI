@@ -47,6 +47,28 @@ llama-server -hf ggml-org/VoxCPM2-GGUF:Q8_0 --port 8091
 
 到「設定 → 語音」選 llama.cpp 並套用。第一次會下載約 3.6 GB。聲音依主題裡的描述產生。
 
+### 聽寫
+
+按住麥克風說話，放開就送出。只用 CPU，約占 1 GB 記憶體：
+
+1. 下載 [CrispASR](https://github.com/CrispStrobe/CrispASR/releases/latest) 的 `windows-x86_64-cpu`
+2. 下載 [Transcribe 2 Nano](https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF) 的 `q8_0` 模型
+3. 執行：
+
+```
+crispasr --server -m cohere-transcribe-2-nano-q8_0.gguf --host 127.0.0.1 --port 8092
+```
+
+到「設定 → 語音」開啟聽寫。其他有 `/v1/audio/transcriptions` 的服務也能用。中文一律寫成台灣用字。
+
+### 快速對話
+
+在任何程式裡按 `Ctrl+Alt+L`（Mac 是 `⌃⌥L`）打開小視窗。按住不放可以直接說話，放開就送出。快捷鍵可在設定更換。
+
+### 回覆裡的元件
+
+Loki 能在回覆裡放數字、表格、圖表、卡片、清單、時間軸、選項、表單和計時器。元件說明每次約占 700 tokens，可在 `config.toml` 的 `[reply]` 關閉。
+
 ### 看螢幕
 
 「設定 → 看螢幕」開啟後，桌面角色會定時看一眼畫面，有值得說的事才開口。需要看得懂圖片的模型。
@@ -85,13 +107,22 @@ LOKI_DATABASE_URL='postgres://帳號:密碼@主機/資料庫'
 
 請用直接連線的網址，不要用連線池。經過外部網路時加上 `?sslmode=require`。SQLite 裡原有的對話不會搬過去。
 
+## 互動版
+
+`apps/desktop/demo` 把同一套介面放進網頁，回覆是預先寫好的：
+
+```
+cd apps/desktop
+pnpm demo
+```
+
 ## 結構
 
 | 路徑 | 內容 |
 |---|---|
 | `crates/protocol` | 主機與 App 之間的訊息，TypeScript 型別由此產生 |
 | `crates/core` | 插槽介面、對話流程、過程紀錄、資料庫介面 |
-| `crates/providers` | 插槽的實作：模型、記憶搜尋、工具、語音、看螢幕 |
+| `crates/providers` | 插槽的實作：模型、記憶搜尋、工具、語音、聽寫、看螢幕 |
 | `crates/stores` | 資料庫的實作：SQLite、PostgreSQL |
 | `crates/server` | WebSocket 主機，內嵌於 App，也可獨立執行 |
 | `apps/desktop` | Tauri 與 React |
