@@ -116,7 +116,10 @@ impl Transcriber for OpenAiTranscriber {
             .await
             .map_err(|_| HearError("the service sent no transcript".into()))?;
         let text = answer.text.trim();
+        // Kana means Japanese, which writes some of these letters its own way.
+        let is_japanese = text.contains(|c| matches!(c, '\u{3041}'..='\u{30FA}'));
         Ok(match &self.traditional {
+            _ if is_japanese => text.to_owned(),
             // The formal letter it picks is rare in everyday writing.
             Some(converter) => converter.convert(text).replace('臺', "台"),
             None => text.to_owned(),

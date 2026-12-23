@@ -25,6 +25,7 @@ const TALK: &str = "quick-talk";
 /// Shorter than this is a press, longer means to talk.
 const HOLD: Duration = Duration::from_millis(350);
 const SHOWN: &str = "quick-shown";
+const HIDDEN: &str = "quick-hidden";
 const WIDTH: f64 = 640.0;
 const HEIGHTS: std::ops::RangeInclusive<f64> = 64.0..=560.0;
 /// From the bottom of the usable screen.
@@ -83,11 +84,20 @@ fn prepare(app: &AppHandle) -> tauri::Result<()> {
         WindowEvent::Focused(focused) => kept.state::<Quick>().has_focus.store(*focused, Relaxed),
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
-            let _ = kept.hide();
+            let _ = hide(kept.app_handle());
         }
         _ => {}
     });
     Ok(())
+}
+
+/// Its page is told, so that it does not go on listening unseen.
+fn hide(app: &AppHandle) -> tauri::Result<()> {
+    let Some(window) = window(app) else {
+        return Ok(());
+    };
+    app.emit_to(LABEL, HIDDEN, ())?;
+    window.hide()
 }
 
 /// Stands it on its usual line, on the screen where the pointer is.
@@ -163,7 +173,10 @@ fn on_press(app: &AppHandle) -> tauri::Result<()> {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(HOLD).await;
-        if app.state::<Quick>().hold().starts_talking(press) {
+        let quick = app.state::<Quick>();
+        // Kept until the page is told: letting go must not overtake this.
+        let mut hold = quick.hold();
+        if hold.starts_talking(press) {
             let _ = app.emit_to(LABEL, TALK, true);
         }
     });
@@ -174,7 +187,7 @@ fn on_release(app: &AppHandle) -> tauri::Result<()> {
     let let_go = app.state::<Quick>().hold().let_go();
     match let_go {
         LetGo::StopTalking => app.emit_to(LABEL, TALK, false),
-        LetGo::Close => window(app).map_or(Ok(()), |window| window.hide()),
+        LetGo::Close => hide(app),
         LetGo::Nothing => Ok(()),
     }
 }
@@ -279,9 +292,7 @@ pub async fn set_shortcut(
 
 #[tauri::command]
 pub fn hide_quick(app: AppHandle) -> Result<(), String> {
-    window(&app)
-        .map_or(Ok(()), |window| window.hide())
-        .map_err(|error| error.to_string())
+    hide(&app).map_err(|error| error.to_string())
 }
 
 /// Grows upwards: the bottom edge, where the text is typed, stays put.

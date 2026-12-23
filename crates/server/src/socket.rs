@@ -115,6 +115,10 @@ impl Connection {
     }
 
     async fn greet(&mut self) -> Result<Peer, Closed> {
+        let state = Arc::clone(&self.state);
+        let Ok(_place) = state.greeting.try_acquire() else {
+            return Err(self.refuse("busy", "too many new connections").await);
+        };
         let first = match timeout(HELLO_TIMEOUT, self.socket.recv()).await {
             Ok(Some(Ok(Message::Text(text)))) => text,
             _ => return Err(self.refuse("hello_expected", "send hello first").await),
@@ -463,6 +467,9 @@ async fn speech(state: &HostState, text: &str) -> ServerMessage {
 async fn transcript(state: &HostState, audio: &str, media_type: String) -> ServerMessage {
     let Some(transcriber) = &state.transcriber else {
         return error("no_hearing", "this host cannot hear");
+    };
+    let Ok(_turn) = state.transcribing.try_acquire() else {
+        return error("busy", "still writing down earlier recordings");
     };
     let audio = match STANDARD.decode(audio) {
         Ok(audio) if !audio.is_empty() => audio,

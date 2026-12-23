@@ -18,7 +18,7 @@ use loki_providers::{
 };
 use loki_stores::open_store;
 use thiserror::Error;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::{net::TcpListener, sync::Semaphore, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -65,11 +65,18 @@ pub struct HostOptions {
     pub voice: Option<String>,
 }
 
+const MAX_TRANSCRIBING: usize = 2;
+const MAX_GREETING: usize = 16;
+
 pub(crate) struct HostState {
     pub engine: Engine,
     pub stage: Arc<AvatarStage>,
     pub speaker: Option<Arc<dyn Speaker>>,
     pub transcriber: Option<Arc<dyn Transcriber>>,
+    /// One model on one processor: more at a time only makes everyone wait.
+    pub transcribing: Semaphore,
+    /// Strangers may make the host keep a message each before they are known.
+    pub greeting: Semaphore,
     pub host_name: String,
     pub owner_token: Option<String>,
     pub allowed_origins: Vec<String>,
@@ -186,6 +193,8 @@ impl Host {
             stage,
             speaker,
             transcriber,
+            transcribing: Semaphore::new(MAX_TRANSCRIBING),
+            greeting: Semaphore::new(MAX_GREETING),
             host_name: gethostname::gethostname().to_string_lossy().into_owned(),
             owner_token,
             allowed_origins: APP_ORIGINS

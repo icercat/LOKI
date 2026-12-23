@@ -7,6 +7,8 @@ import "../styles/quick.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { followTheme } from "../lib/theme";
+import { onQuickHidden } from "../lib/platform";
+import { cancelListening } from "../state/hearing";
 import { start } from "../state/store";
 import { Quick } from "./Quick";
 import { claimQuickHome, watchHost } from "./session";
@@ -14,6 +16,7 @@ import { claimQuickHome, watchHost } from "./session";
 claimQuickHome();
 void start();
 watchHost();
+void onQuickHidden(cancelListening).catch(console.error);
 void followTheme().catch(console.error);
 
 createRoot(document.getElementById("root") as HTMLElement).render(

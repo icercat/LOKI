@@ -62,6 +62,16 @@ it("sends nothing when let go before the microphone opened", async () => {
   await isIdle();
   expect(track.stop).toHaveBeenCalled();
   expect(asked.request).not.toHaveBeenCalled();
+  expect(asked.notify).toHaveBeenCalledWith(expect.stringContaining("還沒準備好"));
+});
+
+it("keeps the recording when stopped twice", async () => {
+  const deliver = vi.fn();
+  await startListening(deliver);
+  stopListening();
+  stopListening();
+  await isIdle();
+  expect(deliver).toHaveBeenCalledOnce();
 });
 
 it("throws a cancelled recording away", async () => {

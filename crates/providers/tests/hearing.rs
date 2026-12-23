@@ -59,6 +59,8 @@ async fn sends_the_recording_and_writes_chinese_as_in_taiwan() {
 async fn traditional_chinese_stays_as_it_is() {
     let line = "皇后在公里外的裡面乾杯，台灣的天氣很乾淨。";
     assert_eq!(heard(says(line), "").await.1.unwrap(), line);
+    let japanese = "この国の写真";
+    assert_eq!(heard(says(japanese), "").await.1.unwrap(), japanese);
     let plain = heard(says("软件"), "traditional = false").await;
     assert_eq!(plain.1.unwrap(), "软件");
 }

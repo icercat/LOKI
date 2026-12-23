@@ -135,6 +135,7 @@ export const hideQuick = () => invoke<void>("hide_quick");
 /** Grows upwards from the bottom edge, which stays where it is. */
 export const sizeQuick = (height: number) => invoke<void>("size_quick", { height });
 export const onQuickShown = (follow: () => void) => listen<null>("quick-shown", () => follow());
+export const onQuickHidden = (follow: () => void) => listen<null>("quick-hidden", () => follow());
 /** The shortcut is held down to talk (`true`) or has been let go. */
 export const onQuickTalk = (follow: (isTalking: boolean) => void) =>
   listen<boolean>("quick-talk", ({ payload }) => follow(payload));

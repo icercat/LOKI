@@ -18,7 +18,10 @@ mod watch;
 use std::path::PathBuf;
 
 use shell::Shell;
-use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
+use tauri::{
+    AppHandle, Manager, RunEvent, WindowEvent,
+    webview::{PermissionKind, PermissionResponse},
+};
 use tokio::sync::Mutex;
 
 /// Points the app at another folder, for trying things without your own data.
@@ -64,6 +67,11 @@ fn main() {
     tracing_subscriber::fmt().init();
 
     let app = tauri::Builder::default()
+        // Only pages of this app are ever loaded. The system still asks once itself.
+        .on_permission_request(|_, kind| match kind {
+            PermissionKind::Microphone => PermissionResponse::Allow,
+            _ => PermissionResponse::Default,
+        })
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             open_main(app);
         }))

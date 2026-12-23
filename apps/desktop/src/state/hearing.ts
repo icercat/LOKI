@@ -33,6 +33,7 @@ const reasonOf = (error: unknown): string => {
   if (error instanceof RequestError) {
     if (error.code === "hearing_failed") return "聽寫服務沒有回應，確認它正在執行";
     if (error.code === "no_hearing") return "先在設定開啟聽寫";
+    if (error.code === "busy") return "上一段還在聽寫，稍候再試";
     if (error.code === "offline") return "目前沒有連線，稍候再試";
   }
   return "無法聽寫，再試一次";
@@ -125,8 +126,13 @@ export async function startListening(deliver: (text: string) => unknown): Promis
 
 /** Let go: write down what was said. */
 export function stopListening(): void {
-  if (session?.recorder?.state === "recording") session.recorder.stop();
-  else cancelListening(); // The microphone had not even opened.
+  if (!session) return;
+  if (session.recorder?.state === "recording") {
+    session.recorder.stop();
+  } else if (!session.recorder) {
+    cancelListening();
+    notify("麥克風還沒準備好，再按一次");
+  }
 }
 
 /** Throws the recording away. */
