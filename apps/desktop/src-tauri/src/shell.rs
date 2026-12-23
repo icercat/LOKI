@@ -6,6 +6,7 @@ use std::{
     path::PathBuf,
 };
 
+use loki_core::StoreError;
 use loki_providers::build_slots;
 use loki_server::{Host, HostConfig, HostError, HostOptions, load_secrets, store_secret};
 use serde::Serialize;
@@ -52,6 +53,9 @@ fn explain(error: &HostError) -> String {
         HostError::Listen { address, .. } => port_taken(address.port()),
         HostError::Config(error) => format!("設定檔有誤：{error}"),
         HostError::Slot(error) => format!("設定檔有誤：{error}"),
+        HostError::Store(StoreError::InUse) => "另一個 Loki 正在使用這個資料庫，請先關閉它".into(),
+        HostError::Store(StoreError::Config(error)) => format!("設定檔有誤：[storage] {error}"),
+        HostError::Store(StoreError::Database(error)) => format!("無法使用資料庫：{error}"),
         other => format!("無法開啟資料：{other}"),
     }
 }

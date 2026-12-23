@@ -5,14 +5,15 @@ mod run;
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::Arc,
+    time::Duration,
 };
 
 use loki_protocol::{
     Conversation, ErrorKind, Stage, StepDetail, TraceStep, TurnError, TurnStatus, TurnView,
 };
 use thiserror::Error;
-use tokio::sync::broadcast;
+use tokio::sync::{Mutex, MutexGuard, broadcast};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -21,6 +22,9 @@ use crate::{
 };
 
 const EVENT_BUFFER: usize = 4096;
+/// How long a worker outlasts a database that stopped answering.
+const QUEUE_RETRIES: u32 = 60;
+const QUEUE_RETRY_AFTER: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -68,7 +72,7 @@ struct Running {
 }
 
 struct Shared {
-    store: Arc<Store>,
+    store: Arc<dyn Store>,
     model: Arc<dyn ModelProvider>,
     context: Arc<dyn ContextBuilder>,
     settings: EngineSettings,
@@ -84,7 +88,7 @@ pub struct Engine {
 impl Engine {
     /// Must be created inside a Tokio runtime.
     pub fn new(
-        store: Arc<Store>,
+        store: Arc<dyn Store>,
         model: Arc<dyn ModelProvider>,
         context: Arc<dyn ContextBuilder>,
         settings: EngineSettings,
@@ -102,8 +106,8 @@ impl Engine {
         }
     }
 
-    pub fn store(&self) -> &Store {
-        &self.shared.store
+    pub fn store(&self) -> &dyn Store {
+        &*self.shared.store
     }
 
     pub fn model(&self) -> &Arc<dyn ModelProvider> {
@@ -114,62 +118,81 @@ impl Engine {
         self.shared.events.subscribe()
     }
 
-    pub fn create_conversation(&self) -> Result<Conversation, EngineError> {
-        let conversation = self.shared.store.create_conversation()?;
+    pub async fn create_conversation(&self) -> Result<Conversation, EngineError> {
+        let conversation = self.shared.store.create_conversation().await?;
         self.emit(Event::ConversationChanged(conversation.clone()));
         Ok(conversation)
     }
 
-    pub fn delete_conversation(&self, id: &str) -> Result<(), EngineError> {
-        for running in self.active().running.values() {
+    pub async fn delete_conversation(&self, id: &str) -> Result<(), EngineError> {
+        for running in self.active().await.running.values() {
             if running.conversation_id == id {
                 running.cancel.cancel();
             }
         }
-        self.shared.store.delete_conversation(id)?;
+        self.shared.store.delete_conversation(id).await?;
         self.emit(Event::ConversationRemoved(id.to_owned()));
         Ok(())
     }
 
-    pub fn start_turn(&self, new: &NewTurn<'_>) -> Result<TurnView, EngineError> {
+    pub async fn start_turn(&self, new: &NewTurn<'_>) -> Result<TurnView, EngineError> {
         if new.text.trim().is_empty() {
             return Err(EngineError::EmptyMessage);
         }
-        self.accepted(self.shared.store.accept_turn(new)?)
+        let mut active = self.active().await;
+        let accepted = self.shared.store.accept_turn(new).await?;
+        self.announce(&mut active, accepted).await
     }
 
-    pub fn retry_turn(
+    pub async fn retry_turn(
         &self,
         turn_id: &str,
         retry_of: &str,
         device: &str,
     ) -> Result<TurnView, EngineError> {
-        self.accepted(self.shared.store.accept_retry(turn_id, retry_of, device)?)
+        let mut active = self.active().await;
+        let accepted = self
+            .shared
+            .store
+            .accept_retry(turn_id, retry_of, device)
+            .await?;
+        self.announce(&mut active, accepted).await
     }
 
-    fn accepted(&self, accepted: Accepted) -> Result<TurnView, EngineError> {
+    /// Workers claim turns while holding `active`, so holding it since before
+    /// the turn was saved means nobody hears it started before it was queued.
+    async fn announce(
+        &self,
+        active: &mut Active,
+        accepted: Accepted,
+    ) -> Result<TurnView, EngineError> {
         let Accepted { turn, is_new } = accepted;
         if is_new {
-            let conversation = self.shared.store.conversation(&turn.conversation_id)?;
+            // Saved, so it must run even if the database fails from here on.
+            self.wake(active, &turn.conversation_id);
+            let conversation = self
+                .shared
+                .store
+                .conversation(&turn.conversation_id)
+                .await?;
             self.emit(Event::ConversationChanged(conversation));
             self.emit(Event::TurnStatus(turn.clone()));
-            for step in self.shared.store.trace(&turn.id)? {
+            for step in self.shared.store.trace(&turn.id).await? {
                 self.emit_step(&turn, step);
             }
-            self.wake(&turn.conversation_id);
         }
         Ok(turn)
     }
 
     /// Stopping a finished turn does nothing.
-    pub fn cancel_turn(&self, turn_id: &str) -> Result<(), EngineError> {
-        let active = self.active();
+    pub async fn cancel_turn(&self, turn_id: &str) -> Result<(), EngineError> {
+        let active = self.active().await;
         if let Some(running) = active.running.get(turn_id) {
             running.cancel.cancel();
             return Ok(());
         }
         // Workers claim turns while holding `active`, so this one cannot start now.
-        let turn = self.shared.store.turn(turn_id)?;
+        let turn = self.shared.store.turn(turn_id).await?;
         // Queued, or left behind when its result could not be saved.
         if !turn.status.is_terminal() {
             let outcome = Outcome {
@@ -182,7 +205,11 @@ impl Engine {
                 stage: stage_of(turn.status),
                 reasoning: String::new(),
             };
-            let (turn, step) = self.shared.store.finish_turn(turn_id, &outcome, step)?;
+            let (turn, step) = self
+                .shared
+                .store
+                .finish_turn(turn_id, &outcome, step)
+                .await?;
             self.emit_step(&turn, step);
             self.emit(Event::TurnStatus(turn));
         }
@@ -190,10 +217,10 @@ impl Engine {
     }
 
     /// Turns of a conversation, including text that is still streaming.
-    pub fn snapshot(&self, id: &str) -> Result<(Conversation, Vec<TurnView>), EngineError> {
-        let active = self.active();
-        let conversation = self.shared.store.conversation(id)?;
-        let turns = self.shared.store.turns(id)?;
+    pub async fn snapshot(&self, id: &str) -> Result<(Conversation, Vec<TurnView>), EngineError> {
+        let active = self.active().await;
+        let conversation = self.shared.store.conversation(id).await?;
+        let turns = self.shared.store.turns(id).await?;
         let turns = turns
             .into_iter()
             .map(|turn| match active.running.get(&turn.id) {
@@ -211,22 +238,21 @@ impl Engine {
     /// stay queued; the next host reports them as interrupted.
     pub async fn shut_down(&self) {
         {
-            let mut active = self.active();
+            let mut active = self.active().await;
             active.stopping = true;
             for running in active.running.values() {
                 running.cancel.cancel();
             }
         }
         for _ in 0..40 {
-            if self.active().working.is_empty() {
+            if self.active().await.working.is_empty() {
                 return;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 
-    fn wake(&self, conversation_id: &str) {
-        let mut active = self.active();
+    fn wake(&self, active: &mut Active, conversation_id: &str) {
         if !active.stopping && active.working.insert(conversation_id.to_owned()) {
             let engine = self.clone();
             let conversation_id = conversation_id.to_owned();
@@ -235,25 +261,26 @@ impl Engine {
     }
 
     async fn work(&self, conversation_id: &str) {
-        while let Some((turn, cancel)) = self.claim(conversation_id) {
+        while let Some((turn, cancel)) = self.claim(conversation_id).await {
             if let Err(error) = self.run(&turn, &cancel).await {
                 // Deleting a conversation mid-reply lands here as NotFound.
                 tracing::warn!(turn = turn.id, %error, "turn could not be saved");
-                self.abandon(&turn, &error);
+                self.abandon(&turn, &error).await;
             }
-            self.active().running.remove(&turn.id);
+            self.active().await.running.remove(&turn.id);
         }
     }
 
     /// A turn that broke off must still end, or it could be neither stopped nor
     /// retried. Whatever part of the reply was saved stays.
-    fn abandon(&self, turn: &TurnView, cause: &EngineError) {
+    async fn abandon(&self, turn: &TurnView, cause: &EngineError) {
         let error = TurnError {
             kind: ErrorKind::HostFailed,
             stage: self
                 .shared
                 .store
                 .turn(&turn.id)
+                .await
                 .map_or(Stage::Queue, |turn| stage_of(turn.status)),
             detail: cause.to_string(),
         };
@@ -268,57 +295,74 @@ impl Engine {
             response: None,
             reasoning: String::new(),
         };
-        if let Ok((turn, step)) = self.shared.store.finish_turn(&turn.id, &outcome, step) {
+        let saved = self
+            .shared
+            .store
+            .finish_turn(&turn.id, &outcome, step)
+            .await;
+        if let Ok((turn, step)) = saved {
             self.emit_step(&turn, step);
             self.emit(Event::TurnStatus(turn));
         }
     }
 
-    /// Takes the next queued turn, or retires this conversation's worker.
-    fn claim(&self, conversation_id: &str) -> Option<(TurnView, CancellationToken)> {
-        let mut active = self.active();
-        if active.stopping {
-            active.working.remove(conversation_id);
-            return None;
-        }
-        let next = self
-            .shared
-            .store
-            .next_queued(conversation_id)
-            .and_then(|next| {
-                if let Some(turn) = &next {
-                    self.shared
-                        .store
-                        .set_status(&turn.id, TurnStatus::BuildingContext)?;
+    /// Takes the next queued turn, or retires this conversation's worker. Waits
+    /// out a database that is briefly away, so queued messages are not stranded.
+    async fn claim(&self, conversation_id: &str) -> Option<(TurnView, CancellationToken)> {
+        let mut failures = 0;
+        loop {
+            let mut active = self.active().await;
+            if active.stopping {
+                active.working.remove(conversation_id);
+                return None;
+            }
+            match self.take_next(conversation_id).await {
+                Ok(Some(turn)) => {
+                    let cancel = CancellationToken::new();
+                    active.running.insert(
+                        turn.id.clone(),
+                        Running {
+                            conversation_id: conversation_id.to_owned(),
+                            cancel: cancel.clone(),
+                            reply: String::new(),
+                        },
+                    );
+                    return Some((turn, cancel));
                 }
-                Ok(next)
-            })
-            .unwrap_or_else(|error| {
-                tracing::error!(%error, "could not read the queue");
-                None
-            });
-        let Some(turn) = next else {
-            active.working.remove(conversation_id);
-            return None;
-        };
-        let cancel = CancellationToken::new();
-        active.running.insert(
-            turn.id.clone(),
-            Running {
-                conversation_id: conversation_id.to_owned(),
-                cancel: cancel.clone(),
-                reply: String::new(),
-            },
-        );
-        Some((turn, cancel))
+                Err(error) if failures < QUEUE_RETRIES => {
+                    if failures == 0 {
+                        tracing::warn!(%error, "could not read the queue, trying again");
+                    }
+                    failures += 1;
+                }
+                ended => {
+                    if let Err(error) = ended {
+                        tracing::error!(%error, "gave up reading the queue");
+                    }
+                    active.working.remove(conversation_id);
+                    return None;
+                }
+            }
+            drop(active);
+            tokio::time::sleep(QUEUE_RETRY_AFTER).await;
+        }
     }
 
-    /// Never hold the guard across an await.
-    fn active(&self) -> MutexGuard<'_, Active> {
-        self.shared
-            .active
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    async fn take_next(&self, conversation_id: &str) -> Result<Option<TurnView>, StoreError> {
+        let store = &self.shared.store;
+        let next = store.next_queued(conversation_id).await?;
+        if let Some(turn) = &next {
+            store
+                .set_status(&turn.id, TurnStatus::BuildingContext)
+                .await?;
+        }
+        Ok(next)
+    }
+
+    /// Held across database calls that must not interleave with a claim, never
+    /// across a model call.
+    async fn active(&self) -> MutexGuard<'_, Active> {
+        self.shared.active.lock().await
     }
 
     /// No receivers is normal: nobody has the app open.

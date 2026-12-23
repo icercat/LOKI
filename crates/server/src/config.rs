@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use loki_stores::StorageConfig;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use toml::Table;
@@ -31,6 +32,9 @@ pub enum ConfigError {
 #[serde(deny_unknown_fields)]
 pub struct HostConfig {
     pub server: ServerConfig,
+    /// Files from before this table existed mean SQLite.
+    #[serde(default)]
+    pub storage: StorageConfig,
     pub model: Table,
     pub context: Table,
 }
@@ -196,9 +200,39 @@ pub fn load_secrets(data_dir: &Path) -> Result<HashMap<String, String>, ConfigEr
         .map_err(invalid)
 }
 
+/// The environment wins over the secrets file.
+pub(crate) fn secret_from(secrets: &HashMap<String, String>, name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .or_else(|| secrets.get(name).cloned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_is_sqlite_unless_the_file_says_otherwise() {
+        let folder = tempfile::tempdir().unwrap();
+        let load = |storage: &str| {
+            let text =
+                format!("{storage}\n[server]\nlisten = \"127.0.0.1:0\"\n[model]\n[context]\n");
+            fs::write(HostConfig::path(folder.path()), text).unwrap();
+            HostConfig::load(folder.path()).map(|config| config.storage)
+        };
+        assert_eq!(load("").unwrap(), StorageConfig::Sqlite {});
+        assert_eq!(
+            load("[storage]\nkind = \"postgres\"\nurl_env = \"X\"").unwrap(),
+            StorageConfig::Postgres {
+                url_env: "X".into(),
+                schema: "loki".into()
+            }
+        );
+        let error = load("[storage]\nkind = \"postgres\"").unwrap_err();
+        assert!(error.to_string().contains("url_env"), "{error}");
+        assert!(load("[storage]\nkind = \"sqlite\"\npath = \"x\"").is_err());
+        assert!(load("[storage]\nkind = \"mysql\"").is_err());
+    }
 
     #[test]
     fn replacing_the_model_keeps_the_owners_comments() {

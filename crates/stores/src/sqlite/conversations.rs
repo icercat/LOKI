@@ -1,8 +1,9 @@
 use loki_protocol::Conversation;
 use rusqlite::{OptionalExtension, Row, params};
 
-use super::{Store, StoreError};
-use crate::{new_id, now_ms};
+use super::Sqlite;
+use crate::error::Fail;
+use loki_core::{StoreError, new_id, now_ms};
 
 fn read(row: &Row<'_>) -> rusqlite::Result<Conversation> {
     Ok(Conversation {
@@ -13,9 +14,8 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Conversation> {
     })
 }
 
-impl Store {
-    /// Returns the existing empty conversation, if any, instead of piling them up.
-    pub fn create_conversation(&self) -> Result<Conversation, StoreError> {
+impl Sqlite {
+    pub(super) fn create_conversation(&self) -> Result<Conversation, Fail> {
         let connection = self.lock();
         let empty = connection
             .query_row(
@@ -43,7 +43,7 @@ impl Store {
         Ok(conversation)
     }
 
-    pub fn conversation(&self, id: &str) -> Result<Conversation, StoreError> {
+    pub(super) fn conversation(&self, id: &str) -> Result<Conversation, Fail> {
         self.lock()
             .query_row(
                 "SELECT id, title, created_at, updated_at FROM conversations WHERE id = ?",
@@ -51,11 +51,10 @@ impl Store {
                 read,
             )
             .optional()?
-            .ok_or(StoreError::NotFound)
+            .ok_or_else(|| StoreError::NotFound.into())
     }
 
-    /// Most recently used first.
-    pub fn conversations(&self) -> Result<Vec<Conversation>, StoreError> {
+    pub(super) fn conversations(&self) -> Result<Vec<Conversation>, Fail> {
         let connection = self.lock();
         let mut statement = connection.prepare_cached(
             "SELECT id, title, created_at, updated_at FROM conversations
@@ -65,12 +64,12 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    pub fn delete_conversation(&self, id: &str) -> Result<(), StoreError> {
+    pub(super) fn delete_conversation(&self, id: &str) -> Result<(), Fail> {
         match self
             .lock()
             .execute("DELETE FROM conversations WHERE id = ?", [id])?
         {
-            0 => Err(StoreError::NotFound),
+            0 => Err(StoreError::NotFound.into()),
             _ => Ok(()),
         }
     }

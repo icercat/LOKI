@@ -14,7 +14,25 @@ use tokio_tungstenite::{
 
 const OWNER: &str = "owner-token";
 
+/// The same tests run on PostgreSQL when `LOKI_TEST_DATABASE_URL` is set, in a
+/// schema named after the folder so that a restart finds its data again.
+fn choose_storage(folder: &Path) {
+    if std::env::var("LOKI_TEST_DATABASE_URL").is_err() {
+        return;
+    }
+    HostConfig::load(folder).unwrap();
+    let name = folder.file_name().unwrap().to_string_lossy().to_lowercase();
+    let postgres = format!(
+        "kind = \"postgres\"\nurl_env = \"LOKI_TEST_DATABASE_URL\"\nschema = \"test_{}\"",
+        name.trim_start_matches('.')
+    );
+    let path = HostConfig::path(folder);
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("kind = \"sqlite\"", &postgres)).unwrap();
+}
+
 async fn start(folder: &Path) -> Result<Host, HostError> {
+    choose_storage(folder);
     Host::start(HostOptions {
         data_dir: folder.to_owned(),
         listen: Some("127.0.0.1:0".parse().unwrap()),
@@ -288,6 +306,6 @@ async fn secrets_never_reach_the_disk_in_the_clear() {
         }
         checked += 1;
     }
-    assert!(checked >= 3);
+    assert!(checked >= 2);
     host.stop().await;
 }

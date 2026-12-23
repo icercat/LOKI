@@ -90,7 +90,7 @@ impl Engine {
     ) -> Result<(), EngineError> {
         let mut progress = Progress::default();
         let ending = self.answer(turn, cancel, &mut progress).await?;
-        self.finish(turn, &progress, ending)
+        self.finish(turn, &progress, ending).await
     }
 
     async fn answer(
@@ -110,7 +110,8 @@ impl Engine {
             system_prompt: shared.settings.system_prompt.clone(),
             history: shared
                 .store
-                .history_before(&turn.conversation_id, turn.position)?,
+                .history_before(&turn.conversation_id, turn.position)
+                .await?,
             user_message: turn.user_text.clone(),
             budget_tokens,
         };
@@ -130,7 +131,8 @@ impl Engine {
                 estimated_tokens: built.estimated_tokens,
                 budget_tokens,
             },
-        )?;
+        )
+        .await?;
 
         let request = ModelRequest {
             messages: built.messages,
@@ -144,8 +146,9 @@ impl Engine {
                 endpoint: wire.endpoint,
                 body: wire.body,
             },
-        )?;
-        self.advance(turn, TurnStatus::CallingModel)?;
+        )
+        .await?;
+        self.advance(turn, TurnStatus::CallingModel).await?;
 
         let mut stream = tokio::select! {
             biased;
@@ -177,14 +180,15 @@ impl Engine {
             if stage == Stage::Model && !matches!(event, ModelEvent::Completed { .. }) {
                 stage = Stage::Stream;
                 let reasoning = matches!(event, ModelEvent::ReasoningDelta(_));
-                self.step(turn, StepDetail::FirstToken { reasoning })?;
-                self.advance(turn, TurnStatus::Streaming)?;
+                self.step(turn, StepDetail::FirstToken { reasoning })
+                    .await?;
+                self.advance(turn, TurnStatus::Streaming).await?;
             }
             match event {
                 ModelEvent::TextDelta(text) => {
-                    self.append(turn, progress, text);
+                    self.append(turn, progress, text).await;
                     if saved_at.elapsed() >= SAVE_EVERY {
-                        shared.store.save_partial(&turn.id, &progress.reply)?;
+                        shared.store.save_partial(&turn.id, &progress.reply).await?;
                         saved_at = Instant::now();
                     }
                 }
@@ -202,13 +206,13 @@ impl Engine {
         }
     }
 
-    fn append(&self, turn: &TurnView, progress: &mut Progress, text: String) {
+    async fn append(&self, turn: &TurnView, progress: &mut Progress, text: String) {
         let offset = progress.reply_utf16;
         progress.reply.push_str(&text);
         progress.reply_utf16 += text.encode_utf16().count() as u32;
         // Update and announce under one lock, so a snapshot never falls behind
         // the deltas a new subscriber will receive after it.
-        let mut active = self.active();
+        let mut active = self.active().await;
         if let Some(running) = active.running.get_mut(&turn.id) {
             running.reply.push_str(&text);
         }
@@ -220,7 +224,7 @@ impl Engine {
         });
     }
 
-    fn finish(
+    async fn finish(
         &self,
         turn: &TurnView,
         progress: &Progress,
@@ -262,20 +266,24 @@ impl Engine {
             error: error.as_ref(),
             usage,
         };
-        let (turn, step) = self.shared.store.finish_turn(&turn.id, &outcome, step)?;
+        let (turn, step) = self
+            .shared
+            .store
+            .finish_turn(&turn.id, &outcome, step)
+            .await?;
         self.emit_step(&turn, step);
         self.emit(Event::TurnStatus(turn));
         Ok(())
     }
 
-    fn step(&self, turn: &TurnView, detail: StepDetail) -> Result<(), EngineError> {
-        let step = self.shared.store.add_step(turn, detail)?;
+    async fn step(&self, turn: &TurnView, detail: StepDetail) -> Result<(), EngineError> {
+        let step = self.shared.store.add_step(turn, detail).await?;
         self.emit_step(turn, step);
         Ok(())
     }
 
-    fn advance(&self, turn: &TurnView, status: TurnStatus) -> Result<(), EngineError> {
-        self.shared.store.set_status(&turn.id, status)?;
+    async fn advance(&self, turn: &TurnView, status: TurnStatus) -> Result<(), EngineError> {
+        self.shared.store.set_status(&turn.id, status).await?;
         self.emit_status(turn, status);
         Ok(())
     }

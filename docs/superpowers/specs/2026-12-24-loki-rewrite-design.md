@@ -9,7 +9,7 @@
 Loki 是個人 AI 助理。現有 v0.2 只有約 700 行 Python，沒有記憶，終端只支援 Windows。
 
 - 【Suko】大部分結構重寫，以 Tauri 支援多平台。
-- 【Suko】SQLite 取代 PostgreSQL。
+- 【Suko】預設 SQLite；資料庫做成轉接介面，也支援 PostgreSQL。
 - 【Suko】模型走 OpenAI 相容 API，並能模擬。
 - 【Suko】要有足夠細節，看得到發生什麼事。
 - 【Suko】全部用 Rust（做法 A）。
@@ -21,7 +21,7 @@ Suko 尚未說明日常會如何使用 Loki。第一版因此只做各種用途�
 
 **第一版要做到【提案】**
 1. 在 App 裡以文字對話，回覆逐字出現，可以中途停止。
-2. 對話存在 SQLite，重新啟動後能接續。
+2. 對話存在資料庫，重新啟動後能接續。
 3. 每則回覆都能展開過程：每一步的時間、完整提示、原始回應、錯誤原因。
 4. 不接任何真實模型也能開發與測試。
 5. App 可以內建主機，也可以連到另一台主機；兩台裝置能接續同一段對話。
@@ -44,13 +44,14 @@ Suko 尚未說明日常會如何使用 Loki。第一版因此只做各種用途�
 
 ```
 crates/protocol   主機與 App 之間的訊息型別，不含邏輯
-crates/core       插槽介面、對話流程、過程紀錄、SQLite
+crates/core       插槽介面、對話流程、過程紀錄、資料庫介面
 crates/providers  插槽的實作：OpenAI 相容、模擬模型
+crates/stores     資料庫的實作：SQLite、PostgreSQL
 crates/server     HTTP＋WebSocket；同時是函式庫與無畫面主機程式
 apps/desktop      Tauri 2＋React＋TypeScript
 ```
 
-依賴方向：`server → providers → core → protocol`。`core` 不認得任何廠商或網路框架。
+依賴方向：`server → providers、stores → core → protocol`。`core` 不認得任何廠商或網路框架。
 
 App 一律以 WebSocket 與主機溝通，內建與遠端走同一條路，行為才會一致。
 
@@ -82,7 +83,7 @@ App 一律以 WebSocket 與主機溝通，內建與遠端走同一條路，行�
 | `SpeechToText`、`TextToSpeech` 語音 | 草案 | 無 |
 | `AvatarRenderer` 角色（App 端） | 草案 | 無 |
 
-SQLite 與過程紀錄已經定案，不做成插槽。
+資料庫以 `Store` 介面替換，實作在 `crates/stores`，由 `[storage]` 的 `kind` 選擇。兩種實作共用一組契約測試。PostgreSQL 以連線持有的 advisory lock 確保同一份資料只有一個主機；連線中斷後要先重新取得，才會繼續讀寫。
 
 ### 5.2 穩定介面
 
@@ -234,7 +235,7 @@ queued → building_context → calling_model → streaming → completed
 1. App 送出 `turn.start`，附上自行產生的 `turn_id`。重送相同 `turn_id` 不會產生第二則訊息。
 2. 主機在同一次交易中存入使用者訊息與 turn，再回報已接受。
 3. 組成提示、呼叫模型，將文字片段即時送給所有開著該對話的裝置。
-4. 串流期間每秒將已收到的文字存進 SQLite。結束時在同一次交易中存入完整回覆、最終狀態與用量。
+4. 串流期間每秒將已收到的文字存進資料庫。結束時在同一次交易中存入完整回覆、最終狀態與用量。
 5. 失敗、停止或主機當掉時，保留已存的文字並標示未完成；主機當掉最多遺失最後約一秒。未完成的回覆不放進之後的提示，對應的使用者訊息仍會放入。
 
 - 同一對話一次只處理一個 turn，其餘依序排隊；不同對話可以同時進行。
@@ -247,7 +248,7 @@ queued → building_context → calling_model → streaming → completed
 
 ## 7. 過程紀錄
 
-每個 turn 有一串依序編號的步驟，存進 SQLite，也即時送到 App。
+每個 turn 有一串依序編號的步驟，存進資料庫，也即時送到 App。
 
 | 步驟 | 內容 |
 |---|---|

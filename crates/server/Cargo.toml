@@ -12,6 +12,7 @@ workspace = true
 loki-core.workspace = true
 loki-protocol.workspace = true
 loki-providers.workspace = true
+loki-stores.workspace = true
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true

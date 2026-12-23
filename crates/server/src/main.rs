@@ -3,8 +3,7 @@
 use std::{path::PathBuf, process::ExitCode};
 
 use clap::{Parser, Subcommand};
-use loki_core::Store;
-use loki_server::{DATABASE_FILE, Host, HostOptions, default_data_dir};
+use loki_server::{Host, HostOptions, default_data_dir, open_configured_store};
 
 #[derive(Parser)]
 #[command(version, about = "Loki's host without a window")]
@@ -59,7 +58,7 @@ async fn run(cli: Cli) -> Outcome {
         .ok_or("no data folder; pass --data-dir")?;
     match cli.command.unwrap_or(Command::Run) {
         Command::Run => serve(data_dir).await,
-        Command::Device(command) => manage(&data_dir, command),
+        Command::Device(command) => manage(&data_dir, command).await,
     }
 }
 
@@ -76,20 +75,20 @@ async fn serve(data_dir: PathBuf) -> Outcome {
     Ok(())
 }
 
-fn manage(data_dir: &std::path::Path, command: DeviceCommand) -> Outcome {
+async fn manage(data_dir: &std::path::Path, command: DeviceCommand) -> Outcome {
     std::fs::create_dir_all(data_dir)?;
-    let store = Store::open(&data_dir.join(DATABASE_FILE))?;
+    let store = open_configured_store(data_dir).await?;
     match command {
         DeviceCommand::Add { name } => {
-            let (device, token) = store.add_device(name.trim())?;
+            let (device, token) = store.add_device(name.trim()).await?;
             println!("{}\n{token}\nThis token is shown only once.", device.name);
         }
         DeviceCommand::List => {
-            for device in store.devices()? {
+            for device in store.devices().await? {
                 println!("{}  {}", device.id, device.name);
             }
         }
-        DeviceCommand::Revoke { id } => store.revoke_device(&id)?,
+        DeviceCommand::Revoke { id } => store.revoke_device(&id).await?,
     }
     Ok(())
 }

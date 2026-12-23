@@ -134,7 +134,7 @@ impl Connection {
                 device_id: None,
             }
         } else {
-            match self.state.engine.store().authenticate(&token) {
+            match self.state.engine.store().authenticate(&token).await {
                 Ok(Some(device)) => Peer {
                     name: device.name,
                     device_id: Some(device.id),
@@ -190,6 +190,7 @@ impl Connection {
                                 opened = Some(id.clone());
                             }
                             let answer = handle(&self.state, peer, envelope.message)
+                                .await
                                 .unwrap_or_else(|problem| describe(&problem));
                             self.send(id, answer).await?;
                         }
@@ -209,7 +210,7 @@ impl Connection {
                 },
                 _ = check.tick() => {
                     if let Some(id) = &peer.device_id {
-                        let active = self.state.engine.store().device_is_active(id);
+                        let active = self.state.engine.store().device_is_active(id).await;
                         if matches!(active, Ok(false)) {
                             return Err(self.refuse("unauthorized", "this device was removed").await);
                         }
@@ -292,7 +293,7 @@ fn relayed(event: Event, opened: Option<&str>) -> Option<ServerMessage> {
     })
 }
 
-fn handle(
+async fn handle(
     state: &HostState,
     peer: &Peer,
     message: ClientMessage,
@@ -313,20 +314,20 @@ fn handle(
     Ok(match message {
         ClientMessage::Hello { .. } => error("bad_message", "already connected"),
         ClientMessage::ConversationList => ServerMessage::ConversationList {
-            items: engine.store().conversations()?,
+            items: engine.store().conversations().await?,
         },
         ClientMessage::ConversationOpen { id } => {
-            let (conversation, turns) = engine.snapshot(&id)?;
+            let (conversation, turns) = engine.snapshot(&id).await?;
             ServerMessage::ConversationSnapshot {
                 conversation,
                 turns,
             }
         }
         ClientMessage::ConversationCreate => ServerMessage::ConversationChanged {
-            conversation: engine.create_conversation()?,
+            conversation: engine.create_conversation().await?,
         },
         ClientMessage::ConversationDelete { id } => {
-            engine.delete_conversation(&id)?;
+            engine.delete_conversation(&id).await?;
             ServerMessage::Ok
         }
         ClientMessage::TurnStart {
@@ -334,43 +335,45 @@ fn handle(
             conversation_id,
             text,
         } => ServerMessage::TurnStatus {
-            turn: engine.start_turn(&NewTurn {
-                turn_id: &turn_id,
-                conversation_id: &conversation_id,
-                text: text.trim(),
-                device: &peer.name,
-            })?,
+            turn: engine
+                .start_turn(&NewTurn {
+                    turn_id: &turn_id,
+                    conversation_id: &conversation_id,
+                    text: text.trim(),
+                    device: &peer.name,
+                })
+                .await?,
         },
         ClientMessage::TurnCancel { turn_id } => {
-            engine.cancel_turn(&turn_id)?;
+            engine.cancel_turn(&turn_id).await?;
             ServerMessage::Ok
         }
         ClientMessage::TurnRetry { turn_id, retry_of } => ServerMessage::TurnStatus {
-            turn: engine.retry_turn(&turn_id, &retry_of, &peer.name)?,
+            turn: engine.retry_turn(&turn_id, &retry_of, &peer.name).await?,
         },
         ClientMessage::TurnTrace { turn_id } => ServerMessage::TurnTrace {
-            steps: engine.store().trace(&turn_id)?,
+            steps: engine.store().trace(&turn_id).await?,
             turn_id,
         },
         // Answered separately because it waits for the model service.
         ClientMessage::StatusGet => ServerMessage::Ok,
         ClientMessage::DeviceAdd { name } => match clean_name(&name) {
             Some(name) => {
-                let (device, token) = engine.store().add_device(&name)?;
+                let (device, token) = engine.store().add_device(&name).await?;
                 ServerMessage::DeviceAdded { device, token }
             }
             None => error("bad_message", "the device needs a name"),
         },
         ClientMessage::DeviceList => {
+            let mut items = engine.store().devices().await?;
             let online = state.online();
-            let mut items = engine.store().devices()?;
             for device in &mut items {
                 device.online = online.contains_key(&device.id);
             }
             ServerMessage::DeviceList { items }
         }
         ClientMessage::DeviceRevoke { id } => {
-            engine.store().revoke_device(&id)?;
+            engine.store().revoke_device(&id).await?;
             ServerMessage::Ok
         }
     })

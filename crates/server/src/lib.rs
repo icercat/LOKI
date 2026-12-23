@@ -9,4 +9,5 @@ pub use config::{
     ConfigError, HostConfig, SECRETS_FILE, ServerConfig, default_data_dir, load_secrets,
     store_secret,
 };
-pub use host::{DATABASE_FILE, Host, HostError, HostOptions};
+pub use host::{Host, HostError, HostOptions, open_configured_store};
+pub use loki_stores::StorageConfig;

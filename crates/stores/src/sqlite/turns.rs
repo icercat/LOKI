@@ -1,15 +1,13 @@
-use loki_protocol::{
-    ErrorKind, Stage, StepDetail, TraceStep, TurnError, TurnStatus, TurnView, Usage,
-};
+use loki_protocol::{StepDetail, TraceStep, TurnStatus, TurnView};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
-use super::{Store, StoreError};
-use crate::{
-    new_id, now_ms,
+use super::Sqlite;
+use crate::error::{Fail, RawTurn};
+use loki_core::{
+    StoreError, new_id, now_ms,
     slots::{Role, StoredMessage},
+    store::{Accepted, NewTurn, Outcome, title_from},
 };
-
-const TITLE_CHARS: usize = 28;
 
 const SELECT_TURN: &str = "SELECT t.id, t.conversation_id, t.position, t.attempt, t.status,
         u.content, coalesce(a.content, ''), t.device, t.error, t.usage, t.created_at, t.finished_at
@@ -17,34 +15,6 @@ const SELECT_TURN: &str = "SELECT t.id, t.conversation_id, t.position, t.attempt
     JOIN messages u ON u.conversation_id = t.conversation_id
         AND u.position = t.position AND u.role = 'user'
     LEFT JOIN messages a ON a.turn_id = t.id AND a.role = 'assistant'";
-
-pub struct NewTurn<'a> {
-    pub turn_id: &'a str,
-    pub conversation_id: &'a str,
-    pub text: &'a str,
-    pub device: &'a str,
-}
-
-pub struct Accepted {
-    pub turn: TurnView,
-    /// False when the same `turn_id` had already been accepted.
-    pub is_new: bool,
-}
-
-/// How a turn ended.
-pub struct Outcome<'a> {
-    pub status: TurnStatus,
-    pub reply: &'a str,
-    pub error: Option<&'a TurnError>,
-    pub usage: Option<Usage>,
-}
-
-struct RawTurn {
-    view: TurnView,
-    status: String,
-    error: Option<String>,
-    usage: Option<String>,
-}
 
 fn read_raw(row: &Row<'_>) -> rusqlite::Result<RawTurn> {
     Ok(RawTurn {
@@ -68,21 +38,7 @@ fn read_raw(row: &Row<'_>) -> rusqlite::Result<RawTurn> {
     })
 }
 
-impl TryFrom<RawTurn> for TurnView {
-    type Error = StoreError;
-
-    fn try_from(raw: RawTurn) -> Result<Self, StoreError> {
-        Ok(TurnView {
-            status: TurnStatus::parse(&raw.status)
-                .ok_or_else(|| StoreError::Corrupt(format!("turn status {}", raw.status)))?,
-            error: raw.error.as_deref().map(serde_json::from_str).transpose()?,
-            usage: raw.usage.as_deref().map(serde_json::from_str).transpose()?,
-            ..raw.view
-        })
-    }
-}
-
-fn find_turn(connection: &Connection, id: &str) -> Result<Option<TurnView>, StoreError> {
+fn find_turn(connection: &Connection, id: &str) -> Result<Option<TurnView>, Fail> {
     connection
         .prepare_cached(&format!("{SELECT_TURN} WHERE t.id = ?"))?
         .query_row([id], read_raw)
@@ -91,22 +47,12 @@ fn find_turn(connection: &Connection, id: &str) -> Result<Option<TurnView>, Stor
         .transpose()
 }
 
-fn title_from(text: &str) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.chars().count() <= TITLE_CHARS {
-        return line;
-    }
-    let mut title: String = line.chars().take(TITLE_CHARS).collect();
-    title.push('…');
-    title
-}
-
 fn insert_step(
     connection: &Connection,
     turn_id: &str,
     created_at: i64,
     detail: StepDetail,
-) -> Result<TraceStep, StoreError> {
+) -> Result<TraceStep, Fail> {
     let seq = connection.query_row(
         "SELECT coalesce(max(seq) + 1, 0) FROM trace_steps WHERE turn_id = ?",
         [turn_id],
@@ -135,7 +81,7 @@ fn save_reply(
     turn_id: &str,
     text: &str,
     complete: bool,
-) -> Result<(), StoreError> {
+) -> Result<(), Fail> {
     transaction.execute(
         "INSERT INTO messages (id, conversation_id, turn_id, position, role, content, complete, created_at)
          SELECT ?, conversation_id, id, position, 'assistant', ?, ?, ? FROM turns WHERE id = ?
@@ -145,9 +91,8 @@ fn save_reply(
     Ok(())
 }
 
-impl Store {
-    /// Saves the message, its turn and the first trace step together.
-    pub fn accept_turn(&self, new: &NewTurn<'_>) -> Result<Accepted, StoreError> {
+impl Sqlite {
+    pub(super) fn accept_turn(&self, new: &NewTurn<'_>) -> Result<Accepted, Fail> {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         if let Some(turn) = find_turn(&transaction, new.turn_id)? {
@@ -163,7 +108,7 @@ impl Store {
             params![now, title_from(new.text), new.conversation_id],
         )?;
         if updated == 0 {
-            return Err(StoreError::NotFound);
+            return Err(StoreError::NotFound.into());
         }
         transaction.execute(
             "INSERT INTO turns (id, conversation_id, position, attempt, device, status, created_at)
@@ -179,13 +124,12 @@ impl Store {
         Self::finish_accept(transaction, new.turn_id, new.device, now)
     }
 
-    /// Only the last turn of a conversation, and only after it failed or was stopped.
-    pub fn accept_retry(
+    pub(super) fn accept_retry(
         &self,
         turn_id: &str,
         retry_of: &str,
         device: &str,
-    ) -> Result<Accepted, StoreError> {
+    ) -> Result<Accepted, Fail> {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         if let Some(turn) = find_turn(&transaction, turn_id)? {
@@ -206,7 +150,7 @@ impl Store {
             |row| row.get(0),
         )?;
         if !is_latest || !matches!(previous.status, TurnStatus::Failed | TurnStatus::Cancelled) {
-            return Err(StoreError::NotRetryable);
+            return Err(StoreError::NotRetryable.into());
         }
         let now = now_ms();
         transaction.execute(
@@ -234,7 +178,7 @@ impl Store {
         turn_id: &str,
         device: &str,
         now: i64,
-    ) -> Result<Accepted, StoreError> {
+    ) -> Result<Accepted, Fail> {
         let received = StepDetail::Received {
             device: device.to_owned(),
         };
@@ -244,11 +188,11 @@ impl Store {
         Ok(Accepted { turn, is_new: true })
     }
 
-    pub fn turn(&self, id: &str) -> Result<TurnView, StoreError> {
-        find_turn(&self.lock(), id)?.ok_or(StoreError::NotFound)
+    pub(super) fn turn(&self, id: &str) -> Result<TurnView, Fail> {
+        find_turn(&self.lock(), id)?.ok_or_else(|| StoreError::NotFound.into())
     }
 
-    pub fn turns(&self, conversation_id: &str) -> Result<Vec<TurnView>, StoreError> {
+    pub(super) fn turns(&self, conversation_id: &str) -> Result<Vec<TurnView>, Fail> {
         let connection = self.lock();
         let mut statement = connection.prepare_cached(&format!(
             "{SELECT_TURN} WHERE t.conversation_id = ? ORDER BY t.position, t.attempt"
@@ -257,7 +201,7 @@ impl Store {
         rows.map(|row| TurnView::try_from(row?)).collect()
     }
 
-    pub fn next_queued(&self, conversation_id: &str) -> Result<Option<TurnView>, StoreError> {
+    pub(super) fn next_queued(&self, conversation_id: &str) -> Result<Option<TurnView>, Fail> {
         self.lock()
             .prepare_cached(&format!(
                 "{SELECT_TURN} WHERE t.status = 'queued' AND t.conversation_id = ?
@@ -269,7 +213,7 @@ impl Store {
             .transpose()
     }
 
-    pub fn set_status(&self, turn_id: &str, status: TurnStatus) -> Result<(), StoreError> {
+    pub(super) fn set_status(&self, turn_id: &str, status: TurnStatus) -> Result<(), Fail> {
         self.lock().execute(
             "UPDATE turns SET status = ? WHERE id = ?",
             params![status.as_str(), turn_id],
@@ -277,21 +221,19 @@ impl Store {
         Ok(())
     }
 
-    /// Keeps a partial reply so a crash loses at most the last moment.
-    pub fn save_partial(&self, turn_id: &str, text: &str) -> Result<(), StoreError> {
+    pub(super) fn save_partial(&self, turn_id: &str, text: &str) -> Result<(), Fail> {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         save_reply(&transaction, turn_id, text, false)?;
         Ok(transaction.commit()?)
     }
 
-    /// Saves the reply, the final status and the last trace step together.
-    pub fn finish_turn(
+    pub(super) fn finish_turn(
         &self,
         turn_id: &str,
         outcome: &Outcome<'_>,
         last_step: StepDetail,
-    ) -> Result<(TurnView, TraceStep), StoreError> {
+    ) -> Result<(TurnView, TraceStep), Fail> {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         let error = outcome.error.map(serde_json::to_string).transpose()?;
@@ -313,11 +255,11 @@ impl Store {
         Ok((turn, step))
     }
 
-    pub fn add_step(&self, turn: &TurnView, detail: StepDetail) -> Result<TraceStep, StoreError> {
+    pub(super) fn add_step(&self, turn: &TurnView, detail: StepDetail) -> Result<TraceStep, Fail> {
         insert_step(&self.lock(), &turn.id, turn.created_at, detail)
     }
 
-    pub fn trace(&self, turn_id: &str) -> Result<Vec<TraceStep>, StoreError> {
+    pub(super) fn trace(&self, turn_id: &str) -> Result<Vec<TraceStep>, Fail> {
         let connection = self.lock();
         let mut statement = connection.prepare_cached(
             "SELECT seq, elapsed_ms, payload FROM trace_steps WHERE turn_id = ? ORDER BY seq",
@@ -337,14 +279,11 @@ impl Store {
         .collect()
     }
 
-    /// What the model may see for a turn at `position`: every earlier user
-    /// message, and earlier replies that finished. Ordered by position, so a
-    /// message queued behind this one never leaks in.
-    pub fn history_before(
+    pub(super) fn history_before(
         &self,
         conversation_id: &str,
         position: u32,
-    ) -> Result<Vec<StoredMessage>, StoreError> {
+    ) -> Result<Vec<StoredMessage>, Fail> {
         let connection = self.lock();
         let mut statement = connection.prepare_cached(
             "SELECT id, role, content FROM messages
@@ -364,60 +303,12 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Marks turns that a previous run of the host never finished. Call only
-    /// while holding the data folder lock.
-    pub fn fail_unfinished(&self) -> Result<usize, StoreError> {
-        let unfinished: Vec<TurnView> = {
-            let connection = self.lock();
-            let mut statement = connection.prepare(&format!(
-                "{SELECT_TURN} WHERE t.status NOT IN ('completed', 'failed', 'cancelled')"
-            ))?;
-            let rows = statement.query_map([], read_raw)?;
-            rows.map(|row| TurnView::try_from(row?))
-                .collect::<Result<_, _>>()?
-        };
-        for turn in &unfinished {
-            let error = TurnError {
-                kind: ErrorKind::HostStopped,
-                stage: stage_of(turn.status),
-                detail: "the host stopped before this reply finished".into(),
-            };
-            let outcome = Outcome {
-                status: TurnStatus::Failed,
-                reply: &turn.reply_text,
-                error: Some(&error),
-                usage: None,
-            };
-            let step = StepDetail::Failed {
-                error: error.clone(),
-                response: None,
-                reasoning: String::new(),
-            };
-            self.finish_turn(&turn.id, &outcome, step)?;
-        }
-        Ok(unfinished.len())
-    }
-}
-
-/// Where a turn with this status was when it broke off.
-pub(crate) fn stage_of(status: TurnStatus) -> Stage {
-    match status {
-        TurnStatus::Queued => Stage::Queue,
-        TurnStatus::BuildingContext => Stage::Context,
-        TurnStatus::CallingModel => Stage::Model,
-        _ => Stage::Stream,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::title_from;
-
-    #[test]
-    fn titles_are_one_short_line() {
-        assert_eq!(title_from("  明天\n提醒我 "), "明天 提醒我");
-        let long = title_from(&"字".repeat(40));
-        assert_eq!(long.chars().count(), 29);
-        assert!(long.ends_with('…'));
+    pub(super) fn unfinished(&self) -> Result<Vec<TurnView>, Fail> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(&format!(
+            "{SELECT_TURN} WHERE t.status NOT IN ('completed', 'failed', 'cancelled')"
+        ))?;
+        let rows = statement.query_map([], read_raw)?;
+        rows.map(|row| TurnView::try_from(row?)).collect()
     }
 }

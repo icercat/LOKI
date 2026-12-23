@@ -1,5 +1,5 @@
-//! SQLite storage. Calls are synchronous and short; each runs in microseconds
-//! to a few milliseconds, so the async engine calls them directly.
+//! One file in the data folder. Calls are synchronous and short; each runs in
+//! microseconds to a few milliseconds, so async callers run them directly.
 
 mod conversations;
 mod devices;
@@ -12,48 +12,28 @@ use std::{
 };
 
 use rusqlite::Connection;
-use thiserror::Error;
 
-pub use devices::new_token;
-pub(crate) use turns::stage_of;
-pub use turns::{Accepted, NewTurn, Outcome};
+use crate::error::Fail;
+use loki_core::StoreError;
 
 const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
 
-#[derive(Debug, Error)]
-pub enum StoreError {
-    #[error("database: {0}")]
-    Sqlite(#[from] rusqlite::Error),
-    #[error("stored data is not valid: {0}")]
-    Corrupt(String),
-    #[error("the database was created by a newer version of Loki")]
-    TooNew,
-    #[error("not found")]
-    NotFound,
-    #[error("only the latest failed or stopped reply can be retried")]
-    NotRetryable,
-}
-
-impl From<serde_json::Error> for StoreError {
-    fn from(error: serde_json::Error) -> Self {
-        Self::Corrupt(error.to_string())
-    }
-}
-
-pub struct Store {
+pub struct Sqlite {
     connection: Mutex<Connection>,
 }
 
-impl Store {
+impl Sqlite {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        Self::prepare(Connection::open(path)?)
+        Ok(Self::prepare(Connection::open(path).map_err(Fail::from)?)?)
     }
 
     pub fn in_memory() -> Result<Self, StoreError> {
-        Self::prepare(Connection::open_in_memory()?)
+        Ok(Self::prepare(
+            Connection::open_in_memory().map_err(Fail::from)?,
+        )?)
     }
 
-    fn prepare(mut connection: Connection) -> Result<Self, StoreError> {
+    fn prepare(mut connection: Connection) -> Result<Self, Fail> {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
@@ -62,7 +42,7 @@ impl Store {
         let version: usize =
             connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version > MIGRATIONS.len() {
-            return Err(StoreError::TooNew);
+            return Err(StoreError::TooNew.into());
         }
         for (index, sql) in MIGRATIONS.iter().enumerate().skip(version) {
             let transaction = connection.transaction()?;
@@ -75,6 +55,15 @@ impl Store {
         })
     }
 
+    /// The host locks the data folder, which covers this file too.
+    #[allow(clippy::unused_self)]
+    fn claim(&self) -> Result<(), Fail> {
+        Ok(())
+    }
+
+    #[allow(clippy::unused_self)]
+    fn release(&self) {}
+
     /// A panic while holding the lock rolls its transaction back, so the
     /// connection stays usable.
     fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -83,3 +72,5 @@ impl Store {
             .unwrap_or_else(PoisonError::into_inner)
     }
 }
+
+adapter!(Sqlite;);

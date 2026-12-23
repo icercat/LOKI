@@ -1,24 +1,15 @@
 use loki_protocol::Device;
 use rusqlite::{OptionalExtension, params};
-use sha2::{Digest, Sha256};
 
-use super::{Store, StoreError};
-use crate::{new_id, now_ms};
+use super::Sqlite;
+use crate::error::Fail;
+use loki_core::{
+    StoreError, new_id, now_ms,
+    store::{hash_token, new_token},
+};
 
-fn hash(token: &str) -> String {
-    hex::encode(Sha256::digest(token.as_bytes()))
-}
-
-/// 256 random bits. High entropy, so a plain hash is enough at rest.
-pub fn new_token() -> String {
-    let mut bytes = [0_u8; 32];
-    getrandom::fill(&mut bytes).expect("the operating system provides randomness");
-    format!("loki_{}", hex::encode(bytes))
-}
-
-impl Store {
-    /// Returns the device and its token. The token is not stored.
-    pub fn add_device(&self, name: &str) -> Result<(Device, String), StoreError> {
+impl Sqlite {
+    pub(super) fn add_device(&self, name: &str) -> Result<(Device, String), Fail> {
         let token = new_token();
         let device = Device {
             id: new_id(),
@@ -29,12 +20,17 @@ impl Store {
         };
         self.lock().execute(
             "INSERT INTO devices (id, name, token_hash, created_at) VALUES (?, ?, ?, ?)",
-            params![device.id, device.name, hash(&token), device.created_at],
+            params![
+                device.id,
+                device.name,
+                hash_token(&token),
+                device.created_at
+            ],
         )?;
         Ok((device, token))
     }
 
-    pub fn devices(&self) -> Result<Vec<Device>, StoreError> {
+    pub(super) fn devices(&self) -> Result<Vec<Device>, Fail> {
         let connection = self.lock();
         let mut statement = connection.prepare_cached(
             "SELECT id, name, created_at, last_seen_at FROM devices
@@ -52,8 +48,7 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The device this token belongs to, unless it was revoked.
-    pub fn authenticate(&self, token: &str) -> Result<Option<Device>, StoreError> {
+    pub(super) fn authenticate(&self, token: &str) -> Result<Option<Device>, Fail> {
         let connection = self.lock();
         let now = now_ms();
         Ok(connection
@@ -61,7 +56,7 @@ impl Store {
                 "UPDATE devices SET last_seen_at = ?
                  WHERE token_hash = ? AND revoked_at IS NULL
                  RETURNING id, name, created_at",
-                params![now, hash(token)],
+                params![now, hash_token(token)],
                 |row| {
                     Ok(Device {
                         id: row.get(0)?,
@@ -75,7 +70,7 @@ impl Store {
             .optional()?)
     }
 
-    pub fn device_is_active(&self, id: &str) -> Result<bool, StoreError> {
+    pub(super) fn device_is_active(&self, id: &str) -> Result<bool, Fail> {
         Ok(self.lock().query_row(
             "SELECT EXISTS (SELECT 1 FROM devices WHERE id = ? AND revoked_at IS NULL)",
             [id],
@@ -83,12 +78,12 @@ impl Store {
         )?)
     }
 
-    pub fn revoke_device(&self, id: &str) -> Result<(), StoreError> {
+    pub(super) fn revoke_device(&self, id: &str) -> Result<(), Fail> {
         match self.lock().execute(
             "UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
             params![now_ms(), id],
         )? {
-            0 => Err(StoreError::NotFound),
+            0 => Err(StoreError::NotFound.into()),
             _ => Ok(()),
         }
     }

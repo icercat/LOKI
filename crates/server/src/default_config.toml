@@ -4,6 +4,20 @@
 # 要讓區網內的其他裝置連線，改為 "0.0.0.0:8765"。連線內容沒有加密，只適合可信任的網路。
 listen = "127.0.0.1:8765"
 
+# 對話存在這個資料夾的 loki.db。
+[storage]
+kind = "sqlite"
+
+# 改用 PostgreSQL 時，以下列內容取代上面的 [storage]：
+#
+# [storage]
+# kind = "postgres"
+# url_env = "LOKI_DATABASE_URL"        # 網址寫在同一資料夾的 .env，格式 postgres://帳號:密碼@主機/資料庫
+# schema = "loki"
+#
+# 請用直接連線的網址，不要用 PgBouncer 等連線池。經過外部網路時，在網址後加上 ?sslmode=require。
+# 原本的對話不會搬過去。
+
 # 模擬模型，不需要任何服務。
 [model]
 kind = "scripted"

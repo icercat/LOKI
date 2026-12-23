@@ -8,18 +8,18 @@ use std::{
 };
 
 use axum::{Router, routing::get};
-use loki_core::{Engine, EngineSettings, Store, StoreError};
+use loki_core::{Engine, EngineSettings, Store, StoreError, store::fail_unfinished};
 use loki_providers::{SlotError, build_slots};
+use loki_stores::open_store;
 use thiserror::Error;
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    config::{ConfigError, HostConfig, load_personality, load_secrets},
+    config::{ConfigError, HostConfig, load_personality, load_secrets, secret_from},
     socket,
 };
 
-pub const DATABASE_FILE: &str = "loki.db";
 const LOCK_FILE: &str = "loki.lock";
 const APP_ORIGINS: [&str; 3] = [
     "tauri://localhost",
@@ -93,6 +93,14 @@ fn lock(data_dir: &Path) -> Result<File, HostError> {
     }
 }
 
+/// Opens the database this data folder is configured to use.
+pub async fn open_configured_store(data_dir: &Path) -> Result<Arc<dyn Store>, HostError> {
+    let config = HostConfig::load(data_dir)?;
+    let secrets = load_secrets(data_dir)?;
+    let secret = |name: &str| secret_from(&secrets, name);
+    Ok(open_store(&config.storage, data_dir, &secret).await?)
+}
+
 impl Host {
     pub async fn start(options: HostOptions) -> Result<Self, HostError> {
         let HostOptions {
@@ -109,18 +117,15 @@ impl Host {
 
         let config = HostConfig::load(&data_dir)?;
         let secrets = load_secrets(&data_dir)?;
-        let secret = |name: &str| {
-            std::env::var(name)
-                .ok()
-                .or_else(|| secrets.get(name).cloned())
-        };
+        let secret = |name: &str| secret_from(&secrets, name);
         let slots = build_slots(&config.model, &config.context, &secret)?;
         let settings = EngineSettings {
             system_prompt: load_personality(&data_dir)?,
         };
 
-        let store = Store::open(&data_dir.join(DATABASE_FILE))?;
-        let unfinished = store.fail_unfinished()?;
+        let store = open_store(&config.storage, &data_dir, &secret).await?;
+        store.claim().await?;
+        let unfinished = fail_unfinished(&*store).await?;
         if unfinished > 0 {
             tracing::info!(unfinished, "marked replies cut short by the last exit");
         }
@@ -131,7 +136,7 @@ impl Host {
         let address = listener.local_addr().map_err(listening)?;
 
         let state = Arc::new(HostState {
-            engine: Engine::new(Arc::new(store), slots.model, slots.context, settings),
+            engine: Engine::new(store, slots.model, slots.context, settings),
             host_name: gethostname::gethostname().to_string_lossy().into_owned(),
             owner_token,
             allowed_origins: APP_ORIGINS
@@ -178,5 +183,6 @@ impl Host {
         {
             abort.abort();
         }
+        self.state.engine.store().release().await;
     }
 }
