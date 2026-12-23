@@ -1,0 +1,353 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--ground);
+  color: var(--ink-2);
+  font: 400 14px/1.6 var(--font-body);
+  font-kerning: normal;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  cursor: default;
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+ol,
+dl,
+dd,
+pre {
+  margin: 0;
+  padding: 0;
+}
+
+ul,
+ol {
+  list-style: none;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+}
+
+button {
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: color-mix(in oklab, var(--now) 55%, transparent);
+}
+
+.data {
+  font-family: var(--font-data);
+  font-variant-numeric: tabular-nums;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ── Buttons ─────────────────────────────────────────────── */
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--ink);
+  background: var(--ground-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+  transition:
+    background-color var(--dur-fast) ease-out,
+    transform var(--dur-fast) ease-out;
+}
+
+.button:hover {
+  background: var(--line);
+}
+
+.button:active {
+  transform: scale(0.98);
+}
+
+.button:disabled {
+  color: var(--ink-3);
+  background: var(--ground-2);
+  box-shadow: none;
+  transform: none;
+}
+
+.button-small {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+.button-key {
+  color: var(--on-key);
+  background: var(--key);
+  box-shadow: none;
+}
+
+.button-key:hover {
+  background: var(--key-hover);
+}
+
+.button-key:active {
+  background: var(--key-press);
+}
+
+.button-danger {
+  color: #ffffff;
+  background: var(--danger);
+  box-shadow: none;
+}
+
+.button-danger:hover {
+  background: var(--danger-hover);
+}
+
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-s);
+  color: var(--ink-3);
+  transition:
+    background-color var(--dur-fast) ease-out,
+    color var(--dur-fast) ease-out;
+}
+
+.icon-button:hover {
+  color: var(--ink);
+  background: var(--ground-2);
+}
+
+/* ── Fields ──────────────────────────────────────────────── */
+
+.field {
+  display: grid;
+  gap: 6px;
+}
+
+.field-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.field-note {
+  font-size: 13px;
+  color: var(--ink-3);
+}
+
+.input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--control-line);
+}
+
+.input::placeholder {
+  color: var(--ink-3);
+}
+
+.input:focus {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--focus);
+}
+
+.input:disabled {
+  background: var(--ground-2);
+  color: var(--ink-3);
+}
+
+select.input {
+  appearance: none;
+  padding-right: 32px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23878d96' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+}
+
+/* ── Segmented control ───────────────────────────────────── */
+
+.segments {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius-s);
+  background: var(--ground-2);
+}
+
+.segment {
+  flex: 1;
+  height: 30px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+  color: var(--ink-3);
+  transition: color var(--dur-fast) ease-out;
+}
+
+.segment:hover {
+  color: var(--ink);
+}
+
+.segment[aria-selected="true"],
+.segment[aria-checked="true"] {
+  color: var(--ink);
+  background: var(--card);
+  box-shadow: 0 1px 2px rgb(11 13 16 / 0.1), 0 0 0 1px var(--line);
+}
+
+/* ── Switch ──────────────────────────────────────────────── */
+
+.switch {
+  flex: none;
+  width: 40px;
+  height: 24px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--control-line);
+  transition: background-color var(--dur-fast) ease-out;
+}
+
+.switch::before {
+  content: "";
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform 200ms var(--ease-out);
+}
+
+.switch[aria-checked="true"] {
+  background: var(--key);
+}
+
+.switch[aria-checked="true"]::before {
+  background: var(--on-key);
+  transform: translateX(16px);
+}
+
+/* ── Dialogs ─────────────────────────────────────────────── */
+
+.dialog {
+  margin: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-l);
+  color: var(--ink-2);
+  background: var(--card);
+  box-shadow: var(--shadow-float);
+}
+
+.dialog::backdrop {
+  background: var(--scrim);
+}
+
+.dialog-title {
+  font: 400 22px/1.25 var(--font-title);
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.confirm {
+  width: 400px;
+  padding: 24px;
+}
+
+.confirm p {
+  margin-top: 8px;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 24px;
+}
+
+/* ── Notice ──────────────────────────────────────────────── */
+
+.notice {
+  position: fixed;
+  left: 50%;
+  bottom: 32px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 44px;
+  padding: 0 8px 0 20px;
+  border-radius: 999px;
+  color: var(--on-key);
+  background: var(--key);
+  box-shadow: var(--shadow-float);
+  transform: translateX(-50%);
+}
+
+.notice .icon-button {
+  color: inherit;
+  border-radius: 50%;
+}
+
+.notice .icon-button:hover {
+  background: color-mix(in oklab, var(--on-key) 16%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

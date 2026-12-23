@@ -1,0 +1,89 @@
+/* Openfield v2, Expressive voice, app density. Values from the vault's
+   design-system/openfield/tokens and v2-review pages. */
+:root {
+  color-scheme: light dark;
+
+  --ground: #ffffff;
+  --ground-2: #f5f6f8;
+  --card: #ffffff;
+  --line: #e6e8eb;
+  --line-strong: #cfd3d9;
+  --control-line: #878d96;
+  --ink: #0b0d10;
+  --ink-2: #4a4f57;
+  --ink-3: #656b74;
+  --focus: #0b5cad;
+
+  --key: #111317;
+  --key-hover: #2a2e35;
+  --key-press: #000000;
+  --on-key: #ffffff;
+
+  /* The one bright thing on a screen: where the timeline is now. */
+  --now: #ffd84d;
+  --now-edge: #f2c200;
+
+  --positive: #0f7a43;
+  --positive-bg: #e3f7ec;
+  --warning: #7a5200;
+  --warning-bg: #fff4d6;
+  --negative: #c4282f;
+  --negative-bg: #fdeaea;
+  --danger: #c4282f;
+  --danger-hover: #a81f26;
+  --scrim: rgb(11 13 16 / 0.36);
+
+  --shadow-float: 0 24px 48px -20px rgb(16 40 80 / 0.28), 0 2px 6px rgb(11 13 16 / 0.06);
+
+  --radius-xs: 6px;
+  --radius-s: 10px;
+  --radius-m: 16px;
+  --radius-l: 24px;
+
+  --side-w: 240px;
+  --sheet-w: 400px;
+
+  --font-body: "Geist Variable", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui,
+    sans-serif;
+  --font-title: "Geist Variable", "Huninn", "PingFang TC", "Microsoft JhengHei", sans-serif;
+  --font-data: "Geist Mono Variable", "PingFang TC", "Microsoft JhengHei", ui-monospace, monospace;
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --dur-fast: 150ms;
+  --dur-sheet: 280ms;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #0d0f12;
+    --ground-2: #15181d;
+    --card: #1a1d23;
+    --line: #2a2e36;
+    --line-strong: #3a3f48;
+    --control-line: #6b727d;
+    --ink: #f3f4f6;
+    --ink-2: #c3c7ce;
+    --ink-3: #9aa1ab;
+    --focus: #8cc4ff;
+
+    --key: #f3f4f6;
+    --key-hover: #ffffff;
+    --key-press: #d9dce1;
+    --on-key: #0b0d10;
+
+    --now-edge: #ffd84d;
+
+    --positive: #7fe0a8;
+    --positive-bg: #10291c;
+    --warning: #ffd27a;
+    --warning-bg: #2d250f;
+    --negative: #ff9ea3;
+    --negative-bg: #33100f;
+    --danger: #b3262d;
+    --danger-hover: #c93139;
+    --scrim: rgb(0 0 0 / 0.56);
+
+    --shadow-float: 0 24px 48px -20px rgb(0 0 0 / 0.7), 0 0 0 1px var(--line);
+  }
+}

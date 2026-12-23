@@ -1,0 +1,90 @@
+import { describe, expect, it } from "vitest";
+import type { ServerMessage } from "../protocol/ServerMessage";
+import type { TurnView } from "../protocol/TurnView";
+import { EMPTY, momentsOf, reduce, type Timeline } from "./reduce";
+
+const turn = (over: Partial<TurnView> = {}): TurnView => ({
+  id: "t1",
+  conversation_id: "c1",
+  position: 0,
+  attempt: 1,
+  status: "streaming",
+  user_text: "hi",
+  reply_text: "",
+  device: "mac",
+  error: null,
+  usage: null,
+  created_at: 0,
+  finished_at: null,
+  ...over,
+});
+
+const open: Timeline = { ...EMPTY, openId: "c1", loaded: true, turns: [turn()] };
+const delta = (offset: number, text: string): ServerMessage => ({
+  type: "turn.delta",
+  data: { turn_id: "t1", conversation_id: "c1", offset, text },
+});
+const status = (next: TurnView): ServerMessage => ({ type: "turn.status", data: { turn: next } });
+const play = (state: Timeline, ...messages: ServerMessage[]) => messages.reduce(reduce, state);
+
+describe("streaming", () => {
+  it("appends in order, counting emoji the way the host does", () => {
+    const state = play(open, delta(0, "🙂"), delta(2, "好"));
+    expect(state.turns[0]?.reply_text).toBe("🙂好");
+  });
+
+  it("ignores pieces it already has", () => {
+    const state = play(open, delta(0, "ab"), delta(0, "ab"));
+    expect(state.turns[0]?.reply_text).toBe("ab");
+  });
+
+  it("asks for a fresh copy when a piece is missing", () => {
+    expect(play(open, delta(5, "x")).stale).toBe(true);
+    expect(play(open, { type: "resync" }).stale).toBe(true);
+  });
+
+  it("keeps the text when a status without text arrives", () => {
+    const state = play(open, delta(0, "ab"), status(turn({ status: "streaming" })));
+    expect(state.turns[0]?.reply_text).toBe("ab");
+  });
+
+  it("never goes back from finished to running", () => {
+    const done = turn({ status: "completed", reply_text: "all" });
+    const state = play(open, status(done), status(turn({ status: "calling_model" })), delta(3, "x"));
+    expect(state.turns[0]).toEqual(done);
+  });
+});
+
+it("ignores news from conversations that are not open", () => {
+  const other = turn({ id: "t9", conversation_id: "c2" });
+  expect(play(open, status(other)).turns).toHaveLength(1);
+  const late: ServerMessage = {
+    type: "conversation.snapshot",
+    data: {
+      conversation: { id: "c2", title: "", created_at: 0, updated_at: 0 },
+      turns: [other],
+    },
+  };
+  expect(play(open, late).turns).toEqual(open.turns);
+});
+
+it("moves the conversation just used to the top", () => {
+  const item = (id: string, updated_at: number) => ({ id, title: id, created_at: 0, updated_at });
+  const state = play(
+    EMPTY,
+    { type: "conversation.list", data: { items: [item("a", 2), item("b", 1)] } },
+    { type: "conversation.changed", data: { conversation: item("b", 3) } },
+  );
+  expect(state.conversations.map(({ id }) => id)).toEqual(["b", "a"]);
+});
+
+it("groups attempts and marks the ones that ended early as branches", () => {
+  const moments = momentsOf([
+    turn({ id: "a", status: "failed" }),
+    turn({ id: "b", attempt: 2, status: "cancelled" }),
+    turn({ id: "c", attempt: 3, status: "completed" }),
+    turn({ id: "d", position: 1, status: "failed" }),
+  ]);
+  expect(moments.map(({ current }) => current.id)).toEqual(["c", "d"]);
+  expect(moments.map(({ branches }) => branches.map(({ id }) => id))).toEqual([["a", "b"], ["d"]]);
+});

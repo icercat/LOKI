@@ -1,0 +1,77 @@
+import { describe, expect, it } from "vitest";
+import type { StepDetail } from "../protocol/StepDetail";
+import type { TraceStep } from "../protocol/TraceStep";
+import { dayGroup, seconds } from "./format";
+import { phasesOf } from "./phases";
+import { hostUrl } from "./platform";
+
+const steps = (...items: [number, StepDetail][]): TraceStep[] =>
+  items.map(([elapsed_ms, detail], seq) => ({ turn_id: "t", seq, elapsed_ms, detail }));
+const received: StepDetail = { kind: "received", device: "mac" };
+const called: StepDetail = {
+  kind: "model_called",
+  slot: "scripted",
+  model: "m",
+  endpoint: "e",
+  body: {},
+};
+const first: StepDetail = { kind: "first_token", reasoning: false };
+
+describe("phasesOf", () => {
+  it("shows the running phase as open", () => {
+    expect(phasesOf(steps([0, received], [20, called]))).toEqual([
+      { kind: "prepare", from: 0, to: 20, end: "done" },
+      { kind: "wait", from: 20, to: null, end: "running" },
+    ]);
+  });
+
+  it("ends in the phase that failed", () => {
+    const failed: StepDetail = {
+      kind: "failed",
+      error: { kind: "unreachable", stage: "model", detail: "" },
+      response: null,
+      reasoning: "",
+    };
+    expect(phasesOf(steps([0, received], [5, called], [90, failed])).at(-1)).toEqual({
+      kind: "wait",
+      from: 5,
+      to: 90,
+      end: "failed",
+    });
+  });
+
+  it("covers a finished reply without gaps", () => {
+    const done: StepDetail = {
+      kind: "completed",
+      finish: "stop",
+      usage: null,
+      reply: "x",
+      reasoning: "",
+    };
+    const phases = phasesOf(steps([0, received], [5, called], [40, first], [100, done]));
+    expect(phases.map(({ from, to }) => [from, to])).toEqual([
+      [0, 5],
+      [5, 40],
+      [40, 100],
+    ]);
+  });
+
+  it("is empty before anything is known", () => expect(phasesOf([])).toEqual([]));
+});
+
+it("accepts host addresses the way people write them", () => {
+  expect(hostUrl("192.168.1.5")).toBe("ws://192.168.1.5:8765/v1/ws");
+  expect(hostUrl(" mac-mini.local:9000 ")).toBe("ws://mac-mini.local:9000/v1/ws");
+  expect(hostUrl("http://mac-mini.local:9000/")).toBe("ws://mac-mini.local:9000/v1/ws");
+  expect(hostUrl("wss://loki.example/v1/ws")).toBe("wss://loki.example/v1/ws");
+  for (const bad of ["", "  ", "ftp://x", "http://"]) expect(hostUrl(bad)).toBeNull();
+});
+
+it("groups by calendar day, not by 24 hours", () => {
+  const now = new Date(2026, 11, 24, 0, 30).getTime();
+  expect(dayGroup(now - 20 * 60_000, now)).toBe("今天");
+  expect(dayGroup(now - 60 * 60_000, now)).toBe("昨天");
+  expect(dayGroup(now - 4 * 86_400_000, now)).toBe("本週");
+  expect(dayGroup(now - 30 * 86_400_000, now)).toBe("更早");
+  expect(seconds(1836)).toBe("1.84 秒");
+});
