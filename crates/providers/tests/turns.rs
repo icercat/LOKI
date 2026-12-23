@@ -69,10 +69,11 @@ fn say(engine: &Engine, conversation: &str, text: &str) -> TurnView {
 
 async fn until(events: &mut Receiver<Event>, id: &str, wanted: fn(TurnStatus) -> bool) -> TurnView {
     loop {
-        if let Event::TurnStatus(turn) = events.recv().await.unwrap() {
-            if turn.id == id && wanted(turn.status) {
-                return turn;
-            }
+        if let Event::TurnStatus(turn) = events.recv().await.unwrap()
+            && turn.id == id
+            && wanted(turn.status)
+        {
+            return turn;
         }
     }
 }
