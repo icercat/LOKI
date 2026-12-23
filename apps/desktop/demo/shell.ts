@@ -48,6 +48,7 @@ export class DemoShell {
     model: { kind: "openai_compatible", base_url: "http://127.0.0.1:11434/v1", model: "qwen3.8:27b", key_url: null },
     memory: { kind: "lexical", base_url: "", model: "" },
     voice: { kind: "off", base_url: "" },
+    hearing: { kind: "off", base_url: "" },
     avatar: { shown: true, size: 150 },
     watch: { enabled: false, every_minutes: 5, model: "", service: "" },
     shortcut: "Control+Alt+KeyL",

@@ -10,6 +10,7 @@ import { connect, openSettings, useLoki } from "../../state/store";
 import { Dialog } from "../../ui/Dialog";
 import { Icon, type IconName } from "../../ui/Icon";
 import { DeviceSection } from "./DeviceSection";
+import { HearingSection } from "./HearingSection";
 import { HostSection } from "./HostSection";
 import { MemorySection } from "./MemorySection";
 import { ModelSection } from "./ModelSection";
@@ -27,7 +28,7 @@ const PAGES: readonly { id: Page; name: string; icon: IconName; needsOwnHost?: b
   { id: "memory", name: "記憶", icon: "memory", needsOwnHost: true },
   { id: "voice", name: "語音", icon: "voice", needsOwnHost: true },
   { id: "watch", name: "看螢幕", icon: "eye", needsOwnHost: true },
-  { id: "quick", name: "快速問", icon: "keys" },
+  { id: "quick", name: "快速對話", icon: "keys" },
   { id: "host", name: "主機與裝置", icon: "devices" },
 ];
 
@@ -76,8 +77,12 @@ export function Settings() {
       >
         <Icon name="close" />
       </button>
-      <div className="settings-body" key={page?.id}>
-        {(values || !isDesktop) && page && <PageBody page={page.id} values={values} adopt={adopt} reload={reload} />}
+      <div className="settings-page">
+        <div className="settings-body" key={page?.id}>
+          {(values || !isDesktop) && page && (
+            <PageBody page={page.id} values={values} adopt={adopt} reload={reload} />
+          )}
+        </div>
       </div>
     </Dialog>
   );
@@ -100,7 +105,14 @@ function PageBody({
     return <QuickSection saved={values.shortcut} savedProblem={values.shortcut_problem} onSaved={reload} />;
   }
   if (values && page === "theme") return <ThemeSection avatar={values.avatar} onApplied={adopt} />;
-  if (values && page === "voice") return <VoiceSection saved={values.voice} onApplied={adopt} />;
+  if (values && page === "voice") {
+    return (
+      <>
+        <VoiceSection saved={values.voice} onApplied={adopt} />
+        <HearingSection saved={values.hearing} onApplied={adopt} />
+      </>
+    );
+  }
   if (values && page === "watch") return <WatchSection values={values} />;
   if (values && page === "memory") {
     return <MemorySection saved={values.memory} canManage={isOwner} onApplied={adopt} />;
@@ -113,15 +125,17 @@ function PageBody({
       )}
       {values && (
         <section className="settings-section">
-          <div className="setting-row">
-            <div>
-              <p className="setting-name">設定檔與預設個性</p>
-              <p className="setting-note data">config.toml、personality.md</p>
+          <div className="rows">
+            <div className="setting-row">
+              <div>
+                <p className="setting-name">設定檔與預設個性</p>
+                <p className="setting-note data">config.toml、personality.md</p>
+              </div>
+              <button type="button" className="button" onClick={() => void openDataFolder()}>
+                <Icon name="folder" size={16} />
+                開啟資料夾
+              </button>
             </div>
-            <button type="button" className="button" onClick={() => void openDataFolder()}>
-              <Icon name="folder" size={16} />
-              開啟資料夾
-            </button>
           </div>
         </section>
       )}

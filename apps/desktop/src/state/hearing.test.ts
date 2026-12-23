@@ -81,6 +81,20 @@ it("throws a cancelled recording away", async () => {
   expect(asked.request).not.toHaveBeenCalled();
 });
 
+it("never delivers words that were cancelled while being written", async () => {
+  const deliver = vi.fn();
+  let answer: (value: unknown) => void = () => undefined;
+  asked.request.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  await startListening(deliver);
+  stopListening();
+  await vi.waitFor(() => expect(asked.request).toHaveBeenCalled());
+  cancelListening();
+  expect(useHearing.getState().phase).toBe("idle");
+  answer({ type: "transcript", data: { text: "你好" } });
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(deliver).not.toHaveBeenCalled();
+});
+
 it("says why it could not hear", async () => {
   asked.request.mockRejectedValue(new RequestError("hearing_failed", ""));
   await startListening(vi.fn());

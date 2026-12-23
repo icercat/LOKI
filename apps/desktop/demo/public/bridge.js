@@ -47,7 +47,8 @@
   narrow.textContent = `@media (max-width: 640px) {
     html .app, html .app.has-sheet { grid-template-columns: minmax(0, 1fr); }
     html .sidebar { display: none; }
-    html.show-list .sidebar { display: flex; position: fixed; inset: 0; z-index: 9; background: Canvas; }
+    html .thread { margin: 0; border-radius: 0; }
+    html.show-list .sidebar { display: flex; position: fixed; inset: 0; z-index: 9; background: var(--canvas); }
   }`;
   document.head.append(narrow);
   const root = document.documentElement;

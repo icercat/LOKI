@@ -2,7 +2,8 @@
 // input; an older one shows as settled.
 import { type FormEvent, useId, useState } from "react";
 import { Icon } from "../ui/Icon";
-import { Ticket } from "./Ticket";
+import { Slider } from "../ui/Slider";
+import { Panel } from "./Panel";
 import type { ComponentOf, Field } from "./types";
 
 export interface Acting {
@@ -17,31 +18,31 @@ export function Checklist({ title, items, isLive }: ComponentOf<"checklist"> & A
   const isDone = (place: number) => ticked[place] ?? items[place]?.done === true;
   const count = items.filter((_, place) => isDone(place)).length;
   return (
-    <Ticket
+    <Panel
       kind="checklist"
       title={title}
-      aside={<span className="ticket-count">{`${count} / ${items.length}`}</span>}
+      aside={<span className="panel-aside">{`${count} / ${items.length}`}</span>}
     >
-      <ul className="punches">
+      <ul>
         {items.map((item, place) => (
           <li key={place}>
             <button
               type="button"
-              className="punch"
+              className="tick"
               role="checkbox"
               aria-checked={isDone(place)}
               disabled={!isLive}
               onClick={() => setTicked((known) => ({ ...known, [place]: !isDone(place) }))}
             >
-              <span className="punch-hole">
-                <Icon name="check" size={14} />
+              <span className="tick-box">
+                <Icon name="check" size={13} />
               </span>
-              <span className="punch-text">{item.text}</span>
+              <span className="tick-text">{item.text}</span>
             </button>
           </li>
         ))}
       </ul>
-    </Ticket>
+    </Panel>
   );
 }
 
@@ -59,7 +60,7 @@ export function Choices({ prompt, options, isLive, onSend }: ComponentOf<"choice
           <button
             key={option}
             type="button"
-            className="tear"
+            className="choice"
             aria-pressed={picked === option}
             disabled={!isLive || picked !== null}
             onClick={() => void pick(option)}
@@ -102,9 +103,23 @@ export function Form({ title, fields, submit, isLive, onSend }: ComponentOf<"for
     if (!(await onSend(lines.join("\n")))) setSent(false);
   };
 
+  const foot = (
+    <div className="panel-foot form-foot">
+      {isSent && (
+        <span className="form-sent">
+          <Icon name="check" size={15} />
+          已送出
+        </span>
+      )}
+      <button type="submit" className="button button-key" disabled={!isOpen || !lines.length}>
+        {submit ?? "送出"}
+      </button>
+    </div>
+  );
+
   return (
-    <Ticket kind="form" title={title}>
-      <form onSubmit={(event) => void send(event)}>
+    <form onSubmit={(event) => void send(event)}>
+      <Panel kind="form" title={title} foot={foot}>
         <fieldset disabled={!isOpen}>
           {fields.map((field) => (
             <FormField
@@ -115,14 +130,8 @@ export function Form({ title, fields, submit, isLive, onSend }: ComponentOf<"for
             />
           ))}
         </fieldset>
-        <div className="form-foot">
-          <button type="submit" className="button button-key" disabled={!isOpen || !lines.length}>
-            {submit ?? "送出"}
-          </button>
-          {isSent && <span className="stamp">已送出</span>}
-        </div>
-      </form>
-    </Ticket>
+      </Panel>
+    </form>
   );
 }
 
@@ -137,7 +146,7 @@ function FormField({ field, value, onChange }: FieldProps) {
   const { label, kind } = field;
   if (kind === "toggle") {
     return (
-      <div className="slip-row">
+      <div className="form-row">
         <span id={id}>{label}</span>
         <button
           type="button"
@@ -156,7 +165,7 @@ function FormField({ field, value, onChange }: FieldProps) {
     onChange: (event: { target: { value: string } }) => onChange(event.target.value),
   };
   return (
-    <div className="slip-row">
+    <div className="form-row">
       <label htmlFor={id}>{label}</label>
       {kind === "select" ? (
         <select className="input" {...shared}>
@@ -165,8 +174,14 @@ function FormField({ field, value, onChange }: FieldProps) {
           ))}
         </select>
       ) : kind === "range" ? (
-        <span className="slip-range">
-          <input type="range" className="slider" min={field.min} max={field.max} {...shared} />
+        <span className="form-range">
+          <Slider
+            id={id}
+            min={field.min ?? 0}
+            max={field.max ?? 100}
+            value={Number(value)}
+            onChange={shared.onChange}
+          />
           <output htmlFor={id}>{value}</output>
         </span>
       ) : (

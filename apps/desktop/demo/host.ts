@@ -299,6 +299,7 @@ const status = (): ServerMessage => ({
       model_state: "ready",
       context_tokens: 32_768,
       can_speak: false,
+      can_hear: false,
     },
   },
 });

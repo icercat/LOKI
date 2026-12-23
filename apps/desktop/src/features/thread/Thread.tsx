@@ -53,7 +53,7 @@ export function Thread() {
     if (following.current) follow("instant");
   }, [turns]);
 
-  // A panel opening or a ticket growing must not push the end out of sight.
+  // A panel opening or a card growing must not push the end out of sight.
   useEffect(() => {
     const element = scroller.current;
     if (!element || typeof ResizeObserver === "undefined") return;
@@ -98,9 +98,7 @@ export function Thread() {
             最新訊息
           </button>
         )}
-        <div className="composer-column">
-          <Composer key={openId} conversationId={openId} />
-        </div>
+        <Composer key={openId} conversationId={openId} />
       </div>
     </main>
   );
@@ -118,28 +116,23 @@ function useShortcutKeys(): string {
   return shortcut;
 }
 
-/** A conversation with nothing in it: the character waiting at the first stop. */
+/** A conversation with nothing in it: the character waits on the composer. */
 function Start({ isScripted }: { isScripted: boolean }) {
   const character = useTheme((state) => state.character);
   const shortcut = useShortcutKeys();
   return (
     <div className="start">
-      <div className="start-head">
-        <Sprite className="start-mark" character={character} action="idle" height={186} />
-        <div className="start-words">
-          <h2 className="start-title">時間線從這裡開始</h2>
-          {shortcut && (
-            <p className="start-hint">
-              在其他程式裡按 <Keys shortcut={shortcut} /> 快速問
-            </p>
-          )}
-        </div>
-      </div>
-      <div className="start-line" />
+      <Sprite className="start-mark" character={character} action="idle" height={132} />
+      <h2 className="start-title">想聊什麼</h2>
+      {shortcut && (
+        <p className="start-hint">
+          在其他程式裡按 <Keys shortcut={shortcut} /> 快速問
+        </p>
+      )}
       {isScripted && (
         <div className="choices-row start-lines">
           {REHEARSALS.map((line) => (
-            <button key={line} type="button" className="tear" onClick={() => void sendMessage(line)}>
+            <button key={line} type="button" className="choice" onClick={() => void sendMessage(line)}>
               {line}
             </button>
           ))}

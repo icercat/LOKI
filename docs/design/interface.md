@@ -1,64 +1,60 @@
-# Loki interface: the line and the tickets
+# Loki interface: layers
 
-## Three directions considered
+Loki looks like well-made contemporary software whose parts are real sheets of material. Depth says what a thing is: what lies low is background, what is raised can be read or picked up, what floats is being used now. Fine edges and stacked shadows carry it; there is no ornament.
 
-1. **The line and the tickets.** A conversation is a transit line in the theme colour, and everything Loki hands you is die-cut card stock you can punch or tear. A screenshot shows one thick yellow line with stations down the page, a side track ending in a buffer where a reply failed, and a perforated ticket with a chart on it.
-2. **Inside the creature.** Panels are big ink blobs with horn-shaped corners. A screenshot shows black rounded masses and yellow points. Rejected: the shape is the only idea, and it tires within a day.
-3. **Field notebook.** Ruled pages, margin notes, taped-in cards. Rejected: any journaling or AI notes app could ship it.
+The tokens are in `apps/desktop/src/styles/tokens.css`.
 
-Direction 1 is the one built. It grows out of what the product already is (a timeline with branches and an inspectable record), so none of it is added for looks.
+## Surfaces
 
-## The idea
+| Layer | Used for |
+|---|---|
+| Canvas | The window itself: the sidebar lies directly on it |
+| Sheet | The conversation and the trace, set in 8px from the window's edge |
+| Raised | Cards, buttons, your messages, the selected row |
+| Float | The composer, dialogs, the quick window, the character's bubble |
+| Tray | A shallow recess that holds raised cards |
+| Well | Cut into a surface: inputs, tracks, the bed of a segmented control |
 
-- **Line.** 10px in the theme accent with an ink edge. It is painted from the first message to the newest answer, where the character stands; from there to the input it is an empty track, not yet travelled.
-- **Station.** Each message you send is a stop: a ring on the line and your words set large, with the time. The reply follows underneath. No chat bubbles.
-- **Side track.** A failed or stopped attempt leaves the line and ends in a buffer stop. It opens the record of that attempt.
-- **Ticket.** Components in a reply, tool approval and the quick window are card stock: notched edges, a perforation where a part comes away, a stub for the label.
-- **Timetable.** The trace is read as a timetable: stops down a line, each with its duration.
-- **The character** stands at the head of the line, next to the newest answer. It is the only illustration.
+**Tray and card** is the one container. A tray carries the title, one or more raised cards carry the content, and actions sit on the tray below. Every part Loki writes, tool approval and the figures in the trace use it (`src/genui/Panel.tsx`, `src/styles/surfaces.css`).
+
+## Edges and shadows
+
+- `--hair` is one device pixel at any scale. It is drawn as a shadow, so it never takes up space.
+- `--lit` is light from above: a bright top edge and a trace of shade at the bottom.
+- `--e1` to `--e4` stack the edge, the light, a tight contact shadow and wider, softer ones with negative spread. 1 is a control, 2 a card, 3 the composer, 4 a dialog. `--e2-in` is 2 inside a tray, where the shade has to end within the rim.
+- Shadows are tinted with the ink's own hue, never plain grey.
+- In the dark a shadow says little: a higher surface is lighter, with a brighter edge.
+
+The quick window and the character's window are transparent, so their shadows must end inside the clear margin: `QUICK_EDGE` in `Quick.tsx` (24px) equals `--clear` in `quick.css`; the bubble has 10px at each side.
+
+## Shape and space
+
+Nested corners share a centre: inner radius = outer radius − padding (card 12, padding 4, tray 16). 4px grid. Reading measure 712px.
 
 ## Type
 
-| Role | Face |
-|---|---|
-| Stations and headings | Chiron GoRound TC 700, rounded like the character |
-| Big figures | Bricolage Grotesque 700, tabular |
-| Body | Geist, Noto Sans TC for Chinese |
-| Records, addresses, tokens | Geist Mono |
-
-All OFL, bundled from Fontsource, so Windows and macOS draw the same letters.
+Geist with Noto Sans TC. Geist Mono only for addresses, commands and identifiers. Hierarchy comes from weight (500 and 600), size and colour. Figures are tabular. Fonts are bundled, so Windows and macOS draw the same letters.
 
 ## Colour
 
-A theme supplies `--accent`, `--ground`, `--ink`; `--on-accent` is whichever of ink or white reads on the accent. Everything else is mixed from these.
+A theme supplies `--accent`, `--ground` and `--ink`; `--on-accent` is whichever of ink or white reads on the accent. Everything else is mixed from these.
 
-The accent marks *where you are and what you can take*: the line, the open conversation, send, a switch that is on, the newest bar of a chart. It is never used as text colour. Status colours are only for status. Ground is white; dark mode is near-black with the card stock raised one step, and the line keeps full strength.
+The accent is for send, what is switched on, the highlighted value of a chart and the small mark on the open conversation. It is never a text colour. Status colours are only for status.
 
-## Material
+## Conversation
 
-- Card stock has a faint paper grain, a die-cut outline made with `drop-shadow` (so notches keep their edge), and no border-radius larger than 14px.
-- Perforation means "this part comes off or belongs apart". It is not a divider.
-- A punched hole means done. Choosing a tear-off stub sends it.
-- Depth has three levels: the page, a ticket lying on it, something floating (composer, dialog, quick window).
-
-## Spacing and shape
-
-4px grid. Line column 64px wide (52px in narrow windows), reading measure 680px. Controls 36 or 44 high. Radius 8 (controls inside tickets), 14 (tickets, panels), pill (buttons, composer keys).
+- Your message is a raised bubble on the right. Loki's reply is plain text on the sheet; only its parts are cards.
+- When a message was tried more than once, its attempts stand on a hairline above the reply. Each opens its trace.
+- The character stands by the newest answer and says what it is doing.
 
 ## Motion
 
-Only `transform`, `opacity`, `clip-path`, `filter`.
-
-- A ticket feeds out from its top edge as its line arrives (clip-path, 320ms).
-- A station drops onto the line when you send.
-- A punch scales into its hole; a stamp settles onto a sent form.
-- Panels slide in 280ms. Press is `scale(0.97)`.
-- Nothing loops except the character. Reduced motion removes all of it.
+120 to 240ms, only `transform`, `opacity` and colour. Raised things sink slightly when pressed; the key of a segmented control slides. Nothing loops except the character. Reduced motion removes all of it.
 
 ## Rules
 
-- The line is the only continuous coloured shape on screen.
-- One ticket style; components differ by layout, not by decoration.
-- No pulsing, glows, gradients for atmosphere, emoji icons or all-caps labels.
-- Text contrast 4.5:1 or better in both themes; focus is a 2px blue ring everywhere.
+- Depth must mean something. If two things do the same job, they lie at the same height.
+- No pulsing, glows, atmospheric gradients, textures, emoji icons or all-caps labels.
+- Text contrast is 4.5:1 or better in both themes. Keyboard focus is always visible.
+- Icons are drawn with a 1.5px stroke.
 - Parts Loki writes are data. They are validated, never markup, and only the newest finished reply accepts input.

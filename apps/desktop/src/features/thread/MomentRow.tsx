@@ -1,4 +1,4 @@
-import { type CSSProperties, memo } from "react";
+import { memo } from "react";
 import { plainText } from "../../genui/parse";
 import { STAGES } from "../../lib/explain";
 import { clock, number, seconds } from "../../lib/format";
@@ -8,11 +8,8 @@ import { readTurn, stopReading, useSpeech } from "../../state/speech";
 import { inspect, retryTurn, useLoki } from "../../state/store";
 import { CopyButton } from "../../ui/CopyButton";
 import { Icon } from "../../ui/Icon";
-import { Answer } from "./Answer";
-import { branchTop, Rail } from "./Rail";
-
-/** Longer than this, a message is set as text rather than as a station name. */
-const LONG_MESSAGE = 60;
+import { Answer, Waiting } from "./Answer";
+import { Now, Rail } from "./Rail";
 
 interface Props {
   moment: Moment;
@@ -20,35 +17,32 @@ interface Props {
 }
 
 export const MomentRow = memo(function MomentRow({ moment, isLast }: Props) {
-  const { current, branches } = moment;
+  const { current } = moment;
   const isCut = current.status === "failed" || current.status === "cancelled";
-  const isLong = current.user_text.length > LONG_MESSAGE || current.user_text.includes("\n");
-  const style = {
-    "--cut": `${branchTop(branches.length - 1)}px`,
-    minHeight: branches.length ? branchTop(branches.length) + 24 : undefined,
-  } as CSSProperties;
 
   return (
-    <li
-      className={`moment ${isLast ? "is-now" : ""} ${isCut ? "is-cut" : ""}`}
-      style={style}
-      data-turn={current.id}
-    >
-      <Rail moment={moment} isNow={isLast && !isCut} />
-      <div className="station">
-        <p className={isLong ? "said is-long" : "said"}>
+    <li className={isLast ? "moment is-now" : "moment"} data-turn={current.id}>
+      <div className="mine">
+        <p className="said">
           <span className="visually-hidden">你：</span>
           {current.user_text}
         </p>
-        <time className="station-time">{clock(current.created_at)}</time>
+        <time className="said-at">{clock(current.created_at)}</time>
       </div>
+      <Rail moment={moment} />
       <Answer turn={current} isLive={isLast && current.status === "completed"} />
-      <Foot turn={current} canRetry={isLast && isCut} />
+      <Foot turn={current} isNow={isLast && !isCut} canRetry={isLast && isCut} />
     </li>
   );
 });
 
-function Foot({ turn, canRetry }: { turn: TurnView; canRetry: boolean }) {
+interface FootProps {
+  turn: TurnView;
+  isNow: boolean;
+  canRetry: boolean;
+}
+
+function Foot({ turn, isNow, canRetry }: FootProps) {
   const isInspecting = useLoki((state) => state.inspecting === turn.id);
   const facts = isFinished(turn.status)
     ? [
@@ -64,6 +58,8 @@ function Foot({ turn, canRetry }: { turn: TurnView; canRetry: boolean }) {
 
   return (
     <div className="moment-foot">
+      {isNow && <Now turn={turn} />}
+      <Waiting turn={turn} />
       {canRetry && (
         <button type="button" className="button button-key" onClick={() => void retryTurn(turn)}>
           <Icon name="retry" size={15} />

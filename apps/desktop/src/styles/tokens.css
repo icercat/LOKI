@@ -1,4 +1,4 @@
-/* The line and the tickets. See docs/design/interface.md. */
+/* Layers. See docs/design/interface.md. */
 :root {
   color-scheme: light dark;
 
@@ -8,61 +8,137 @@
   --accent: #ffd84d;
   --on-accent: #0b0d10;
 
-  /* The page, and the counter it lies on. */
-  --counter: color-mix(in oklab, var(--ink) 4.5%, var(--ground));
-  --card: var(--ground);
-  --line: color-mix(in oklab, var(--ink) 11%, var(--ground));
-  --line-strong: color-mix(in oklab, var(--ink) 24%, var(--ground));
-  --control-line: color-mix(in oklab, var(--ink) 50%, var(--ground));
-  --ink-2: color-mix(in oklab, var(--ink) 80%, var(--ground));
-  --ink-3: color-mix(in oklab, var(--ink) 66%, var(--ground));
-  --wash: color-mix(in oklab, var(--ink) 6%, transparent);
+  /* The ink with its own hue brought out: tints greys and shadows alike. */
+  --slate: oklab(from var(--ink) 0.32 calc(a * 6) calc(b * 6));
+
+  /* Surfaces from the lowest up. The higher one lies, the lighter it is. */
+  --canvas: light-dark(
+    color-mix(in oklab, var(--slate) 7.5%, var(--ground)),
+    var(--ground)
+  );
+  --sheet: light-dark(
+    color-mix(in oklab, var(--slate) 1.2%, var(--ground)),
+    color-mix(in oklab, var(--ink) 5.5%, var(--ground))
+  );
+  --raised: light-dark(var(--ground), color-mix(in oklab, var(--ink) 11%, var(--ground)));
+  --float: light-dark(var(--ground), color-mix(in oklab, var(--ink) 13%, var(--ground)));
+  /* The frame around an input that floats. */
+  --frame-fill: light-dark(
+    color-mix(in oklab, var(--slate) 5%, var(--ground)),
+    color-mix(in oklab, var(--ink) 8%, var(--ground))
+  );
+
+  /* Cut into whatever they lie on. */
+  --tray: light-dark(color-mix(in srgb, var(--slate) 5%, transparent), rgb(0 0 0 / 0.24));
+  --well: light-dark(color-mix(in srgb, var(--slate) 6%, transparent), rgb(0 0 0 / 0.3));
+  --wash: color-mix(in srgb, var(--ink) 6%, transparent);
+
+  --ink-2: color-mix(in oklab, var(--ink) 84%, var(--ground));
+  --ink-3: color-mix(in oklab, var(--ink) 64%, var(--ground));
+  --line: color-mix(in srgb, var(--ink) 9%, transparent);
+  --mark: color-mix(in oklab, var(--ink) 26%, var(--ground));
 
   --focus: light-dark(#0b5cad, #8cc4ff);
   --negative: light-dark(#b3232b, #ff9ea3);
-  --negative-bg: light-dark(#fdeaea, #33100f);
+  --negative-bg: light-dark(#fbe9ea, #43201f);
   --danger: light-dark(#c4282f, #b3262d);
   --danger-hover: light-dark(#a81f26, #c93139);
-  --scrim: light-dark(rgb(11 13 16 / 0.4), rgb(0 0 0 / 0.62));
+  --scrim: light-dark(
+    color-mix(in srgb, var(--slate) 34%, transparent),
+    rgb(0 0 0 / 0.6)
+  );
 
-  /* The ink edge of the line. On a dark ground the accent needs none. */
-  --edge: light-dark(var(--ink), color-mix(in oklab, var(--accent) 55%, #000));
+  /* ── Edges: one device pixel, whatever the scale ───────── */
 
-  --shade: light-dark(rgb(16 24 40 / 0.14), rgb(0 0 0 / 0.55));
-  /* Card stock: a cut edge, then the little it lifts off the page. */
-  --die-cut: drop-shadow(0 0 1px light-dark(rgb(11 13 16 / 0.42), rgb(255 255 255 / 0.2)))
-    drop-shadow(0 3px 5px var(--shade));
-  --shadow-float: 0 18px 44px -16px light-dark(rgb(16 30 60 / 0.34), rgb(0 0 0 / 0.75)),
-    0 2px 6px light-dark(rgb(11 13 16 / 0.08), rgb(0 0 0 / 0.4));
-  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 .5 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='.13'/%3E%3C/svg%3E");
+  --hair: 1px;
+  --edge: light-dark(color-mix(in srgb, var(--slate) 11%, transparent), rgb(255 255 255 / 0.09));
+  --edge-strong: light-dark(
+    color-mix(in srgb, var(--slate) 20%, transparent),
+    rgb(255 255 255 / 0.17)
+  );
+  --accent-edge: color-mix(in oklab, var(--accent) 82%, #000);
 
-  --radius-s: 8px;
-  --radius-m: 14px;
-  --line-w: 10px;
-  --side-w: 248px;
-  --sheet-w: 392px;
-  --measure: 736px;
+  --ring: 0 0 0 var(--hair) var(--edge);
+  --ring-strong: 0 0 0 var(--hair) var(--edge-strong);
+  /* Light falls from above: a lit top edge, a trace of shade below. */
+  --lit: inset 0 1px 0 light-dark(rgb(255 255 255 / 0.9), rgb(255 255 255 / 0.07)),
+    inset 0 -1px 0 light-dark(color-mix(in srgb, var(--slate) 4%, transparent), rgb(0 0 0 / 0.16));
+
+  /* ── Shadows: contact, then wider and softer ───────────── */
+
+  --s-near: light-dark(color-mix(in srgb, var(--slate) 13%, transparent), rgb(0 0 0 / 0.42));
+  --s-mid: light-dark(color-mix(in srgb, var(--slate) 10%, transparent), rgb(0 0 0 / 0.34));
+  --s-far: light-dark(color-mix(in srgb, var(--slate) 14%, transparent), rgb(0 0 0 / 0.42));
+
+  /* 1: a control or a sheet at rest. */
+  --e1: var(--ring), var(--lit), 0 1px 1px -0.5px var(--s-near), 0 2px 4px -2px var(--s-mid);
+  /* 2: a card, something you can pick up. */
+  --e2: var(--ring), var(--lit), 0 1px 1px -0.5px var(--s-near), 0 3px 5px -2px var(--s-mid),
+    0 8px 14px -8px var(--s-far);
+  /* The same inside a tray, where the shade must end within the rim. */
+  --e2-in: var(--ring), var(--lit), 0 1px 1px -0.5px var(--s-near), 0 2px 3px -1px var(--s-mid),
+    0 4px 6px -4px var(--s-far);
+  /* 3: floats over the page. */
+  --e3: var(--ring), var(--lit), 0 1px 2px -0.5px var(--s-near), 0 5px 8px -4px var(--s-mid),
+    0 14px 22px -12px var(--s-far), 0 28px 44px -24px var(--s-far);
+  /* 4: covers the page. */
+  --e4: var(--ring-strong), var(--lit), 0 2px 3px -1px var(--s-near), 0 8px 14px -6px var(--s-mid),
+    0 24px 36px -16px var(--s-far), 0 56px 80px -32px
+    light-dark(color-mix(in srgb, var(--slate) 34%, transparent), rgb(0 0 0 / 0.6));
+  /* Below the surface. */
+  --e-tray: inset 0 0 0 var(--hair) color-mix(in srgb, var(--edge) 70%, transparent);
+  --e-well: inset 0 0 0 var(--hair) var(--edge), inset 0 1px 2px var(--s-mid);
+
+  /* ── Shape ─────────────────────────────────────────────── */
+
+  /* Nested corners share a centre: inner = outer - padding. */
+  --r-key: 6px;
+  --r-control: 9px;
+  --r-card: 12px;
+  --tray-pad: 4px;
+  --r-tray: calc(var(--r-card) + var(--tray-pad));
+  --r-sheet: 14px;
+  --gap: 8px;
+  --side-w: 244px;
+  --trace-w: 388px;
+  --measure: 712px;
 
   --font-body: "Geist Variable", "Noto Sans TC Variable", "PingFang TC", "Microsoft JhengHei",
     system-ui, sans-serif;
-  --font-title: "Bricolage Grotesque Variable", "Chiron GoRound TC Variable",
-    "Noto Sans TC Variable", sans-serif;
   --font-data: "Geist Mono Variable", "Noto Sans TC Variable", ui-monospace, monospace;
 
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
-  --ease-settle: cubic-bezier(0.34, 1.4, 0.64, 1);
-  --dur-fast: 150ms;
-  --dur-sheet: 280ms;
-  --dur-feed: 340ms;
+  --ease-slide: cubic-bezier(0.32, 0.72, 0, 1);
+  --dur-fast: 140ms;
+  --dur: 220ms;
+}
+
+@media (min-resolution: 1.25dppx) {
+  :root {
+    --hair: 0.8px;
+  }
+}
+
+/* A thinner line needs more ink to look the same. */
+@media (min-resolution: 1.5dppx) {
+  :root {
+    --hair: 0.6667px;
+    --edge: light-dark(color-mix(in srgb, var(--slate) 16%, transparent), rgb(255 255 255 / 0.12));
+    --edge-strong: light-dark(
+      color-mix(in srgb, var(--slate) 27%, transparent),
+      rgb(255 255 255 / 0.22)
+    );
+  }
+}
+
+@media (min-resolution: 2dppx) {
+  :root {
+    --hair: 0.5px;
+  }
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-}
-
-:root[data-theme="dark"] {
-  color-scheme: dark;
 }
 
 /* The built-in theme's dark ground; a chosen theme overrides it. */
@@ -74,19 +150,7 @@
 }
 
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --ground: #0e1013;
   --ink: #f3f4f6;
-}
-
-/* In the dark, card stock is raised one step off the page. */
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --card: color-mix(in oklab, var(--ink) 7%, var(--ground));
-    --counter: color-mix(in oklab, var(--ink) 3%, #000);
-  }
-}
-
-:root[data-theme="dark"] {
-  --card: color-mix(in oklab, var(--ink) 7%, var(--ground));
-  --counter: color-mix(in oklab, var(--ink) 3%, #000);
 }

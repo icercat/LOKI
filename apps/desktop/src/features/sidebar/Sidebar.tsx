@@ -35,7 +35,7 @@ export function Sidebar() {
     <nav className="sidebar" aria-label="對話">
       <div className={IS_MAC ? "sidebar-bar is-mac" : "sidebar-bar"} data-tauri-drag-region />
       <p className="sidebar-name">{name}</p>
-      <button type="button" className="button button-key compose" onClick={newConversation}>
+      <button type="button" className="button compose" onClick={newConversation}>
         <Icon name="compose" size={16} />
         新對話
         <kbd>{IS_MAC ? "⌘N" : "Ctrl N"}</kbd>
@@ -120,7 +120,7 @@ function HostButton() {
   return (
     <button type="button" className="host" onClick={() => openSettings(true)} aria-label="設定">
       <span className="host-face">
-        <Sprite character={character} action="idle" height={44} />
+        <Sprite character={character} action="idle" height={34} />
       </span>
       <span className="host-text">
         <span className="host-model">{model}</span>

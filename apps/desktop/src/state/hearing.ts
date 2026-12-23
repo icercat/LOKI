@@ -25,6 +25,8 @@ interface Session {
 }
 
 let session: Session | null = null;
+/** Let go, but its words have not arrived yet. */
+let unwritten: Session | null = null;
 
 const reasonOf = (error: unknown): string => {
   const name = error instanceof Error ? error.name : "";
@@ -105,11 +107,22 @@ export async function startListening(deliver: (text: string) => unknown): Promis
       release(current);
       if (current.isOver) return;
       session = null;
+      unwritten = current;
       enter("writing");
       void write(new Blob(pieces, { type: recorder.mimeType }))
-        .then((text) => (text ? deliver(text) : notify("沒有聽到說話的聲音")))
-        .catch((error: unknown) => notify(reasonOf(error)))
-        .finally(() => enter("idle"));
+        .then((text) => {
+          if (current.isOver) return;
+          if (text) deliver(text);
+          else notify("沒有聽到說話的聲音");
+        })
+        .catch((error: unknown) => {
+          if (!current.isOver) notify(reasonOf(error));
+        })
+        .finally(() => {
+          if (current.isOver) return;
+          unwritten = null;
+          enter("idle");
+        });
     };
     recorder.start();
     current.meter = measure(current.stream);
@@ -135,8 +148,17 @@ export function stopListening(): void {
   }
 }
 
-/** Throws the recording away. */
+/**
+ * Throws the recording away, or its words if they are still being written:
+ * by the time they arrive, another conversation may be open.
+ */
 export function cancelListening(): void {
+  if (unwritten) {
+    unwritten.isOver = true;
+    unwritten = null;
+    enter("idle");
+    notify("已取消聽寫");
+  }
   if (!session) return;
   const dropped = session;
   session = null;

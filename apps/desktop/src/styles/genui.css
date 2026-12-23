@@ -1,9 +1,12 @@
-/* ── Card stock ──────────────────────────────────────────── */
-
+/* What Loki lays out in a reply. Panel, card and foot are in surfaces.css. */
 .parts {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
+  gap: 12px;
+}
+
+.parts > * {
+  animation: arrive var(--dur) var(--ease-out);
 }
 
 .parts-note {
@@ -11,124 +14,68 @@
   color: var(--ink-3);
 }
 
-.ticket {
-  min-width: 0;
-  filter: var(--die-cut);
-  line-height: 1.55;
-  animation: feed var(--dur-feed) var(--ease-out);
-}
-
-.ticket-part {
-  min-width: 0;
-  padding: 16px 20px;
-  background: var(--grain), var(--card);
-}
-
-.ticket-part:first-child {
-  border-radius: var(--radius-m) var(--radius-m) 0 0;
-}
-
-.ticket-part:last-child {
-  border-radius: 0 0 var(--radius-m) var(--radius-m);
-}
-
-.ticket-part:only-child {
-  border-radius: var(--radius-m);
-}
-
-/* Parts meet in a perforation with a notch at each end. */
-.ticket-part:not(:only-child):first-child {
-  mask:
-    radial-gradient(circle 8px at 0 100%, #0000 97%, #000),
-    radial-gradient(circle 8px at 100% 100%, #0000 97%, #000);
-  mask-composite: intersect;
-}
-
-.ticket-part + .ticket-part {
-  border-top: 2px dotted var(--line-strong);
-  mask:
-    radial-gradient(circle 8px at 0 -1px, #0000 97%, #000),
-    radial-gradient(circle 8px at 100% -1px, #0000 97%, #000);
-  mask-composite: intersect;
-}
-
-.ticket-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 16px;
-  padding-block: 12px;
-}
-
-.ticket-title {
-  font: 700 16px/1.45 var(--font-title);
-  color: var(--ink);
-}
-
-.ticket-count {
-  font: 700 15px/1 var(--font-title);
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-3);
-}
-
-/* ── Figures ─────────────────────────────────────────────── */
-
-.ticket.is-stats .ticket-part {
-  padding: 4px 0;
-  container-type: inline-size;
-}
+/* ── Figures: one card each ──────────────────────────────── */
 
 .stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
-  overflow: hidden;
+  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
+  gap: var(--tray-pad);
+  /* Measured here, so that all figures in a row get one size. */
+  container-type: inline-size;
 }
 
-/* The perforation left of each figure; the first of a row falls outside. */
+/* Two abreast on a phone: an odd one out takes the whole row. */
+@media (max-width: 460px) {
+  .stat:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+}
+
 .stat {
-  margin: 8px 0 8px -2px;
-  padding: 4px 20px;
-  border-left: 2px dotted var(--line-strong);
+  padding: 12px 16px 13px;
 }
 
 .stat dt {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-3);
 }
 
 .stat-value {
-  font: 750 clamp(20px, 4.6cqi, 32px) / 1.3 var(--font-title);
-  letter-spacing: -0.02em;
+  margin-top: 3px;
+  font-size: clamp(18px, 3.6cqi, 25px);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.025em;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
   color: var(--ink);
 }
 
 .stat-change {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 4px;
-  margin-top: 2px;
-  padding: 1px 8px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-  background: var(--wash);
+  margin-top: 4px;
+  font-size: 12.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
   color: var(--ink-2);
 }
 
 /* ── Table ───────────────────────────────────────────────── */
 
-.ticket.is-table .ticket-part:last-child {
-  padding: 4px 0 8px;
+.panel.is-table .panel-card {
+  padding: 0;
+  overflow: hidden;
 }
 
 .table-scroll {
+  padding: 2px 0 4px;
   overflow-x: auto;
 }
 
 .table-scroll:focus-visible {
+  border-radius: var(--r-card);
   outline-offset: -2px;
 }
 
@@ -148,28 +95,30 @@
 
 .table-scroll th:first-child,
 .table-scroll td:first-child {
-  padding-left: 20px;
-  font-weight: 600;
+  padding-left: 16px;
+}
+
+.table-scroll td:first-child {
+  font-weight: 500;
 }
 
 .table-scroll th:last-child,
 .table-scroll td:last-child {
-  padding-right: 20px;
+  padding-right: 16px;
 }
 
 .table-scroll th {
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 12.5px;
+  font-weight: 500;
   color: var(--ink-3);
-  border-bottom: 1.5px solid var(--ink);
 }
 
-.table-scroll tbody tr + tr td {
+.table-scroll td {
   border-top: 1px solid var(--line);
 }
 
 .table-scroll tbody tr:hover {
-  background: var(--wash);
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
 }
 
 .table-scroll .is-number {
@@ -178,29 +127,37 @@
 
 /* ── Chart ───────────────────────────────────────────────── */
 
+.panel.is-chart .panel-card {
+  padding: 16px 12px 8px 14px;
+}
+
 .chart-readout {
   display: flex;
-  align-items: baseline;
-  gap: 6px;
+  align-items: center;
+  gap: 5px;
   margin-left: auto;
-  font-size: 12.5px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
   color: var(--ink-3);
 }
 
-.chart-readout strong {
-  font: 750 24px/1.2 var(--font-title);
-  font-variant-numeric: tabular-nums;
-  color: var(--ink);
+/* The same colour as the point it reads. */
+.chart-readout::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  margin-right: 2px;
+  border-radius: 3px;
+  background: var(--accent);
+  box-shadow: inset 0 0 0 var(--hair) var(--accent-edge);
 }
 
-.chart-at {
-  align-self: center;
-  margin-right: 4px;
-  padding: 1px 9px;
-  border-radius: 999px;
+.chart-readout strong {
+  margin-left: 4px;
+  font-size: 14.5px;
   font-weight: 600;
-  color: var(--on-accent);
-  background: var(--accent);
+  letter-spacing: -0.01em;
+  color: var(--ink);
 }
 
 .chart svg {
@@ -208,59 +165,70 @@
   overflow: visible;
 }
 
-.chart-rule {
+.chart-rule,
+.chart-zero {
   stroke: var(--line);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
 }
 
 .chart-zero {
-  stroke: var(--ink);
-  stroke-width: 1.5;
+  stroke: var(--mark);
 }
 
 .chart-tick,
 .chart-label {
-  font: 500 11.5px var(--font-body);
+  font: 400 12px var(--font-body);
   font-variant-numeric: tabular-nums;
   fill: var(--ink-3);
 }
 
 .chart-label.is-active {
-  font-weight: 700;
+  font-weight: 600;
   fill: var(--ink);
 }
 
+/* The column under the pointer. */
+.chart-band {
+  fill: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+
+.chart-guide {
+  stroke: var(--mark);
+  stroke-width: 1;
+}
+
 .chart-bar {
-  fill: color-mix(in oklab, var(--ink) 16%, var(--card));
+  fill: color-mix(in oklab, var(--ink) 15%, var(--raised));
 }
 
 .chart-bar.is-active {
   fill: var(--accent);
-  stroke: var(--edge);
-  stroke-width: 1.5;
+  stroke: var(--accent-edge);
+  stroke-width: var(--hair);
 }
 
-.chart-edge,
+.chart-area {
+  fill: color-mix(in srgb, var(--ink) 4.5%, transparent);
+}
+
 .chart-route {
   fill: none;
-  stroke: var(--edge);
-  stroke-width: 7;
+  stroke: var(--ink);
+  stroke-width: 1.75;
   stroke-linejoin: round;
   stroke-linecap: round;
 }
 
-.chart-route {
-  stroke: var(--accent);
-  stroke-width: 4;
-}
-
-.chart-station {
-  fill: var(--card);
+.chart-point {
+  fill: var(--raised);
   stroke: var(--ink);
-  stroke-width: 2.5;
+  stroke-width: 1.5;
 }
 
-.chart-station.is-active {
-  stroke-width: 4;
+.chart-point.is-active {
+  fill: var(--accent);
+  stroke-width: 1.75;
 }
 
 .chart-hit {
@@ -276,146 +244,159 @@
 /* ── Card ────────────────────────────────────────────────── */
 
 .card-title {
-  font: 800 22px/1.4 var(--font-title);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.45;
   color: var(--ink);
 }
 
 .card-text {
-  margin-top: 4px;
+  margin-top: 3px;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--ink-2);
 }
 
 .facts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   gap: 12px 20px;
+  padding: 11px 16px 10px;
+  font-size: 14px;
 }
 
 .facts dt {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--ink-3);
 }
 
 .facts dd {
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink);
 }
 
-/* ── Checklist: a punch card ─────────────────────────────── */
+/* ── Checklist ───────────────────────────────────────────── */
 
-.ticket.is-checklist .ticket-part:last-child {
-  padding: 8px 10px;
+.panel.is-checklist .panel-card {
+  padding: 5px;
 }
 
-.punch {
+.tick {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: 11px;
   width: 100%;
-  padding: 7px 10px;
-  border-radius: var(--radius-s);
+  padding: 7px 11px;
+  border-radius: 7px;
+  font-size: 14px;
+  line-height: 22px;
   color: var(--ink);
   transition: background-color var(--dur-fast) ease-out;
 }
 
-.punch:hover:not(:disabled) {
-  background: var(--wash);
+.tick:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
 }
 
-.punch-hole {
+.tick-box {
   display: grid;
   place-items: center;
   flex: none;
-  width: 22px;
-  height: 22px;
-  margin-top: 1px;
-  border-radius: 50%;
-  box-shadow: inset 0 0 0 2px var(--control-line);
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  border-radius: 6px;
+  color: var(--on-accent);
+  background: var(--well);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--ink) 42%, transparent),
+    inset 0 1px 2px var(--s-mid);
 }
 
-.punch-hole svg {
+.tick-box svg {
   opacity: 0;
-  transform: scale(0.4);
+  transform: scale(0.6);
   transition:
     opacity var(--dur-fast) ease-out,
-    transform 260ms var(--ease-settle);
+    transform var(--dur) var(--ease-out);
 }
 
-/* Punched through: you see the dark behind the card. */
-.punch[aria-checked="true"] .punch-hole {
-  color: var(--ground);
-  background: var(--ink);
-  box-shadow: inset 0 2px 3px rgb(0 0 0 / 0.5);
+.tick[aria-checked="true"] .tick-box {
+  background: var(--accent);
+  box-shadow:
+    inset 0 0 0 var(--hair) var(--accent-edge),
+    inset 0 1px 0 rgb(255 255 255 / 0.4),
+    0 1px 2px var(--s-mid);
 }
 
-.punch[aria-checked="true"] .punch-hole svg {
+.tick[aria-checked="true"] .tick-box svg {
   opacity: 1;
   transform: scale(1);
 }
 
-.punch[aria-checked="true"] .punch-text {
+.tick[aria-checked="true"] .tick-text {
   color: var(--ink-3);
   text-decoration: line-through;
+  text-decoration-thickness: 1px;
 }
 
-/* ── Stops ───────────────────────────────────────────────── */
+/* ── Timeline ────────────────────────────────────────────── */
 
 .stops {
   display: grid;
+  grid-template-columns: fit-content(96px) minmax(0, 1fr);
+  column-gap: 34px;
+  row-gap: 16px;
+  font-size: 14px;
 }
 
 .stop {
   position: relative;
   display: grid;
-  grid-template-columns: 62px minmax(0, 1fr);
-  column-gap: 34px;
-  padding: 7px 0;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
 }
 
-/* A short line of its own, with a ring at each stop. */
-.stop::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 76px;
-  width: 6px;
-  background: var(--accent);
-  box-shadow:
-    inset 1px 0 var(--edge),
-    inset -1px 0 var(--edge);
-}
-
-.stop:first-child::before {
-  top: 14px;
-}
-
-.stop:last-child::before {
-  bottom: calc(100% - 20px);
-}
-
+/* A hairline through a small node for each stop, placed from the words. */
+.stop::before,
 .stop::after {
   content: "";
   position: absolute;
-  top: 11px;
-  left: 72px;
-  width: 14px;
-  height: 14px;
-  border: 3px solid var(--ink);
+  grid-column: 2;
+}
+
+.stop:not(:last-child)::before {
+  top: 18px;
+  bottom: -20px;
+  left: -17.5px;
+  width: 1px;
+  background: var(--mark);
+}
+
+.stop::after {
+  top: 7px;
+  left: -21px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background: var(--card);
+  background: var(--raised);
+  box-shadow:
+    inset 0 0 0 1.5px var(--ink-2),
+    0 1px 2px var(--s-mid);
 }
 
 .stop-time {
   grid-column: 1;
-  font: 700 14px/1.55 var(--font-title);
+  font-size: 13px;
+  line-height: 21px;
   font-variant-numeric: tabular-nums;
   text-align: right;
-  color: var(--ink);
+  color: var(--ink-3);
 }
 
 .stop-title {
   grid-column: 2;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink);
 }
 
@@ -429,50 +410,56 @@
 
 .choices-prompt {
   margin-bottom: 8px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 500;
   color: var(--ink);
 }
 
-/* ── Form: a slip to fill in ─────────────────────────────── */
+/* ── Form ────────────────────────────────────────────────── */
 
-.ticket.is-form .ticket-part:last-child {
-  padding-top: 6px;
+.panel.is-form .panel-card {
+  padding: 4px 16px;
 }
 
-.slip-row {
+.form-row {
   display: grid;
-  grid-template-columns: minmax(80px, 0.45fr) minmax(0, 1fr);
+  grid-template-columns: minmax(80px, 0.5fr) minmax(0, 1fr);
   align-items: center;
   gap: 16px;
   min-height: 52px;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--line);
-  font-weight: 600;
+  padding: 7px 0;
+  font-size: 14px;
+  font-weight: 500;
   color: var(--ink);
 }
 
-.slip-row .input {
+.form-row + .form-row {
+  border-top: 1px solid var(--line);
+}
+
+.form-row .input {
   font-weight: 400;
 }
 
-.slip-row .switch {
-  justify-self: start;
+.form-row .switch {
+  justify-self: end;
 }
 
-.slip-range {
+.form-range {
   display: flex;
   align-items: center;
   gap: 12px;
 }
 
-.slip-range .slider {
+.form-range .slider {
   flex: 1;
   min-width: 0;
 }
 
-.slip-range output {
-  min-width: 3ch;
-  font: 750 20px/1 var(--font-title);
+.form-range output {
+  min-width: 2ch;
+  font-size: 15px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
@@ -480,25 +467,18 @@
 .form-foot {
   display: flex;
   align-items: center;
-  gap: 16px;
-  margin-top: 16px;
+  justify-content: flex-end;
+  gap: 12px;
 }
 
-.stamp {
-  padding: 3px 12px;
-  border: 2.5px solid var(--ink);
-  border-radius: 6px;
-  font: 800 15px/1.4 var(--font-title);
-  color: var(--ink);
-  transform: rotate(-6deg);
-  animation: stamp 300ms var(--ease-settle);
-}
-
-@keyframes stamp {
-  from {
-    opacity: 0;
-    transform: rotate(-12deg) scale(1.8);
-  }
+.form-sent {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
+  animation: arrive var(--dur) var(--ease-out);
 }
 
 /* ── Timer ───────────────────────────────────────────────── */
@@ -507,22 +487,26 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 20px;
+  gap: 6px 14px;
 }
 
 .timer-clock {
-  font: 750 56px/1.1 var(--font-title);
-  letter-spacing: -0.02em;
+  font-size: 46px;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -0.04em;
   font-variant-numeric: tabular-nums;
   color: var(--ink);
 }
 
 .timer-over {
-  padding: 3px 14px;
-  border-radius: 999px;
-  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--on-accent);
   background: var(--accent);
+  box-shadow: inset 0 0 0 var(--hair) var(--accent-edge);
 }
 
 .timer-keys {
@@ -532,11 +516,11 @@
 }
 
 .timer-track {
-  height: 10px;
-  margin-top: 12px;
-  border-radius: 5px;
-  background: var(--wash);
-  box-shadow: inset 0 0 0 1px var(--line-strong);
+  height: 6px;
+  margin: 12px 0 2px;
+  border-radius: 3px;
+  background: var(--well);
+  box-shadow: var(--e-well);
   overflow: hidden;
 }
 
@@ -544,7 +528,7 @@
   display: block;
   height: 100%;
   background: var(--accent);
-  box-shadow: inset 0 0 0 1.5px var(--edge);
+  box-shadow: inset 0 0 0 var(--hair) var(--accent-edge);
   transform-origin: left;
   transition: transform 200ms linear;
 }

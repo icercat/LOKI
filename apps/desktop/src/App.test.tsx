@@ -18,6 +18,7 @@ const settings: Settings = {
   model: { kind: "openai_compatible", base_url: "https://one.example/v1", model: "a", key_url: "https://one.example/v1" },
   memory: { kind: "lexical", base_url: "", model: "" },
   voice: { kind: "off", base_url: "" },
+  hearing: { kind: "off", base_url: "" },
   avatar: { shown: false, size: 150 },
   watch: { enabled: false, every_minutes: 5, model: "", service: "" },
   sharing: false,

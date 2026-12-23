@@ -61,56 +61,58 @@ export function DeviceSection({ values, canManage, onChanged }: Props) {
       <h3 className="settings-heading" id="devices-heading">
         其他裝置
       </h3>
-      <div className="setting-row">
-        <div>
-          <p className="setting-name" id="sharing">
-            允許區網連線
-          </p>
-          <p className="setting-note">
-            {values.sharing ? (
-              <span className="data">{values.addresses.join("、")}</span>
-            ) : (
-              "內容未加密，限可信任的網路"
-            )}
-          </p>
+      <div className="rows">
+        <div className="setting-row">
+          <div>
+            <p className="setting-name" id="sharing">
+              允許區網連線
+            </p>
+            <p className="setting-note">
+              {values.sharing ? (
+                <span className="data">{values.addresses.join("、")}</span>
+              ) : (
+                "內容未加密，限可信任的網路"
+              )}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="switch"
+            role="switch"
+            aria-checked={values.sharing}
+            aria-labelledby="sharing"
+            disabled={isBusy}
+            onClick={() => run(async () => onChanged(await setSharing(!values.sharing)))}
+          />
         </div>
-        <button
-          type="button"
-          className="switch"
-          role="switch"
-          aria-checked={values.sharing}
-          aria-labelledby="sharing"
-          disabled={isBusy}
-          onClick={() => run(async () => onChanged(await setSharing(!values.sharing)))}
-        />
+        {devices.map((device) => (
+          <div className="setting-row" key={device.id}>
+            <div>
+              <p className="setting-name">{device.name}</p>
+              <p className="setting-note">
+                {device.online
+                  ? "已連線"
+                  : device.last_seen_at
+                    ? `上次連線 ${clock(device.last_seen_at)}`
+                    : "尚未連線"}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="button button-small"
+              disabled={isBusy}
+              onClick={() => void remove(device.id)}
+            >
+              移除
+            </button>
+          </div>
+        ))}
       </div>
       {problem && (
         <p className="settings-error" role="alert">
           {problem}
         </p>
       )}
-      {devices.map((device) => (
-        <div className="setting-row" key={device.id}>
-          <div>
-            <p className="setting-name">{device.name}</p>
-            <p className="setting-note">
-              {device.online
-                ? "已連線"
-                : device.last_seen_at
-                  ? `上次連線 ${clock(device.last_seen_at)}`
-                  : "尚未連線"}
-            </p>
-          </div>
-          <button
-            type="button"
-            className="button button-small"
-            disabled={isBusy}
-            onClick={() => void remove(device.id)}
-          >
-            移除
-          </button>
-        </div>
-      ))}
       {added && (
         <div className="token">
           <p className="setting-name">「{added.name}」的權杖，只顯示這一次</p>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Icon } from "../ui/Icon";
-import { Ticket } from "./Ticket";
+import { Panel } from "./Panel";
 import type { ComponentOf } from "./types";
 
 const TICK_MS = 200;
@@ -59,7 +59,7 @@ export function Timer({ id, title, seconds, isLive }: Props) {
   const reset = () => change({ left: full, until: null });
 
   return (
-    <Ticket kind="timer" title={title}>
+    <Panel kind="timer" title={title}>
       <div className="timer">
         <p className="timer-clock" role="timer" aria-label={title ?? "計時器"}>
           {clockOf(Math.ceil(left / 1000))}
@@ -87,6 +87,6 @@ export function Timer({ id, title, seconds, isLive }: Props) {
       <div className="timer-track" aria-hidden="true">
         <span style={{ transform: `scaleX(${left / full})` }} />
       </div>
-    </Ticket>
+    </Panel>
   );
 }

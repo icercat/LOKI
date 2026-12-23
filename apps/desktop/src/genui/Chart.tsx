@@ -1,10 +1,10 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { axisLabel, ticksFor, valueLabel } from "./scale";
-import { Ticket } from "./Ticket";
+import { Panel } from "./Panel";
 import type { ComponentOf, Point } from "./types";
 
 const HEIGHT = 190;
-const TOP = 10;
+const TOP = 8;
 const BOTTOM = 26;
 const RIGHT = 8;
 const AXIS_CHAR = 7;
@@ -46,6 +46,7 @@ export function Chart({ kind, title, unit, points }: ComponentOf<"chart">) {
   const slot = (width - left - RIGHT) / points.length;
   const x = (place: number) => left + slot * (place + 0.5);
   const y = (value: number) => TOP + ((high - value) / (high - low)) * (HEIGHT - TOP - BOTTOM);
+  const band = Math.min(slot, 64);
   const plot: Plot = { points, x, y, slot, active };
   const shown = points[active];
 
@@ -64,16 +65,25 @@ export function Chart({ kind, title, unit, points }: ComponentOf<"chart">) {
 
   const readout = shown && (
     <p className="chart-readout">
-      <span className="chart-at">{shown.label}</span>
+      <span>{shown.label}</span>
       <strong>{valueLabel(shown.value)}</strong>
       {unit && <span>{unit}</span>}
     </p>
   );
 
   return (
-    <Ticket kind="chart" title={title} aside={readout}>
+    <Panel kind="chart" title={title} aside={readout}>
       <div ref={box} className="chart">
         <svg width={width} height={HEIGHT} role="group" aria-label={title ?? "圖表"}>
+          <rect
+            className="chart-band"
+            x={x(active) - band / 2}
+            y={TOP - 4}
+            width={band}
+            height={HEIGHT - TOP - BOTTOM + 4}
+            rx={6}
+            aria-hidden="true"
+          />
           {ticks.map((tick) => (
             <g key={tick} aria-hidden="true">
               <line
@@ -122,19 +132,19 @@ export function Chart({ kind, title, unit, points }: ComponentOf<"chart">) {
           </g>
         </svg>
       </div>
-    </Ticket>
+    </Panel>
   );
 }
 
 function Bars({ points, x, y, slot, active }: Plot) {
-  const wide = Math.max(2, Math.min(slot * 0.62, 44));
+  const wide = Math.max(2, Math.min(slot * 0.5, 36));
   return (
     <g aria-hidden="true">
       {points.map(({ value }, place) => {
         const end = y(value);
         const base = y(0);
         // Rounded at the far end only; the near end sits on the zero line.
-        const r = Math.min(6, wide / 2, Math.abs(base - end));
+        const r = Math.min(5, wide / 2, Math.abs(base - end));
         const up = value >= 0 ? 1 : -1;
         const from = x(place) - wide / 2;
         const path = `M${from} ${base}V${end + r * up}Q${from} ${end} ${from + r} ${end}H${
@@ -152,24 +162,25 @@ function Bars({ points, x, y, slot, active }: Plot) {
   );
 }
 
-/** A line chart is drawn the way the conversation is: a line with stations. */
 function Route({ points, x, y, slot, active }: Plot) {
   const path = points
     .map(({ value }, place) => `${place ? "L" : "M"}${x(place)} ${y(value)}`)
     .join("");
-  const hasStations = slot >= 14;
+  const [first, last] = [x(0), x(points.length - 1)];
+  const hasPoints = slot >= 14;
   return (
     <g aria-hidden="true">
-      <path className="chart-edge" d={path} />
+      <path className="chart-area" d={`${path}L${last} ${y(0)}L${first} ${y(0)}Z`} />
+      <line className="chart-guide" x1={x(active)} x2={x(active)} y1={TOP} y2={y(0)} />
       <path className="chart-route" d={path} />
       {points.map(({ value }, place) =>
-        hasStations || place === active ? (
+        hasPoints || place === active ? (
           <circle
             key={place}
-            className={place === active ? "chart-station is-active" : "chart-station"}
+            className={place === active ? "chart-point is-active" : "chart-point"}
             cx={x(place)}
             cy={y(value)}
-            r={place === active ? 6 : 4}
+            r={place === active ? 5 : 3}
           />
         ) : null,
       )}

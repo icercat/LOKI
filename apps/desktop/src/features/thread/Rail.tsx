@@ -5,53 +5,43 @@ import type { Moment } from "../../state/reduce";
 import { inspect, useLoki } from "../../state/store";
 import { Sprite } from "../../ui/Sprite";
 
-const FIRST_BRANCH = 44;
-const BRANCH_STEP = 40;
-
-export const branchTop = (index: number) => FIRST_BRANCH + index * BRANCH_STEP;
-
-const describe = ({ attempt, status }: TurnView) =>
-  `第 ${attempt} 次${status === "failed" ? "失敗" : "已停止"}，查看過程`;
+const nameOf = ({ attempt, status }: TurnView) =>
+  `第 ${attempt} 次${status === "failed" ? "失敗" : "已停止"}`;
 
 /**
- * The timeline. Every attempt that ended early leaves a side track; the line
- * carries on only through the answer that was kept.
+ * All attempts at one message on a hairline, once there is more than one: those
+ * that ended early, then the one that was kept, if any.
  */
-export function Rail({ moment, isNow }: { moment: Moment; isNow: boolean }) {
+export function Rail({ moment: { current, branches } }: { moment: Moment }) {
   const inspecting = useLoki((state) => state.inspecting);
+  const isKept = !branches.includes(current);
+  if (branches.length + Number(isKept) < 2) return null;
   return (
     <div className="rail">
-      <span className="rail-line" />
-      <span className="rail-start" />
-      {moment.branches.map((turn, index) => (
+      {branches.map((turn) => (
         <button
           key={turn.id}
           type="button"
-          className={`branch is-${turn.status}`}
-          style={{ top: branchTop(index) }}
-          aria-label={describe(turn)}
-          title={describe(turn)}
+          className={`rail-stop is-${turn.status}`}
+          aria-label={`${nameOf(turn)}，查看過程`}
+          title="查看過程"
           aria-pressed={inspecting === turn.id}
           onClick={() => inspect(inspecting === turn.id ? null : turn.id)}
         >
-          <svg width="40" height="34" fill="none" aria-hidden="true">
-            <path className="spur-edge" d="M5 0C5 16 16 24 32 24" />
-            <path className="spur" d="M5 0C5 16 16 24 32 24" />
-            <path className="buffer" d="M33 16v16" />
-          </svg>
+          {nameOf(turn)}
         </button>
       ))}
-      {isNow && <Now turn={moment.current} />}
+      {isKept && <span className="rail-stop is-kept">第 {current.attempt} 次</span>}
     </div>
   );
 }
 
-/** The character stands where the timeline is now. */
-function Now({ turn }: { turn: TurnView }) {
+/** The character stands beside the newest answer. */
+export function Now({ turn }: { turn: TurnView }) {
   const character = useTheme((state) => state.character);
   return (
     <span className="rail-now">
-      <Sprite character={character} action={moodOf(turn.status)} height={66} />
+      <Sprite character={character} action={moodOf(turn.status)} height={44} />
     </span>
   );
 }

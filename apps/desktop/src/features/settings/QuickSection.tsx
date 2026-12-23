@@ -44,7 +44,7 @@ export function QuickSection({ saved, savedProblem, onSaved }: Props) {
   return (
     <section className="settings-section" aria-labelledby="quick-heading">
       <h3 className="settings-heading" id="quick-heading">
-        快速問
+        快速對話
       </h3>
       <p className="setting-note">在任何程式裡按快捷鍵，直接問 {name}</p>
       <div className="shortcut">

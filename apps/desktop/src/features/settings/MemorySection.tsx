@@ -118,25 +118,27 @@ function Memories() {
         記住的事
       </h3>
       {items.length === 0 && <p className="setting-note">目前沒有記憶</p>}
-      <ul className="memories">
-        {items.map((item) => (
-          <li key={item.id} className="memory">
-            <div>
-              <p className="memory-text">{item.text}</p>
-              <p className="setting-note">{clock(item.created_at)}</p>
-            </div>
-            <button
-              type="button"
-              className="icon-button"
-              aria-label={`刪除記憶：${item.text}`}
-              title="刪除"
-              onClick={() => void remove(item.id)}
-            >
-              <Icon name="delete" size={16} />
-            </button>
-          </li>
-        ))}
-      </ul>
+      {items.length > 0 && (
+        <ul className="rows">
+          {items.map((item) => (
+            <li key={item.id} className="setting-row">
+              <div>
+                <p className="memory-text">{item.text}</p>
+                <p className="setting-note">{clock(item.created_at)}</p>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={`刪除記憶：${item.text}`}
+                title="刪除"
+                onClick={() => void remove(item.id)}
+              >
+                <Icon name="delete" size={16} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }

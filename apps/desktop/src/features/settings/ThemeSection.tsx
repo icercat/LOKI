@@ -10,6 +10,7 @@ import {
   useTheme,
 } from "../../lib/theme";
 import { Icon } from "../../ui/Icon";
+import { Slider } from "../../ui/Slider";
 import { Sprite } from "../../ui/Sprite";
 import { ThemeEditor } from "./ThemeEditor";
 import { useApply } from "./useApply";
@@ -121,7 +122,7 @@ function Preview({ theme }: { theme: Theme }) {
   const style = { "--shown-ground": light.ground, "--shown-accent": light.accent } as CSSProperties;
   return (
     <span className="theme-preview" style={style}>
-      {character && <Sprite character={character} action="idle" height={92} />}
+      {character && <Sprite character={character} action="idle" height={84} />}
     </span>
   );
 }
@@ -142,31 +143,31 @@ function AvatarSettingsRows({ saved }: { saved: AvatarSettings }) {
       <h3 className="settings-heading" id="avatar-heading">
         桌面角色
       </h3>
-      <div className="setting-row">
-        <p className="setting-name" id="avatar-shown">
-          顯示在桌面上
-        </p>
-        <button
-          type="button"
-          className="switch"
-          role="switch"
-          aria-checked={avatar.shown}
-          aria-labelledby="avatar-shown"
-          onClick={() => void change({ ...avatar, shown: !avatar.shown })}
-        />
-      </div>
-      {avatar.shown && (
-        <label className="setting-row">
-          <span className="setting-name">大小</span>
-          <input
-            type="range"
-            className="slider"
-            {...SIZES}
-            value={avatar.size}
-            onChange={(event) => void change({ ...avatar, size: Number(event.target.value) })}
+      <div className="rows">
+        <div className="setting-row">
+          <p className="setting-name" id="avatar-shown">
+            顯示在桌面上
+          </p>
+          <button
+            type="button"
+            className="switch"
+            role="switch"
+            aria-checked={avatar.shown}
+            aria-labelledby="avatar-shown"
+            onClick={() => void change({ ...avatar, shown: !avatar.shown })}
           />
-        </label>
-      )}
+        </div>
+        {avatar.shown && (
+          <label className="setting-row">
+            <span className="setting-name">大小</span>
+            <Slider
+              {...SIZES}
+              value={avatar.size}
+              onChange={(event) => void change({ ...avatar, size: Number(event.target.value) })}
+            />
+          </label>
+        )}
+      </div>
       {problem && (
         <p className="settings-error" role="alert">
           {problem}

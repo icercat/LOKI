@@ -92,24 +92,26 @@ export function WatchSection({ values }: { values: Settings }) {
         <h3 className="settings-heading" id="watch-heading">
           看螢幕
         </h3>
-        <div className="setting-row">
-          <div>
-            <p className="setting-name" id="watch-enabled">
-              定時看螢幕，有事才開口
-            </p>
-            <p className="setting-note">
-              截圖會傳給{receiver(values.model.base_url)}上的 {watch.model || values.model.model}
-              ，不會存檔
-            </p>
+        <div className="rows">
+          <div className="setting-row">
+            <div>
+              <p className="setting-name" id="watch-enabled">
+                定時看螢幕，有事才開口
+              </p>
+              <p className="setting-note">
+                截圖會傳給{receiver(values.model.base_url)}上的 {watch.model || values.model.model}
+                ，不會存檔
+              </p>
+            </div>
+            <button
+              type="button"
+              className="switch"
+              role="switch"
+              aria-checked={watch.enabled}
+              aria-labelledby="watch-enabled"
+              onClick={() => void change({ enabled: !watch.enabled })}
+            />
           </div>
-          <button
-            type="button"
-            className="switch"
-            role="switch"
-            aria-checked={watch.enabled}
-            aria-labelledby="watch-enabled"
-            onClick={() => void change({ enabled: !watch.enabled })}
-          />
         </div>
         {watch.enabled && !values.avatar.shown && (
           <p className="setting-note">桌面角色隱藏時不會看螢幕，請到「主題」開啟</p>
@@ -146,7 +148,7 @@ export function WatchSection({ values }: { values: Settings }) {
         )}
       </section>
       <section className="settings-section" aria-labelledby="look-heading">
-        <div className="setting-row">
+        <div className="settings-headline">
           <h3 className="settings-heading" id="look-heading">
             上次看到的畫面
           </h3>
@@ -166,7 +168,7 @@ export function WatchSection({ values }: { values: Settings }) {
               <span className={look.outcome.kind === "failed" ? "settings-error" : undefined}>
                 {outcomeOf(look)}
               </span>
-              <span className="setting-note data">
+              <span className="setting-note">
                 {TIME.format(look.at)} · {(look.took_ms / 1000).toFixed(1)} 秒
               </span>
             </figcaption>

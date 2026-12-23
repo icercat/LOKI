@@ -6,7 +6,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: var(--ground);
+  overflow: hidden;
 }
 
 .thread-bar {
@@ -14,8 +14,8 @@
   align-items: center;
   gap: 4px;
   flex: none;
-  height: 56px;
-  padding: 0 14px 0 28px;
+  height: 48px;
+  padding: 0 8px 0 20px;
   border-bottom: 1px solid var(--line);
 }
 
@@ -25,7 +25,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font: 700 17px/1.4 var(--font-title);
+  font-size: 14px;
+  font-weight: 600;
   color: var(--ink);
 }
 
@@ -37,213 +38,152 @@
 }
 
 .thread-scroll {
+  --fade: 52px;
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  padding: 0 28px;
+  padding: 0 24px;
   overflow-y: auto;
   overflow-anchor: none;
   scrollbar-gutter: stable;
 }
 
-/* Where the line runs, from the left edge of a column. */
-.thread-column,
-.composer-column,
-.start {
-  --gutter: 64px;
-  --line-x: 27px;
-  width: 100%;
-  max-width: var(--measure);
-  margin: 0 auto;
-}
-
 .thread-column {
   display: flex;
   flex-direction: column;
-  flex: 1 0 auto;
-  padding-top: 32px;
+  gap: 36px;
+  width: 100%;
+  max-width: var(--measure);
+  margin: 0 auto;
+  padding: 28px 0 calc(var(--fade) + 8px);
 }
 
-/* The line carries on past the newest answer to where the next is typed. */
-.thread-column::after {
-  content: "";
-  flex: 1 0 20px;
-  margin-left: calc(var(--line-x) - var(--line-w) / 2);
-  width: var(--line-w);
-  /* Ahead of the newest answer the line is laid but not yet travelled. */
-  box-shadow:
-    inset 1.5px 0 var(--line-strong),
-    inset -1.5px 0 var(--line-strong);
-}
+/* ── One message and what came back ──────────────────────── */
 
-.thread-column:has(.moment.is-now.is-cut)::after {
-  box-shadow: none;
-}
-
-/* One message and its answer. */
 .moment {
-  position: relative;
-  flex: none;
-  padding: 0 0 40px var(--gutter);
-}
-
-.rail {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: var(--gutter);
-  pointer-events: none;
-}
-
-.rail-line {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: calc(var(--line-x) - var(--line-w) / 2);
-  width: var(--line-w);
-  background: var(--accent);
-  box-shadow:
-    inset 1.5px 0 var(--edge),
-    inset -1.5px 0 var(--edge);
-}
-
-.moment:first-child .rail-line {
-  top: 14px;
-  border-radius: 6px 6px 0 0;
-}
-
-/* The painted line ends behind the character. */
-.moment.is-now .rail-line {
-  bottom: 30px;
-}
-
-/* A stop: a ring sitting on the line. */
-.rail-start {
-  position: absolute;
-  top: 5px;
-  left: calc(var(--line-x) - 10px);
-  width: 20px;
-  height: 20px;
-  border: 4px solid var(--ink);
-  border-radius: 50%;
-  background: var(--ground);
-}
-
-.moment.is-now .rail-start {
-  animation: settle 360ms var(--ease-settle);
-}
-
-@keyframes settle {
-  from {
-    transform: translateY(-10px) scale(1.3);
-    opacity: 0;
-  }
-}
-
-/* The latest attempt ended early: the line stops in a buffer. */
-.moment.is-now.is-cut .rail-line {
-  bottom: auto;
-  height: var(--cut);
-}
-
-.moment:first-child.is-now.is-cut .rail-line {
-  height: calc(var(--cut) - 14px);
-}
-
-.moment.is-cut .rail-start {
-  border-color: var(--negative);
-}
-
-.rail-now {
-  position: absolute;
-  bottom: 0;
-  left: var(--line-x);
-  z-index: 1;
-  line-height: 0;
-  transform: translateX(-50%);
-  filter: drop-shadow(0 3px 3px var(--shade));
-}
-
-.moment.is-now {
-  min-height: 96px;
-}
-
-/* A side track that leaves the line and ends in a buffer stop. */
-.branch {
-  position: absolute;
-  left: calc(var(--line-x) - 5px);
-  width: 40px;
-  height: 34px;
-  color: var(--ink-3);
-  border-radius: var(--radius-s);
-  pointer-events: auto;
-}
-
-.branch.is-failed {
-  color: var(--negative);
-}
-
-.branch svg {
-  display: block;
-  overflow: visible;
-}
-
-.spur-edge,
-.spur {
-  stroke: var(--edge);
-  stroke-width: 7;
-}
-
-.spur {
-  stroke: var(--accent);
-  stroke-width: 4;
-}
-
-.buffer {
-  stroke: currentColor;
-  stroke-width: 5;
-  stroke-linecap: round;
-}
-
-.branch:hover,
-.branch[aria-pressed="true"] {
-  background: var(--wash);
-}
-
-/* ── What was said and what came back ────────────────────── */
-
-.station {
   display: flex;
-  align-items: baseline;
-  gap: 16px;
-}
-
-.station .said {
-  flex: 1;
+  flex-direction: column;
+  gap: 14px;
   min-width: 0;
 }
 
-.moment.is-now .station {
-  animation: arrive 260ms var(--ease-out);
+.mine {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: flex-end;
+  gap: 10px;
+  margin-bottom: 4px;
 }
 
-.station-time {
+.moment.is-now .mine {
+  animation: arrive var(--dur) var(--ease-out);
+}
+
+/* Yours are blocks lying on the sheet; Loki's words are the sheet itself. */
+.said {
+  min-width: 0;
+  max-width: min(82%, 560px);
+  padding: 9px 15px;
+  border-radius: 16px 16px 5px 16px;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--ink);
+  background: var(--raised);
+  box-shadow: var(--e2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.said-at {
   flex: none;
-  font: 500 12px/1 var(--font-data);
+  padding-bottom: 3px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--ink-3);
 }
+
+/* ── Attempts: a hairline with a node for each try ───────── */
+
+.rail {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 22px;
+  margin-left: -8px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+.rail-stop {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 8px;
+}
+
+.rail-stop::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--mark);
+}
+
+.rail-stop.is-failed::before {
+  background: var(--negative);
+}
+
+.rail-stop.is-kept {
+  color: var(--ink-2);
+}
+
+.rail-stop.is-kept::before {
+  background: var(--ink);
+}
+
+button.rail-stop {
+  transition:
+    background-color var(--dur-fast) ease-out,
+    color var(--dur-fast) ease-out;
+}
+
+button.rail-stop:hover {
+  color: var(--ink);
+  background: var(--wash);
+}
+
+button.rail-stop[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--raised);
+  box-shadow: var(--e1);
+}
+
+.rail-stop + .rail-stop::after {
+  content: "";
+  position: absolute;
+  right: 100%;
+  width: 22px;
+  height: 1px;
+  background: var(--mark);
+}
+
+/* ── The reply ───────────────────────────────────────────── */
 
 .reply {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
-  margin-top: 10px;
   color: var(--ink);
-  font-size: 15.5px;
-  line-height: 1.8;
+  font-size: 15px;
+  line-height: 1.75;
   overflow-wrap: anywhere;
 }
 
@@ -277,39 +217,54 @@
 .prose h1,
 .prose h2,
 .prose h3 {
-  margin-top: 20px;
-  font: 700 18px/1.5 var(--font-title);
+  margin-top: 22px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.prose strong {
+  font-weight: 600;
 }
 
 .prose code {
   padding: 2px 5px;
-  border-radius: 6px;
-  background: var(--wash);
-  font: 13.5px/1.6 var(--font-data);
+  border-radius: 5px;
+  background: var(--well);
+  box-shadow: var(--e-tray);
+  font: 13px/1.6 var(--font-data);
 }
 
 .prose pre {
-  padding: 14px 16px;
-  border-radius: var(--radius-s);
-  background: var(--grain), var(--counter);
-  box-shadow: inset 0 0 0 1px var(--line);
+  padding: 13px 16px;
+  border-radius: var(--r-card);
+  background: var(--well);
+  box-shadow: var(--e-well);
   overflow-x: auto;
 }
 
 .prose pre code {
   padding: 0;
   background: none;
+  box-shadow: none;
 }
 
 .prose blockquote {
   margin-inline: 0;
-  padding: 2px 0 2px 14px;
-  border-left: 3px solid var(--line-strong);
+  padding: 1px 0 1px 14px;
+  border-left: 2px solid var(--mark);
   color: var(--ink-2);
 }
 
 .prose a {
   color: var(--focus);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+}
+
+.prose a:hover {
+  text-decoration-color: currentColor;
 }
 
 .prose table {
@@ -319,56 +274,76 @@
 
 .prose th,
 .prose td {
-  padding: 6px 14px 6px 0;
+  padding: 7px 16px 7px 0;
   border-bottom: 1px solid var(--line);
   text-align: left;
 }
 
+.prose th {
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
 .waiting {
-  width: fit-content;
-  margin-top: 12px;
-  padding: 4px 14px;
-  border-radius: 999px;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 13.5px;
+  font-weight: 500;
   color: var(--ink-2);
-  background: var(--wash);
-  box-shadow: inset 0 0 0 1px var(--line);
 }
 
 .failure {
-  margin-top: 14px;
-  padding: 12px 16px;
-  border-radius: var(--radius-s);
-  color: var(--ink);
+  display: flex;
+  gap: 12px;
+  padding: 12px 16px 12px 12px;
+  border-radius: var(--r-card);
+  font-size: 13.5px;
+  background: var(--raised);
+  box-shadow: var(--e2);
+  animation: arrive var(--dur) var(--ease-out);
+}
+
+.failure-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 9px;
+  color: var(--negative);
   background: var(--negative-bg);
+  box-shadow: inset 0 0 0 var(--hair) color-mix(in srgb, var(--negative) 22%, transparent);
 }
 
 .failure-title {
-  font: 700 16px/1.5 var(--font-title);
-  color: var(--negative);
+  font-weight: 600;
+  color: var(--ink);
 }
 
-.failure.is-stopped {
-  width: fit-content;
-  background: var(--wash);
-}
-
-.failure.is-stopped .failure-title {
-  color: var(--ink-2);
+.stopped {
+  font-size: 13.5px;
+  color: var(--ink-3);
 }
 
 .moment-foot {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 6px;
-  min-height: 30px;
-  margin-top: 10px;
+  gap: 2px;
+  min-height: 28px;
+  margin: -4px 0 0 -8px;
 }
 
 .moment-foot .button {
-  margin-right: 10px;
+  margin: 0 6px 0 8px;
+}
+
+.moment-foot .waiting {
+  margin: 0 6px 0 4px;
+}
+
+/* The character stands beside the newest answer. */
+.rail-now {
+  margin: 0 4px 0 2px;
+  line-height: 0;
 }
 
 .trace-link {
@@ -376,8 +351,8 @@
   align-items: center;
   gap: 6px;
   height: 28px;
-  padding: 0 10px;
-  border-radius: 999px;
+  padding: 0 8px;
+  border-radius: 8px;
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
   color: var(--ink-3);
@@ -386,65 +361,58 @@
     color var(--dur-fast) ease-out;
 }
 
-.trace-link:first-child {
-  margin-left: -10px;
-}
-
-.trace-link:hover,
-.trace-link[aria-pressed="true"] {
+.trace-link:hover {
   color: var(--ink);
   background: var(--wash);
 }
 
-/* ── A tool asks: a ticket with a stub to tear ───────────── */
+.trace-link[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--raised);
+  box-shadow: var(--e1);
+}
+
+/* ── A tool asks ─────────────────────────────────────────── */
 
 .ask {
-  display: flex;
-  margin-top: 16px;
-  filter: var(--die-cut);
-  animation: feed var(--dur-feed) var(--ease-out);
+  max-width: 480px;
+  animation: arrive var(--dur) var(--ease-out);
 }
 
-.ask-stub,
 .ask-main {
-  border-radius: var(--radius-m);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
 }
 
-.ask-stub {
+.ask-mark {
   display: grid;
   place-items: center;
-  flex: none;
-  width: 68px;
-  color: var(--on-accent);
-  background: var(--accent);
-  mask:
-    radial-gradient(circle 8px at 100% 0, #0000 97%, #000),
-    radial-gradient(circle 8px at 100% 100%, #0000 97%, #000);
-  mask-composite: intersect;
-}
-
-.ask-main {
-  flex: 1;
-  min-width: 0;
-  padding: 16px 20px;
-  background: var(--grain), var(--card);
-  border-left: 2px dotted var(--line-strong);
-  mask:
-    radial-gradient(circle 8px at 0 0, #0000 97%, #000),
-    radial-gradient(circle 8px at 0 100%, #0000 97%, #000);
-  mask-composite: intersect;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  color: var(--ink);
+  background: var(--raised);
+  box-shadow: var(--e1);
 }
 
 .ask-title {
-  font: 700 17px/1.45 var(--font-title);
+  font-size: 14.5px;
+  font-weight: 600;
   color: var(--ink);
 }
 
 .ask-detail {
+  grid-column: 1 / -1;
   max-height: 120px;
-  margin-top: 4px;
+  padding: 8px 11px;
+  border-radius: 8px;
   font-size: 12.5px;
-  color: var(--ink-3);
+  color: var(--ink-2);
+  background: var(--well);
+  box-shadow: var(--e-well);
   overflow-wrap: anywhere;
   overflow-y: auto;
   user-select: text;
@@ -453,67 +421,59 @@
 
 .ask-actions {
   display: flex;
+  justify-content: flex-end;
   gap: 8px;
-  margin-top: 14px;
 }
 
-/* ── Composer: where the line ends ───────────────────────── */
+/* ── Composer: a raised field in a floating frame ────────── */
 
 .composer-wrap {
+  --fade: 52px;
   position: relative;
+  z-index: 1;
   flex: none;
-  padding: 0 28px 22px;
+  /* Lies over the end of the page, which fades out beneath it. */
+  margin-top: calc(var(--fade) * -1);
+  padding: var(--fade) 24px 18px;
+  /* Short of the right edge, where the scrollbar is. */
+  background: linear-gradient(
+      color-mix(in srgb, var(--sheet) 0%, transparent),
+      var(--sheet) calc(var(--fade) - 4px)
+    )
+    left / calc(100% - 14px) 100% no-repeat;
   overflow: hidden;
   scrollbar-gutter: stable;
-}
-
-.composer-column {
-  position: relative;
-  padding-top: 10px;
-}
-
-.composer-column::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: calc(var(--line-x) - var(--line-w) / 2);
-  width: var(--line-w);
-  height: 14px;
-  box-shadow:
-    inset 1.5px 0 var(--line-strong),
-    inset -1.5px 0 var(--line-strong);
-}
-
-/* From the first stop the line leads straight into the box, painted. */
-.thread:has(.start) .composer-column::before {
-  background: var(--accent);
-  box-shadow:
-    inset 1.5px 0 var(--edge),
-    inset -1.5px 0 var(--edge);
-}
-
-.thread:has(.moment.is-now.is-cut) .composer-column::before {
-  display: none;
+  pointer-events: none;
 }
 
 .composer {
-  position: relative;
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-  padding: 8px 8px 8px 22px;
-  border-radius: 28px;
-  background: var(--card);
-  box-shadow:
-    inset 0 0 0 1.5px var(--line-strong),
-    var(--shadow-float);
+  --frame: 5px;
+  max-width: calc(var(--measure) + 32px);
+  margin: 0 auto;
+  padding: var(--frame);
+  border-radius: 23px;
+  background: var(--frame-fill);
+  box-shadow: var(--e3);
+  pointer-events: auto;
   cursor: text;
 }
 
-.composer:focus-within {
+.composer-card {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 6px 6px 6px 16px;
+  border-radius: 18px;
+  background: var(--float);
+  box-shadow: var(--e1);
+}
+
+.composer:focus-within .composer-card {
   box-shadow:
-    inset 0 0 0 2px var(--ink),
-    var(--shadow-float);
+    0 0 0 1px color-mix(in srgb, var(--ink) 24%, transparent),
+    var(--lit),
+    0 1px 2px var(--s-near),
+    0 4px 8px -4px var(--s-mid);
 }
 
 .composer textarea,
@@ -521,13 +481,13 @@
   flex: 1;
   min-width: 0;
   max-height: 200px;
-  padding: 8px 0;
+  padding: 5px 0;
   border: 0;
   outline: none;
   resize: none;
   background: none;
   color: var(--ink);
-  font-size: 15.5px;
+  font-size: 15px;
   line-height: 24px;
 }
 
@@ -536,136 +496,67 @@
   color: var(--ink-3);
 }
 
+/* Voice, send, and in the quick window the way to the main one. */
+.composer-keys {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
 .to-latest {
   position: absolute;
-  top: -44px;
+  top: 10px;
   left: 50%;
-  z-index: 3;
-  box-shadow:
-    inset 0 0 0 1px var(--line-strong),
-    var(--shadow-float);
-  transform: translateX(-50%);
+  border-radius: 10px;
+  background: var(--float);
+  box-shadow: var(--e3);
+  translate: -50%;
+  pointer-events: auto;
+  animation: arrive var(--dur) var(--ease-out);
 }
 
-.to-latest:active {
-  transform: translateX(-50%) scale(0.97);
-}
+/* ── Nothing yet: the character stands on the composer ───── */
 
-/* The button to the newest message floats above the clipped area. */
-.composer-wrap:has(.to-latest) {
-  overflow: visible;
-}
-
-/* ── Nothing yet: the character at the first stop ────────── */
-
-/* Wide enough for the character to stand centred on the line. */
-.thread .start,
-.thread:has(.start) .composer-column {
-  --line-x: 87px;
-}
-
-.thread .start {
-  --gutter: 116px;
+.start {
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: center;
   flex: 1 0 auto;
+  padding: 24px 0 var(--fade);
+  text-align: center;
 }
 
-.start-head {
-  display: flex;
-  align-items: flex-end;
-  gap: 16px;
-}
-
-.start-mark {
-  filter: drop-shadow(0 8px 8px var(--shade));
-}
-
-.start-words {
-  min-width: 0;
-  padding-bottom: 20px;
+.thread:has(.start) .composer-wrap {
+  background: none;
 }
 
 .start-title {
-  font: 800 clamp(28px, 3.4vw, 42px) / 1.3 var(--font-title);
-  letter-spacing: -0.01em;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.4;
   color: var(--ink);
 }
 
 .start-hint {
   display: flex;
   align-items: center;
+  justify-content: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 7px;
   margin-top: 8px;
   color: var(--ink-3);
 }
 
-/* The first stop, and the line that leaves it. */
-.start-line {
-  position: relative;
-  min-height: 112px;
-}
-
-.start-line::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: calc(var(--line-x) - var(--line-w) / 2);
-  width: var(--line-w);
-  background: var(--accent);
-  box-shadow:
-    inset 1.5px 0 var(--edge),
-    inset -1.5px 0 var(--edge);
-}
-
-.start-line::after {
-  content: "";
-  position: absolute;
-  top: -6px;
-  left: calc(var(--line-x) - 14px);
-  width: 28px;
-  height: 28px;
-  border: 6px solid var(--ink);
-  border-radius: 50%;
-  background: var(--ground);
-}
-
 .start-lines {
-  align-content: flex-start;
-  padding: 36px 0 16px var(--gutter);
-}
-
-/* ── Blocked ─────────────────────────────────────────────── */
-
-.blank {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
   justify-content: center;
-  width: min(480px, calc(100% - 64px));
-  height: 100%;
-  margin: 0 auto;
-}
-
-.blank-title {
+  max-width: 480px;
   margin-top: 20px;
-  font: 800 34px/1.3 var(--font-title);
-  color: var(--ink);
 }
 
-.blank-text {
-  margin-top: 8px;
-  overflow-wrap: anywhere;
-}
-
-.blank-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 24px;
+.start-mark {
+  margin-bottom: 18px;
 }
 
 @media (max-width: 860px) {
@@ -676,13 +567,6 @@
   }
 
   .thread-bar {
-    padding-left: 18px;
-  }
-
-  .thread-column,
-  .composer-column,
-  .start {
-    --gutter: 52px;
-    --line-x: 23px;
+    padding-left: 16px;
   }
 }

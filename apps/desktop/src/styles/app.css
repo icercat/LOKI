@@ -1,13 +1,22 @@
-/* The window: routes on the counter, the conversation on the page. */
+/* The window: a canvas with the list on it, and the conversation as a sheet
+   lying on top. */
 .app {
   display: grid;
   grid-template: minmax(0, 1fr) / var(--side-w) minmax(0, 1fr);
   height: 100%;
-  background: var(--grain), var(--counter);
+  background: var(--canvas);
 }
 
 .app.has-sheet {
-  grid-template-columns: var(--side-w) minmax(0, 1fr) var(--sheet-w);
+  grid-template-columns: var(--side-w) minmax(0, 1fr) calc(var(--trace-w) + var(--gap));
+}
+
+.thread,
+.sheet {
+  margin: var(--gap) var(--gap) var(--gap) 0;
+  border-radius: var(--r-sheet);
+  background: var(--sheet);
+  box-shadow: var(--e2);
 }
 
 /* ── Sidebar ─────────────────────────────────────────────── */
@@ -17,24 +26,25 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  border-right: 1px solid var(--line-strong);
 }
 
 .sidebar-bar {
   flex: none;
-  height: 14px;
+  height: 16px;
 }
 
 /* The window's own buttons sit here. */
 .sidebar-bar.is-mac {
-  height: 50px;
+  height: 48px;
 }
 
 .sidebar-name {
   flex: none;
-  padding: 0 20px 12px;
+  padding: 0 22px 14px;
   overflow: hidden;
-  font: 800 30px/1.2 var(--font-title);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 24px;
   letter-spacing: -0.02em;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -44,16 +54,21 @@
 .compose {
   flex: none;
   justify-content: flex-start;
-  gap: 10px;
-  height: 40px;
-  margin: 0 12px 8px;
-  padding: 0 8px 0 16px;
+  gap: 9px;
+  height: 36px;
+  margin: 0 12px 6px;
+  padding: 0 8px 0 11px;
+  border-radius: 10px;
+}
+
+.compose svg {
+  color: var(--ink-3);
 }
 
 .compose kbd {
   margin-left: auto;
-  color: var(--ground);
-  background: color-mix(in oklab, var(--ground) 16%, transparent);
+  color: var(--ink-3);
+  background: none;
   box-shadow: none;
 }
 
@@ -65,20 +80,10 @@
 }
 
 .sidebar-group {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 16px 8px 6px;
+  padding: 16px 11px 5px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink-3);
-}
-
-/* A perforation after the date: each day tears off. */
-.sidebar-group::after {
-  content: "";
-  flex: 1;
-  border-top: 2px dotted var(--line-strong);
 }
 
 .conversation {
@@ -87,13 +92,18 @@
   align-items: center;
 }
 
+.conversation + .conversation {
+  margin-top: 1px;
+}
+
 .conversation-open {
   flex: 1;
   min-width: 0;
-  height: 38px;
-  padding: 0 14px;
-  border-radius: var(--radius-s);
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 10px;
   overflow: hidden;
+  font-size: 13.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
   transition: background-color var(--dur-fast) ease-out;
@@ -104,39 +114,41 @@
   background: var(--wash);
 }
 
-.conversation:hover .conversation-open,
-.conversation:focus-within .conversation-open {
-  padding-right: 40px;
+.conversation:hover .conversation-open:not(:only-child),
+.conversation:focus-within .conversation-open:not(:only-child) {
+  padding-right: 38px;
 }
 
-/* The open one is a ticket in the accent. */
+/* The open one is lifted off the canvas, with a small mark in the accent. */
 .conversation-open[aria-current="true"],
 .conversation:hover .conversation-open[aria-current="true"],
 .conversation:focus-within .conversation-open[aria-current="true"] {
-  font-weight: 700;
-  color: var(--on-accent);
-  background: var(--accent);
-  mask:
-    radial-gradient(circle 6px at 0 50%, #0000 97%, #000),
-    radial-gradient(circle 6px at 100% 50%, #0000 97%, #000);
-  mask-composite: intersect;
+  padding-left: 21px;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--raised);
+  box-shadow: var(--e1);
 }
 
-.conversation-open[aria-current="true"]:focus-visible {
-  outline-offset: -4px;
-  outline-color: var(--on-accent);
+.conversation:has([aria-current="true"])::before {
+  content: "";
+  position: absolute;
+  left: 9px;
+  z-index: 1;
+  width: 4px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 0 var(--hair) var(--accent-edge);
 }
 
 .conversation .icon-button {
   position: absolute;
-  right: 8px;
-  width: 28px;
-  height: 28px;
+  right: 4px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
   opacity: 0;
-}
-
-.conversation-open[aria-current="true"] + .icon-button {
-  color: var(--on-accent);
 }
 
 .conversation:hover .icon-button,
@@ -149,9 +161,9 @@
   align-items: center;
   gap: 10px;
   flex: none;
-  margin: 0;
-  padding: 12px 16px 14px 12px;
-  border-top: 1px solid var(--line-strong);
+  margin: 0 8px var(--gap);
+  padding: 8px 10px 8px 8px;
+  border-radius: var(--r-card);
   transition: background-color var(--dur-fast) ease-out;
 }
 
@@ -159,27 +171,23 @@
   background: var(--wash);
 }
 
-.host:focus-visible {
-  outline-offset: -3px;
-}
-
 .host-face {
   display: grid;
   place-items: end center;
   flex: none;
-  width: 46px;
-  height: 46px;
-  border-radius: 50%;
-  background: var(--card);
-  box-shadow: inset 0 0 0 1px var(--line-strong);
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--raised);
+  box-shadow: var(--e1);
   overflow: hidden;
 }
 
 .host-text {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: 12.5px;
+  line-height: 17px;
 }
 
 .host-model {
@@ -187,7 +195,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
   color: var(--ink);
 }
 
@@ -196,7 +205,7 @@
 }
 
 .host-state.is-bad {
-  font-weight: 600;
+  font-weight: 500;
   color: var(--negative);
 }
 
@@ -205,18 +214,36 @@
   color: var(--ink-3);
 }
 
-@media (max-width: 1100px) {
-  .app.has-sheet {
-    grid-template-columns: var(--side-w) minmax(0, 1fr);
-  }
+/* ── Blocked ─────────────────────────────────────────────── */
 
-  .sheet {
-    position: fixed;
-    inset: 0 0 0 auto;
-    z-index: 20;
-    width: min(var(--sheet-w), calc(100vw - 24px));
-    box-shadow: var(--shadow-float);
-  }
+.blank {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  width: min(440px, calc(100% - 64px));
+  height: 100%;
+  margin: 0 auto;
+}
+
+.blank-title {
+  margin-top: 16px;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.blank-text {
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+
+.blank-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
 }
 
 @media (max-width: 860px) {

@@ -32,7 +32,7 @@ export function VoiceSection({ saved, onApplied }: Props) {
   return (
     <section className="settings-section" aria-labelledby="voice-heading">
       <h3 className="settings-heading" id="voice-heading">
-        語音服務
+        朗讀
       </h3>
       <Segments
         role="radio"
@@ -81,18 +81,20 @@ export function VoiceSection({ saved, onApplied }: Props) {
         />
       </form>
       {saved.kind !== "off" && (
-        <div className="setting-row is-apart">
-          <p className="setting-name" id="automatic">
-            自動朗讀新回覆
-          </p>
-          <button
-            type="button"
-            className="switch"
-            role="switch"
-            aria-checked={isAutomatic}
-            aria-labelledby="automatic"
-            onClick={() => setAutomatic(!isAutomatic)}
-          />
+        <div className="rows">
+          <div className="setting-row">
+            <p className="setting-name" id="automatic">
+              自動朗讀新回覆
+            </p>
+            <button
+              type="button"
+              className="switch"
+              role="switch"
+              aria-checked={isAutomatic}
+              aria-labelledby="automatic"
+              onClick={() => setAutomatic(!isAutomatic)}
+            />
+          </div>
         </div>
       )}
     </section>

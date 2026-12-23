@@ -87,7 +87,7 @@ function Clockwork({ turn, steps }: { turn: TurnView; steps: readonly TraceStep[
 
   return (
     <>
-      <dl className="figures">
+      <dl className="panel figures">
         <Figure name="總時間" value={(elapsed / 1000).toFixed(2)} unit="秒" />
         <Figure
           name="第一個字"
@@ -96,7 +96,7 @@ function Clockwork({ turn, steps }: { turn: TurnView; steps: readonly TraceStep[
         />
         <Figure name="輸出" value={turn.usage ? number(turn.usage.output_tokens) : "–"} unit="" />
       </dl>
-      <ol>
+      <ol className="phases">
         {phases.map((phase, place) => (
           <PhaseRow key={place} phase={phase} elapsed={elapsed}>
             <PhaseFacts phase={phase} steps={steps} />
@@ -117,7 +117,7 @@ function Clockwork({ turn, steps }: { turn: TurnView; steps: readonly TraceStep[
 
 function Figure({ name, value, unit }: { name: string; value: string; unit: string }) {
   return (
-    <div className="figure">
+    <div className="panel-card">
       <dt>{name}</dt>
       <dd>
         {value}

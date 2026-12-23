@@ -11,32 +11,40 @@ body {
   height: 100vh;
 }
 
-/* A wrapper carries the die-cut shadow, so the tail is cut with the ticket. */
+/* The window is clear and 10px wider on each side: the shadow ends in there. */
 .bubble {
   position: relative;
   width: calc(100% - 20px);
   max-height: 118px;
-  margin-bottom: 10px;
-  padding: 11px 14px;
-  border-radius: var(--radius-m);
+  margin-bottom: 11px;
+  padding: 10px 13px;
+  border-radius: 14px;
   color: var(--ink);
-  background: var(--card);
-  filter: drop-shadow(0 0 1px light-dark(rgb(11 13 16 / 0.8), rgb(255 255 255 / 0.4)))
-    drop-shadow(0 3px 5px var(--shade));
+  background: var(--float);
+  box-shadow:
+    var(--ring-strong),
+    var(--lit),
+    0 1px 2px rgb(0 0 0 / 0.14),
+    0 3px 5px -2px rgb(0 0 0 / 0.16),
+    0 6px 9px -5px rgb(0 0 0 / 0.26);
   font-size: 13.5px;
   line-height: 1.55;
-  animation: arrive 220ms var(--ease-out);
+  animation: arrive var(--dur) var(--ease-out);
 }
 
+/* Points at the character, its two outer edges drawn like the bubble's. */
 .bubble::after {
   content: "";
   position: absolute;
-  top: 100%;
-  left: calc(50% - 8px);
-  width: 16px;
-  height: 8px;
-  background: var(--card);
-  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  bottom: -5px;
+  left: calc(50% - 5px);
+  width: 10px;
+  height: 10px;
+  border-radius: 0 0 3px 0;
+  background: var(--float);
+  box-shadow: var(--hair) var(--hair) 0 0 var(--edge-strong);
+  clip-path: polygon(100% 0, 120% 0, 120% 120%, 0 120%, 0 100%);
+  transform: rotate(45deg);
 }
 
 .bubble-words {
@@ -49,7 +57,8 @@ body {
 }
 
 .bubble-title {
-  font: 700 14.5px/1.45 var(--font-title);
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .bubble-detail {
@@ -64,10 +73,9 @@ body {
   display: flex;
   justify-content: flex-end;
   gap: 6px;
-  margin-top: 8px;
+  margin-top: 9px;
 }
 
-/* Not to be confused with the trace's figures: this is the character. */
 .figure {
   position: relative;
   flex: none;
@@ -77,7 +85,7 @@ body {
 
 .figure:focus-visible {
   outline-offset: -2px;
-  border-radius: var(--radius-m);
+  border-radius: 14px;
 }
 
 /* A dark body stays visible on a dark desktop. */
@@ -93,8 +101,8 @@ body {
   place-items: center;
   width: 26px;
   height: 26px;
-  border-radius: 50%;
-  color: var(--on-accent);
-  background: var(--accent);
-  box-shadow: 0 0 0 1.5px var(--edge);
+  border-radius: 9px;
+  color: var(--ink);
+  background: var(--float);
+  box-shadow: var(--e1);
 }
