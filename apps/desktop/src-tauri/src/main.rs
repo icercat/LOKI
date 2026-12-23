@@ -6,6 +6,7 @@ mod avatar;
 mod commands;
 mod memory;
 mod model;
+mod place;
 mod prefs;
 mod quick;
 mod screen;
@@ -75,12 +76,12 @@ fn main() {
                 .ok_or("this system has no folder for app data")?;
             let shell = Shell::new(data_dir);
             let prefs = shell.avatar();
-            if let Err(problem) = quick::listen(app.handle(), shell.shortcut()) {
-                tracing::warn!(%problem, "opening without the shortcut");
-            }
+            let shortcut = shell.shortcut().to_owned();
             app.manage(Mutex::new(shell));
             app.manage(avatar::Stand::default());
             app.manage(watch::Watch::default());
+            app.manage(quick::Quick::default());
+            quick::start(app.handle(), &shortcut);
             tauri::async_runtime::spawn(watch::run(app.handle().clone()));
             if prefs.shown {
                 // The app is still of use without its avatar.

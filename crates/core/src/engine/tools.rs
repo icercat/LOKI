@@ -8,7 +8,7 @@ use tokio::sync::oneshot;
 
 use super::{Engine, EngineError, Event, Question};
 use crate::{
-    components::GUIDE,
+    components::{GUIDE, fits},
     memory::{MemoryError, Recalled, day_of},
     now_ms,
     slots::{MemoryNote, Tool, ToolCall, ToolSpec},
@@ -62,7 +62,7 @@ pub(super) fn notes_for(conversation_id: &str, recalled: &Recall) -> Vec<MemoryN
 }
 
 impl Engine {
-    pub(super) fn system_prompt(&self, has_tools: bool) -> String {
+    pub(super) fn system_prompt(&self, has_tools: bool, budget: u32) -> String {
         let mut prompt = self.shared.settings.system_prompt.clone();
         // Only the day: a prompt that changes every minute could not be cached.
         prompt.push_str(&format!("\n\nToday is {}.", day_of(now_ms())));
@@ -70,7 +70,7 @@ impl Engine {
             prompt.push(' ');
             prompt.push_str(TOOL_RULES);
         }
-        if self.shared.settings.components {
+        if self.shared.settings.components && fits(budget) {
             prompt.push_str(GUIDE);
         }
         prompt

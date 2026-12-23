@@ -152,7 +152,7 @@ impl Engine {
             recalled = self.recall(turn) => recalled,
         };
         let input = ContextInput {
-            system_prompt: self.system_prompt(!tools.is_empty()),
+            system_prompt: self.system_prompt(!tools.is_empty(), budget_tokens),
             history: parts
                 .store
                 .history_before(&turn.conversation_id, turn.position)

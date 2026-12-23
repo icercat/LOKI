@@ -20,6 +20,8 @@ export interface Settings {
   watch: WatchSettings;
   /** Opens the quick window from anywhere. Empty when turned off. */
   shortcut: string;
+  /** Why the shortcut does nothing, for example because another program has it. */
+  shortcut_problem: string | null;
   sharing: boolean;
   /** Addresses other devices can use, when sharing. */
   addresses: string[];

@@ -46,6 +46,7 @@ pub struct Settings {
     avatar: AvatarPrefs,
     watch: WatchPrefs,
     shortcut: String,
+    shortcut_problem: Option<String>,
     sharing: bool,
     addresses: Vec<String>,
     data_dir: String,
@@ -348,7 +349,7 @@ impl Shell {
         Ok(self.session().await)
     }
 
-    pub fn settings(&self) -> Settings {
+    pub fn settings(&self, shortcut_problem: Option<String>) -> Settings {
         // A broken config is reported by the session; here it reads as empty.
         let config = HostConfig::load(&self.data_dir).ok();
         let secrets = load_secrets(&self.data_dir).unwrap_or_default();
@@ -369,6 +370,7 @@ impl Shell {
             avatar: self.prefs.avatar,
             watch: self.prefs.watch.clone(),
             shortcut: self.prefs.shortcut().to_owned(),
+            shortcut_problem,
             sharing: self.prefs.sharing,
             addresses,
             data_dir: self.data_dir.display().to_string(),
@@ -492,7 +494,7 @@ mod tests {
         let session = shell.session().await;
         assert_eq!(session.error, None);
         assert!(session.url.starts_with("ws://127.0.0.1:"));
-        assert_eq!(shell.settings().model.kind, "scripted");
+        assert_eq!(shell.settings(None).model.kind, "scripted");
 
         let mut second = Shell::new(folder.path().to_owned());
         assert!(
@@ -514,7 +516,7 @@ mod tests {
         let mut shell = Shell::new(folder.path().to_owned());
         let before = shell.session().await;
         assert!(shell.apply_model(ollama("")).await.is_err());
-        assert_eq!(shell.settings().model.kind, "scripted");
+        assert_eq!(shell.settings(None).model.kind, "scripted");
         assert_eq!(
             shell.session().await.url,
             before.url,
@@ -523,7 +525,7 @@ mod tests {
 
         let session = shell.apply_model(ollama("m")).await.unwrap();
         assert_eq!(session.error, None);
-        assert_eq!(shell.settings().model.model, "m");
+        assert_eq!(shell.settings(None).model.model, "m");
         shell.stop_host().await;
     }
 
@@ -604,7 +606,7 @@ mod tests {
 
         assert!(shell.set_sharing(true).await.unwrap_err().contains(&port));
         assert_eq!(shell.session().await.url, before.url);
-        assert!(!shell.settings().sharing);
+        assert!(!shell.settings(None).sharing);
         shell.stop_host().await;
     }
 }

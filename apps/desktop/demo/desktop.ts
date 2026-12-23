@@ -105,7 +105,7 @@ new MutationObserver(dress).observe(document.documentElement, { attributeFilter:
 const toggle = () => showQuick(quick.hidden === true);
 find("ask").addEventListener("click", toggle);
 const onKey = (event: KeyboardEvent) => {
-  if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || event.code !== "Space") return;
+  if (!event.ctrlKey || !event.altKey || event.code !== "KeyL") return;
   event.preventDefault();
   toggle();
 };

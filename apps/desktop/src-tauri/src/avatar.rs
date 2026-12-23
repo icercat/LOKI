@@ -8,7 +8,7 @@ use tauri::{
     menu::{ContextMenu, Menu, MenuItem},
 };
 
-use crate::prefs::AvatarPrefs;
+use crate::{place, prefs::AvatarPrefs};
 
 const LABEL: &str = "avatar";
 pub const OPEN: &str = "avatar-open";
@@ -69,8 +69,7 @@ fn extent(standing: Standing) -> LogicalSize<f64> {
 }
 
 fn on_a_screen(app: &AppHandle, (x, y): (i32, i32)) -> bool {
-    let point = (f64::from(x), f64::from(y) - 40.0);
-    matches!(app.monitor_from_point(point.0, point.1), Ok(Some(_)))
+    place::monitor_at(app, x, y - 40).is_some()
 }
 
 pub fn show(app: &AppHandle, prefs: AvatarPrefs) -> tauri::Result<()> {
@@ -156,10 +155,9 @@ pub fn set_bubble(app: &AppHandle, has_bubble: bool) -> tauri::Result<()> {
 /// Sizes the window around the character's foot, kept on its screen.
 fn fit(window: &WebviewWindow, stand: &Stand) -> tauri::Result<()> {
     let standing = stand.with(|standing| *standing);
-    let monitor = standing.foot.and_then(|(x, y)| {
-        let found = window.monitor_from_point(f64::from(x), f64::from(y - 40));
-        found.ok().flatten()
-    });
+    let monitor = standing
+        .foot
+        .and_then(|(x, y)| place::monitor_at(window.app_handle(), x, y - 40));
     // The scale of the screen it is going to, not the one it is on.
     let scale = match &monitor {
         Some(monitor) => monitor.scale_factor(),
@@ -177,7 +175,7 @@ fn fit(window: &WebviewWindow, stand: &Stand) -> tauri::Result<()> {
             top = top.max(monitor.work_area().position.y);
         }
         stand.with(|standing| standing.put = Some((left, top)));
-        window.set_position(PhysicalPosition::new(left, top))?;
+        return place::put(window, PhysicalPosition::new(left, top), size, scale);
     }
     window.set_size(size)
 }

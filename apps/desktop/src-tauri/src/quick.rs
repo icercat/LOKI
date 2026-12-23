@@ -1,16 +1,22 @@
 //! A small window for a quick word with Loki, opened from anywhere by a
 //! shortcut.
 
-use std::str::FromStr;
+use std::{
+    str::FromStr,
+    sync::{
+        Mutex as SyncMutex, PoisonError,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+};
 
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tokio::sync::Mutex;
 
-use crate::shell::Shell;
+use crate::{place, shell::Shell};
 
 const LABEL: &str = "quick";
 const SHOWN: &str = "quick-shown";
@@ -19,13 +25,36 @@ const HEIGHTS: std::ops::RangeInclusive<f64> = 64.0..=560.0;
 /// From the bottom of the usable screen.
 const LIFT: f64 = 96.0;
 
+#[derive(Default)]
+pub struct Quick {
+    has_focus: AtomicBool,
+    /// Why the chosen shortcut does nothing.
+    problem: SyncMutex<Option<String>>,
+    changing: Mutex<()>,
+}
+
+impl Quick {
+    fn note(&self, problem: Option<String>) {
+        *self.problem.lock().unwrap_or_else(PoisonError::into_inner) = problem;
+    }
+
+    pub fn problem(&self) -> Option<String> {
+        let problem = self.problem.lock().unwrap_or_else(PoisonError::into_inner);
+        problem.clone()
+    }
+}
+
 fn window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(LABEL)
 }
 
-/// Built on first use and kept, so later it opens at once.
-fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
-    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("quick.html".into()))
+/// Built hidden ahead of time: the first press then shows a finished page, and
+/// Windows cannot build one while it is handling the key.
+fn prepare(app: &AppHandle) -> tauri::Result<()> {
+    if window(app).is_some() {
+        return Ok(());
+    }
+    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("quick.html".into()))
         .title("Loki")
         .inner_size(WIDTH, *HEIGHTS.start())
         .transparent(true)
@@ -35,17 +64,25 @@ fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .always_on_top(true)
         .visible_on_all_workspaces(true)
         .skip_taskbar(true)
+        .focused(false)
         .visible(false)
-        .build()
+        .build()?;
+    let kept = window.clone();
+    window.on_window_event(move |event| match event {
+        // Asking the window itself misses focus that sits in its page.
+        WindowEvent::Focused(focused) => kept.state::<Quick>().has_focus.store(*focused, Relaxed),
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            let _ = kept.hide();
+        }
+        _ => {}
+    });
+    Ok(())
 }
 
 /// Stands it on its usual line, on the screen where the pointer is.
 fn place(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
-    let pointer = app.cursor_position().ok();
-    let under_pointer = pointer
-        .and_then(|at| app.monitor_from_point(at.x, at.y).ok())
-        .flatten();
-    let Some(monitor) = under_pointer.or(app.primary_monitor()?) else {
+    let Some(monitor) = place::monitor_in_use(app) else {
         return window.center();
     };
     let (area, scale) = (monitor.work_area(), monitor.scale_factor());
@@ -54,25 +91,21 @@ fn place(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
     let left = area.position.x + (area.size.width as i32 - size.width as i32) / 2;
     let bottom = area.position.y + area.size.height as i32 - (LIFT * scale) as i32;
     let top = (bottom - size.height as i32).max(area.position.y);
-    window.set_position(PhysicalPosition::new(left, top))
+    place::put(window, PhysicalPosition::new(left, top), size, scale)
 }
 
-fn show(app: &AppHandle) -> tauri::Result<()> {
-    let window = window(app).map_or_else(|| build(app), Ok)?;
+fn toggle(app: &AppHandle) -> tauri::Result<()> {
+    let Some(window) = window(app) else {
+        return Ok(());
+    };
+    let has_focus = app.state::<Quick>().has_focus.load(Relaxed);
+    if has_focus && window.is_visible()? {
+        return window.hide();
+    }
     place(app, &window)?;
     window.show()?;
     window.set_focus()?;
     app.emit_to(LABEL, SHOWN, ())
-}
-
-fn toggle(app: &AppHandle) {
-    let in_use = window(app).filter(|window| {
-        window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false)
-    });
-    let done = in_use.map_or_else(|| show(app), |window| window.hide());
-    if let Err(problem) = done {
-        tracing::warn!(%problem, "the quick window did not open");
-    }
 }
 
 /// A hidden window would keep the app alive with nothing to click.
@@ -84,19 +117,29 @@ pub fn close(app: &AppHandle) {
     }
 }
 
+/// A key alone would be taken away from every other program.
 fn parse(shortcut: &str) -> Result<Shortcut, String> {
-    Shortcut::from_str(shortcut).map_err(|_| "無法使用這組按鍵".to_owned())
+    let keys = Shortcut::from_str(shortcut).map_err(|_| "無法使用這組按鍵".to_owned())?;
+    let holds = Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER;
+    if keys.mods.intersects(holds) {
+        Ok(keys)
+    } else {
+        Err("按鍵要包含 Ctrl、Alt 或 ⌘".to_owned())
+    }
 }
 
-/// Listens for the shortcut. An empty one means none.
-pub fn listen(app: &AppHandle, shortcut: &str) -> Result<(), String> {
+fn listen(app: &AppHandle, shortcut: &str) -> Result<(), String> {
     if shortcut.is_empty() {
         return Ok(());
     }
+    let keys = parse(shortcut)?;
+    prepare(app).map_err(|error| format!("無法開啟快速對話：{error}"))?;
     app.global_shortcut()
-        .on_shortcut(parse(shortcut)?, |app, _, event| {
-            if event.state() == ShortcutState::Pressed {
-                toggle(app);
+        .on_shortcut(keys, |app, _, event| {
+            if event.state() == ShortcutState::Pressed
+                && let Err(problem) = toggle(app)
+            {
+                tracing::warn!(%problem, "the quick window did not open");
             }
         })
         .map_err(|error| {
@@ -105,27 +148,49 @@ pub fn listen(app: &AppHandle, shortcut: &str) -> Result<(), String> {
         })
 }
 
+/// At launch. A shortcut that is taken is reported in the settings.
+pub fn start(app: &AppHandle, shortcut: &str) {
+    let problem = listen(app, shortcut).err();
+    app.state::<Quick>().note(problem);
+}
+
+/// The shell is locked only to read and to save: its lock must never be held
+/// while waiting for the main thread, which takes it when the app closes.
 #[tauri::command]
 pub async fn set_shortcut(
     app: AppHandle,
     shell: State<'_, Mutex<Shell>>,
+    quick: State<'_, Quick>,
     shortcut: String,
 ) -> Result<String, String> {
-    let mut shell = shell.lock().await;
-    let before = shell.shortcut().to_owned();
+    let _one_at_a_time = quick.changing.lock().await;
     if !shortcut.is_empty() {
         parse(&shortcut)?;
     }
+    let before = shell.lock().await.shortcut().to_owned();
     let keys = app.global_shortcut();
-    keys.unregister_all().map_err(|error| error.to_string())?;
-    let done = listen(&app, &shortcut).and_then(|()| shell.save_shortcut(&shortcut));
-    if let Err(problem) = done {
-        let _ = keys.unregister_all();
-        if let Err(lost) = listen(&app, &before) {
-            tracing::warn!(%lost, "the earlier shortcut did not come back");
+    let release = |shortcut: &str| {
+        if keys.is_registered(shortcut)
+            && let Err(problem) = keys.unregister(shortcut)
+        {
+            tracing::warn!(%problem, "a shortcut was not given back");
         }
+    };
+    if !before.is_empty() {
+        release(&before);
+    }
+    let mut done = listen(&app, &shortcut);
+    if done.is_ok() {
+        done = shell.lock().await.save_shortcut(&shortcut);
+    }
+    if let Err(problem) = done {
+        if !shortcut.is_empty() {
+            release(&shortcut);
+        }
+        quick.note(listen(&app, &before).err());
         return Err(problem);
     }
+    quick.note(None);
     if shortcut.is_empty() {
         close(&app);
     }
@@ -152,8 +217,7 @@ pub fn size_quick(app: AppHandle, height: f64) -> Result<(), String> {
         if let Some(monitor) = window.current_monitor()? {
             top = top.max(monitor.work_area().position.y);
         }
-        window.set_size(size)?;
-        window.set_position(PhysicalPosition::new(at.x, top))
+        place::put(&window, PhysicalPosition::new(at.x, top), size, scale)
     };
     window(&app)
         .map_or(Ok(()), resize)
@@ -170,5 +234,7 @@ mod tests {
         assert!(parse(DEFAULT_SHORTCUT).is_ok());
         assert!(parse("Alt+KeyL").is_ok());
         assert!(parse("Nonsense+Q").is_err());
+        assert!(parse("Space").is_err());
+        assert!(parse("Shift+KeyA").is_err());
     }
 }

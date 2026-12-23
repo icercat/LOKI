@@ -2,8 +2,16 @@
 //! line. They are plain text to the engine, so they stream, save and retry like
 //! any other reply; the app draws them.
 
-const OPENING: &str = "```ui";
-const CLOSING: &str = "```";
+use serde_json::Value;
+
+/// The guide may take one part in this many of the context.
+const GUIDE_SHARE: usize = 7;
+
+/// What a reader sees of a component, in reading order.
+const SHOWN: &[&str] = &[
+    "title", "prompt", "time", "label", "value", "change", "unit", "text", "note", "columns",
+    "rows", "items", "points", "facts", "options", "fields",
+];
 
 /// One example line each: small models copy examples better than schemas.
 pub(crate) const GUIDE: &str = r#"
@@ -23,21 +31,66 @@ When something is easier to look at or press than to read, put components in the
 A chart is "bar" or "line". A form field is "text", "number", "select", "date", "toggle" or "range". What the user picks or fills in arrives as their next message.
 Use components for figures, comparisons, plans, and questions with a few answers; use plain text for everything else. Write component text in the user's language, use only facts you have, and do not repeat in text what a component shows."#;
 
-/// The reply without its components, for places that want prose.
+/// A small context is better spent on the conversation than on this guide.
+pub(crate) fn fits(budget_tokens: u32) -> bool {
+    GUIDE.len().div_ceil(3) * GUIDE_SHARE <= budget_tokens as usize
+}
+
+/// Words of one component, in the order they are shown: enough to find the
+/// exchange again and to know what it said.
+fn words(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::String(text) if !text.trim().is_empty() => found.push(text.trim().to_owned()),
+        Value::Number(number) => found.push(number.to_string()),
+        Value::Array(items) => items.iter().for_each(|item| words(item, found)),
+        Value::Object(fields) => {
+            for name in SHOWN {
+                if let Some(value) = fields.get(*name) {
+                    words(value, found);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_opening(line: &str) -> bool {
+    let info = line.trim_start_matches(['`', '~']);
+    line.len() - info.len() >= 3
+        && info
+            .split_whitespace()
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("ui"))
+}
+
+/// The reply as prose, each component told in its own words.
 pub(crate) fn prose(reply: &str) -> String {
     let mut is_inside = false;
-    let kept: Vec<&str> = reply
-        .lines()
-        .filter(|line| {
-            let line = line.trim();
-            if is_inside {
-                is_inside = line != CLOSING;
-                return false;
+    let mut kept = Vec::new();
+    for line in reply.lines() {
+        let trimmed = line.trim();
+        if !is_inside {
+            is_inside = is_opening(trimmed);
+            if !is_inside {
+                kept.push(line.to_owned());
             }
-            is_inside = line == OPENING;
-            !is_inside
-        })
-        .collect();
+        } else if trimmed.starts_with('{') {
+            // Some models close the fence on the same line; half a line is skipped.
+            let json = trimmed.trim_end_matches(['`', '~']);
+            is_inside = json.len() == trimmed.len();
+            if let Ok(component) = serde_json::from_str::<Value>(json) {
+                let mut found = Vec::new();
+                words(&component, &mut found);
+                kept.push(found.join(", "));
+            }
+        } else if !trimmed.is_empty() {
+            is_inside = false;
+            // Without a closing fence, this is already the next sentence.
+            if !trimmed.starts_with("```") && !trimmed.starts_with("~~~") {
+                kept.push(line.to_owned());
+            }
+        }
+    }
     kept.join("\n").trim().to_owned()
 }
 
@@ -46,12 +99,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prose_leaves_out_components_and_keeps_other_code() {
-        let reply =
-            "Here:\n```ui\n{\"type\":\"timer\",\"seconds\":5}\n```\nand\n```rust\nlet a;\n```";
-        assert_eq!(prose(reply), "Here:\nand\n```rust\nlet a;\n```");
-        assert_eq!(prose("Cut\n```ui\n{\"type\""), "Cut");
+    fn components_are_remembered_by_their_words() {
+        let reply = "Here:\n```ui\n{\"type\":\"timeline\",\"title\":\"Saturday\",\"items\":[{\"time\":\"10:00\",\"title\":\"Museum\"}]}\n{\"type\":\"timer\",\"sec\n```\nand\n```rust\nlet a;\n```";
+        // A time comes after its title: both are found, which is what matters.
+        assert_eq!(
+            prose(reply),
+            "Here:\nSaturday, Museum, 10:00\nand\n```rust\nlet a;\n```"
+        );
         assert_eq!(prose("Only words"), "Only words");
+        assert_eq!(prose("Cut\n```ui\n{\"type\""), "Cut");
+    }
+
+    #[test]
+    fn a_sloppy_fence_does_not_swallow_what_follows() {
+        let card = r#"{"type":"card","title":"A"}"#;
+        for reply in [
+            format!("```UI json\n{card}\n````\nafter"),
+            format!("~~~ui\n{card}\n~~~\nafter"),
+            format!("```ui\n{card}```\nafter"),
+            format!("```ui\n{card}\nafter"),
+        ] {
+            assert_eq!(prose(&reply), "A\nafter", "{reply}");
+        }
     }
 
     #[test]

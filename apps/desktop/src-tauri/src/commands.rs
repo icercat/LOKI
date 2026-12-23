@@ -12,6 +12,7 @@ use crate::{
     memory::MemorySettings,
     model::ModelChange,
     prefs::AvatarPrefs,
+    quick::Quick,
     shell::{Session, Settings, Shell},
     theme::{Avatar, Draft, Theme, Themes},
     voice::VoiceSettings,
@@ -44,8 +45,8 @@ pub async fn use_embedded_host(shell: Shared<'_>) -> Result<Session, String> {
 }
 
 #[tauri::command]
-pub async fn settings(shell: Shared<'_>) -> Result<Settings, String> {
-    Ok(shell.lock().await.settings())
+pub async fn settings(shell: Shared<'_>, quick: State<'_, Quick>) -> Result<Settings, String> {
+    Ok(shell.lock().await.settings(quick.problem()))
 }
 
 #[tauri::command]
