@@ -1,0 +1,291 @@
+//! Owns the host that runs inside the app and the choice of which host to use.
+
+use std::{
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
+    path::PathBuf,
+};
+
+use loki_providers::build_slots;
+use loki_server::{Host, HostConfig, HostError, HostOptions, load_secrets, store_secret};
+use serde::Serialize;
+use uuid::Uuid;
+
+use crate::{
+    model::{self, ModelChange, ModelSettings},
+    prefs::{self, Mode, Prefs},
+};
+
+const DEV_ORIGIN: &str = "http://localhost:1420";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Session {
+    mode: Mode,
+    url: String,
+    token: String,
+    device_name: String,
+    error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Settings {
+    mode: Mode,
+    remote_url: String,
+    model: ModelSettings,
+    sharing: bool,
+    addresses: Vec<String>,
+    data_dir: String,
+}
+
+pub struct Shell {
+    pub data_dir: PathBuf,
+    prefs: Prefs,
+    host: Option<Host>,
+    /// Made anew on every launch and never written down.
+    owner_token: String,
+}
+
+fn explain(error: &HostError) -> String {
+    match error {
+        HostError::InUse(_) => "另一個 Loki 正在使用這份資料，請先關閉它".into(),
+        HostError::Listen { address, .. } => {
+            format!("連接埠 {} 已被其他程式使用", address.port())
+        }
+        HostError::Config(error) => format!("設定檔有誤：{error}"),
+        HostError::Slot(error) => format!("設定檔有誤：{error}"),
+        other => format!("無法開啟資料：{other}"),
+    }
+}
+
+fn describe(error: impl std::fmt::Display) -> String {
+    format!("無法儲存設定：{error}")
+}
+
+/// The address this computer uses on the network. Nothing is sent: connecting
+/// a UDP socket only asks the system which interface it would use.
+fn network_address() -> Option<IpAddr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    let address = socket.local_addr().ok()?.ip();
+    (!address.is_loopback() && !address.is_unspecified()).then_some(address)
+}
+
+impl Shell {
+    pub fn new(data_dir: PathBuf) -> Self {
+        Self {
+            prefs: Prefs::load(&data_dir),
+            data_dir,
+            host: None,
+            owner_token: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
+        }
+    }
+
+    pub async fn stop_host(&mut self) {
+        if let Some(host) = self.host.take() {
+            host.stop().await;
+        }
+    }
+
+    async fn start_host(&mut self) -> Result<SocketAddr, HostError> {
+        if let Some(host) = &self.host {
+            return Ok(host.address());
+        }
+        let listen = if self.prefs.sharing {
+            let port = HostConfig::load(&self.data_dir)?.server.listen.port();
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))
+        } else {
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
+        };
+        let host = Host::start(HostOptions {
+            data_dir: self.data_dir.clone(),
+            listen: Some(listen),
+            owner_token: Some(self.owner_token.clone()),
+            allowed_origins: if tauri::is_dev() {
+                vec![DEV_ORIGIN.to_owned()]
+            } else {
+                Vec::new()
+            },
+        })
+        .await?;
+        let address = host.address();
+        self.host = Some(host);
+        Ok(address)
+    }
+
+    /// Starts the host if it is needed and not running, so asking again after
+    /// a failure is also how to retry.
+    pub async fn session(&mut self) -> Session {
+        let mode = self.prefs.mode;
+        let result = match mode {
+            Mode::Embedded => self
+                .start_host()
+                .await
+                .map(|address| {
+                    let url = format!("ws://127.0.0.1:{}/v1/ws", address.port());
+                    (url, self.owner_token.clone())
+                })
+                .map_err(|error| explain(&error)),
+            Mode::Remote => prefs::load_token()
+                .map(|token| (self.prefs.remote_url.clone(), token))
+                .map_err(|error| format!("讀不到已儲存的權杖，請重新輸入：{error}")),
+        };
+        let (url, token, error) = match result {
+            Ok((url, token)) => (url, token, None),
+            Err(error) => {
+                tracing::error!(%error, "no session");
+                (String::new(), String::new(), Some(error))
+            }
+        };
+        Session {
+            mode,
+            url,
+            token,
+            device_name: gethostname::gethostname().to_string_lossy().into_owned(),
+            error,
+        }
+    }
+
+    fn save_prefs(&mut self, prefs: Prefs) -> Result<(), String> {
+        prefs.save(&self.data_dir).map_err(describe)?;
+        self.prefs = prefs;
+        Ok(())
+    }
+
+    pub async fn use_remote(&mut self, url: String, token: &str) -> Result<Session, String> {
+        prefs::save_token(token).map_err(|error| format!("無法儲存權杖：{error}"))?;
+        self.save_prefs(Prefs {
+            mode: Mode::Remote,
+            remote_url: url,
+            ..self.prefs.clone()
+        })?;
+        self.stop_host().await;
+        Ok(self.session().await)
+    }
+
+    pub async fn use_embedded(&mut self) -> Result<Session, String> {
+        self.save_prefs(Prefs {
+            mode: Mode::Embedded,
+            ..self.prefs.clone()
+        })?;
+        Ok(self.session().await)
+    }
+
+    pub async fn set_sharing(&mut self, sharing: bool) -> Result<Session, String> {
+        let before = self.prefs.clone();
+        self.stop_host().await;
+        self.prefs.sharing = sharing;
+        if let Err(error) = self.start_host().await {
+            // The port was taken: go back to the arrangement that worked.
+            self.prefs = before;
+            return Err(explain(&error));
+        }
+        self.save_prefs(self.prefs.clone())?;
+        Ok(self.session().await)
+    }
+
+    pub fn settings(&self) -> Settings {
+        // A broken config is reported by the session; here it reads as empty.
+        let config = HostConfig::load(&self.data_dir).ok();
+        let secrets = load_secrets(&self.data_dir).unwrap_or_default();
+        let table = config.map(|config| config.model).unwrap_or_default();
+        let port = self.host.as_ref().map(|host| host.address().port());
+        let addresses = match (self.prefs.sharing, network_address(), port) {
+            (true, Some(address), Some(port)) => vec![format!("{address}:{port}")],
+            _ => Vec::new(),
+        };
+        Settings {
+            mode: self.prefs.mode,
+            remote_url: self.prefs.remote_url.clone(),
+            model: model::describe(&table, &secrets),
+            sharing: self.prefs.sharing,
+            addresses,
+            data_dir: self.data_dir.display().to_string(),
+        }
+    }
+
+    pub async fn apply_model(&mut self, change: ModelChange) -> Result<Session, String> {
+        let config = HostConfig::load(&self.data_dir).map_err(|error| error.to_string())?;
+        let secrets = load_secrets(&self.data_dir).map_err(|error| error.to_string())?;
+        let table = model::changed(&config.model, &change);
+        let new_key = change.api_key.as_deref().filter(|key| !key.is_empty());
+
+        // Refuse a bad form before anything is written or stopped.
+        let secret = |name: &str| match new_key {
+            Some(key) if name == model::KEY_NAME => Some(key.to_owned()),
+            _ => std::env::var(name)
+                .ok()
+                .or_else(|| secrets.get(name).cloned()),
+        };
+        build_slots(&table, &config.context, &secret)
+            .map_err(|error| format!("設定不正確：{}", error.message))?;
+
+        if !table.contains_key("api_key_env") || new_key.is_some() {
+            store_secret(&self.data_dir, model::KEY_NAME, new_key).map_err(describe)?;
+        }
+        HostConfig::replace_model(&self.data_dir, &table).map_err(describe)?;
+        self.stop_host().await;
+        Ok(self.session().await)
+    }
+
+    /// The stored key, when `base_url` is the address it belongs to.
+    pub fn key_for(&self, base_url: &str) -> Option<String> {
+        let config = HostConfig::load(&self.data_dir).ok()?;
+        let secrets = load_secrets(&self.data_dir).ok()?;
+        model::key_for(&config.model, &secrets, base_url)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ollama(model: &str) -> ModelChange {
+        ModelChange {
+            kind: "openai_compatible".into(),
+            base_url: "http://127.0.0.1:11434/v1".into(),
+            model: model.into(),
+            api_key: Some(String::new()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_first_launch_runs_its_own_private_host() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut shell = Shell::new(folder.path().to_owned());
+        let session = shell.session().await;
+        assert_eq!(session.error, None);
+        assert!(session.url.starts_with("ws://127.0.0.1:"));
+        assert_eq!(shell.settings().model.kind, "scripted");
+
+        let mut second = Shell::new(folder.path().to_owned());
+        assert!(
+            second
+                .session()
+                .await
+                .error
+                .unwrap()
+                .contains("另一個 Loki")
+        );
+        shell.stop_host().await;
+        assert_eq!(second.session().await.error, None, "asking again retries");
+        second.stop_host().await;
+    }
+
+    #[tokio::test]
+    async fn a_bad_model_form_changes_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut shell = Shell::new(folder.path().to_owned());
+        let before = shell.session().await;
+        assert!(shell.apply_model(ollama("")).await.is_err());
+        assert_eq!(shell.settings().model.kind, "scripted");
+        assert_eq!(
+            shell.session().await.url,
+            before.url,
+            "the host kept running"
+        );
+
+        let session = shell.apply_model(ollama("m")).await.unwrap();
+        assert_eq!(session.error, None);
+        assert_eq!(shell.settings().model.model, "m");
+        shell.stop_host().await;
+    }
+}

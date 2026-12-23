@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
-    fs, io,
+    fs,
+    io::{self, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
 };
@@ -8,6 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use toml::Table;
+use toml_edit::{DocumentMut, Item};
 
 const CONFIG_FILE: &str = "config.toml";
 const PERSONALITY_FILE: &str = "personality.md";
@@ -77,17 +79,95 @@ impl HostConfig {
         })
     }
 
-    /// Writes beside the file first, so a crash never leaves half a config.
-    pub fn save(&self, data_dir: &Path) -> Result<(), ConfigError> {
+    /// Replaces the `[model]` table and leaves the rest of the file, comments
+    /// included, as the owner wrote it.
+    pub fn replace_model(data_dir: &Path, model: &Table) -> Result<(), ConfigError> {
         let path = Self::path(data_dir);
-        let text = toml::to_string_pretty(self).map_err(|error| ConfigError::Invalid {
+        let invalid = |message: String| ConfigError::Invalid {
             path: path.clone(),
-            message: error.to_string(),
-        })?;
-        let draft = path.with_extension("toml.new");
-        fs::write(&draft, text).map_err(io_error(&draft))?;
-        fs::rename(&draft, &path).map_err(io_error(&path))
+            message,
+        };
+        let text = read_or_create(&path, DEFAULT_CONFIG)?;
+        let mut document: DocumentMut = text
+            .parse()
+            .map_err(|error: toml_edit::TomlError| invalid(error.message().to_owned()))?;
+        let replacement: DocumentMut = toml::to_string(model)
+            .map_err(|error| invalid(error.to_string()))?
+            .parse()
+            .map_err(|error: toml_edit::TomlError| invalid(error.message().to_owned()))?;
+
+        let mut table = replacement.as_table().clone();
+        if let Some(current) = document.get("model").and_then(Item::as_table) {
+            *table.decor_mut() = current.decor().clone();
+            if let Some(position) = current.position() {
+                table.set_position(position);
+            }
+        }
+        document["model"] = Item::Table(table);
+        write_whole(&path, &document.to_string(), false)
     }
+}
+
+/// Writes beside the file first, so a crash never leaves half of it.
+fn write_whole(path: &Path, text: &str, owner_only: bool) -> Result<(), ConfigError> {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".new");
+    let draft = path.with_file_name(name);
+    // A leftover draft would keep its old permissions.
+    match fs::remove_file(&draft) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(io_error(&draft)(error));
+        }
+        _ => {}
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if owner_only {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = owner_only;
+    options
+        .open(&draft)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .map_err(io_error(&draft))?;
+    fs::rename(&draft, path).map_err(io_error(path))
+}
+
+/// Sets one line of the secrets file, or removes it when `value` is `None`.
+pub fn store_secret(data_dir: &Path, name: &str, value: Option<&str>) -> Result<(), ConfigError> {
+    let path = data_dir.join(SECRETS_FILE);
+    if value.is_some_and(|value| value.contains('\'') || value.contains(char::is_control)) {
+        return Err(ConfigError::Invalid {
+            path,
+            message: format!("{name} must not contain quotes or line breaks"),
+        });
+    }
+    let current = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(io_error(&path)(error)),
+    };
+    let names_it = |line: &&str| {
+        line.trim_start()
+            .trim_start_matches("export ")
+            .split_once('=')
+            .is_some_and(|(key, _)| key.trim() == name)
+    };
+    let mut lines: Vec<String> = current
+        .lines()
+        .filter(|line| !names_it(line))
+        .map(str::to_owned)
+        .collect();
+    if let Some(value) = value {
+        lines.push(format!("{name}='{value}'"));
+    }
+    let text = lines
+        .into_iter()
+        .map(|line| line + "\n")
+        .collect::<String>();
+    write_whole(&path, &text, true)
 }
 
 pub(crate) fn load_personality(data_dir: &Path) -> Result<String, ConfigError> {
@@ -97,7 +177,7 @@ pub(crate) fn load_personality(data_dir: &Path) -> Result<String, ConfigError> {
 
 /// Apps opened from Finder or the Start menu do not see shell variables, so
 /// the file beside the config is read too. The real environment wins.
-pub(crate) fn load_secrets(data_dir: &Path) -> Result<HashMap<String, String>, ConfigError> {
+pub fn load_secrets(data_dir: &Path) -> Result<HashMap<String, String>, ConfigError> {
     let path = data_dir.join(SECRETS_FILE);
     if !path.exists() {
         return Ok(HashMap::new());
@@ -111,4 +191,50 @@ pub(crate) fn load_secrets(data_dir: &Path) -> Result<HashMap<String, String>, C
         .map_err(invalid)?
         .collect::<Result<_, _>>()
         .map_err(invalid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacing_the_model_keeps_the_owners_comments() {
+        let folder = tempfile::tempdir().unwrap();
+        let before = HostConfig::load(folder.path()).unwrap();
+        let model: Table = toml::from_str("kind = \"openai_compatible\"\nmodel = \"m\"").unwrap();
+        HostConfig::replace_model(folder.path(), &model).unwrap();
+
+        let after = HostConfig::load(folder.path()).unwrap();
+        assert_eq!(after.model, model);
+        assert_eq!(after.context, before.context);
+        let text = fs::read_to_string(HostConfig::path(folder.path())).unwrap();
+        assert!(text.contains("# Loki 的設定"));
+        assert!(text.contains("# api_key_env"));
+        assert!(text.find("[model]") < text.find("[context]"));
+    }
+
+    #[test]
+    fn a_secret_is_set_replaced_and_removed_without_touching_others() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join(SECRETS_FILE), "OTHER=1\nKEY=old\n").unwrap();
+        store_secret(folder.path(), "KEY", Some("a b$#c")).unwrap();
+        let secrets = load_secrets(folder.path()).unwrap();
+        assert_eq!(secrets["KEY"], "a b$#c");
+        assert_eq!(secrets["OTHER"], "1");
+
+        store_secret(folder.path(), "KEY", None).unwrap();
+        let secrets = load_secrets(folder.path()).unwrap();
+        assert!(!secrets.contains_key("KEY") && secrets.contains_key("OTHER"));
+        assert!(store_secret(folder.path(), "KEY", Some("a\nB=1")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_can_read_secrets() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        store_secret(folder.path(), "KEY", Some("value")).unwrap();
+        let file = fs::metadata(folder.path().join(SECRETS_FILE)).unwrap();
+        assert_eq!(file.permissions().mode() & 0o077, 0);
+    }
 }
