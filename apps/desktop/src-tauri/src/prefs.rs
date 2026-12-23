@@ -24,6 +24,30 @@ pub struct Prefs {
     pub sharing: bool,
     /// The address the stored API key was entered for.
     pub key_url: Option<String>,
+    /// The folder name of the theme, or empty for the built-in one.
+    pub theme: String,
+    pub avatar: AvatarPrefs,
+}
+
+/// The character on the desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AvatarPrefs {
+    pub shown: bool,
+    /// How tall it stands, in points.
+    pub size: u32,
+    /// Where its window was left, in physical pixels.
+    pub place: Option<(i32, i32)>,
+}
+
+impl Default for AvatarPrefs {
+    fn default() -> Self {
+        Self {
+            shown: false,
+            size: 150,
+            place: None,
+        }
+    }
 }
 
 impl Prefs {
@@ -69,6 +93,12 @@ mod tests {
             remote_url: "ws://192.168.1.5:8765/v1/ws".into(),
             sharing: true,
             key_url: None,
+            theme: "bolt".into(),
+            avatar: AvatarPrefs {
+                shown: true,
+                size: 200,
+                place: Some((-40, 90)),
+            },
         };
         prefs.save(folder.path()).unwrap();
         assert_eq!(Prefs::load(folder.path()), prefs);

@@ -7,15 +7,18 @@ use std::{
 };
 
 use loki_core::StoreError;
-use loki_providers::build_slots;
+use loki_providers::{VoiceSetting, build_slots, build_voice};
 use loki_server::{Host, HostConfig, HostError, HostOptions, load_secrets, store_secret};
 use serde::Serialize;
 use toml::Table;
 use uuid::Uuid;
 
 use crate::{
+    memory::{self, MemorySettings},
     model::{self, ModelChange, ModelSettings, StoredKey},
-    prefs::{self, Mode, Prefs},
+    prefs::{self, AvatarPrefs, Mode, Prefs},
+    theme::{self, Theme, Themes},
+    voice::{self, VoiceSettings},
 };
 
 const DEV_ORIGIN: &str = "http://localhost:1420";
@@ -34,6 +37,9 @@ pub struct Settings {
     mode: Mode,
     remote_url: String,
     model: ModelSettings,
+    memory: MemorySettings,
+    voice: VoiceSettings,
+    avatar: AvatarPrefs,
     sharing: bool,
     addresses: Vec<String>,
     data_dir: String,
@@ -41,6 +47,7 @@ pub struct Settings {
 
 pub struct Shell {
     pub data_dir: PathBuf,
+    pub themes: Themes,
     prefs: Prefs,
     host: Option<Host>,
     /// Made anew on every launch and never written down.
@@ -81,6 +88,7 @@ impl Shell {
     pub fn new(data_dir: PathBuf) -> Self {
         Self {
             prefs: Prefs::load(&data_dir),
+            themes: Themes::new(&data_dir),
             data_dir,
             host: None,
             owner_token: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
@@ -91,6 +99,47 @@ impl Shell {
         if let Some(host) = self.host.take() {
             host.stop().await;
         }
+    }
+
+    /// The chosen theme, or the built-in one when its folder is gone or broken.
+    pub fn theme(&self) -> Result<Theme, String> {
+        let chosen = &self.prefs.theme;
+        if !chosen.is_empty() {
+            match self.themes.get(chosen) {
+                Ok(theme) => return Ok(theme),
+                Err(problem) => tracing::warn!(%chosen, %problem, "using the built-in theme"),
+            }
+        }
+        self.themes.get(theme::BUILT_IN)
+    }
+
+    pub async fn use_theme(&mut self, id: &str) -> Result<(), String> {
+        self.themes.get(id)?;
+        self.save_prefs(Prefs {
+            theme: id.to_owned(),
+            ..self.prefs.clone()
+        })?;
+        // The next session starts the host again, with the new personality.
+        self.stop_host().await;
+        Ok(())
+    }
+
+    pub async fn delete_theme(&mut self, id: &str) -> Result<(), String> {
+        if self.prefs.theme == id {
+            self.use_theme(theme::BUILT_IN).await?;
+        }
+        self.themes.delete(id)
+    }
+
+    pub fn avatar(&self) -> AvatarPrefs {
+        self.prefs.avatar
+    }
+
+    pub fn save_avatar(&mut self, avatar: AvatarPrefs) -> Result<(), String> {
+        self.save_prefs(Prefs {
+            avatar,
+            ..self.prefs.clone()
+        })
     }
 
     fn shared_port(&self) -> Result<u16, HostError> {
@@ -106,10 +155,15 @@ impl Shell {
         } else {
             SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
         };
+        let theme = self.theme().ok();
         let host = Host::start(HostOptions {
             data_dir: self.data_dir.clone(),
             listen: Some(listen),
             owner_token: Some(self.owner_token.clone()),
+            personality: theme
+                .as_ref()
+                .and_then(|theme| self.themes.personality_file(&theme.id)),
+            voice: theme.map(|theme| theme.manifest.voice),
             allowed_origins: if tauri::is_dev() {
                 vec![DEV_ORIGIN.to_owned()]
             } else {
@@ -211,7 +265,9 @@ impl Shell {
         // A broken config is reported by the session; here it reads as empty.
         let config = HostConfig::load(&self.data_dir).ok();
         let secrets = load_secrets(&self.data_dir).unwrap_or_default();
-        let table = config.map(|config| config.model).unwrap_or_default();
+        let (table, memory, voice) = config
+            .map(|config| (config.model, config.memory, config.voice))
+            .unwrap_or_default();
         let port = self.host.as_ref().map(|host| host.address().port());
         let addresses = match (self.prefs.sharing, network_address(), port) {
             (true, Some(address), Some(port)) => vec![format!("{address}:{port}")],
@@ -221,6 +277,9 @@ impl Shell {
             mode: self.prefs.mode,
             remote_url: self.prefs.remote_url.clone(),
             model: model::describe(&table, self.stored_key(&table, &secrets).as_ref()),
+            memory: memory::describe(&memory),
+            voice: voice::describe(&voice),
+            avatar: self.prefs.avatar,
             sharing: self.prefs.sharing,
             addresses,
             data_dir: self.data_dir.display().to_string(),
@@ -260,6 +319,51 @@ impl Shell {
             ..self.prefs.clone()
         })?;
         HostConfig::replace_table(&self.data_dir, "model", &table).map_err(describe)?;
+        self.stop_host().await;
+        Ok(self.session().await)
+    }
+
+    /// Memory search uses a service on this computer, or none; one with a key
+    /// is set up in the config file.
+    pub async fn apply_memory(&mut self, change: MemorySettings) -> Result<Session, String> {
+        let config = HostConfig::load(&self.data_dir).map_err(|error| error.to_string())?;
+        let secrets = load_secrets(&self.data_dir).map_err(|error| error.to_string())?;
+        let table = memory::changed(&config.memory, &change);
+        let secret = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .or_else(|| secrets.get(name).cloned())
+        };
+        build_slots(&config.model, &config.context, &table, &secret)
+            .map_err(|error| format!("設定不正確：{}", error.message))?;
+        HostConfig::replace_table(&self.data_dir, "memory", &table).map_err(describe)?;
+        self.stop_host().await;
+        Ok(self.session().await)
+    }
+
+    /// On its own, because what it borrows must be gone before any waiting.
+    fn check_voice(&self, table: &Table, secrets: &HashMap<String, String>) -> Result<(), String> {
+        let secret = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .or_else(|| secrets.get(name).cloned())
+        };
+        let setting = VoiceSetting {
+            character: None,
+            data_dir: &self.data_dir,
+            secret: &secret,
+        };
+        build_voice(table, &setting)
+            .map(|_| ())
+            .map_err(|error| format!("設定不正確：{}", error.message))
+    }
+
+    pub async fn apply_voice(&mut self, change: VoiceSettings) -> Result<Session, String> {
+        let config = HostConfig::load(&self.data_dir).map_err(|error| error.to_string())?;
+        let secrets = load_secrets(&self.data_dir).map_err(|error| error.to_string())?;
+        let table = voice::changed(&config.voice, &change);
+        self.check_voice(&table, &secrets)?;
+        HostConfig::replace_table(&self.data_dir, "voice", &table).map_err(describe)?;
         self.stop_host().await;
         Ok(self.session().await)
     }

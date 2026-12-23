@@ -9,8 +9,12 @@ import {
   openSettings,
   useLoki,
 } from "../../state/store";
+import { useTheme } from "../../lib/theme";
 import { Dialog } from "../../ui/Dialog";
 import { Icon } from "../../ui/Icon";
+import { Sprite } from "../../ui/Sprite";
+
+const IS_MAC = /Mac/.test(navigator.userAgent);
 
 export function Sidebar() {
   const conversations = useLoki((state) => state.conversations);
@@ -29,17 +33,12 @@ export function Sidebar() {
 
   return (
     <nav className="sidebar" aria-label="對話">
-      <div className="sidebar-bar" data-tauri-drag-region>
-        <button
-          type="button"
-          className="icon-button"
-          aria-label="新對話"
-          title="新對話"
-          onClick={newConversation}
-        >
-          <Icon name="compose" />
-        </button>
-      </div>
+      <div className="sidebar-bar" data-tauri-drag-region />
+      <button type="button" className="button compose" onClick={newConversation}>
+        <Icon name="compose" size={16} />
+        新對話
+        <kbd>{IS_MAC ? "⌘N" : "Ctrl N"}</kbd>
+      </button>
 
       <div className="sidebar-list">
         {[...groups].map(([group, items]) => (
@@ -101,11 +100,12 @@ export function Sidebar() {
 }
 
 function HostButton() {
+  const { theme, character } = useTheme();
   const status = useLoki((state) => state.status);
   const link = useLoki((state) => state.link);
   const isRemote = useLoki((state) => state.session?.mode === "remote");
 
-  const model = status?.model_slot === "scripted" ? "模擬模型" : (status?.model ?? "Loki");
+  const model = status?.model_slot === "scripted" ? "模擬模型" : (status?.model ?? theme.name);
   const isBad = link !== "online" || (status !== null && status.model_state !== "ready");
   const state =
     link === "connecting"
@@ -118,6 +118,9 @@ function HostButton() {
 
   return (
     <button type="button" className="host" onClick={() => openSettings(true)} aria-label="設定">
+      <span className="host-face">
+        <Sprite character={character} action="idle" height={40} />
+      </span>
       <span className="host-text">
         <span className="host-model" style={{ display: "block" }}>
           {model}

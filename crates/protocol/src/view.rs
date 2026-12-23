@@ -271,4 +271,7 @@ pub struct HostStatus {
     pub model: String,
     pub model_state: ModelState,
     pub context_tokens: u32,
+    /// Whether replies can be read aloud.
+    #[serde(default)]
+    pub can_speak: bool,
 }

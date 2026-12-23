@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { StepDetail } from "../protocol/StepDetail";
 import type { TraceStep } from "../protocol/TraceStep";
+import { follow, lastWords, QUIET } from "../avatar/activity";
+import type { TurnView } from "../protocol/TurnView";
 import { dayGroup, seconds } from "./format";
 import { phasesOf } from "./phases";
 import { hostUrl } from "./platform";
+import { cutSentences } from "./sentences";
+import { contrast, themeCss } from "./theme";
 
 const steps = (...items: [number, StepDetail][]): TraceStep[] =>
   items.map(([elapsed_ms, detail], seq) => ({ turn_id: "t", seq, elapsed_ms, detail }));
@@ -19,7 +23,7 @@ const first: StepDetail = { kind: "first_token", reasoning: false };
 
 describe("phasesOf", () => {
   it("shows the running phase as open", () => {
-    expect(phasesOf(steps([0, received], [20, called]))).toEqual([
+    expect(phasesOf(steps([0, received], [20, called]))).toMatchObject([
       { kind: "prepare", from: 0, to: 20, end: "done" },
       { kind: "wait", from: 20, to: null, end: "running" },
     ]);
@@ -32,7 +36,7 @@ describe("phasesOf", () => {
       response: null,
       reasoning: "",
     };
-    expect(phasesOf(steps([0, received], [5, called], [90, failed])).at(-1)).toEqual({
+    expect(phasesOf(steps([0, received], [5, called], [90, failed])).at(-1)).toMatchObject({
       kind: "wait",
       from: 5,
       to: 90,
@@ -74,4 +78,78 @@ it("groups by calendar day, not by 24 hours", () => {
   expect(dayGroup(now - 4 * 86_400_000, now)).toBe("本週");
   expect(dayGroup(now - 30 * 86_400_000, now)).toBe("更早");
   expect(seconds(1836)).toBe("1.84 秒");
+});
+
+it("shows each round of a turn that uses a tool", () => {
+  const call = { call_id: "k", name: "current_time", arguments: {} };
+  const phases = phasesOf(
+    steps(
+      [0, received],
+      [5, called],
+      [40, first],
+      [50, { kind: "tool_requested", call, needs_approval: false }],
+      [60, { kind: "tool_finished", call_id: "k", outcome: "failed", output: "" }],
+      [61, called],
+    ),
+  );
+  expect(phases.map(({ kind, end }) => `${kind} ${end}`)).toEqual([
+    "prepare done",
+    "wait done",
+    "choose done",
+    "tool failed",
+    "wait running",
+  ]);
+});
+
+describe("cutSentences", () => {
+  it("waits for the end of a sentence, then says the rest", () => {
+    const early = cutSentences("你好。我在", 0, false);
+    expect(early).toEqual({ sentences: ["你好。"], next: 3 });
+    expect(cutSentences("你好。我在這", early.next, true).sentences).toEqual(["我在這"]);
+  });
+
+  it("leaves out code, addresses and marks", () => {
+    const text = "**看這裡**：[說明](https://a.example)。\n```js\nlet a = 1;\n```\n好了！";
+    expect(cutSentences(text, 0, true).sentences).toEqual(["看這裡：說明。", "好了！"]);
+  });
+
+  it("does not read a code block that is still being written", () => {
+    expect(cutSentences("好。\n```js\nlet a;", 0, false).sentences).toEqual(["好。"]);
+  });
+
+  it("splits what is too long for one breath and loses nothing", () => {
+    const text = `${"很長的話，".repeat(60)}完。`;
+    const { sentences } = cutSentences(text, 0, true);
+    expect(sentences.join("")).toBe(text);
+    expect(Math.max(...sentences.map((sentence) => sentence.length))).toBeLessThanOrEqual(120);
+  });
+});
+
+it("only lets real colours into the page's styles", () => {
+  const good = { accent: "#ffd84d", ground: "#ffffff", ink: "#000000" };
+  expect(themeCss({ light: good, dark: { ...good, ink: "red}body{}" } })).not.toContain("body");
+  expect(contrast("#ffffff", "#000000")).toBeCloseTo(21);
+});
+
+describe("the avatar", () => {
+  const turn = (over: Partial<TurnView>) =>
+    ({ id: "a", status: "streaming", reply_text: "", ...over }) as TurnView;
+  const status = (over: Partial<TurnView>) =>
+    ({ type: "turn.status", data: { turn: turn(over) } }) as const;
+
+  it("stays with the turn at hand while another one waits", () => {
+    const busy = follow(QUIET, status({}));
+    expect(follow(busy, status({ id: "b", status: "queued" })).turn?.id).toBe("a");
+    expect(follow(busy, status({ id: "b", status: "streaming" })).turn?.id).toBe("b");
+  });
+
+  it("repeats a gesture that is asked for twice", () => {
+    const wave = { type: "avatar.play", data: { action: "happy" } } as const;
+    expect(follow(follow(QUIET, wave), wave).gesture).toEqual({ action: "happy", count: 2 });
+  });
+
+  it("shows the end of a long reply without marks", () => {
+    expect(lastWords("**好**的")).toBe("好的");
+    expect(lastWords(`${"字".repeat(90)}。最後一句`).length).toBeLessThanOrEqual(82);
+  });
 });

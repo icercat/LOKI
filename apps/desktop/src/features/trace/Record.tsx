@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { findStep } from "../../lib/phases";
+import { findLastStep, findStep } from "../../lib/phases";
+import { useTheme } from "../../lib/theme";
 import type { TraceStep } from "../../protocol/TraceStep";
 import { CopyButton } from "../../ui/CopyButton";
 import { Segments } from "../../ui/Segments";
@@ -12,17 +13,19 @@ const TABS: readonly { value: Tab; label: string }[] = [
   { value: "reasoning", label: "思考" },
 ];
 
-const ROLES: { [role: string]: string } = { system: "系統", user: "你", assistant: "Loki" };
+const ROLES: { [role: string]: string } = { system: "系統", user: "你", tool: "工具" };
 
 interface WireMessage {
   role: string;
   content: string;
+  tool_calls?: { function: { name: string; arguments: string } }[];
 }
 
 /** What went to the model and what came back, word for word. */
 export function Record({ steps }: { steps: readonly TraceStep[] }) {
   const [tab, setTab] = useState<Tab>("prompt");
-  const call = findStep(steps, "model_called")?.detail;
+  // The last request holds every earlier one.
+  const call = findLastStep(steps, "model_called")?.detail;
   if (!call) return null;
 
   const done = findStep(steps, "completed")?.detail;
@@ -54,6 +57,7 @@ export function Record({ steps }: { steps: readonly TraceStep[] }) {
 }
 
 function Prompt({ body }: { body: unknown }) {
+  const name = useTheme((state) => state.theme.name);
   const { messages = [], ...rest } = body as { messages?: WireMessage[] };
   const settings = Object.entries(rest).filter(([, value]) => typeof value !== "object");
   return (
@@ -62,8 +66,13 @@ function Prompt({ body }: { body: unknown }) {
         {messages.map((message, index) => (
           // The recorded prompt never changes, so its order is its identity.
           <li key={index} className="record-message">
-            <p className="record-role">{ROLES[message.role] ?? message.role}</p>
-            <p className="record-text">{message.content}</p>
+            <p className="record-role">{message.role === "assistant" ? name : (ROLES[message.role] ?? message.role)}</p>
+            {message.content && <p className="record-text">{message.content}</p>}
+            {message.tool_calls?.map(({ function: call }, place) => (
+              <p key={place} className="record-text data">
+                {call.name}({call.arguments})
+              </p>
+            ))}
           </li>
         ))}
       </ol>

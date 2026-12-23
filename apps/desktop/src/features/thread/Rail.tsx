@@ -1,6 +1,9 @@
+import { moodOf } from "../../lib/mood";
+import { useTheme } from "../../lib/theme";
 import type { TurnView } from "../../protocol/TurnView";
 import type { Moment } from "../../state/reduce";
 import { inspect, useLoki } from "../../state/store";
+import { Sprite } from "../../ui/Sprite";
 
 const FIRST_BRANCH = 32;
 const BRANCH_STEP = 36;
@@ -37,7 +40,17 @@ export function Rail({ moment, isNow }: { moment: Moment; isNow: boolean }) {
           </svg>
         </button>
       ))}
-      {isNow && <span className="rail-now" />}
+      {isNow && <Now turn={moment.current} />}
     </div>
+  );
+}
+
+/** The character stands where the timeline is now. */
+function Now({ turn }: { turn: TurnView }) {
+  const character = useTheme((state) => state.character);
+  return (
+    <span className="rail-now">
+      <Sprite character={character} action={moodOf(turn.status)} height={44} />
+    </span>
   );
 }

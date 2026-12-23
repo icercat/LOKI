@@ -4,12 +4,16 @@ import "@fontsource/huninn/400.css";
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/app.css";
+import "./styles/trace.css";
+import "./styles/settings.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { followTheme } from "./lib/theme";
 import { start } from "./state/store";
 
 void start();
+void followTheme().catch(console.error);
 
 createRoot(document.getElementById("root") as HTMLElement).render(
   <StrictMode>

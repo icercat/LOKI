@@ -58,6 +58,10 @@ pub enum ClientMessage {
     /// extra actions while this connection lasts.
     #[serde(rename = "activity.watch")]
     ActivityWatch { actions: Vec<String> },
+    /// Reads a sentence or two aloud. Asked for piece by piece while a reply
+    /// is still being written.
+    #[serde(rename = "speech.get")]
+    SpeechGet { text: String },
     #[serde(rename = "status.get")]
     StatusGet,
     #[serde(rename = "device.add")]
@@ -127,6 +131,12 @@ pub enum ServerMessage {
         /// How many past exchanges can be recalled.
         exchanges: u32,
         source: String,
+    },
+    #[serde(rename = "speech")]
+    Speech {
+        /// Base64.
+        audio: String,
+        media_type: String,
     },
     #[serde(rename = "avatar.play")]
     AvatarPlay { action: String },

@@ -5,14 +5,19 @@ import { number, seconds } from "../../lib/format";
 import type { TurnStatus } from "../../protocol/TurnStatus";
 import type { TurnView } from "../../protocol/TurnView";
 import { isFinished, type Moment } from "../../state/reduce";
+import { readTurn, stopReading, useSpeech } from "../../state/speech";
 import { inspect, retryTurn, useLoki } from "../../state/store";
+import { useTheme } from "../../lib/theme";
+import { Icon } from "../../ui/Icon";
 import { branchTop, Rail } from "./Rail";
+import { ToolCard } from "./ToolCard";
 
 const PROGRESS: Partial<Record<TurnStatus, string>> = {
   queued: "排隊中",
   building_context: "讀取對話",
   calling_model: "等待模型",
   streaming: "思考中",
+  running_tool: "使用工具",
 };
 
 interface Props {
@@ -46,17 +51,14 @@ export const MomentRow = memo(function MomentRow({ moment, isLast }: Props) {
 });
 
 function Reply({ turn }: { turn: TurnView }) {
-  const waiting = !turn.reply_text && PROGRESS[turn.status];
+  const name = useTheme((state) => state.theme.name);
+  const isTalking = turn.reply_text !== "" && turn.status === "streaming";
+  const waiting = !isTalking && PROGRESS[turn.status];
   return (
     <>
-      {waiting && (
-        <p className="waiting" role="status">
-          {waiting}
-        </p>
-      )}
       {turn.reply_text && (
         <div className="reply">
-          <span className="visually-hidden">Loki：</span>
+          <span className="visually-hidden">{name}：</span>
           <Markdown
             // Pictures would load from wherever the model points.
             disallowedElements={["img"]}
@@ -72,6 +74,12 @@ function Reply({ turn }: { turn: TurnView }) {
           </Markdown>
         </div>
       )}
+      {waiting && (
+        <p className="waiting" role="status">
+          {waiting}
+        </p>
+      )}
+      <ToolCard key={turn.pending?.call_id} turn={turn} />
       {turn.error && (
         <div className="failure" role="alert">
           <p className="failure-title">{TURN_ERRORS[turn.error.kind].title}</p>
@@ -97,6 +105,9 @@ function Foot({ turn, canRetry }: { turn: TurnView; canRetry: boolean }) {
       ].filter(Boolean)
     : ["過程"];
 
+  const canSpeak = useLoki((state) => state.status?.can_speak === true);
+  const isReading = useSpeech((state) => state.turnId === turn.id);
+
   return (
     <div className="moment-foot">
       <button
@@ -106,14 +117,27 @@ function Foot({ turn, canRetry }: { turn: TurnView; canRetry: boolean }) {
         title="查看過程"
         onClick={() => inspect(isInspecting ? null : turn.id)}
       >
+        <Icon name="trace" size={15} />
         {facts.join(" · ")}
       </button>
+      {canSpeak && turn.reply_text && isFinished(turn.status) && (
+        <button
+          type="button"
+          className="trace-link"
+          aria-pressed={isReading}
+          onClick={() => (isReading ? stopReading() : readTurn(turn))}
+        >
+          <Icon name="voice" size={15} />
+          {isReading ? "停止朗讀" : "朗讀"}
+        </button>
+      )}
       {canRetry && (
         <button
           type="button"
           className="button button-small"
           onClick={() => void retryTurn(turn)}
         >
+          <Icon name="retry" size={15} />
           重試
         </button>
       )}

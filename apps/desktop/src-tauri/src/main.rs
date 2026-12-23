@@ -2,29 +2,51 @@
 //! few things a web page cannot do for itself.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod avatar;
 mod commands;
+mod memory;
 mod model;
 mod prefs;
 mod shell;
+mod theme;
+mod voice;
 
 use std::path::PathBuf;
 
 use shell::Shell;
-use tauri::{Manager, RunEvent};
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 use tokio::sync::Mutex;
 
 /// Points the app at another folder, for trying things without your own data.
 const DATA_DIR_ENV: &str = "LOKI_DATA_DIR";
+
+fn open_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn hide_avatar(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let shell = app.state::<Mutex<Shell>>();
+        let size = shell.lock().await.avatar().size;
+        if let Err(problem) = commands::set_avatar(app.clone(), shell, false, size).await {
+            tracing::warn!(%problem, "the avatar stayed");
+        }
+        // Without the avatar a hidden window would leave nothing to click.
+        open_main(&app);
+    });
+}
 
 fn main() {
     tracing_subscriber::fmt().init();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+            open_main(app);
         }))
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
@@ -32,8 +54,34 @@ fn main() {
                 .map(PathBuf::from)
                 .or_else(loki_server::default_data_dir)
                 .ok_or("this system has no folder for app data")?;
-            app.manage(Mutex::new(Shell::new(data_dir)));
+            let shell = Shell::new(data_dir);
+            let prefs = shell.avatar();
+            app.manage(Mutex::new(shell));
+            app.manage(avatar::Stand::default());
+            if prefs.shown {
+                // The app is still of use without its avatar.
+                if let Err(error) = avatar::show(app.handle(), prefs) {
+                    tracing::error!(%error, "the avatar could not appear");
+                }
+            }
             Ok(())
+        })
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            avatar::OPEN => open_main(app),
+            avatar::HIDE => hide_avatar(app),
+            avatar::QUIT => app.exit(0),
+            _ => {}
+        })
+        .on_window_event(|window, event| {
+            let app = window.app_handle();
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && window.label() == "main"
+                && app.get_webview_window("avatar").is_some()
+            {
+                // The avatar stays and can bring the window back.
+                api.prevent_close();
+                let _ = window.hide();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::session,
@@ -44,17 +92,43 @@ fn main() {
             commands::set_sharing,
             commands::list_models,
             commands::open_data_folder,
+            commands::apply_memory,
+            commands::apply_voice,
+            commands::theme,
+            commands::themes,
+            commands::theme_avatar,
+            commands::use_theme,
+            commands::save_theme,
+            commands::import_sheet,
+            commands::delete_theme,
+            commands::set_avatar,
+            commands::avatar_bubble,
+            commands::avatar_menu,
+            commands::open_main,
         ])
         .build(tauri::generate_context!());
 
     match app {
-        Ok(app) => app.run(|app, event| {
-            if let RunEvent::Exit = event {
+        Ok(app) => app.run(|app, event| match event {
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => open_main(app),
+            RunEvent::Exit => {
                 // Saves the partial reply before the process goes away.
                 tauri::async_runtime::block_on(async {
-                    app.state::<Mutex<Shell>>().lock().await.stop_host().await;
+                    let state = app.state::<Mutex<Shell>>();
+                    let mut shell = state.lock().await;
+                    let avatar = shell.avatar();
+                    let place = app.state::<avatar::Stand>().place().or(avatar.place);
+                    if place != avatar.place {
+                        let moved = prefs::AvatarPrefs { place, ..avatar };
+                        if let Err(problem) = shell.save_avatar(moved) {
+                            tracing::warn!(%problem, "the avatar's place was not kept");
+                        }
+                    }
+                    shell.stop_host().await;
                 });
             }
+            _ => {}
         }),
         Err(error) => {
             tracing::error!(%error, "the app could not start");

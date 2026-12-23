@@ -1,4 +1,5 @@
 import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useTheme } from "../../lib/theme";
 import { isFinished } from "../../state/reduce";
 import { readDraft, saveDraft, sendMessage, stopTurn, useLoki } from "../../state/store";
 import { Icon } from "../../ui/Icon";
@@ -9,6 +10,7 @@ const IME_KEY = 229;
 export function Composer({ conversationId }: { conversationId: string }) {
   const [text, setText] = useState(() => readDraft(conversationId));
   const field = useRef<HTMLTextAreaElement>(null);
+  const name = useTheme((state) => state.theme.name);
   const isOnline = useLoki((state) => state.link === "online");
   const running = useLoki((state) => state.turns.find((turn) => !isFinished(turn.status))?.id);
 
@@ -65,7 +67,7 @@ export function Composer({ conversationId }: { conversationId: string }) {
         rows={1}
         value={text}
         aria-label="訊息"
-        placeholder={isOnline ? "輸入訊息" : "等待連線"}
+        placeholder={isOnline ? `傳訊息給 ${name}` : "等待連線"}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={onKeyDown}
       />

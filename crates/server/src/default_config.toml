@@ -58,3 +58,27 @@ recall = 6                             # 每次最多帶入幾則
 enabled = true
 web = true
 folders = []                           # 開放讀取的資料夾，例如 ["/Users/me/notes"]，讀取時不會再問
+
+# 語音：把回覆念出來。
+[voice]
+kind = "off"
+
+# 建議：llama.cpp + VoxCPM2，在 Windows 上不需要 Python 或 Docker。
+# 啟動後以下列內容取代上面的 [voice]：
+#   llama-server -hf ggml-org/VoxCPM2-GGUF:Q8_0 --port 8091
+#
+# [voice]
+# kind = "llama_cpp"
+# base_url = "http://127.0.0.1:8091/v1"
+# voice = "溫柔的女聲，台灣口音，語速稍慢"   # 不寫時使用主題的聲音
+#
+# 其他有 /v1/audio/speech 的服務：
+#
+# [voice]
+# kind = "openai_compatible"
+# base_url = "https://api.example.com/v1"
+# model = "speech-model"
+# voice = "voice-name"
+# format = "wav"                       # wav、mp3、flac 或 aac
+# api_key_env = "LOKI_VOICE_API_KEY"   # 需要金鑰時才加，金鑰寫在同一資料夾的 .env
+# extra = { language = "Chinese" }     # 服務自己的設定，原樣送出

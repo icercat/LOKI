@@ -1,16 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import {
   applyModel,
-  listModels,
   type ModelSettings,
   type Session,
 } from "../../lib/platform";
 import { Segments } from "../../ui/Segments";
+import { type Lookup, OLLAMA_URL, useModels } from "./useModels";
 
 type Source = "scripted" | "ollama" | "other";
 
-const OLLAMA_URL = "http://127.0.0.1:11434/v1";
-const LOOKUP_DELAY_MS = 500;
 
 const SOURCES: readonly { value: Source; label: string }[] = [
   { value: "scripted", label: "模擬" },
@@ -20,34 +18,6 @@ const SOURCES: readonly { value: Source; label: string }[] = [
 
 const sourceOf = ({ kind, base_url }: ModelSettings): Source =>
   kind === "scripted" ? "scripted" : base_url === OLLAMA_URL ? "ollama" : "other";
-
-type Lookup = { state: "idle" | "looking" | "failed" } | { state: "found"; models: string[] };
-
-/** Asks a service for its models; only the latest question's answer counts. */
-function useModels(baseUrl: string | null, apiKey: string | null): Lookup {
-  const [lookup, setLookup] = useState<Lookup>({ state: "idle" });
-  const latest = useRef(0);
-  useEffect(() => {
-    latest.current += 1;
-    const mine = latest.current;
-    if (!baseUrl || !/^https?:\/\/.+/.test(baseUrl)) {
-      setLookup({ state: "idle" });
-      return;
-    }
-    setLookup({ state: "looking" });
-    const finish = (next: Lookup) => {
-      if (latest.current === mine) setLookup(next);
-    };
-    const timer = setTimeout(() => {
-      listModels(baseUrl, apiKey).then(
-        (models) => finish({ state: "found", models }),
-        () => finish({ state: "failed" }),
-      );
-    }, LOOKUP_DELAY_MS);
-    return () => clearTimeout(timer);
-  }, [baseUrl, apiKey]);
-  return lookup;
-}
 
 interface Props {
   saved: ModelSettings;

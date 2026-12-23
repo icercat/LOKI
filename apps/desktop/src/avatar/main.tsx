@@ -1,0 +1,92 @@
+import "@fontsource-variable/geist/index.css";
+import "@fontsource-variable/geist-mono/index.css";
+import "../styles/tokens.css";
+import "../styles/base.css";
+import "../styles/avatar.css";
+import { StrictMode, useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { loadSession, loadSettings, onAvatarChanged } from "../lib/platform";
+import { HostLink } from "../lib/socket";
+import { followTheme, useTheme } from "../lib/theme";
+import { Avatar } from "./Avatar";
+import { follow, QUIET } from "./activity";
+
+const LOOK_AGAIN_MS = 2_000;
+
+/** Follows the host. A changed setting starts it anew at another address, so
+ *  every reconnection asks the shell where it is now. */
+function useActivity() {
+  const [activity, setActivity] = useState(QUIET);
+  const link = useRef<HostLink | null>(null);
+  const actions = useTheme((state) => state.character.actions);
+  const offered = useRef(actions);
+  offered.current = actions;
+
+  const watch = () =>
+    void link.current
+      ?.request({ type: "activity.watch", data: { actions: Object.keys(offered.current) } })
+      .catch(() => undefined);
+  useEffect(watch, [actions]);
+
+  useEffect(() => {
+    let isOver = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const lookAgain = () => {
+      link.current?.close();
+      link.current = null;
+      setActivity(QUIET);
+      clearTimeout(timer);
+      if (!isOver) timer = setTimeout(() => void connect(), LOOK_AGAIN_MS);
+    };
+    const connect = async () => {
+      const session = await loadSession().catch(() => null);
+      if (isOver) return;
+      if (!session || session.error) return lookAgain();
+      link.current = new HostLink(session, session.device_name, {
+        onState: (state) => {
+          if (state === "offline" || state === "refused") lookAgain();
+        },
+        onWelcome: watch,
+        onMessage: (message) => setActivity((known) => follow(known, message)),
+      });
+    };
+    void connect();
+    return () => {
+      isOver = true;
+      lookAgain();
+    };
+  }, []);
+
+  const answer = async (allow: boolean) => {
+    const { turn } = activity;
+    if (!turn?.pending) return;
+    const data = { turn_id: turn.id, call_id: turn.pending.call_id, allow };
+    await link.current?.request({ type: "turn.approve", data });
+  };
+  return { activity, answer };
+}
+
+/** The window cannot be measured for this: it also grows for the bubble. */
+function useHeight(): number {
+  const [height, setHeight] = useState(0);
+  useEffect(() => {
+    void loadSettings().then(({ avatar }) => setHeight(avatar.size));
+    const following = onAvatarChanged(({ size }) => setHeight(size));
+    return () => void following.then((stop) => stop());
+  }, []);
+  return height;
+}
+
+function Root() {
+  const { activity, answer } = useActivity();
+  const height = useHeight();
+  return <Avatar activity={activity} height={height} onAnswer={answer} />;
+}
+
+void followTheme().catch(console.error);
+
+createRoot(document.getElementById("root") as HTMLElement).render(
+  <StrictMode>
+    <Root />
+  </StrictMode>,
+);

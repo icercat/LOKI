@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useState } from "react";
-import { STAGES, TURN_ERRORS } from "../../lib/explain";
+import { explainTool, OUTCOMES, STAGES, TURN_ERRORS } from "../../lib/explain";
 import { number, seconds } from "../../lib/format";
 import { findStep, type Phase, type PhaseKind, phasesOf } from "../../lib/phases";
 import type { TraceStep } from "../../protocol/TraceStep";
@@ -16,7 +16,12 @@ const PHASE_NAMES: { [K in PhaseKind]: string } = {
   prepare: "讀取對話",
   wait: "等待模型",
   reply: "回覆",
+  choose: "選擇工具",
+  tool: "工具",
 };
+
+const nameOf = ({ kind, begun }: Phase) =>
+  begun?.kind === "tool_requested" ? explainTool(begun.call).doing : PHASE_NAMES[kind];
 
 export function TraceSheet() {
   const id = useLoki((state) => state.inspecting);
@@ -91,10 +96,10 @@ function Clockwork({ turn, steps }: { turn: TurnView; steps: readonly TraceStep[
         <Figure name="輸出" value={turn.usage ? number(turn.usage.output_tokens) : "–"} unit="" />
       </dl>
       <ol>
-        {phases.map((phase) => (
-          <PhaseRow key={phase.kind} phase={phase} elapsed={elapsed}>
-            <PhaseFacts kind={phase.kind} steps={steps} />
-            {phase.end === "failed" && turn.error && (
+        {phases.map((phase, place) => (
+          <PhaseRow key={place} phase={phase} elapsed={elapsed}>
+            <PhaseFacts phase={phase} steps={steps} />
+            {phase.end === "failed" && phase.kind !== "tool" && turn.error && (
               <p className="phase-facts is-bad">
                 {TURN_ERRORS[turn.error.kind].title}
                 <br />
@@ -137,7 +142,7 @@ function PhaseRow({
   return (
     <li className={`phase is-${phase.end}`}>
       <div className="phase-head">
-        <span>{PHASE_NAMES[phase.kind]}</span>
+        <span>{nameOf(phase)}</span>
         <span className="phase-time">{seconds(to - phase.from)}</span>
       </div>
       <div className="phase-track">
@@ -151,41 +156,82 @@ function PhaseRow({
   );
 }
 
-function PhaseFacts({ kind, steps }: { kind: PhaseKind; steps: readonly TraceStep[] }) {
-  if (kind === "prepare") {
-    const device = findStep(steps, "received")?.detail.device;
-    const built = findStep(steps, "context_built")?.detail;
-    const facts = [
-      device && `來自 ${device}`,
-      built && `先前 ${built.included} 則`,
-      built && built.omitted > 0 && `省略 ${built.omitted} 則`,
-      built && `估計 ${number(built.estimated_tokens)} / ${number(built.budget_tokens)} tokens`,
-    ].filter(Boolean);
-    return <p className="phase-facts">{facts.join(" · ")}</p>;
-  }
-  if (kind === "wait") {
-    const call = findStep(steps, "model_called")?.detail;
-    if (!call) return null;
+function PhaseFacts({ phase, steps }: { phase: Phase; steps: readonly TraceStep[] }) {
+  if (phase.kind === "prepare") return <Prepared steps={steps} />;
+  if (phase.kind === "tool") return <ToolFacts phase={phase} />;
+  if (phase.begun?.kind === "model_called") {
+    const { model, endpoint } = phase.begun;
     return (
       <p className="phase-facts data">
-        {call.model}
-        {call.endpoint !== call.model && (
+        {model}
+        {endpoint !== model && (
           <>
             <br />
-            {call.endpoint}
+            {endpoint}
           </>
         )}
       </p>
     );
   }
+  if (phase.kind !== "reply") return null;
   const done = findStep(steps, "completed")?.detail;
-  const thinking = findStep(steps, "first_token")?.detail.reasoning;
   const facts = [
-    thinking && "先思考再回覆",
+    done?.reasoning && "先思考再回覆",
     done?.usage && `輸入 ${number(done.usage.prompt_tokens)} tokens`,
     done?.finish === "length" && "到達輸出上限，回覆不完整",
   ].filter(Boolean);
   return facts.length > 0 ? <p className="phase-facts">{facts.join(" · ")}</p> : null;
+}
+
+function Prepared({ steps }: { steps: readonly TraceStep[] }) {
+  const device = findStep(steps, "received")?.detail.device;
+  const built = findStep(steps, "context_built")?.detail;
+  const recalled = findStep(steps, "memory_recalled")?.detail;
+  const facts = [
+    device && `來自 ${device}`,
+    built && `先前 ${built.included} 則`,
+    built && built.omitted > 0 && `省略 ${built.omitted} 則`,
+    built && `估計 ${number(built.estimated_tokens)} / ${number(built.budget_tokens)} tokens`,
+  ].filter(Boolean);
+  return (
+    <>
+      <p className="phase-facts">{facts.join(" · ")}</p>
+      {recalled && recalled.items.length > 0 && (
+        <ul className="recalled" aria-label="想起的記憶">
+          {recalled.items.map((item, place) => (
+            <li key={place}>
+              <Icon name="memory" size={14} />
+              <span className="recalled-text">{item.text}</span>
+              <span className="recalled-score data">{item.score.toFixed(2)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {recalled?.error && (
+        <p className="phase-facts is-bad">
+          無法搜尋記憶
+          <br />
+          <span className="data">{recalled.error}</span>
+        </p>
+      )}
+    </>
+  );
+}
+
+function ToolFacts({ phase }: { phase: Phase }) {
+  if (phase.begun?.kind !== "tool_requested") return null;
+  const { detail } = explainTool(phase.begun.call);
+  const result = phase.finished?.kind === "tool_finished" ? phase.finished : null;
+  return (
+    <>
+      <p className="phase-facts">
+        {detail && <span className="data">{detail}</span>}
+        {detail && result && <br />}
+        {result && OUTCOMES[result.outcome]}
+      </p>
+      {result?.output && <p className="tool-output data">{result.output}</p>}
+    </>
+  );
 }
 
 function Stopped({ steps }: { steps: readonly TraceStep[] }) {

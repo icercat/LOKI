@@ -14,4 +14,8 @@ owner: boolean, } } | { "type": "conversation.list", "data": { items: Array<Conv
 /**
  * How many past exchanges can be recalled.
  */
-exchanges: number, source: string, } } | { "type": "avatar.play", "data": { action: string, } } | { "type": "status", "data": { status: HostStatus, } } | { "type": "device.list", "data": { items: Array<Device>, } } | { "type": "device.added", "data": { device: Device, token: string, } } | { "type": "ok" } | { "type": "resync" } | { "type": "error", "data": { code: string, message: string, } });
+exchanges: number, source: string, } } | { "type": "speech", "data": { 
+/**
+ * Base64.
+ */
+audio: string, media_type: string, } } | { "type": "avatar.play", "data": { action: string, } } | { "type": "status", "data": { status: HostStatus, } } | { "type": "device.list", "data": { items: Array<Device>, } } | { "type": "device.added", "data": { device: Device, token: string, } } | { "type": "ok" } | { "type": "resync" } | { "type": "error", "data": { code: string, message: string, } });

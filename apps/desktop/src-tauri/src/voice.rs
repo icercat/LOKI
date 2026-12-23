@@ -1,0 +1,61 @@
+//! The voice form, translated to and from the host's `[voice]` table.
+
+use serde::{Deserialize, Serialize};
+use toml::{Table, Value};
+
+const OFF: &str = "off";
+
+/// The form offers one kind of service. Another one, set up in the config
+/// file, is shown by its kind and stays as it is.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceSettings {
+    pub kind: String,
+    pub base_url: String,
+}
+
+pub fn describe(table: &Table) -> VoiceSettings {
+    let text = |name: &str| {
+        let value = table.get(name).and_then(Value::as_str);
+        value.unwrap_or_default().to_owned()
+    };
+    let kind = text("kind");
+    VoiceSettings {
+        kind: if kind.is_empty() { OFF.into() } else { kind },
+        base_url: text("base_url"),
+    }
+}
+
+/// Details written by hand stay while the service does.
+pub fn changed(table: &Table, change: &VoiceSettings) -> Table {
+    if change.kind == OFF {
+        return Table::from_iter([("kind".to_owned(), OFF.into())]);
+    }
+    let mut next = if describe(table) == *change {
+        table.clone()
+    } else {
+        Table::new()
+    };
+    next.insert("kind".into(), change.kind.as_str().into());
+    next.insert("base_url".into(), change.base_url.as_str().into());
+    next
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn details_stay_with_their_service() {
+        let table: Table =
+            toml::from_str("kind = \"llama_cpp\"\nbase_url = \"http://a/v1\"\nvoice = \"calm\"")
+                .unwrap();
+        let known = describe(&table);
+        assert_eq!(changed(&table, &known), table);
+        let other = VoiceSettings {
+            base_url: "http://b/v1".into(),
+            ..known
+        };
+        assert!(!changed(&table, &other).contains_key("voice"));
+        assert_eq!(describe(&Table::new()).kind, OFF);
+    }
+}

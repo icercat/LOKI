@@ -27,17 +27,20 @@ export const EMPTY: Timeline = {
   stale: false,
 };
 
+/** A turn that uses tools goes back and forth between the stages in the middle. */
 const RANK: Record<TurnStatus, number> = {
   queued: 0,
   building_context: 1,
-  calling_model: 2,
-  streaming: 3,
-  completed: 4,
-  failed: 4,
-  cancelled: 4,
+  calling_model: 1,
+  streaming: 1,
+  awaiting_approval: 1,
+  running_tool: 1,
+  completed: 2,
+  failed: 2,
+  cancelled: 2,
 };
 
-export const isFinished = (status: TurnStatus) => RANK[status] === 4;
+export const isFinished = (status: TurnStatus) => RANK[status] === 2;
 
 const byPlace = (a: TurnView, b: TurnView) => a.position - b.position || a.attempt - b.attempt;
 

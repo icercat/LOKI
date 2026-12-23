@@ -38,6 +38,8 @@ async fn start(folder: &Path) -> Result<Host, HostError> {
         listen: Some("127.0.0.1:0".parse().unwrap()),
         owner_token: Some(OWNER.into()),
         allowed_origins: Vec::new(),
+        personality: None,
+        voice: None,
     })
     .await
 }

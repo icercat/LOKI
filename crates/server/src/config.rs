@@ -41,9 +41,11 @@ pub struct HostConfig {
     pub storage: StorageConfig,
     pub model: Table,
     pub context: Table,
-    /// Older files have neither of these and get the defaults.
+    /// Older files have none of these and get the defaults.
     #[serde(default)]
     pub memory: Table,
+    #[serde(default)]
+    pub voice: Table,
     #[serde(default)]
     pub tools: ToolsConfig,
 }
@@ -189,7 +191,14 @@ pub fn store_secret(data_dir: &Path, name: &str, value: Option<&str>) -> Result<
     write_whole(&path, &text, true)
 }
 
-pub(crate) fn load_personality(data_dir: &Path) -> Result<String, ConfigError> {
+pub(crate) fn load_personality(
+    data_dir: &Path,
+    instead: Option<&Path>,
+) -> Result<String, ConfigError> {
+    if let Some(path) = instead {
+        let text = fs::read_to_string(path).map_err(io_error(path))?;
+        return Ok(text.trim().to_owned());
+    }
     let path = data_dir.join(PERSONALITY_FILE);
     let mut text = read_or_create(&path, DEFAULT_PERSONALITY)?;
     // Only a file nobody has edited is brought up to date.
@@ -271,14 +280,14 @@ mod tests {
         let path = folder.path().join(PERSONALITY_FILE);
         fs::write(&path, format!("{DEFAULT_PERSONALITY}{RETIRED_LINE}")).unwrap();
         assert_eq!(
-            load_personality(folder.path()).unwrap(),
+            load_personality(folder.path(), None).unwrap(),
             DEFAULT_PERSONALITY.trim()
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), DEFAULT_PERSONALITY);
 
         let mine = format!("Be brief.\n{RETIRED_LINE}");
         fs::write(&path, &mine).unwrap();
-        assert_eq!(load_personality(folder.path()).unwrap(), mine.trim());
+        assert_eq!(load_personality(folder.path(), None).unwrap(), mine.trim());
     }
 
     #[test]

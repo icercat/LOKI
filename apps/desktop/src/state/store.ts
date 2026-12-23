@@ -58,8 +58,8 @@ const problem = (error: unknown): string => {
   return "主機無法完成這個動作";
 };
 
-function ask(message: Parameters<HostLink["request"]>[0]): Promise<ServerMessage> {
-  return link ? link.request(message) : Promise.reject(new RequestError("offline", ""));
+function ask(...question: Parameters<HostLink["request"]>): Promise<ServerMessage> {
+  return link ? link.request(...question) : Promise.reject(new RequestError("offline", ""));
 }
 
 /** Runs an action and shows a notice if the host refuses it. */
@@ -183,6 +183,7 @@ function placeholder(id: string, conversationId: string, text: string): TurnView
     device: welcome?.device_name ?? "",
     error: null,
     usage: null,
+    pending: null,
     created_at: Date.now(),
     finished_at: null,
   };
@@ -205,6 +206,11 @@ export async function sendMessage(text: string): Promise<boolean> {
 export const stopTurn = (id: string) =>
   attempt(() => ask({ type: "turn.cancel", data: { turn_id: id } }));
 
+export const answerTool = (turnId: string, callId: string, allow: boolean) =>
+  attempt(() =>
+    ask({ type: "turn.approve", data: { turn_id: turnId, call_id: callId, allow } }),
+  );
+
 const retries = new Map<string, string>();
 
 export async function retryTurn(turn: TurnView): Promise<void> {
@@ -222,6 +228,7 @@ export async function inspect(turnId: string | null): Promise<void> {
 }
 
 export const request = ask;
+export const notify = (notice: string) => set({ notice });
 export const openSettings = (settingsOpen: boolean) => set({ settingsOpen });
 export const dismissNotice = () => set({ notice: null });
 

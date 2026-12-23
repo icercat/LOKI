@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 /** Where the app gets its host from. `error` is set when it could not start. */
 export interface Session {
@@ -13,6 +14,9 @@ export interface Settings {
   mode: "embedded" | "remote";
   remote_url: string;
   model: ModelSettings;
+  memory: MemorySettings;
+  voice: VoiceSettings;
+  avatar: AvatarSettings;
   sharing: boolean;
   /** Addresses other devices can use, when sharing. */
   addresses: string[];
@@ -25,6 +29,23 @@ export interface ModelSettings {
   model: string;
   /** The only address the stored key is for. */
   key_url: string | null;
+}
+
+export interface MemorySettings {
+  kind: "lexical" | "openai_compatible" | "off";
+  base_url: string;
+  model: string;
+}
+
+/** Other kinds can be set up in the config file and are left alone here. */
+export interface VoiceSettings {
+  kind: "off" | "llama_cpp" | "openai_compatible";
+  base_url: string;
+}
+
+export interface AvatarSettings {
+  shown: boolean;
+  size: number;
 }
 
 export interface ModelChange {
@@ -65,6 +86,11 @@ export const applyModel = (change: ModelChange) => invoke<Session>("apply_model"
 export const setSharing = (sharing: boolean) => invoke<Session>("set_sharing", { sharing });
 export const listModels = (baseUrl: string, apiKey: string | null) =>
   invoke<string[]>("list_models", { baseUrl, apiKey });
+export const applyMemory = (change: MemorySettings) =>
+  invoke<Session>("apply_memory", { change });
+export const applyVoice = (change: VoiceSettings) => invoke<Session>("apply_voice", { change });
+export const setAvatar = (shown: boolean, size: number) =>
+  invoke<AvatarSettings>("set_avatar", { shown, size });
 export const openDataFolder = () => invoke<void>("open_data_folder");
 
 /** Accepts `192.168.1.5`, `host:8765`, `http://…` or a full ws address. */
@@ -81,3 +107,11 @@ export function hostUrl(input: string): string | null {
     return null;
   }
 }
+
+export const onOpenConversation = (open: (id: string | null) => void) =>
+  listen<string | null>("open-conversation", ({ payload }) => open(payload));
+export const onAvatarChanged = (follow: (avatar: AvatarSettings) => void) =>
+  listen<AvatarSettings>("avatar-changed", ({ payload }) => follow(payload));
+export const openMain = (conversation: string | null) => invoke<void>("open_main", { conversation });
+export const showAvatarBubble = (shown: boolean) => invoke<void>("avatar_bubble", { shown });
+export const showAvatarMenu = () => invoke<void>("avatar_menu");

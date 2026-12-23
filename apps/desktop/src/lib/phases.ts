@@ -1,7 +1,8 @@
 import type { StepDetail } from "../protocol/StepDetail";
 import type { TraceStep } from "../protocol/TraceStep";
 
-export type PhaseKind = "prepare" | "wait" | "reply";
+/** `choose` is a reply that turned out to ask for a tool. */
+export type PhaseKind = "prepare" | "wait" | "reply" | "choose" | "tool";
 export type PhaseEnd = "done" | "running" | "failed" | "cancelled";
 
 export interface Phase {
@@ -10,47 +11,68 @@ export interface Phase {
   /** `null` while it is still running. */
   to: number | null;
   end: PhaseEnd;
+  /** The step that began it, when there is more to tell. */
+  begun?: StepDetail;
+  finished?: StepDetail;
 }
 
 type Kind = StepDetail["kind"];
+type StepOf<K extends Kind> = Omit<TraceStep, "detail"> & {
+  detail: Extract<StepDetail, { kind: K }>;
+};
 
 export function findStep<K extends Kind>(
   steps: readonly TraceStep[],
   kind: K,
-): (Omit<TraceStep, "detail"> & { detail: Extract<StepDetail, { kind: K }> }) | undefined {
+): StepOf<K> | undefined {
   return steps.find((step) => step.detail.kind === kind) as never;
 }
 
-const ORDER: readonly { kind: PhaseKind; closedBy: Kind | null }[] = [
-  { kind: "prepare", closedBy: "model_called" },
-  { kind: "wait", closedBy: "first_token" },
-  { kind: "reply", closedBy: null },
-];
+export function findLastStep<K extends Kind>(
+  steps: readonly TraceStep[],
+  kind: K,
+): StepOf<K> | undefined {
+  return steps.findLast((step) => step.detail.kind === kind) as never;
+}
+
+const ENDINGS: Partial<Record<Kind, PhaseEnd>> = {
+  completed: "done",
+  failed: "failed",
+  cancelled: "cancelled",
+};
 
 /** Turns the recorded steps into the stretches of time drawn in the trace. */
 export function phasesOf(steps: readonly TraceStep[]): Phase[] {
-  const last = steps.at(-1);
-  if (!last) return [];
-  const ending: PhaseEnd | null =
-    last.detail.kind === "completed"
-      ? "done"
-      : last.detail.kind === "failed"
-        ? "failed"
-        : last.detail.kind === "cancelled"
-          ? "cancelled"
-          : null;
+  if (steps.length === 0) return [];
+  const done: Phase[] = [];
+  let current: Phase | null = { kind: "prepare", from: 0, to: null, end: "running" };
+  let last = 0;
 
-  const phases: Phase[] = [];
-  let from = 0;
-  for (const { kind, closedBy } of ORDER) {
-    const closing = closedBy ? findStep(steps, closedBy) : undefined;
-    if (closing) {
-      phases.push({ kind, from, to: closing.elapsed_ms, end: "done" });
-      from = closing.elapsed_ms;
-      continue;
+  const close = (at: number, change: Partial<Phase> = {}) => {
+    if (current) done.push({ ...current, to: at, end: "done", ...change });
+    current = null;
+    last = at;
+  };
+  const open = (kind: PhaseKind, begun?: StepDetail) => {
+    current = { kind, from: last, to: null, end: "running", begun };
+  };
+
+  for (const { detail, elapsed_ms: at } of steps) {
+    const ending = ENDINGS[detail.kind];
+    if (ending) {
+      close(at, { end: ending });
+    } else if (detail.kind === "model_called") {
+      close(at);
+      open("wait", detail);
+    } else if (detail.kind === "first_token") {
+      close(at);
+      open("reply");
+    } else if (detail.kind === "tool_requested") {
+      close(at, { kind: "choose" });
+      open("tool", detail);
+    } else if (detail.kind === "tool_finished") {
+      close(at, { finished: detail, end: detail.outcome === "failed" ? "failed" : "done" });
     }
-    phases.push({ kind, from, to: ending ? last.elapsed_ms : null, end: ending ?? "running" });
-    break;
   }
-  return phases;
+  return current ? [...done, current] : done;
 }

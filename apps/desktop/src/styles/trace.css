@@ -1,0 +1,220 @@
+/* ── Trace sheet ─────────────────────────────────────────── */
+
+.sheet {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin: 8px 8px 8px 0;
+  border-radius: var(--radius-m);
+  background: var(--card);
+  box-shadow: var(--shadow-page);
+  animation: slide-in var(--dur-sheet) var(--ease-sheet);
+  overflow: hidden;
+}
+
+.sheet-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  padding: 16px 16px 0 24px;
+}
+
+.sheet-body {
+  flex: 1;
+  min-height: 0;
+  padding: 0 24px 24px;
+  overflow-y: auto;
+}
+
+.figures {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin-top: 16px;
+  padding-bottom: 20px;
+}
+
+.figure + .figure {
+  padding-left: 16px;
+  border-left: 1px solid var(--line);
+}
+
+.figure dt {
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.figure dd {
+  margin-top: 2px;
+  font-family: var(--font-data);
+  font-size: 20px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+}
+
+.figure small {
+  margin-left: 2px;
+  font-size: 12px;
+  letter-spacing: 0;
+  color: var(--ink-3);
+}
+
+.phase {
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+
+.phase-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.phase-time {
+  font-weight: 400;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.phase-track {
+  height: 6px;
+  margin-top: 8px;
+  border-radius: 3px;
+  background: var(--ground-2);
+  overflow: hidden;
+}
+
+.phase-bar {
+  height: 100%;
+  min-width: 3px;
+  border-radius: 3px;
+  background: var(--ink);
+}
+
+.phase.is-running .phase-bar {
+  background: var(--control-line);
+}
+
+.phase.is-failed .phase-bar {
+  background: var(--negative);
+}
+
+.phase.is-cancelled .phase-bar {
+  background: var(--control-line);
+}
+
+.phase-facts {
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+.phase-facts.is-bad {
+  color: var(--negative);
+}
+
+.sheet .segments {
+  margin-top: 8px;
+}
+
+.record {
+  margin-top: 16px;
+}
+
+.record-message + .record-message {
+  margin-top: 14px;
+}
+
+.record-role {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.record-text {
+  margin-top: 2px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.record-text.data {
+  font-size: 12.5px;
+}
+
+.record-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.recalled {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.recalled li {
+  display: flex;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-s);
+  background: var(--ground-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.recalled svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--ink-3);
+}
+
+.recalled-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+
+.recalled-score {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.tool-output {
+  max-height: 160px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-s);
+  background: var(--ground-2);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+@keyframes slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}

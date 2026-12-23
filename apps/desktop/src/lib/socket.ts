@@ -52,7 +52,7 @@ export class HostLink {
   }
 
   /** Resolves with the host's direct answer; rejects with its error. */
-  request(message: ClientMessage): Promise<ServerMessage> {
+  request(message: ClientMessage, timeoutMs = REQUEST_TIMEOUT_MS): Promise<ServerMessage> {
     return new Promise((resolve, reject) => {
       const socket = this.socket;
       if (socket?.readyState !== WebSocket.OPEN) {
@@ -63,7 +63,7 @@ export class HostLink {
       const timer = setTimeout(() => {
         this.waiting.delete(id);
         reject(new RequestError("timeout", "the host did not answer"));
-      }, REQUEST_TIMEOUT_MS);
+      }, timeoutMs);
       this.waiting.set(id, { resolve, reject, timer });
       socket.send(JSON.stringify({ v: PROTOCOL_VERSION, request_id: id, ...message }));
     });

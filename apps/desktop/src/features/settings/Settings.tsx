@@ -8,14 +8,28 @@ import {
 } from "../../lib/platform";
 import { connect, openSettings, useLoki } from "../../state/store";
 import { Dialog } from "../../ui/Dialog";
-import { Icon } from "../../ui/Icon";
+import { Icon, type IconName } from "../../ui/Icon";
 import { DeviceSection } from "./DeviceSection";
 import { HostSection } from "./HostSection";
+import { MemorySection } from "./MemorySection";
 import { ModelSection } from "./ModelSection";
+import { ThemeSection } from "./ThemeSection";
+import { VoiceSection } from "./VoiceSection";
+
+type Page = "model" | "theme" | "memory" | "voice" | "host";
+
+/** Pages that change the host work only for the one inside this app. */
+const PAGES: readonly { id: Page; name: string; icon: IconName; needsOwnHost?: boolean }[] = [
+  { id: "model", name: "模型", icon: "model", needsOwnHost: true },
+  { id: "theme", name: "主題", icon: "theme" },
+  { id: "memory", name: "記憶", icon: "memory", needsOwnHost: true },
+  { id: "voice", name: "語音", icon: "voice", needsOwnHost: true },
+  { id: "host", name: "主機與裝置", icon: "devices" },
+];
 
 export function Settings() {
   const [values, setValues] = useState<Values | null>(null);
-  const isOwner = useLoki((state) => state.welcome?.owner === true);
+  const [chosen, setChosen] = useState<Page | null>(null);
 
   const reload = () => {
     if (isDesktop) void loadSettings().then(setValues);
@@ -27,39 +41,80 @@ export function Settings() {
     reload();
   };
 
+  const isOwnHost = values?.mode === "embedded";
+  const pages = PAGES.filter(({ id, needsOwnHost }) =>
+    needsOwnHost ? isOwnHost : id === "host" || values !== null,
+  );
+  const page = pages.find(({ id }) => id === chosen) ?? (isOwnHost ? pages[0] : pages.at(-1));
+
   return (
     <Dialog className="settings" label="設定" onClose={() => openSettings(false)}>
-      <header className="settings-bar">
+      <nav className="settings-nav" aria-label="設定分類">
         <h2 className="dialog-title">設定</h2>
-        <button
-          type="button"
-          className="icon-button"
-          aria-label="關閉設定"
-          onClick={() => openSettings(false)}
-        >
-          <Icon name="close" />
-        </button>
-      </header>
-      <div className="settings-body">
-        {values?.mode === "embedded" && <ModelSection saved={values.model} onApplied={adopt} />}
-        {(values || !isDesktop) && <HostSection values={values} onChanged={adopt} />}
-        {values?.mode === "embedded" && (
-          <DeviceSection values={values} canManage={isOwner} onChanged={adopt} />
-        )}
-        {values && (
-          <section className="settings-section">
-            <div className="setting-row">
-              <div>
-                <p className="setting-name">個性與設定檔</p>
-                <p className="setting-note data">personality.md、config.toml</p>
-              </div>
-              <button type="button" className="button" onClick={() => void openDataFolder()}>
-                開啟資料夾
-              </button>
-            </div>
-          </section>
-        )}
+        {pages.map(({ id, name, icon }) => (
+          <button
+            key={id}
+            type="button"
+            className="settings-tab"
+            aria-current={id === page?.id ? "page" : undefined}
+            onClick={() => setChosen(id)}
+          >
+            <Icon name={icon} />
+            {name}
+          </button>
+        ))}
+      </nav>
+      <button
+        type="button"
+        className="icon-button settings-close"
+        aria-label="關閉設定"
+        onClick={() => openSettings(false)}
+      >
+        <Icon name="close" />
+      </button>
+      <div className="settings-body" key={page?.id}>
+        {(values || !isDesktop) && page && <PageBody page={page.id} values={values} adopt={adopt} />}
       </div>
     </Dialog>
+  );
+}
+
+function PageBody({
+  page,
+  values,
+  adopt,
+}: {
+  page: Page;
+  values: Values | null;
+  adopt(session: Session): void;
+}) {
+  const isOwner = useLoki((state) => state.welcome?.owner === true);
+  if (values && page === "model") return <ModelSection saved={values.model} onApplied={adopt} />;
+  if (values && page === "theme") return <ThemeSection avatar={values.avatar} onApplied={adopt} />;
+  if (values && page === "voice") return <VoiceSection saved={values.voice} onApplied={adopt} />;
+  if (values && page === "memory") {
+    return <MemorySection saved={values.memory} canManage={isOwner} onApplied={adopt} />;
+  }
+  return (
+    <>
+      <HostSection values={values} onChanged={adopt} />
+      {values?.mode === "embedded" && (
+        <DeviceSection values={values} canManage={isOwner} onChanged={adopt} />
+      )}
+      {values && (
+        <section className="settings-section">
+          <div className="setting-row">
+            <div>
+              <p className="setting-name">設定檔與預設個性</p>
+              <p className="setting-note data">config.toml、personality.md</p>
+            </div>
+            <button type="button" className="button" onClick={() => void openDataFolder()}>
+              <Icon name="folder" size={16} />
+              開啟資料夾
+            </button>
+          </div>
+        </section>
+      )}
+    </>
   );
 }

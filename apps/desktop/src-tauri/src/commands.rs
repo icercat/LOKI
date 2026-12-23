@@ -1,13 +1,20 @@
 //! What the window may ask for. Errors are sentences ready to show.
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use loki_providers::list_models as fetch_models;
-use tauri::{AppHandle, State};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, State, ipc::Request};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex;
 
 use crate::{
+    avatar,
+    memory::MemorySettings,
     model::ModelChange,
+    prefs::AvatarPrefs,
     shell::{Session, Settings, Shell},
+    theme::{Avatar, Draft, Theme},
+    voice::VoiceSettings,
 };
 
 type Shared<'a> = State<'a, Mutex<Shell>>;
@@ -64,4 +71,149 @@ pub async fn open_data_folder(app: AppHandle, shell: Shared<'_>) -> Result<(), S
     app.opener()
         .open_path(folder, None::<&str>)
         .map_err(|error| format!("無法開啟資料夾：{error}"))
+}
+
+#[tauri::command]
+pub async fn apply_memory(shell: Shared<'_>, change: MemorySettings) -> Result<Session, String> {
+    shell.lock().await.apply_memory(change).await
+}
+
+#[tauri::command]
+pub async fn apply_voice(shell: Shared<'_>, change: VoiceSettings) -> Result<Session, String> {
+    shell.lock().await.apply_voice(change).await
+}
+
+/// Windows other than the caller learn about a new look through this.
+const THEME_CHANGED: &str = "theme-changed";
+
+fn announce_theme(app: &AppHandle) {
+    if let Err(error) = app.emit(THEME_CHANGED, ()) {
+        tracing::warn!(%error, "a window missed the new theme");
+    }
+}
+
+#[tauri::command]
+pub async fn theme(shell: Shared<'_>) -> Result<Theme, String> {
+    shell.lock().await.theme()
+}
+
+#[tauri::command]
+pub async fn themes(shell: Shared<'_>) -> Result<Vec<Theme>, String> {
+    Ok(shell.lock().await.themes.list())
+}
+
+#[derive(Serialize)]
+pub struct Character {
+    #[serde(flatten)]
+    avatar: Avatar,
+    /// The picture as a data address, so the window needs no file access.
+    source: String,
+}
+
+#[tauri::command]
+pub async fn theme_avatar(shell: Shared<'_>, id: String) -> Result<Character, String> {
+    let (avatar, bytes) = shell.lock().await.themes.avatar(&id)?;
+    let kind = match image::guess_format(&bytes) {
+        Ok(image::ImageFormat::Png) => "png",
+        Ok(image::ImageFormat::WebP) => "webp",
+        _ => return Err("角色圖必須是 PNG 或 WebP".into()),
+    };
+    let source = format!("data:image/{kind};base64,{}", STANDARD.encode(bytes));
+    Ok(Character { avatar, source })
+}
+
+#[tauri::command]
+pub async fn use_theme(app: AppHandle, shell: Shared<'_>, id: String) -> Result<Session, String> {
+    let mut shell = shell.lock().await;
+    shell.use_theme(&id).await?;
+    let session = shell.session().await;
+    drop(shell);
+    announce_theme(&app);
+    Ok(session)
+}
+
+#[tauri::command]
+pub async fn save_theme(shell: Shared<'_>, draft: Draft) -> Result<Theme, String> {
+    shell.lock().await.themes.save(draft)
+}
+
+/// The picture is the request's body; its theme is in a header.
+#[tauri::command]
+pub async fn import_sheet(shell: Shared<'_>, request: Request<'_>) -> Result<Theme, String> {
+    let tauri::ipc::InvokeBody::Raw(picture) = request.body() else {
+        return Err("沒有收到圖片".into());
+    };
+    let id = request
+        .headers()
+        .get("theme")
+        .and_then(|value| value.to_str().ok())
+        .ok_or("沒有這個主題")?;
+    shell.lock().await.themes.import_sheet(id, picture)
+}
+
+#[tauri::command]
+pub async fn delete_theme(
+    app: AppHandle,
+    shell: Shared<'_>,
+    id: String,
+) -> Result<Session, String> {
+    let mut shell = shell.lock().await;
+    shell.delete_theme(&id).await?;
+    let session = shell.session().await;
+    drop(shell);
+    announce_theme(&app);
+    Ok(session)
+}
+
+#[tauri::command]
+pub async fn set_avatar(
+    app: AppHandle,
+    shell: Shared<'_>,
+    shown: bool,
+    size: u32,
+) -> Result<AvatarPrefs, String> {
+    let mut shell = shell.lock().await;
+    let place = app.state::<avatar::Stand>().place();
+    let prefs = AvatarPrefs {
+        shown,
+        size: size.clamp(*avatar::SIZES.start(), *avatar::SIZES.end()),
+        place: place.or(shell.avatar().place),
+    };
+    shell.save_avatar(prefs)?;
+    let done = if shown {
+        avatar::show(&app, prefs)
+    } else {
+        avatar::close(&app)
+    };
+    done.map_err(|error| format!("無法顯示角色：{error}"))?;
+    if let Err(error) = app.emit("avatar-changed", prefs) {
+        tracing::warn!(%error, "a window missed the new size");
+    }
+    Ok(prefs)
+}
+
+#[tauri::command]
+pub fn avatar_bubble(app: AppHandle, shown: bool) -> Result<(), String> {
+    avatar::set_bubble(&app, shown).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn avatar_menu(app: AppHandle, shell: Shared<'_>) -> Result<(), String> {
+    let name = shell.lock().await.theme()?.manifest.name;
+    let handle = app.clone();
+    // Menus belong to the main thread.
+    app.run_on_main_thread(move || {
+        if let Err(error) = avatar::menu(&handle, &name) {
+            tracing::warn!(%error, "the menu did not open");
+        }
+    })
+    .map_err(|error| error.to_string())
+}
+
+/// Brings the main window forward, on the conversation asked for.
+#[tauri::command]
+pub fn open_main(app: AppHandle, conversation: Option<String>) -> Result<(), String> {
+    crate::open_main(&app);
+    app.emit_to("main", "open-conversation", conversation)
+        .map_err(|error| error.to_string())
 }

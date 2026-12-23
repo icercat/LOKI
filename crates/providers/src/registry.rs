@@ -1,13 +1,15 @@
+use std::path::Path;
 use std::sync::Arc;
 
-use loki_core::slots::{ContextBuilder, Embedder, ModelProvider, TokenCounter};
+use loki_core::slots::{ContextBuilder, Embedder, ModelProvider, Speaker, TokenCounter};
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 use toml::Table;
 
 use crate::{
-    HeuristicCounter, Lexical, OpenAiCompatible, OpenAiConfig, OpenAiEmbedder,
-    OpenAiEmbedderConfig, RecentMessages, Scripted, ScriptedConfig,
+    HeuristicCounter, Lexical, LlamaCppSpeaker, LlamaCppSpeakerConfig, OpenAiCompatible,
+    OpenAiConfig, OpenAiEmbedder, OpenAiEmbedderConfig, OpenAiSpeaker, OpenAiSpeakerConfig,
+    RecentMessages, Scripted, ScriptedConfig,
 };
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -128,6 +130,48 @@ fn build_memory(
         embedder,
         limit: limit as usize,
     }))
+}
+
+/// What a voice needs besides its table.
+pub struct VoiceSetting<'a> {
+    /// How the character sounds, if it says so itself.
+    pub character: Option<&'a str>,
+    /// Voices that were made are kept here.
+    pub data_dir: &'a Path,
+    pub secret: &'a dyn Fn(&str) -> Option<String>,
+}
+
+/// No table means no voice.
+pub fn build_voice(
+    table: &Table,
+    setting: &VoiceSetting,
+) -> Result<Option<Arc<dyn Speaker>>, SlotError> {
+    let build = || {
+        if table.is_empty() {
+            return Ok(None);
+        }
+        let (kind, rest) = split_kind(table)?;
+        match kind.as_str() {
+            "off" => Ok(None),
+            "llama_cpp" => {
+                let config: LlamaCppSpeakerConfig = parse(rest)?;
+                let speaker = LlamaCppSpeaker::new(config, setting.character, setting.data_dir)?;
+                Ok(Some(Arc::new(speaker) as _))
+            }
+            "openai_compatible" => {
+                let config: OpenAiSpeakerConfig = parse(rest)?;
+                let key = key_of(config.api_key_env.as_deref(), setting.secret)?;
+                Ok(Some(Arc::new(OpenAiSpeaker::new(config, key)?) as _))
+            }
+            other => Err(format!(
+                "kind: unknown \"{other}\", expected llama_cpp, openai_compatible or off"
+            )),
+        }
+    };
+    build().map_err(|message| SlotError {
+        slot: "voice",
+        message,
+    })
 }
 
 fn build_context(table: &Table) -> Result<Arc<dyn ContextBuilder>, String> {

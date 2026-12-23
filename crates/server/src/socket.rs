@@ -10,6 +10,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header::ORIGIN},
     response::{IntoResponse, Response},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use loki_core::{EngineError, Event, StoreError, slots::ModelError, store::NewTurn};
 use loki_protocol::{
     ClientEnvelope, ClientMessage, HostStatus, ModelState, PROTOCOL_VERSION, ServerEnvelope,
@@ -24,6 +25,7 @@ use crate::host::HostState;
 
 const MAX_MESSAGE_BYTES: usize = 512 * 1024;
 const MAX_NAME_CHARS: usize = 40;
+const MAX_SPOKEN_CHARS: usize = 600;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Also how long a revoked device can stay connected at most.
 const CHECK_EVERY: Duration = Duration::from_secs(15);
@@ -180,6 +182,13 @@ impl Connection {
                                 continue;
                             };
                             let id = envelope.request_id;
+                            if let ClientMessage::SpeechGet { text } = envelope.message {
+                                let (state, slow) = (Arc::clone(&self.state), slow.clone());
+                                tokio::spawn(async move {
+                                    let _ = slow.send((id, speech(&state, &text).await));
+                                });
+                                continue;
+                            }
                             if envelope.message == ClientMessage::StatusGet {
                                 // Asks the model service, so it must not hold up the rest.
                                 let (state, slow) = (Arc::clone(&self.state), slow.clone());
@@ -394,7 +403,7 @@ async fn handle(
         // The connection itself takes note of this one.
         ClientMessage::ActivityWatch { .. } => ServerMessage::Ok,
         // Answered separately because it waits for the model service.
-        ClientMessage::StatusGet => ServerMessage::Ok,
+        ClientMessage::StatusGet | ClientMessage::SpeechGet { .. } => ServerMessage::Ok,
         ClientMessage::DeviceAdd { name } => match clean_name(&name) {
             Some(name) => {
                 let (device, token) = engine.store().add_device(&name).await?;
@@ -417,6 +426,26 @@ async fn handle(
     })
 }
 
+async fn speech(state: &HostState, text: &str) -> ServerMessage {
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > MAX_SPOKEN_CHARS {
+        return error("bad_message", "nothing to say, or too much at once");
+    }
+    let Some(speaker) = &state.speaker else {
+        return error("no_voice", "this host has no voice");
+    };
+    match speaker.speak(text).await {
+        Ok(speech) => ServerMessage::Speech {
+            audio: STANDARD.encode(speech.audio),
+            media_type: speech.media_type,
+        },
+        Err(problem) => {
+            tracing::warn!(%problem, "could not speak");
+            error("voice_failed", &problem.to_string())
+        }
+    }
+}
+
 async fn status(state: &HostState) -> ServerMessage {
     let model = state.engine.model();
     let descriptor = model.descriptor();
@@ -434,6 +463,7 @@ async fn status(state: &HostState) -> ServerMessage {
             model: descriptor.model,
             model_state,
             context_tokens: descriptor.context_tokens,
+            can_speak: state.speaker.is_some(),
         },
     }
 }

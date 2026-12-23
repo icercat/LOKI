@@ -68,6 +68,8 @@ async fn serve(data_dir: PathBuf) -> Outcome {
         listen: None,
         owner_token: None,
         allowed_origins: Vec::new(),
+        personality: None,
+        voice: None,
     })
     .await?;
     tokio::signal::ctrl_c().await?;

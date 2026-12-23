@@ -284,3 +284,20 @@ pub trait Embedder: Send + Sync {
     /// One vector per text, in order, all of the same length.
     async fn embed(&self, texts: &[String], purpose: Purpose) -> Result<Vec<Vec<f32>>, EmbedError>;
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Speech {
+    pub audio: Vec<u8>,
+    /// For example `audio/mpeg`.
+    pub media_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{0}")]
+pub struct SpeakError(pub String);
+
+/// Reads text aloud, a sentence or two at a time.
+#[async_trait]
+pub trait Speaker: Send + Sync {
+    async fn speak(&self, text: &str) -> Result<Speech, SpeakError>;
+}

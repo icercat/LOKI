@@ -1,0 +1,148 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { type PointerEvent, useEffect, useRef, useState } from "react";
+import { explainTool, TURN_ERRORS } from "../lib/explain";
+import { openMain, showAvatarBubble, showAvatarMenu } from "../lib/platform";
+import { useTheme } from "../lib/theme";
+import { isFinished } from "../state/reduce";
+import { Sprite } from "../ui/Sprite";
+import { type Activity, lastWords, mood } from "./activity";
+
+/** How long the last words stay up. */
+const LINGER_MS = 9_000;
+const DRAG_PX = 4;
+
+interface Props {
+  activity: Activity;
+  height: number;
+  onAnswer(allow: boolean): Promise<void>;
+}
+
+export function Avatar({ activity, height, onAnswer }: Props) {
+  const { theme, character } = useTheme();
+  const { turn, gesture } = activity;
+  const [played, setPlayed] = useState(0);
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const isGesturing = gesture !== null && gesture.count !== played;
+
+  // One bubble per turn and question; closing it closes only that one.
+  const key = turn && `${turn.id}:${turn.pending?.call_id ?? ""}`;
+  const hasWords = turn !== null && (turn.pending || turn.error || turn.reply_text !== "");
+  const isShown = Boolean(hasWords) && key !== dismissed;
+  const isDone = turn !== null && isFinished(turn.status);
+  useEffect(() => {
+    if (!isShown || !isDone) return;
+    const timer = setTimeout(() => setDismissed(key), LINGER_MS);
+    return () => clearTimeout(timer);
+  }, [isShown, isDone, key]);
+  useEffect(() => void showAvatarBubble(isShown).catch(console.error), [isShown]);
+
+  const press = useRef<{ x: number; y: number } | null>(null);
+  const onPointerMove = (event: PointerEvent) => {
+    const from = press.current;
+    if (!from || Math.hypot(event.screenX - from.x, event.screenY - from.y) < DRAG_PX) return;
+    press.current = null;
+    void getCurrentWindow().startDragging();
+  };
+
+  // A failure is mourned once, not until the next message.
+  const [mourned, setMourned] = useState<string | null>(null);
+  const current = mood(activity);
+  const resting = current === "sad" && mourned === turn?.id ? "idle" : current;
+  const action = isGesturing ? gesture.action : resting;
+
+  return (
+    <div className="stage">
+      {isShown && turn && (
+        <div className="bubble" role="status">
+          <Words
+            turn={turn}
+            onAnswer={onAnswer}
+            onOpen={() => {
+              setDismissed(key);
+              void openMain(turn.conversation_id);
+            }}
+          />
+        </div>
+      )}
+      <button
+        type="button"
+        className="figure"
+        aria-label={`開啟與 ${theme.name} 的對話`}
+        onPointerDown={(event) => {
+          if (event.button === 0) press.current = { x: event.screenX, y: event.screenY };
+        }}
+        onPointerMove={onPointerMove}
+        onClick={() => {
+          // Still set after a click, cleared once it became a drag.
+          if (press.current) void openMain(turn?.conversation_id ?? null);
+          press.current = null;
+        }}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          void showAvatarMenu();
+        }}
+      >
+        <Sprite
+          key={isGesturing ? `gesture-${gesture.count}` : resting}
+          character={character}
+          action={action}
+          height={height}
+          onEnd={() => {
+            if (isGesturing) setPlayed(gesture.count);
+            else if (turn) setMourned(turn.id);
+          }}
+        />
+      </button>
+    </div>
+  );
+}
+
+function Words({
+  turn,
+  onAnswer,
+  onOpen,
+}: {
+  turn: NonNullable<Activity["turn"]>;
+  onAnswer: Props["onAnswer"];
+  onOpen(): void;
+}) {
+  const [isAnswered, setAnswered] = useState(false);
+  if (turn.pending) {
+    const { ask, detail } = explainTool(turn.pending);
+    const answer = (allow: boolean) => {
+      setAnswered(true);
+      onAnswer(allow).catch(() => setAnswered(false));
+    };
+    return (
+      <>
+        <p className="bubble-title">{ask}</p>
+        <p className="bubble-detail data" title={detail}>
+          {detail}
+        </p>
+        <div className="bubble-actions">
+          <button
+            type="button"
+            className="button button-small"
+            disabled={isAnswered}
+            onClick={() => answer(false)}
+          >
+            不允許
+          </button>
+          <button
+            type="button"
+            className="button button-small button-key"
+            disabled={isAnswered}
+            onClick={() => answer(true)}
+          >
+            允許
+          </button>
+        </div>
+      </>
+    );
+  }
+  return (
+    <button type="button" className="bubble-words" onClick={onOpen}>
+      {turn.error ? TURN_ERRORS[turn.error.kind].title : lastWords(turn.reply_text)}
+    </button>
+  );
+}

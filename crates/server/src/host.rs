@@ -9,9 +9,10 @@ use std::{
 
 use axum::{Router, routing::get};
 use loki_core::{
-    Engine, EngineSettings, Memories, Parts, Store, StoreError, store::fail_unfinished,
+    Engine, EngineSettings, Memories, Parts, Store, StoreError, slots::Speaker,
+    store::fail_unfinished,
 };
-use loki_providers::{AvatarStage, SlotError, build_slots, build_tools};
+use loki_providers::{AvatarStage, SlotError, VoiceSetting, build_slots, build_tools, build_voice};
 use loki_stores::open_store;
 use thiserror::Error;
 use tokio::{net::TcpListener, task::JoinHandle};
@@ -55,11 +56,16 @@ pub struct HostOptions {
     /// The app that runs this host connects with this and may manage devices.
     pub owner_token: Option<String>,
     pub allowed_origins: Vec<String>,
+    /// Used instead of the personality file in the data folder.
+    pub personality: Option<PathBuf>,
+    /// How the character sounds, in words.
+    pub voice: Option<String>,
 }
 
 pub(crate) struct HostState {
     pub engine: Engine,
     pub stage: Arc<AvatarStage>,
+    pub speaker: Option<Arc<dyn Speaker>>,
     pub host_name: String,
     pub owner_token: Option<String>,
     pub allowed_origins: Vec<String>,
@@ -111,6 +117,8 @@ impl Host {
             listen,
             owner_token,
             allowed_origins,
+            personality,
+            voice,
         } = options;
         fs::create_dir_all(&data_dir).map_err(|source| HostError::Io {
             path: data_dir.clone(),
@@ -121,9 +129,17 @@ impl Host {
         let config = HostConfig::load(&data_dir)?;
         let secrets = load_secrets(&data_dir)?;
         let secret = |name: &str| secret_from(&secrets, name);
+        let speaker = build_voice(
+            &config.voice,
+            &VoiceSetting {
+                character: voice.as_deref(),
+                data_dir: &data_dir,
+                secret: &secret,
+            },
+        )?;
         let slots = build_slots(&config.model, &config.context, &config.memory, &secret)?;
         let settings = EngineSettings {
-            system_prompt: load_personality(&data_dir)?,
+            system_prompt: load_personality(&data_dir, personality.as_deref())?,
         };
 
         let store = open_store(&config.storage, &data_dir, &secret).await?;
@@ -162,6 +178,7 @@ impl Host {
         let state = Arc::new(HostState {
             engine: Engine::new(parts, settings),
             stage,
+            speaker,
             host_name: gethostname::gethostname().to_string_lossy().into_owned(),
             owner_token,
             allowed_origins: APP_ORIGINS

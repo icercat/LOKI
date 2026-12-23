@@ -4,11 +4,12 @@ import { Sidebar } from "./features/sidebar/Sidebar";
 import { Thread } from "./features/thread/Thread";
 import { TraceSheet } from "./features/trace/TraceSheet";
 import { explainRefusal } from "./lib/explain";
-import { isDesktop, openDataFolder } from "./lib/platform";
+import { isDesktop, onOpenConversation, openDataFolder } from "./lib/platform";
 import {
   dismissNotice,
   inspect,
   newConversation,
+  openConversation,
   openSettings,
   start,
   useLoki,
@@ -25,6 +26,7 @@ export function App() {
   );
   const settingsOpen = useLoki((state) => state.settingsOpen);
   useShortcuts();
+  useAvatarRequests();
 
   if (!session) return null;
   const isBlocked = session.error !== null || refusal !== null;
@@ -100,6 +102,17 @@ function Notice() {
       )}
     </div>
   );
+}
+
+/** A click on the character opens the conversation it was talking about. */
+function useAvatarRequests(): void {
+  useEffect(() => {
+    if (!isDesktop) return;
+    const listening = onOpenConversation((id) => {
+      if (id) void openConversation(id);
+    });
+    return () => void listening.then((stop) => stop());
+  }, []);
 }
 
 function useShortcuts(): void {

@@ -16,6 +16,9 @@ const settings: Settings = {
   mode: "embedded",
   remote_url: "",
   model: { kind: "openai_compatible", base_url: "https://one.example/v1", model: "a", key_url: "https://one.example/v1" },
+  memory: { kind: "lexical", base_url: "", model: "" },
+  voice: { kind: "off", base_url: "" },
+  avatar: { shown: false, size: 150 },
   sharing: false,
   addresses: [],
   data_dir: "/tmp",
@@ -26,6 +29,7 @@ const shell = vi.hoisted(() => ({
   listModels: vi.fn(),
   loadSettings: vi.fn(),
   useRemoteHost: vi.fn(),
+  onOpenConversation: vi.fn(async () => () => undefined),
 }));
 vi.mock("./lib/platform", async (original) => ({
   ...(await original<typeof import("./lib/platform")>()),
@@ -47,6 +51,7 @@ const turn = (over: Partial<TurnView>): TurnView => ({
   device: "mac",
   error: null,
   usage: { prompt_tokens: 5, output_tokens: 3 },
+  pending: null,
   created_at: 1_000,
   finished_at: 2_500,
   ...over,
@@ -99,7 +104,7 @@ it("does not load pictures or run markup a model writes", () => {
     turns: [turn({ reply_text: "![x](https://spy.example/p.png) <script>1</script> **粗**" })],
   });
   const { container } = render(<App />);
-  expect(container.querySelector("img, .reply script")).toBeNull();
+  expect(container.querySelector(".reply img, .reply script")).toBeNull();
   expect(screen.getByText("粗").tagName).toBe("STRONG");
 });
 
@@ -157,7 +162,8 @@ it("connects to another host, and stays put when the token cannot be stored", as
   useLoki.setState({ settingsOpen: true });
   shell.useRemoteHost.mockRejectedValue("無法把權杖存進系統的鑰匙圈");
   render(<App />);
-  fireEvent.click(await screen.findByRole("radio", { name: "另一台主機" }));
+  fireEvent.click(await screen.findByRole("button", { name: "主機與裝置" }));
+  fireEvent.click(screen.getByRole("radio", { name: "另一台主機" }));
   fireEvent.change(screen.getByLabelText("位址"), { target: { value: "192.168.1.5" } });
   fireEvent.change(screen.getByLabelText("權杖"), { target: { value: " loki_x " } });
   fireEvent.click(screen.getByRole("button", { name: "連線" }));
@@ -170,7 +176,8 @@ it("lets sharing be turned off when the host could not start", async () => {
   shell.loadSettings.mockResolvedValue({ ...settings, sharing: true });
   useLoki.setState({ session: { ...session, error: "連接埠 8765 已被其他程式使用" }, settingsOpen: true });
   render(<App />);
-  const toggle = await screen.findByRole("switch", { name: "允許區網連線" });
+  fireEvent.click(await screen.findByRole("button", { name: "主機與裝置" }));
+  const toggle = screen.getByRole("switch", { name: "允許區網連線" });
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   expect(screen.queryByLabelText("裝置名稱")).toBeNull();
 });
@@ -189,4 +196,17 @@ it("explains a host that could not start", () => {
   render(<App />);
   expect(screen.getByRole("alert").textContent).toContain("連接埠 8765 已被其他程式使用");
   expect(screen.getByRole("button", { name: "再試一次" })).toBeTruthy();
+});
+
+it("asks before a tool runs and sends the answer once", async () => {
+  const pending = { call_id: "k", name: "read_web_page", arguments: { url: "https://a.example" } };
+  useLoki.setState({ turns: [turn({ status: "awaiting_approval", reply_text: "", pending })] });
+  render(<App />);
+  const card = screen.getByRole("group", { name: "讀取這個網頁？" });
+  expect(within(card).getByText("https://a.example")).toBeTruthy();
+  const allow = within(card).getByRole("button", { name: "允許" }) as HTMLButtonElement;
+  fireEvent.click(allow);
+  expect(allow.disabled).toBe(true);
+  // Without a connection the answer is lost, so it can be given again.
+  await waitFor(() => expect(allow.disabled).toBe(false));
 });

@@ -78,6 +78,18 @@ button {
   white-space: nowrap;
 }
 
+.sprite {
+  display: inline-block;
+  flex: none;
+  overflow: hidden;
+}
+
+.sprite img {
+  display: block;
+  max-width: none;
+  transform-origin: 0 0;
+}
+
 /* ── Buttons ─────────────────────────────────────────────── */
 
 .button {
@@ -159,7 +171,12 @@ button {
 
 .icon-button:hover {
   color: var(--ink);
-  background: var(--ground-2);
+  background: color-mix(in oklab, var(--ink) 6%, transparent);
+}
+
+.icon-button[aria-pressed="true"] {
+  color: var(--ink);
+  background: color-mix(in oklab, var(--ink) 9%, transparent);
 }
 
 /* ── Fields ──────────────────────────────────────────────── */
@@ -211,6 +228,14 @@ select.input {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23878d96' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 10px center;
+}
+
+.area {
+  height: auto;
+  min-height: 40px;
+  padding: 9px 12px;
+  line-height: 1.6;
+  resize: vertical;
 }
 
 /* ── Segmented control ───────────────────────────────────── */
@@ -286,6 +311,14 @@ select.input {
   color: var(--ink-2);
   background: var(--card);
   box-shadow: var(--shadow-float);
+  animation: dialog-in 220ms var(--ease-out);
+}
+
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
 }
 
 .dialog::backdrop {

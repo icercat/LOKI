@@ -14,6 +14,7 @@ const turn = (over: Partial<TurnView> = {}): TurnView => ({
   device: "mac",
   error: null,
   usage: null,
+  pending: null,
   created_at: 0,
   finished_at: null,
   ...over,
