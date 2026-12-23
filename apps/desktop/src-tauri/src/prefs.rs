@@ -50,6 +50,9 @@ pub struct WatchPrefs {
     pub every_minutes: u32,
     /// A model that sees pictures, or empty for the one that chats.
     pub model: String,
+    /// The service that was named when the user turned it on. Pictures go to no
+    /// other one.
+    pub service: String,
 }
 
 impl Default for WatchPrefs {
@@ -58,6 +61,7 @@ impl Default for WatchPrefs {
             enabled: false,
             every_minutes: 5,
             model: String::new(),
+            service: String::new(),
         }
     }
 }
@@ -125,6 +129,7 @@ mod tests {
                 enabled: true,
                 every_minutes: 15,
                 model: "eyes".into(),
+                service: "http://a/v1".into(),
             },
         };
         prefs.save(folder.path()).unwrap();

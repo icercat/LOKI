@@ -33,6 +33,7 @@ export function ThemeSection({ avatar, onApplied }: Props) {
   if (editing) {
     return (
       <ThemeEditor
+        key={editing === "new" ? "new" : editing.id}
         theme={editing === "new" ? null : editing}
         onSaved={async (saved, isFinished) => {
           await refresh();

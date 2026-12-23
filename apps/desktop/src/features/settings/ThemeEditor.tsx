@@ -62,6 +62,8 @@ export function ThemeEditor({ theme, onSaved, onDelete, onClose }: Props) {
     if (!file) return;
     void run(async () => {
       const saved = await saveTheme(draft);
+      // Trying again after a picture that did not work changes this same theme.
+      edit({ id: saved.id });
       await onSaved(await importSheet(saved.id, await file.arrayBuffer()), false);
     });
   };

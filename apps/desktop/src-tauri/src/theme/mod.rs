@@ -24,6 +24,7 @@ const MAX_IMAGE_BYTES: u64 = 12 * 1024 * 1024;
 const MAX_TEXT_BYTES: u64 = 64 * 1024;
 const MAX_NAME_CHARS: usize = 24;
 const MAX_VOICE_CHARS: usize = 200;
+const MAX_APPEARANCE_CHARS: usize = 2_000;
 const MAX_SIDE: u32 = 1024;
 const MAX_FRAMES: u32 = 64;
 
@@ -115,9 +116,26 @@ fn unsaved(error: &io::Error) -> String {
     format!("無法儲存主題：{error}")
 }
 
-fn read_text(path: &std::path::Path) -> Option<String> {
-    let is_small = fs::metadata(path).ok()?.len() <= MAX_TEXT_BYTES;
-    is_small.then(|| fs::read_to_string(path).ok())?
+/// A link in someone else's theme could lead to the keys beside it.
+fn plain_size(path: &std::path::Path) -> Option<u64> {
+    let about = fs::symlink_metadata(path).ok()?;
+    about.is_file().then_some(about.len())
+}
+
+/// `None` when there is no such file. One that is there but cannot be used is
+/// an error, so it is never mistaken for an empty one and replaced.
+fn read_text(path: &std::path::Path) -> Result<Option<String>, String> {
+    if fs::symlink_metadata(path).is_err() {
+        return Ok(None);
+    }
+    plain_size(path)
+        .filter(|size| *size <= MAX_TEXT_BYTES)
+        .and_then(|_| fs::read_to_string(path).ok())
+        .map(Some)
+        .ok_or_else(|| {
+            let name = path.file_name().unwrap_or_default().display();
+            format!("無法讀取 {name}，請存成 UTF-8，大小不超過 64 KB")
+        })
 }
 
 fn is_color(text: &str) -> bool {
@@ -134,6 +152,9 @@ impl Manifest {
         }
         if self.voice.chars().count() > MAX_VOICE_CHARS {
             return Err(format!("聲音最多 {MAX_VOICE_CHARS} 個字"));
+        }
+        if self.appearance.chars().count() > MAX_APPEARANCE_CHARS {
+            return Err(format!("外觀最多 {MAX_APPEARANCE_CHARS} 個字"));
         }
         for palette in [&self.colors.light, &self.colors.dark] {
             for color in [&palette.accent, &palette.ground, &palette.ink] {
@@ -182,7 +203,7 @@ impl Themes {
         if id == BUILT_IN {
             return Ok(built_in_manifest());
         }
-        let text = read_text(&self.path(id)?.join(MANIFEST)).ok_or("沒有這個主題")?;
+        let text = read_text(&self.path(id)?.join(MANIFEST))?.ok_or("沒有這個主題")?;
         let manifest: Manifest =
             serde_json::from_str(&text).map_err(|error| format!("theme.json：{error}"))?;
         manifest.check()?;
@@ -193,13 +214,16 @@ impl Themes {
         let manifest = self.manifest(id)?;
         let built_in = id == BUILT_IN;
         let folder = self.path(id)?;
-        let read = |name: &str| (!built_in).then(|| read_text(&folder.join(name))).flatten();
-        let template = read(PROMPT).unwrap_or_else(|| DEFAULT_PROMPT.to_owned());
+        let read = |name: &str| match built_in {
+            true => Ok(None),
+            false => read_text(&folder.join(name)),
+        };
+        let template = read(PROMPT)?.unwrap_or_else(|| DEFAULT_PROMPT.to_owned());
         Ok(Theme {
             id: id.to_owned(),
             built_in,
-            personality: read(PERSONALITY),
-            avatar_prompt: template.replace(APPEARANCE_MARK, manifest.appearance.trim()),
+            personality: read(PERSONALITY)?,
+            avatar_prompt: template.replacen(APPEARANCE_MARK, manifest.appearance.trim(), 1),
             manifest,
         })
     }
@@ -229,7 +253,7 @@ impl Themes {
             return Ok((avatar, LOKI_SHEET.to_vec()));
         };
         let path = self.path(id)?.join(&avatar.image);
-        let size = fs::metadata(&path).map_err(|_| "找不到角色圖")?.len();
+        let size = plain_size(&path).ok_or("找不到角色圖")?;
         if size > MAX_IMAGE_BYTES {
             return Err("角色圖超過 12 MB".into());
         }
@@ -240,7 +264,7 @@ impl Themes {
     /// Where the host finds this theme's personality, if it has its own.
     pub fn personality_file(&self, id: &str) -> Option<PathBuf> {
         let path = self.path(id).ok()?.join(PERSONALITY);
-        (id != BUILT_IN && path.is_file()).then_some(path)
+        (id != BUILT_IN && matches!(read_text(&path), Ok(Some(_)))).then_some(path)
     }
 
     pub fn save(&self, draft: Draft) -> Result<Theme, String> {
@@ -261,6 +285,7 @@ impl Themes {
         fs::create_dir_all(&folder).map_err(|error| unsaved(&error))?;
         self.write(&id, &manifest)?;
         let personality = folder.join(PERSONALITY);
+        read_text(&personality)?;
         let written = match draft.personality.trim() {
             "" if personality.exists() => fs::remove_file(&personality),
             "" => Ok(()),
@@ -359,6 +384,28 @@ mod tests {
         assert_eq!(themes.list().len(), 2);
         themes.delete(&made.id).unwrap();
         assert_eq!(themes.list().len(), 1);
+    }
+
+    #[test]
+    fn a_personality_that_cannot_be_read_is_never_replaced() {
+        let folder = tempfile::tempdir().unwrap();
+        let themes = Themes::new(folder.path());
+        let made = themes.save(draft(None, "Bolt")).unwrap();
+        let file = themes.path(&made.id).unwrap().join(PERSONALITY);
+        fs::write(&file, [0xff, 0xfe, 0x60, 0x4f]).unwrap();
+        assert!(themes.personality_file(&made.id).is_none());
+        assert!(themes.get(&made.id).unwrap_err().contains("UTF-8"));
+        assert!(themes.save(draft(Some(&made.id), "Nut")).is_err());
+        assert_eq!(fs::read(&file).unwrap().len(), 4);
+
+        #[cfg(unix)]
+        {
+            let secret = folder.path().join(".env");
+            fs::write(&secret, "KEY=1").unwrap();
+            fs::remove_file(&file).unwrap();
+            std::os::unix::fs::symlink(&secret, &file).unwrap();
+            assert!(themes.personality_file(&made.id).is_none());
+        }
     }
 
     #[test]

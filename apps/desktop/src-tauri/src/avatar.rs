@@ -156,14 +156,25 @@ pub fn set_bubble(app: &AppHandle, has_bubble: bool) -> tauri::Result<()> {
 /// Sizes the window around the character's foot, kept on its screen.
 fn fit(window: &WebviewWindow, stand: &Stand) -> tauri::Result<()> {
     let standing = stand.with(|standing| *standing);
-    let size: PhysicalSize<u32> = extent(standing).to_physical(window.scale_factor()?);
+    let monitor = standing.foot.and_then(|(x, y)| {
+        let found = window.monitor_from_point(f64::from(x), f64::from(y - 40));
+        found.ok().flatten()
+    });
+    // The scale of the screen it is going to, not the one it is on.
+    let scale = match &monitor {
+        Some(monitor) => monitor.scale_factor(),
+        None => window.scale_factor()?,
+    };
+    let size: PhysicalSize<u32> = extent(standing).to_physical(scale);
     if let Some((x, y)) = standing.foot {
         let mut left = x - size.width as i32 / 2;
-        let top = y - size.height as i32;
-        if let Ok(Some(monitor)) = window.monitor_from_point(f64::from(x), f64::from(y - 40)) {
-            let start = monitor.position().x;
-            let end = start + monitor.size().width as i32 - size.width as i32;
-            left = left.min(end).max(start);
+        let mut top = y - size.height as i32;
+        if let Some(monitor) = &monitor {
+            let start = monitor.position();
+            let end = start.x + monitor.size().width as i32 - size.width as i32;
+            left = left.min(end).max(start.x);
+            // The bubble carries the buttons, so it must stay in sight.
+            top = top.max(monitor.work_area().position.y);
         }
         stand.with(|standing| standing.put = Some((left, top)));
         window.set_position(PhysicalPosition::new(left, top))?;

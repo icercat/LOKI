@@ -74,13 +74,16 @@ fn explain(error: &ModelError) -> String {
     }
 }
 
-/// `None` when it is off or the character is away.
 async fn interval(app: &AppHandle) -> Option<Duration> {
-    let shell = app.state::<Mutex<Shell>>();
-    let shell = shell.lock().await;
-    let watch = shell.watch();
-    (watch.enabled && shell.avatar().shown)
-        .then(|| Duration::from_secs(u64::from(watch.every_minutes) * 60))
+    app.state::<Mutex<Shell>>().lock().await.watching()
+}
+
+/// Tells the windows, and the timer, about a setting that may have changed.
+pub fn announce(app: &AppHandle, watch: &WatchPrefs) {
+    refresh(app);
+    if let Err(error) = app.emit(CHANGED, watch) {
+        tracing::warn!(%error, "a window missed the new setting");
+    }
 }
 
 /// Runs as long as the app.
@@ -111,7 +114,7 @@ async fn look(app: &AppHandle, is_asked_for: bool) -> Look {
         .map_or(0, |time| time.as_millis() as u64);
     let (picture, mut outcome) = glance(app, &mut seen, is_asked_for).await;
     // Turned off while the model was thinking.
-    if !is_asked_for && interval(app).await.is_none() {
+    if !is_allowed(app, is_asked_for).await {
         outcome = Outcome::Quiet;
     }
     if let Outcome::Said(remark) = &outcome {
@@ -138,7 +141,15 @@ async fn look(app: &AppHandle, is_asked_for: bool) -> Look {
     look
 }
 
+/// A look that waited its turn may come after the user said stop.
+async fn is_allowed(app: &AppHandle, is_asked_for: bool) -> bool {
+    is_asked_for || interval(app).await.is_some()
+}
+
 async fn glance(app: &AppHandle, seen: &mut Seen, is_asked_for: bool) -> (Option<String>, Outcome) {
+    if !is_allowed(app, is_asked_for).await {
+        return (None, Outcome::Quiet);
+    }
     let onlooker = match app.state::<Mutex<Shell>>().lock().await.onlooker() {
         Ok(onlooker) => Arc::clone(&onlooker),
         Err(problem) => return (None, Outcome::Failed(problem)),
@@ -159,6 +170,9 @@ async fn glance(app: &AppHandle, seen: &mut Seen, is_asked_for: bool) -> (Option
         .is_some_and(|sketch| sketch.is_like(&shot.sketch));
     if is_same && !is_asked_for {
         return (None, Outcome::Unchanged);
+    }
+    if !is_allowed(app, is_asked_for).await {
+        return (None, Outcome::Quiet);
     }
     let picture = format!("data:image/jpeg;base64,{}", STANDARD.encode(&shot.jpeg));
     let glimpse = Glimpse {
@@ -198,10 +212,7 @@ pub async fn set_watch(
     if next.enabled && !was_enabled {
         screen::ask_permission();
     }
-    refresh(&app);
-    if let Err(error) = app.emit(CHANGED, &next) {
-        tracing::warn!(%error, "a window missed the new setting");
-    }
+    announce(&app, &next);
     Ok(next)
 }
 

@@ -116,6 +116,8 @@ export class HostLink {
         return;
       }
       this.handlers.onState("offline");
+      // Whoever heard that may have given up on this link.
+      if (this.closed) return;
       const delay = RETRY_MS[Math.min(this.attempts, RETRY_MS.length - 1)];
       this.attempts += 1;
       this.retry = setTimeout(() => this.open(), delay);

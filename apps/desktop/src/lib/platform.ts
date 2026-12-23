@@ -55,6 +55,8 @@ export interface WatchSettings {
   every_minutes: number;
   /** Empty for the model that chats. */
   model: string;
+  /** Where pictures may go. The app fills it in. */
+  service: string;
 }
 
 /** One glance: the picture the model got and what came of it. */

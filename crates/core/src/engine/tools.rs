@@ -46,7 +46,10 @@ pub(super) fn notes_for(conversation_id: &str, recalled: &Recall) -> Vec<MemoryN
         .iter()
         .map(|memory| MemoryNote {
             id: memory.id.clone(),
-            text: memory.text.clone(),
+            text: match memory.place {
+                Some(_) => memory.text.clone(),
+                None => format!("The user asked you to remember: {}", memory.text),
+            },
             day: day_of(memory.created_at),
             position: memory
                 .place

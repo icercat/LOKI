@@ -13,8 +13,9 @@ use crate::{
     model::ModelChange,
     prefs::AvatarPrefs,
     shell::{Session, Settings, Shell},
-    theme::{Avatar, Draft, Theme},
+    theme::{Avatar, Draft, Theme, Themes},
     voice::VoiceSettings,
+    watch,
 };
 
 type Shared<'a> = State<'a, Mutex<Shell>>;
@@ -26,11 +27,15 @@ pub async fn session(shell: Shared<'_>) -> Result<Session, String> {
 
 #[tauri::command]
 pub async fn use_remote_host(
+    app: AppHandle,
     shell: Shared<'_>,
     url: String,
     token: String,
 ) -> Result<Session, String> {
-    shell.lock().await.use_remote(url, &token).await
+    let mut shell = shell.lock().await;
+    let session = shell.use_remote(url, &token).await;
+    watch::announce(&app, shell.watch());
+    session
 }
 
 #[tauri::command]
@@ -44,8 +49,15 @@ pub async fn settings(shell: Shared<'_>) -> Result<Settings, String> {
 }
 
 #[tauri::command]
-pub async fn apply_model(shell: Shared<'_>, change: ModelChange) -> Result<Session, String> {
-    shell.lock().await.apply_model(change).await
+pub async fn apply_model(
+    app: AppHandle,
+    shell: Shared<'_>,
+    change: ModelChange,
+) -> Result<Session, String> {
+    let mut shell = shell.lock().await;
+    let session = shell.apply_model(change).await;
+    watch::announce(&app, shell.watch());
+    session
 }
 
 #[tauri::command]
@@ -148,7 +160,12 @@ pub async fn import_sheet(shell: Shared<'_>, request: Request<'_>) -> Result<The
         .get("theme")
         .and_then(|value| value.to_str().ok())
         .ok_or("沒有這個主題")?;
-    shell.lock().await.themes.import_sheet(id, picture)
+    let data_dir = shell.lock().await.data_dir.clone();
+    let (id, picture) = (id.to_owned(), picture.clone());
+    // A second or two of work that nobody else should wait for.
+    tauri::async_runtime::spawn_blocking(move || Themes::new(&data_dir).import_sheet(&id, &picture))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -186,7 +203,7 @@ pub async fn set_avatar(
         avatar::close(&app)
     };
     done.map_err(|error| format!("無法顯示角色：{error}"))?;
-    crate::watch::refresh(&app);
+    watch::refresh(&app);
     if let Err(error) = app.emit("avatar-changed", prefs) {
         tracing::warn!(%error, "a window missed the new size");
     }

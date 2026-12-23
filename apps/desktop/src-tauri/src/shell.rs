@@ -5,6 +5,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
     path::PathBuf,
     sync::Arc,
+    time::Duration,
 };
 
 use loki_core::{StoreError, slots::Onlooker};
@@ -150,16 +151,48 @@ impl Shell {
         &self.prefs.watch
     }
 
+    /// The service pictures would go to now, if any.
+    fn seeing_service(&self) -> Option<String> {
+        let config = HostConfig::load(&self.data_dir).ok()?;
+        let url = config.model.get("base_url")?.as_str()?.to_owned();
+        (self.prefs.mode == Mode::Embedded).then_some(url)
+    }
+
+    /// How often to look. `None` when it is off, the character is away, or the
+    /// service is not the one the user agreed to.
+    pub fn watching(&self) -> Option<Duration> {
+        let watch = &self.prefs.watch;
+        let is_agreed = || self.seeing_service().as_ref() == Some(&watch.service);
+        (watch.enabled && self.prefs.avatar.shown && is_agreed())
+            .then(|| Duration::from_secs(u64::from(watch.every_minutes) * 60))
+    }
+
     pub fn save_watch(&mut self, watch: WatchPrefs) -> Result<(), String> {
+        let service = self.seeing_service().unwrap_or_default();
         self.save_prefs(Prefs {
-            watch,
+            watch: WatchPrefs { service, ..watch },
             ..self.prefs.clone()
+        })
+    }
+
+    /// Another service is another question to the user.
+    fn stop_watching_elsewhere(&mut self) -> Result<(), String> {
+        let watch = &self.prefs.watch;
+        if !watch.enabled || self.seeing_service().as_ref() == Some(&watch.service) {
+            return Ok(());
+        }
+        self.save_watch(WatchPrefs {
+            enabled: false,
+            ..watch.clone()
         })
     }
 
     /// Whoever looks at the screen, in the theme's character, with the service
     /// set up for the host inside this app.
     pub fn onlooker(&self) -> Result<Arc<dyn Onlooker>, String> {
+        if self.prefs.mode != Mode::Embedded {
+            return Err("連接其他主機時不會看螢幕".into());
+        }
         let config = HostConfig::load(&self.data_dir).map_err(|error| error.to_string())?;
         let secrets = load_secrets(&self.data_dir).map_err(|error| error.to_string())?;
         let instead = self
@@ -269,6 +302,7 @@ impl Shell {
             remote_url: url,
             ..self.prefs.clone()
         })?;
+        self.stop_watching_elsewhere()?;
         self.stop_host().await;
         Ok(self.session().await)
     }
@@ -361,6 +395,7 @@ impl Shell {
             ..self.prefs.clone()
         })?;
         HostConfig::replace_table(&self.data_dir, "model", &table).map_err(describe)?;
+        self.stop_watching_elsewhere()?;
         self.stop_host().await;
         Ok(self.session().await)
     }
@@ -498,6 +533,44 @@ mod tests {
 
         let session = shell.apply_model(service(None)).await.unwrap();
         assert_eq!(session.error, None);
+        shell.stop_host().await;
+    }
+
+    #[tokio::test]
+    async fn pictures_go_only_to_the_service_that_was_agreed_to() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut shell = Shell::new(folder.path().to_owned());
+        shell.apply_model(ollama("m")).await.unwrap();
+        let on = || WatchPrefs {
+            enabled: true,
+            ..WatchPrefs::default()
+        };
+        shell.save_watch(on()).unwrap();
+        assert_eq!(shell.watching(), None, "the character is away");
+        shell
+            .save_avatar(AvatarPrefs {
+                shown: true,
+                ..AvatarPrefs::default()
+            })
+            .unwrap();
+        assert!(shell.watching().is_some());
+
+        shell.apply_model(ollama("other")).await.unwrap();
+        assert!(shell.watching().is_some(), "the same service");
+        let cloud = ModelChange {
+            base_url: "https://one.example/v1".into(),
+            ..ollama("m")
+        };
+        shell.apply_model(cloud).await.unwrap();
+        assert!(!shell.watch().enabled);
+
+        shell.save_watch(on()).unwrap();
+        assert!(shell.watching().is_some());
+        // Changed by hand, behind the app's back.
+        let config = HostConfig::path(folder.path());
+        let text = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(&config, text.replace("one.example", "two.example")).unwrap();
+        assert_eq!(shell.watching(), None);
         shell.stop_host().await;
     }
 

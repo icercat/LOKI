@@ -25,6 +25,37 @@ cargo run -p loki-server -- device add 筆電
 
 測試：`cargo test --workspace`、`cd apps/desktop && pnpm test`。設定 `LOKI_TEST_DATABASE_URL` 時，同一套測試也會在 PostgreSQL 上執行。
 
+## 功能設定
+
+### 工具與記憶
+
+Loki 能查時間、讀網頁、讀指定資料夾的檔案、記住你交代的事。讀網頁前會先問你。可讀取的資料夾寫在 `config.toml` 的 `[tools]`。
+
+記憶預設用字詞比對。要用意思比對，到「設定 → 記憶」連接 embedding 模型，例如 Ollama 的 `snowflake-arctic-embed2`。
+
+### 主題與桌面角色
+
+「設定 → 主題」可以換掉名稱、顏色、個性、聲音與角色。角色由一張動作圖組成：複製頁面上的提示詞，用任何產圖工具畫好後匯入，Loki 會自動去背並裁切。每個主題是資料夾 `themes/` 裡的一個子資料夾，可以直接分享。
+
+### 語音
+
+先安裝 llama.cpp（Windows：`winget install llama.cpp`），再執行：
+
+```bash
+llama-server -hf ggml-org/VoxCPM2-GGUF:Q8_0 --port 8091
+```
+
+到「設定 → 語音」選 llama.cpp 並套用。第一次會下載約 3.6 GB。聲音依主題裡的描述產生。
+
+### 看螢幕
+
+「設定 → 看螢幕」開啟後，桌面角色會定時看一眼畫面，有值得說的事才開口。需要看得懂圖片的模型。
+
+- 預設關閉，桌面角色隱藏時也不會看
+- 截圖傳給目前的模型服務，不寫入磁碟；換到另一個服務時會自動關閉
+- 畫面沒有變化時不會送出截圖
+- macOS 需要允許 Loki 錄製螢幕，Linux 還不支援
+
 ## 資料在哪裡
 
 macOS 在 `~/Library/Application Support/Loki`，Windows 在 `%APPDATA%\Loki`。
@@ -33,7 +64,9 @@ macOS 在 `~/Library/Application Support/Loki`，Windows 在 `%APPDATA%\Loki`。
 |---|---|
 | `loki.db` | 對話與每則回覆的過程（使用 SQLite 時） |
 | `config.toml` | 模型、資料庫、監聽位址與插槽 |
-| `personality.md` | 系統提示，修改後重新啟動生效 |
+| `personality.md` | 內建主題的個性，修改後重新啟動生效 |
+| `themes/` | 自己新增的主題 |
+| `voices/` | 依描述產生的聲音樣本 |
 | `.env` | 模型的 API 金鑰、PostgreSQL 網址 |
 
 ### 改用 PostgreSQL
@@ -58,7 +91,7 @@ LOKI_DATABASE_URL='postgres://帳號:密碼@主機/資料庫'
 |---|---|
 | `crates/protocol` | 主機與 App 之間的訊息，TypeScript 型別由此產生 |
 | `crates/core` | 插槽介面、對話流程、過程紀錄、資料庫介面 |
-| `crates/providers` | 插槽的實作：OpenAI 相容服務、模擬模型 |
+| `crates/providers` | 插槽的實作：模型、記憶搜尋、工具、語音、看螢幕 |
 | `crates/stores` | 資料庫的實作：SQLite、PostgreSQL |
 | `crates/server` | WebSocket 主機，內嵌於 App，也可獨立執行 |
 | `apps/desktop` | Tauri 與 React |

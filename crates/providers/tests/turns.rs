@@ -565,12 +565,12 @@ async fn another_conversation_remembers_until_the_first_is_deleted() {
             _ => None,
         })
         .expect("something recalled");
-    // The match first, then what Loki was asked to keep, though it does not match.
-    assert!(recalled[0].text.contains("我的貓叫麻糬") && recalled[0].score > 0.0);
+    // What Loki was asked to keep comes first, though it does not match.
     assert_eq!(
-        (recalled[1].text.as_str(), recalled[1].score),
+        (recalled[0].text.as_str(), recalled[0].score),
         ("使用者住在台南", 0.0)
     );
+    assert!(recalled[1].text.contains("我的貓叫麻糬") && recalled[1].score > 0.0);
     let prompt = steps
         .iter()
         .find_map(|step| match step {

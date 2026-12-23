@@ -24,9 +24,10 @@ interface Props {
 export function Avatar({ activity, height, isWatching, look, onAnswer }: Props) {
   const { theme, character } = useTheme();
   const { turn, gesture } = activity;
-  const [played, setPlayed] = useState(0);
+  const [played, setPlayed] = useState<Activity["gesture"]>(null);
   const [dismissed, setDismissed] = useState<string | null>(null);
-  const isGesturing = gesture !== null && gesture.count !== played;
+  const isGesturing = 
+    gesture !== null && gesture !== played && character.actions[gesture.action]?.loop === false;
 
   // One bubble per turn and question; closing it closes only that one.
   const key = turn && `${turn.id}:${turn.pending?.call_id ?? ""}`;
@@ -69,6 +70,7 @@ export function Avatar({ activity, height, isWatching, look, onAnswer }: Props) 
       {isShown && turn && (
         <div className="bubble" role="status">
           <Words
+            key={key}
             turn={turn}
             onAnswer={onAnswer}
             onOpen={() => {
@@ -93,9 +95,10 @@ export function Avatar({ activity, height, isWatching, look, onAnswer }: Props) 
           if (event.button === 0) press.current = { x: event.screenX, y: event.screenY };
         }}
         onPointerMove={onPointerMove}
-        onClick={() => {
-          // Still set after a click, cleared once it became a drag.
-          if (press.current) void openMain(turn?.conversation_id ?? null);
+        onClick={(event) => {
+          // Still set after a click, cleared once it became a drag. The
+          // keyboard presses nothing down and counts no clicks.
+          if (press.current || event.detail === 0) void openMain(turn?.conversation_id ?? null);
           press.current = null;
         }}
         onContextMenu={(event) => {
@@ -109,7 +112,7 @@ export function Avatar({ activity, height, isWatching, look, onAnswer }: Props) 
           action={action}
           height={height}
           onEnd={() => {
-            if (isGesturing) setPlayed(gesture.count);
+            if (isGesturing) setPlayed(gesture);
             else if (turn) setMourned(turn.id);
           }}
         />

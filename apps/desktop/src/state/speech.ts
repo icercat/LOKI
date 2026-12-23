@@ -147,18 +147,27 @@ export function setAutomatic(automatic: boolean): void {
   if (!automatic) stopReading();
 }
 
+/** The reply that automatic reading has started, whatever became of it. */
+let begunId: string | null = null;
+
 /** Reads replies as they are written, to the device that asked. */
 useLoki.subscribe((state, before) => {
   if (state.turns === before.turns) return;
-  const turn = state.turns.at(-1);
-  if (reading) {
+  if (reading && reading.turnId !== REMARK) {
     const known = state.turns.find(({ id }) => id === reading?.turnId);
     if (known) feed(reading, known);
-    else if (reading.turnId !== REMARK) stopReading();
+    else stopReading();
   }
-  if (!turn || turn.id === reading?.turnId || !useSpeech.getState().automatic) return;
-  const isMine = turn.device === state.welcome?.device_name;
-  if (state.status?.can_speak && isMine && turn.status === "streaming") readTurn(turn);
+  const turn = state.turns.at(-1);
+  if (!turn || !useSpeech.getState().automatic) return;
   // A new question ends the answer to the last one.
-  else if (reading && !isFinished(turn.status)) stopReading();
+  const isNew = turn.id !== before.turns.at(-1)?.id;
+  if (isNew && !isFinished(turn.status) && turn.id !== reading?.turnId) stopReading();
+  const isMine = turn.device === state.welcome?.device_name;
+  if (!state.status?.can_speak || !isMine || turn.status !== "streaming") return;
+  // Once per reply: after a failure, or when another one was picked by hand,
+  // the next word must not start it again.
+  if (turn.id === begunId) return;
+  begunId = turn.id;
+  if (turn.id !== reading?.turnId) readTurn(turn);
 });

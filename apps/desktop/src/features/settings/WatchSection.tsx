@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   loadLastLook,
   type Look,
@@ -45,7 +45,10 @@ export function WatchSection({ values }: { values: Settings }) {
 
   useEffect(() => {
     void loadLastLook().then(setLook);
-    const following = [onLooked(setLook), onWatchChanged(setSaved)];
+    const following = [onLooked(setLook), onWatchChanged((saved) => {
+        latest.current = saved;
+        setSaved(saved);
+      })];
     return () => {
       for (const each of following) void each.then((stop) => stop());
     };
@@ -59,8 +62,13 @@ export function WatchSection({ values }: { values: Settings }) {
       setProblem(String(error));
     }
   };
-  const change = (next: Partial<WatchSettings>) =>
-    attempt(async () => setSaved(await setWatch({ ...watch, ...next })));
+  // Leaving the field and pressing the switch are one click: the second change
+  // must build on the first before it is saved.
+  const latest = useRef(watch);
+  const change = (next: Partial<WatchSettings>) => {
+    latest.current = { ...latest.current, ...next };
+    return attempt(async () => setSaved(await setWatch(latest.current)));
+  };
   const lookOnce = async () => {
     setLooking(true);
     await attempt(async () => setLook(await lookNow()));
@@ -126,7 +134,7 @@ export function WatchSection({ values }: { values: Settings }) {
               spellCheck={false}
               onChange={(event) => setModel(event.target.value)}
               onBlur={() => {
-                if (model.trim() !== watch.model) void change({ model });
+                if (model.trim() !== latest.current.model) void change({ model });
               }}
             />
           </label>

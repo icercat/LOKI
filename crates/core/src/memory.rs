@@ -261,20 +261,32 @@ impl Memories {
             .collect())
     }
 
-    /// What to have in mind for a message: the matches, then the other facts.
+    /// What to have in mind for a message, facts before exchanges: an earlier
+    /// "I do not know" must not come before the answer.
     pub async fn bring_up(&self, message: &str) -> Result<Vec<Recalled>, MemoryError> {
-        let mut found = self.recall(message).await?;
+        let matches = self.recall(message).await;
         let known = self.known.lock().await;
         let mut facts: Vec<_> = known
             .values()
             .filter(|memory| memory.place.is_none())
             .collect();
         if facts.len() > ALWAYS_KNOWN {
-            return Ok(found);
+            facts.clear();
         }
+        // Facts need no search, so they are there even when searching fails.
+        let mut found = match matches {
+            Err(problem) if facts.is_empty() => return Err(problem),
+            Err(problem) => {
+                tracing::warn!(%problem, "only the facts are remembered");
+                Vec::new()
+            }
+            Ok(found) => found,
+        };
         facts.retain(|memory| found.iter().all(|other| other.id != memory.id));
         facts.sort_by(|a, b| (b.created_at, &b.id).cmp(&(a.created_at, &a.id)));
         found.extend(facts.into_iter().map(|memory| recalled(memory, 0.0)));
+        // Stable, so each kind keeps its best match first.
+        found.sort_by_key(|memory| memory.place.is_some());
         Ok(found)
     }
 

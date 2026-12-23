@@ -14,11 +14,15 @@ import {
   onWatchChanged,
 } from "../lib/platform";
 import { HostLink } from "../lib/socket";
-import { followTheme, useTheme } from "../lib/theme";
+import { type Character, followTheme, useTheme } from "../lib/theme";
 import { Avatar } from "./Avatar";
 import { follow, QUIET } from "./activity";
 
 const LOOK_AGAIN_MS = 2_000;
+
+/** What the model may ask for: moves that end by themselves. */
+const gestures = (actions: Character["actions"]) =>
+  Object.keys(actions).filter((name) => actions[name]?.loop === false);
 
 /** Follows the host. A changed setting starts it anew at another address, so
  *  every reconnection asks the shell where it is now. */
@@ -31,7 +35,7 @@ function useActivity() {
 
   const watch = () =>
     void link.current
-      ?.request({ type: "activity.watch", data: { actions: Object.keys(offered.current) } })
+      ?.request({ type: "activity.watch", data: { actions: gestures(offered.current) } })
       .catch(() => undefined);
   useEffect(watch, [actions]);
 
