@@ -52,11 +52,11 @@ export const MomentRow = memo(function MomentRow({ moment, isLast }: Props) {
 
 function Reply({ turn }: { turn: TurnView }) {
   const name = useTheme((state) => state.theme.name);
-  const isTalking = turn.reply_text !== "" && turn.status === "streaming";
+  const isTalking = turn.reply_text.trim() !== "" && turn.status === "streaming";
   const waiting = !isTalking && PROGRESS[turn.status];
   return (
     <>
-      {turn.reply_text && (
+      {turn.reply_text.trim() && (
         <div className="reply">
           <span className="visually-hidden">{name}：</span>
           <Markdown

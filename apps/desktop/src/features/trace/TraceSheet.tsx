@@ -202,7 +202,9 @@ function Prepared({ steps }: { steps: readonly TraceStep[] }) {
             <li key={place}>
               <Icon name="memory" size={14} />
               <span className="recalled-text">{item.text}</span>
-              <span className="recalled-score data">{item.score.toFixed(2)}</span>
+              {item.score > 0 && (
+                <span className="recalled-score data">{item.score.toFixed(2)}</span>
+              )}
             </li>
           ))}
         </ul>

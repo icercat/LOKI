@@ -8,7 +8,9 @@ use loki_core::{
     slots::Role,
     store::{NewMemory, NewTurn, Outcome, Vector, fail_unfinished},
 };
-use loki_protocol::{ErrorKind, Stage, StepDetail, TurnError, TurnStatus, TurnView, Usage};
+use loki_protocol::{
+    ErrorKind, Stage, StepDetail, ToolRequest, TurnError, TurnStatus, TurnView, Usage,
+};
 use loki_stores::{Postgres, StorageConfig, open_store};
 use tempfile::TempDir;
 
@@ -402,5 +404,31 @@ async fn memories_keep_their_vectors_and_leave_with_their_conversation() {
             store.delete_memory(&fact.id).await,
             Err(StoreError::NotFound)
         ));
+    }
+}
+
+#[tokio::test]
+async fn an_answer_found_with_a_tool_is_not_remembered() {
+    for database in Database::each() {
+        let store = database.open().await;
+        let id = store.create_conversation().await.unwrap().id;
+        let turn = accept(&*store, &id, "現在幾點？").await;
+        let call = ToolRequest {
+            call_id: "k".into(),
+            name: "current_time".into(),
+            arguments: serde_json::json!({}),
+        };
+        let step = StepDetail::ToolRequested {
+            call,
+            needs_approval: false,
+        };
+        store.add_step(&turn, step).await.unwrap();
+        finish(&*store, &turn, TurnStatus::Completed, "三點").await;
+        // Talking about it is not the same as doing it.
+        let other = accept(&*store, &id, r#""kind":"tool_requested""#).await;
+        finish(&*store, &other, TurnStatus::Completed, "好").await;
+        let waiting = store.unremembered(10).await.unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].id, other.id);
     }
 }

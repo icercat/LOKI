@@ -21,6 +21,9 @@ const RETRY_AFTER: Duration = Duration::from_secs(60);
 /// Embedding models read a few thousand tokens at most.
 const USER_CHARS: usize = 500;
 const REPLY_CHARS: usize = 1_000;
+/// Up to this many, everything Loki was asked to keep comes to mind each time:
+/// "what can I not eat" shares no word with "allergic to peanuts".
+const ALWAYS_KNOWN: usize = 20;
 /// The same thing said twice needs to be recalled once.
 const SAME_SCORE: f32 = 0.98;
 
@@ -74,6 +77,16 @@ fn retell(turn: &TurnView) -> String {
         clip(&turn.user_text, USER_CHARS),
         clip(&turn.reply_text, REPLY_CHARS)
     )
+}
+
+fn recalled(memory: &StoredMemory, score: f32) -> Recalled {
+    Recalled {
+        id: memory.id.clone(),
+        text: memory.text.clone(),
+        place: memory.place.clone(),
+        created_at: memory.created_at,
+        score,
+    }
 }
 
 fn normalized(mut vector: Vec<f32>) -> Vec<f32> {
@@ -244,14 +257,25 @@ impl Memories {
         }
         Ok(kept
             .into_iter()
-            .map(|(score, memory)| Recalled {
-                id: memory.id.clone(),
-                text: memory.text.clone(),
-                place: memory.place.clone(),
-                created_at: memory.created_at,
-                score,
-            })
+            .map(|(score, memory)| recalled(memory, score))
             .collect())
+    }
+
+    /// What to have in mind for a message: the matches, then the other facts.
+    pub async fn bring_up(&self, message: &str) -> Result<Vec<Recalled>, MemoryError> {
+        let mut found = self.recall(message).await?;
+        let known = self.known.lock().await;
+        let mut facts: Vec<_> = known
+            .values()
+            .filter(|memory| memory.place.is_none())
+            .collect();
+        if facts.len() > ALWAYS_KNOWN {
+            return Ok(found);
+        }
+        facts.retain(|memory| found.iter().all(|other| other.id != memory.id));
+        facts.sort_by(|a, b| (b.created_at, &b.id).cmp(&(a.created_at, &a.id)));
+        found.extend(facts.into_iter().map(|memory| recalled(memory, 0.0)));
+        Ok(found)
     }
 
     /// A finished exchange is waiting to be remembered.

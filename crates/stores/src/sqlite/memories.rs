@@ -85,6 +85,8 @@ impl Sqlite {
         let mut statement = connection.prepare(&format!(
             "{SELECT_TURN} WHERE t.status = 'completed'
                 AND NOT EXISTS (SELECT 1 FROM memories m WHERE m.turn_id = t.id)
+                AND NOT EXISTS (SELECT 1 FROM trace_steps s WHERE s.turn_id = t.id
+                    AND s.payload LIKE '%\"kind\":\"tool_requested\"%')
              ORDER BY t.created_at, t.id LIMIT ?"
         ))?;
         let rows = statement.query_map([limit], read_raw)?;

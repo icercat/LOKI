@@ -104,6 +104,8 @@ impl Postgres {
                 &format!(
                     "{SELECT_TURN} WHERE t.status = 'completed'
                 AND NOT EXISTS (SELECT 1 FROM memories m WHERE m.turn_id = t.id)
+                AND NOT EXISTS (SELECT 1 FROM trace_steps s WHERE s.turn_id = t.id
+                    AND s.payload LIKE '%\"kind\":\"tool_requested\"%')
              ORDER BY t.created_at, t.id LIMIT $1"
                 ),
                 &[&i64::from(limit)],

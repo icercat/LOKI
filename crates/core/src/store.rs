@@ -149,7 +149,9 @@ pub trait Store: Send + Sync {
     async fn memories(&self) -> Result<Vec<StoredMemory>, StoreError>;
     async fn set_vector(&self, id: &str, vector: Vector<'_>) -> Result<(), StoreError>;
     async fn delete_memory(&self, id: &str) -> Result<(), StoreError>;
-    /// Finished exchanges that no memory retells yet, oldest first.
+    /// Finished exchanges that no memory retells yet, oldest first. Those that
+    /// used a tool are left out: what a tool said then is looked up again, and
+    /// an old time or web page would pass for the present one.
     async fn unremembered(&self, limit: u32) -> Result<Vec<TurnView>, StoreError>;
 
     /// Returns the device and its token. Only the token's hash is stored.

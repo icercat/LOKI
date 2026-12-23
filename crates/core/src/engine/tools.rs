@@ -78,7 +78,7 @@ impl Engine {
     }
 
     pub(super) async fn recall(&self, turn: &TurnView) -> Recall {
-        Some(self.memories()?.recall(&turn.user_text).await)
+        Some(self.memories()?.bring_up(&turn.user_text).await)
     }
 
     pub(super) fn recall_step(&self, recalled: Recall, used: &[String]) -> Option<StepDetail> {

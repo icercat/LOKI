@@ -26,7 +26,7 @@ export function Avatar({ activity, height, onAnswer }: Props) {
 
   // One bubble per turn and question; closing it closes only that one.
   const key = turn && `${turn.id}:${turn.pending?.call_id ?? ""}`;
-  const hasWords = turn !== null && (turn.pending || turn.error || turn.reply_text !== "");
+  const hasWords = turn !== null && (turn.pending || turn.error || turn.reply_text.trim() !== "");
   const isShown = Boolean(hasWords) && key !== dismissed;
   const isDone = turn !== null && isFinished(turn.status);
   useEffect(() => {
