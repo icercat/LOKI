@@ -256,11 +256,10 @@ async fn status_and_errors_are_specific() {
 async fn secrets_never_reach_the_disk_in_the_clear() {
     const KEY: &str = "sk-very-secret-key";
     let folder = TempDir::new().unwrap();
-    let mut config = HostConfig::load(folder.path()).unwrap();
-    config.model = "kind = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\napi_key_env = \"LOKI_TEST_ONLY_KEY\""
+    let model = "kind = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\napi_key_env = \"LOKI_TEST_ONLY_KEY\""
         .parse()
         .unwrap();
-    config.save(folder.path()).unwrap();
+    HostConfig::replace_model(folder.path(), &model).unwrap();
     let error = start(folder.path()).await.err().unwrap().to_string();
     assert!(error.contains("LOKI_TEST_ONLY_KEY is not set"), "{error}");
 
