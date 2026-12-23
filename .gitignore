@@ -1,0 +1,27 @@
+# Private configuration and credentials
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.p12
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+# Runtime and local deployment artifacts
+logs/
+data/
+models/
+backups/
+packages/
+*.zip
+*.log
+*.db
+*.sqlite*
+# Local tooling
+.vscode/
+.idea/

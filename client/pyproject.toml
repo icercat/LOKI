@@ -1,0 +1,10 @@
+[project]
+name = "loki-edge"
+version = "0.2.0"
+requires-python = ">=3.12"
+dependencies = [
+    "websockets>=14",
+    "python-dotenv",
+    "pywin32; sys_platform == 'win32'",
+    "prompt-toolkit",
+]
