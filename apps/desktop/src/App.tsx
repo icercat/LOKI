@@ -5,6 +5,7 @@ import { Thread } from "./features/thread/Thread";
 import { TraceSheet } from "./features/trace/TraceSheet";
 import { explainRefusal } from "./lib/explain";
 import { isDesktop, onOpenConversation, openDataFolder } from "./lib/platform";
+import { useTheme } from "./lib/theme";
 import {
   dismissNotice,
   inspect,
@@ -15,6 +16,7 @@ import {
   useLoki,
 } from "./state/store";
 import { Icon } from "./ui/Icon";
+import { Sprite } from "./ui/Sprite";
 
 const NOTICE_MS = 5_000;
 
@@ -45,6 +47,7 @@ export function App() {
 }
 
 function Blocked({ error, refusal }: { error: string | null; refusal: string | null }) {
+  const character = useTheme((state) => state.character);
   const isUnset = error === "not_configured";
   const { title, fix } = isUnset
     ? { title: "尚未連到主機", fix: "" }
@@ -55,6 +58,7 @@ function Blocked({ error, refusal }: { error: string | null; refusal: string | n
     <main className="thread">
       <div className="thread-drag" data-tauri-drag-region />
       <div className="blank" role="alert">
+        <Sprite className="blank-mark" character={character} action="sad" height={150} />
         <h1 className="blank-title">{title}</h1>
         {fix && <p className="blank-text">{fix}</p>}
         <div className="blank-actions">

@@ -1,9 +1,9 @@
-import "@fontsource-variable/geist/index.css";
-import "@fontsource-variable/geist-mono/index.css";
-import "@fontsource/huninn/400.css";
+import "./styles/fonts";
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/app.css";
+import "./styles/thread.css";
+import "./styles/genui.css";
 import "./styles/trace.css";
 import "./styles/settings.css";
 import { StrictMode } from "react";

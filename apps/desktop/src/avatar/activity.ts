@@ -1,3 +1,4 @@
+import { plainText } from "../genui/parse";
 import { type Mood, moodOf } from "../lib/mood";
 import type { ServerMessage } from "../protocol/ServerMessage";
 import type { TurnView } from "../protocol/TurnView";
@@ -49,7 +50,7 @@ const BUBBLE_CHARS = 80;
 
 /** The end of the reply as plain words, starting at a sentence if possible. */
 export function lastWords(reply: string): string {
-  const plain = reply
+  const plain = plainText(reply)
     .replace(/```[\s\S]*?(```|$)/g, " ")
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/^\s*(#{1,6}|[-*+>]|\d+\.)\s+/gm, "")

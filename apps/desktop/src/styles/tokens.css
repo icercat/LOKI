@@ -1,88 +1,92 @@
-/* Openfield v2, Expressive voice, app density. Values from the vault's
-   design-system/openfield/tokens and v2-review pages. */
+/* The line and the tickets. See docs/design/interface.md. */
 :root {
   color-scheme: light dark;
 
-  /* A theme sets these three; the neutrals are mixed from them. */
+  /* A theme sets these four; everything else is mixed from them. */
   --ground: #ffffff;
   --ink: #0b0d10;
   --accent: #ffd84d;
+  --on-accent: #0b0d10;
 
-  --ground-2: color-mix(in oklab, var(--ink) 4%, var(--ground));
+  /* The page, and the counter it lies on. */
+  --counter: color-mix(in oklab, var(--ink) 4.5%, var(--ground));
   --card: var(--ground);
-  --line: color-mix(in oklab, var(--ink) 10%, var(--ground));
-  --line-strong: color-mix(in oklab, var(--ink) 20%, var(--ground));
+  --line: color-mix(in oklab, var(--ink) 11%, var(--ground));
+  --line-strong: color-mix(in oklab, var(--ink) 24%, var(--ground));
   --control-line: color-mix(in oklab, var(--ink) 50%, var(--ground));
-  --ink-2: color-mix(in oklab, var(--ink) 76%, var(--ground));
-  --ink-3: color-mix(in oklab, var(--ink) 64%, var(--ground));
-  --focus: #0b5cad;
+  --ink-2: color-mix(in oklab, var(--ink) 80%, var(--ground));
+  --ink-3: color-mix(in oklab, var(--ink) 66%, var(--ground));
+  --wash: color-mix(in oklab, var(--ink) 6%, transparent);
 
-  --key: var(--ink);
-  --key-hover: color-mix(in oklab, var(--ink) 86%, var(--ground));
-  --key-press: var(--ink);
-  --on-key: var(--ground);
+  --focus: light-dark(#0b5cad, #8cc4ff);
+  --negative: light-dark(#b3232b, #ff9ea3);
+  --negative-bg: light-dark(#fdeaea, #33100f);
+  --danger: light-dark(#c4282f, #b3262d);
+  --danger-hover: light-dark(#a81f26, #c93139);
+  --scrim: light-dark(rgb(11 13 16 / 0.4), rgb(0 0 0 / 0.62));
 
-  /* The one bright thing on a screen: where the timeline is now. */
-  --now: var(--accent);
+  /* The ink edge of the line. On a dark ground the accent needs none. */
+  --edge: light-dark(var(--ink), color-mix(in oklab, var(--accent) 55%, #000));
 
-  --positive: #0f7a43;
-  --positive-bg: #e3f7ec;
-  --warning: #7a5200;
-  --warning-bg: #fff4d6;
-  --negative: #c4282f;
-  --negative-bg: #fdeaea;
-  --danger: #c4282f;
-  --danger-hover: #a81f26;
-  --scrim: rgb(11 13 16 / 0.36);
+  --shade: light-dark(rgb(16 24 40 / 0.14), rgb(0 0 0 / 0.55));
+  /* Card stock: a cut edge, then the little it lifts off the page. */
+  --die-cut: drop-shadow(0 0 1px light-dark(rgb(11 13 16 / 0.42), rgb(255 255 255 / 0.2)))
+    drop-shadow(0 3px 5px var(--shade));
+  --shadow-float: 0 18px 44px -16px light-dark(rgb(16 30 60 / 0.34), rgb(0 0 0 / 0.75)),
+    0 2px 6px light-dark(rgb(11 13 16 / 0.08), rgb(0 0 0 / 0.4));
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 .5 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='.13'/%3E%3C/svg%3E");
 
-  --shadow-float: 0 24px 48px -20px rgb(16 40 80 / 0.28), 0 2px 6px rgb(11 13 16 / 0.06);
-  /* A thin edge and a short shadow, so a surface reads as lying on another. */
-  --shadow-low: 0 1px 2px rgb(11 13 16 / 0.05), 0 6px 16px -8px rgb(11 13 16 / 0.12);
-  --shadow-raised: 0 0 0 1px var(--line), 0 1px 2px rgb(11 13 16 / 0.06);
-  --shadow-page: 0 0 0 1px var(--line), 0 1px 3px rgb(11 13 16 / 0.05);
-  /* Paper, barely visible, on the surface under the page. */
-  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 .5 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='.14'/%3E%3C/svg%3E");
+  --radius-s: 8px;
+  --radius-m: 14px;
+  --line-w: 10px;
+  --side-w: 248px;
+  --sheet-w: 392px;
+  --measure: 736px;
 
-  --radius-xs: 6px;
-  --radius-s: 10px;
-  --radius-m: 16px;
-  --radius-l: 24px;
-
-  --side-w: 240px;
-  --sheet-w: 400px;
-
-  --font-body: "Geist Variable", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui,
-    sans-serif;
-  --font-title: "Geist Variable", "Huninn", "PingFang TC", "Microsoft JhengHei", sans-serif;
-  --font-data: "Geist Mono Variable", "PingFang TC", "Microsoft JhengHei", ui-monospace, monospace;
+  --font-body: "Geist Variable", "Noto Sans TC Variable", "PingFang TC", "Microsoft JhengHei",
+    system-ui, sans-serif;
+  --font-title: "Bricolage Grotesque Variable", "Chiron GoRound TC Variable",
+    "Noto Sans TC Variable", sans-serif;
+  --font-data: "Geist Mono Variable", "Noto Sans TC Variable", ui-monospace, monospace;
 
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-settle: cubic-bezier(0.34, 1.4, 0.64, 1);
   --dur-fast: 150ms;
   --dur-sheet: 280ms;
+  --dur-feed: 340ms;
 }
 
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+/* The built-in theme's dark ground; a chosen theme overrides it. */
 @media (prefers-color-scheme: dark) {
-  :root {
-    --ground: #0d0f12;
+  :root:not([data-theme="light"]) {
+    --ground: #0e1013;
     --ink: #f3f4f6;
-    --ground-2: color-mix(in oklab, var(--ink) 5%, var(--ground));
-    --card: color-mix(in oklab, var(--ink) 8%, var(--ground));
-    --line: color-mix(in oklab, var(--ink) 15%, var(--ground));
-    --line-strong: color-mix(in oklab, var(--ink) 24%, var(--ground));
-    --focus: #8cc4ff;
-
-    --positive: #7fe0a8;
-    --positive-bg: #10291c;
-    --warning: #ffd27a;
-    --warning-bg: #2d250f;
-    --negative: #ff9ea3;
-    --negative-bg: #33100f;
-    --danger: #b3262d;
-    --danger-hover: #c93139;
-    --scrim: rgb(0 0 0 / 0.56);
-
-    --shadow-low: 0 6px 16px -8px rgb(0 0 0 / 0.6);
-    --shadow-float: 0 24px 48px -20px rgb(0 0 0 / 0.7), 0 0 0 1px var(--line);
   }
+}
+
+:root[data-theme="dark"] {
+  --ground: #0e1013;
+  --ink: #f3f4f6;
+}
+
+/* In the dark, card stock is raised one step off the page. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --card: color-mix(in oklab, var(--ink) 7%, var(--ground));
+    --counter: color-mix(in oklab, var(--ink) 3%, #000);
+  }
+}
+
+:root[data-theme="dark"] {
+  --card: color-mix(in oklab, var(--ink) 7%, var(--ground));
+  --counter: color-mix(in oklab, var(--ink) 3%, #000);
 }

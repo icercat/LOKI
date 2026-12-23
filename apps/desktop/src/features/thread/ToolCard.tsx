@@ -18,30 +18,30 @@ export function ToolCard({ turn }: { turn: TurnView }) {
 
   return (
     <div className="ask" role="group" aria-label={ask}>
-      <span className="ask-icon">
-        <Icon name={icon} size={20} />
+      <span className="ask-stub">
+        <Icon name={icon} size={24} />
       </span>
-      <div className="ask-text">
+      <div className="ask-main">
         <p className="ask-title">{ask}</p>
         {detail && <p className="ask-detail data">{detail}</p>}
-      </div>
-      <div className="ask-actions">
-        <button
-          type="button"
-          className="button"
-          disabled={isAnswered}
-          onClick={() => void answer(false)}
-        >
-          不允許
-        </button>
-        <button
-          type="button"
-          className="button button-key"
-          disabled={isAnswered}
-          onClick={() => void answer(true)}
-        >
-          允許
-        </button>
+        <div className="ask-actions">
+          <button
+            type="button"
+            className="button button-key"
+            disabled={isAnswered}
+            onClick={() => void answer(true)}
+          >
+            允許
+          </button>
+          <button
+            type="button"
+            className="button"
+            disabled={isAnswered}
+            onClick={() => void answer(false)}
+          >
+            不允許
+          </button>
+        </div>
       </div>
     </div>
   );

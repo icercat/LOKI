@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { IS_MAC } from "../../lib/accelerator";
 import type { Conversation } from "../../protocol/Conversation";
 import { type DayGroup, dayGroup } from "../../lib/format";
 import { MODEL_STATES } from "../../lib/explain";
@@ -14,11 +15,10 @@ import { Dialog } from "../../ui/Dialog";
 import { Icon } from "../../ui/Icon";
 import { Sprite } from "../../ui/Sprite";
 
-const IS_MAC = /Mac/.test(navigator.userAgent);
-
 export function Sidebar() {
   const conversations = useLoki((state) => state.conversations);
   const openId = useLoki((state) => state.openId);
+  const name = useTheme((state) => state.theme.name);
   const [deleting, setDeleting] = useState<Conversation | null>(null);
 
   const groups = useMemo(() => {
@@ -33,8 +33,9 @@ export function Sidebar() {
 
   return (
     <nav className="sidebar" aria-label="對話">
-      <div className="sidebar-bar" data-tauri-drag-region />
-      <button type="button" className="button compose" onClick={newConversation}>
+      <div className={IS_MAC ? "sidebar-bar is-mac" : "sidebar-bar"} data-tauri-drag-region />
+      <p className="sidebar-name">{name}</p>
+      <button type="button" className="button button-key compose" onClick={newConversation}>
         <Icon name="compose" size={16} />
         新對話
         <kbd>{IS_MAC ? "⌘N" : "Ctrl N"}</kbd>
@@ -119,12 +120,10 @@ function HostButton() {
   return (
     <button type="button" className="host" onClick={() => openSettings(true)} aria-label="設定">
       <span className="host-face">
-        <Sprite character={character} action="idle" height={40} />
+        <Sprite character={character} action="idle" height={44} />
       </span>
       <span className="host-text">
-        <span className="host-model" style={{ display: "block" }}>
-          {model}
-        </span>
+        <span className="host-model">{model}</span>
         <span className={`host-state ${isBad && link !== "connecting" ? "is-bad" : ""}`}>
           {state}
           {isRemote && status ? ` · ${status.host_name}` : ""}

@@ -34,6 +34,16 @@ export const useLoki = create<LokiState>(() => ({
 
 const { getState: get, setState: set } = useLoki;
 
+/** How a window picks its conversation. The quick window has its own way. */
+export interface Home {
+  /** Runs each time the host welcomes this window. */
+  resume(): Promise<void>;
+  /** The open conversation was deleted. */
+  lost(): Promise<void>;
+  /** Whether the next start opens what was open last. */
+  remembers: boolean;
+}
+
 let link: HostLink | null = null;
 let polling: ReturnType<typeof setInterval> | null = null;
 
@@ -45,7 +55,7 @@ function receive(message: ServerMessage): void {
   // Steps may have been missed along with whatever made a new copy necessary.
   if (message.type === "conversation.snapshot" && after.inspecting) void inspect(after.inspecting);
   if (message.type === "conversation.removed" && before.openId === message.data.id) {
-    void openLatest();
+    void home.lost();
   }
 }
 
@@ -85,7 +95,8 @@ export function connect(session: Session): void {
     onState: (state, detail) => set({ link: state, refusal: detail ?? null }),
     onWelcome: (welcome) => {
       set({ welcome });
-      void resume();
+      refreshStatus();
+      void home.resume();
     },
     onMessage: receive,
   });
@@ -97,7 +108,6 @@ export async function start(): Promise<void> {
 }
 
 async function resume(): Promise<void> {
-  refreshStatus();
   await attempt(async () => {
     await ask({ type: "conversation.list" });
     const { openId, conversations } = get();
@@ -112,21 +122,29 @@ async function openLatest(): Promise<void> {
   await (latest ? openConversation(latest.id) : newConversation());
 }
 
+let home: Home = { resume, lost: openLatest, remembers: true };
+
+export function setHome(next: Home): void {
+  home = next;
+}
+
 export async function openConversation(id: string): Promise<void> {
   if (get().openId !== id) {
     set({ openId: id, turns: [], loaded: false, inspecting: null });
-    localStorage.setItem(LAST_OPEN, id);
+    if (home.remembers) localStorage.setItem(LAST_OPEN, id);
   }
   await attempt(() => ask({ type: "conversation.open", data: { id } }));
 }
 
-export async function newConversation(): Promise<void> {
-  await attempt(async () => {
+/** Resolves to whether the new conversation is open. */
+export async function newConversation(): Promise<boolean> {
+  const opened = await attempt(async () => {
     const answer = await ask({ type: "conversation.create" });
-    if (answer.type === "conversation.changed") {
-      await openConversation(answer.data.conversation.id);
-    }
+    if (answer.type !== "conversation.changed") return false;
+    await openConversation(answer.data.conversation.id);
+    return true;
   });
+  return opened === true;
 }
 
 export async function deleteConversation(id: string): Promise<void> {

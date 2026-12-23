@@ -2,7 +2,13 @@ import { useEffect, useState } from "react";
 
 const SHOWN_MS = 1_500;
 
-export function CopyButton({ text, label }: { text: string; label: string }) {
+interface Props {
+  text: string;
+  label: string;
+  className?: string;
+}
+
+export function CopyButton({ text, label, className = "button button-small" }: Props) {
   const [copied, setCopied] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -18,7 +24,7 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
     );
 
   return (
-    <button type="button" className="button button-small" onClick={copy} aria-live="polite">
+    <button type="button" className={className} onClick={copy} aria-live="polite">
       {copied === null ? label : copied ? "已複製" : "無法複製"}
     </button>
   );

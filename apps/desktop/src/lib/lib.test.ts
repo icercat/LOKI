@@ -4,6 +4,7 @@ import type { TraceStep } from "../protocol/TraceStep";
 import { follow, lastWords, QUIET } from "../avatar/activity";
 import type { TurnView } from "../protocol/TurnView";
 import { dayGroup, seconds } from "./format";
+import { acceleratorFrom, keycaps } from "./accelerator";
 import { phasesOf } from "./phases";
 import { hostUrl } from "./platform";
 import { cutSentences } from "./sentences";
@@ -151,5 +152,23 @@ describe("the avatar", () => {
   it("shows the end of a long reply without marks", () => {
     expect(lastWords("**好**的")).toBe("好的");
     expect(lastWords(`${"字".repeat(90)}。最後一句`).length).toBeLessThanOrEqual(82);
+  });
+});
+
+describe("the quick window's shortcut", () => {
+  const keys = { code: "KeyL", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false };
+
+  it("is recorded in Tauri's names, never without Ctrl, Alt or the system key", () => {
+    expect(acceleratorFrom({ ...keys, ctrlKey: true, altKey: true }, false)).toBe("Control+Alt+KeyL");
+    expect(acceleratorFrom({ ...keys, metaKey: true, shiftKey: true }, true)).toBe(
+      "Shift+Command+KeyL",
+    );
+    expect(acceleratorFrom({ ...keys, shiftKey: true }, false)).toBeNull();
+    expect(acceleratorFrom({ ...keys, code: "ControlLeft", ctrlKey: true }, false)).toBeNull();
+  });
+
+  it("is shown as what is printed on the keys", () => {
+    expect(keycaps("Control+Alt+KeyL", false)).toEqual(["Ctrl", "Alt", "L"]);
+    expect(keycaps("Control+Alt+KeyL", true)).toEqual(["⌃", "⌥", "L"]);
   });
 });

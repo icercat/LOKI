@@ -1,0 +1,97 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { Components } from "./Components";
+import { splitReply } from "./parse";
+import type { Component } from "./types";
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+const show = (component: object, isLive = true, onSend = vi.fn(async () => true)) => {
+  const [part] = splitReply(`\`\`\`ui\n${JSON.stringify(component)}\n\`\`\`\n`);
+  const components: Component[] = part?.kind === "ui" ? part.components : [];
+  render(<Components components={components} isOpen={false} isLive={isLive} onSend={onSend} />);
+  return onSend;
+};
+
+const button = (name: string | RegExp) =>
+  screen.getByRole("button", { name }) as HTMLButtonElement;
+
+it("sends the chosen option once", async () => {
+  const onSend = show({ type: "choices", options: ["改成週日", "不用"] });
+  await act(async () => fireEvent.click(button("改成週日")));
+  fireEvent.click(button("不用"));
+  expect(onSend.mock.calls).toEqual([["改成週日"]]);
+});
+
+it("lets a choice be made again when the message was not taken", async () => {
+  show({ type: "choices", options: ["好"] }, true, vi.fn(async () => false));
+  await act(async () => fireEvent.click(button("好")));
+  expect(button("好").disabled).toBe(false);
+});
+
+it("sends a form as one readable message", async () => {
+  const onSend = show({
+    type: "form",
+    fields: [
+      { id: "d", label: "天數", kind: "range", min: 2, max: 8, value: 4 },
+      { id: "n", label: "備註", kind: "text" },
+      { id: "f", label: "找餐廳", kind: "toggle" },
+    ],
+    submit: "排行程",
+  });
+  fireEvent.click(screen.getByRole("switch", { name: "找餐廳" }));
+  await act(async () => fireEvent.click(button("排行程")));
+  expect(onSend).toHaveBeenCalledWith("天數：4\n找餐廳：是");
+  expect(screen.getByText("已送出")).toBeTruthy();
+});
+
+it("shows older replies as settled", () => {
+  show({ type: "choices", options: ["好"] }, false);
+  show({ type: "checklist", items: ["帶傘"] }, false);
+  show({ type: "form", fields: [{ id: "n", label: "備註" }] }, false);
+  expect(button("好").disabled).toBe(true);
+  expect((screen.getByRole("checkbox") as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByLabelText("備註").closest("fieldset")?.disabled).toBe(true);
+});
+
+it("ticks a list in the view only", () => {
+  const onSend = show({ type: "checklist", items: [{ text: "帶傘" }, { text: "帶錢", done: true }] });
+  expect(screen.getByText("1 / 2")).toBeTruthy();
+  fireEvent.click(screen.getByRole("checkbox", { name: "帶傘" }));
+  expect(screen.getByText("2 / 2")).toBeTruthy();
+  expect(onSend).not.toHaveBeenCalled();
+});
+
+it("counts down, pauses and starts over", () => {
+  vi.useFakeTimers();
+  show({ type: "timer", seconds: 3 });
+  const clock = () => screen.getByRole("timer").textContent;
+  fireEvent.click(button("開始"));
+  act(() => void vi.advanceTimersByTime(1_000));
+  fireEvent.click(button("暫停"));
+  act(() => void vi.advanceTimersByTime(5_000));
+  expect(clock()).toBe("00:02");
+  fireEvent.click(button("繼續"));
+  act(() => void vi.advanceTimersByTime(2_500));
+  expect(screen.getByText("時間到")).toBeTruthy();
+  fireEvent.click(button("重設"));
+  expect(clock()).toBe("00:03");
+});
+
+it("reads a chart's values from the keyboard", () => {
+  show({
+    type: "chart",
+    unit: "元",
+    points: [
+      { label: "一", value: 1 },
+      { label: "二", value: 2 },
+    ],
+  });
+  const last = screen.getByRole("img", { name: "二 2 元" });
+  expect(last.getAttribute("tabindex")).toBe("0");
+  fireEvent.keyDown(last, { key: "ArrowLeft" });
+  expect(screen.getByRole("img", { name: "一 1 元" }).getAttribute("tabindex")).toBe("0");
+});

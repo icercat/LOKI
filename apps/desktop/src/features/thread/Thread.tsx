@@ -1,9 +1,11 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { isDesktop, loadSettings } from "../../lib/platform";
 import { momentsOf } from "../../state/reduce";
 import { setAutomatic, useSpeech } from "../../state/speech";
 import { inspect, sendMessage, useLoki } from "../../state/store";
 import { useTheme } from "../../lib/theme";
 import { Icon } from "../../ui/Icon";
+import { Keys } from "../../ui/Keys";
 import { Sprite } from "../../ui/Sprite";
 import { Composer } from "./Composer";
 import { MomentRow } from "./MomentRow";
@@ -19,7 +21,6 @@ export function Thread() {
   const turns = useLoki((state) => state.turns);
   const openId = useLoki((state) => state.openId);
   const loaded = useLoki((state) => state.loaded);
-  const character = useTheme((state) => state.character);
   const isScripted = useLoki((state) => state.status?.model_slot === "scripted");
   const moments = useMemo(() => momentsOf(turns), [turns]);
 
@@ -52,31 +53,28 @@ export function Thread() {
     if (following.current) follow("instant");
   }, [turns]);
 
+  // A panel opening or a ticket growing must not push the end out of sight.
+  useEffect(() => {
+    const element = scroller.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const watcher = new ResizeObserver(() => {
+      if (following.current) follow("instant");
+    });
+    watcher.observe(element);
+    for (const child of element.children) watcher.observe(child);
+    return () => watcher.disconnect();
+  }, [openId, loaded, newest]);
+
   if (!openId) return <main className="thread" />;
+
+  const isEmpty = loaded && moments.length === 0;
 
   return (
     <main className="thread">
       <Header newest={moments.at(-1)?.current.id ?? null} />
       <div className="thread-scroll" ref={scroller} onScroll={onScroll}>
-        {loaded && moments.length === 0 ? (
-          <div className="blank">
-            <Sprite className="blank-mark" character={character} action="idle" height={208} />
-            <h2 className="blank-title">時間線從這裡開始</h2>
-            {isScripted && (
-              <div className="blank-actions">
-                {REHEARSALS.map((line) => (
-                  <button
-                    key={line}
-                    type="button"
-                    className="button"
-                    onClick={() => void sendMessage(line)}
-                  >
-                    {line}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+        {isEmpty ? (
+          <Start isScripted={isScripted} />
         ) : (
           <ol className="thread-column">
             {moments.map((moment) => (
@@ -100,9 +98,54 @@ export function Thread() {
             最新訊息
           </button>
         )}
-        <Composer key={openId} conversationId={openId} />
+        <div className="composer-column">
+          <Composer key={openId} conversationId={openId} />
+        </div>
       </div>
     </main>
+  );
+}
+
+/** The keys for the quick window, where there is one. */
+function useShortcutKeys(): string {
+  const [shortcut, setShortcut] = useState("");
+  useEffect(() => {
+    if (isDesktop) void loadSettings().then(
+      (values) => setShortcut(values.shortcut_problem ? "" : values.shortcut),
+      () => undefined,
+    );
+  }, []);
+  return shortcut;
+}
+
+/** A conversation with nothing in it: the character waiting at the first stop. */
+function Start({ isScripted }: { isScripted: boolean }) {
+  const character = useTheme((state) => state.character);
+  const shortcut = useShortcutKeys();
+  return (
+    <div className="start">
+      <div className="start-head">
+        <Sprite className="start-mark" character={character} action="idle" height={186} />
+        <div className="start-words">
+          <h2 className="start-title">時間線從這裡開始</h2>
+          {shortcut && (
+            <p className="start-hint">
+              在其他程式裡按 <Keys shortcut={shortcut} /> 快速問
+            </p>
+          )}
+        </div>
+      </div>
+      <div className="start-line" />
+      {isScripted && (
+        <div className="choices-row start-lines">
+          {REHEARSALS.map((line) => (
+            <button key={line} type="button" className="tear" onClick={() => void sendMessage(line)}>
+              {line}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 

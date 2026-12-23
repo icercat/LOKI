@@ -29,9 +29,16 @@ ul,
 ol,
 dl,
 dd,
-pre {
+pre,
+figure,
+fieldset {
   margin: 0;
   padding: 0;
+}
+
+fieldset {
+  min-width: 0;
+  border: 0;
 }
 
 ul,
@@ -61,7 +68,7 @@ button {
 }
 
 ::selection {
-  background: color-mix(in oklab, var(--now) 55%, transparent);
+  background: color-mix(in oklab, var(--accent) 55%, transparent);
 }
 
 .data {
@@ -96,7 +103,7 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 7px;
   height: 36px;
   padding: 0 16px;
   border-radius: 999px;
@@ -104,46 +111,36 @@ button {
   font-weight: 600;
   white-space: nowrap;
   color: var(--ink);
-  background: var(--ground-2);
-  box-shadow: inset 0 0 0 1px var(--line);
+  background: var(--card);
+  box-shadow:
+    inset 0 0 0 1px var(--line-strong),
+    inset 0 -2px 0 var(--wash);
   transition:
     background-color var(--dur-fast) ease-out,
     transform var(--dur-fast) ease-out;
 }
 
 .button:hover {
-  background: var(--line);
+  background: color-mix(in oklab, var(--ink) 6%, var(--card));
 }
 
-.button:active {
-  transform: scale(0.98);
+.button:active,
+.tear:active:not(:disabled),
+.send:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
-.button:disabled {
-  color: var(--ink-3);
-  background: var(--ground-2);
-  box-shadow: none;
-  transform: none;
-}
-
-.button-small {
-  height: 30px;
-  padding: 0 12px;
-  font-size: 13px;
-}
-
+/* The main action: a solid ink key. */
 .button-key {
-  color: var(--on-key);
-  background: var(--key);
-  box-shadow: none;
+  color: var(--ground);
+  background: var(--ink);
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--ground) 24%, transparent),
+    0 1px 2px var(--shade);
 }
 
 .button-key:hover {
-  background: var(--key-hover);
-}
-
-.button-key:active {
-  background: var(--key-press);
+  background: color-mix(in oklab, var(--ink) 86%, var(--ground));
 }
 
 .button-danger {
@@ -156,13 +153,26 @@ button {
   background: var(--danger-hover);
 }
 
+.button:disabled {
+  color: var(--ink-3);
+  background: var(--wash);
+  box-shadow: none;
+  transform: none;
+}
+
+.button-small {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
 .icon-button {
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 30px;
-  height: 30px;
-  border-radius: var(--radius-s);
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
   color: var(--ink-3);
   transition:
     background-color var(--dur-fast) ease-out,
@@ -171,12 +181,58 @@ button {
 
 .icon-button:hover {
   color: var(--ink);
-  background: color-mix(in oklab, var(--ink) 6%, transparent);
+  background: var(--wash);
 }
 
 .icon-button[aria-pressed="true"] {
-  color: var(--ink);
-  background: color-mix(in oklab, var(--ink) 9%, transparent);
+  color: var(--on-accent);
+  background: var(--accent);
+}
+
+/* The accent marks the one thing to press next. */
+.send {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  color: var(--on-accent);
+  background: var(--accent);
+  box-shadow: inset 0 0 0 1.5px var(--edge);
+  transition:
+    background-color var(--dur-fast) ease-out,
+    transform var(--dur-fast) ease-out;
+}
+
+.send:hover {
+  background: color-mix(in oklab, var(--accent) 84%, var(--ink));
+}
+
+.send:disabled {
+  color: var(--ink-3);
+  background: var(--wash);
+  box-shadow: none;
+}
+
+kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font: 500 12px/1 var(--font-body);
+  color: var(--ink-2);
+  background: var(--card);
+  box-shadow:
+    inset 0 0 0 1px var(--line-strong),
+    inset 0 -2px 0 var(--line-strong);
+}
+
+.keys {
+  display: inline-flex;
+  gap: 4px;
 }
 
 /* ── Fields ──────────────────────────────────────────────── */
@@ -205,7 +261,9 @@ button {
   border-radius: var(--radius-s);
   background: var(--card);
   color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--control-line);
+  box-shadow:
+    inset 0 0 0 1px var(--control-line),
+    inset 0 2px 3px var(--wash);
 }
 
 .input::placeholder {
@@ -218,14 +276,14 @@ button {
 }
 
 .input:disabled {
-  background: var(--ground-2);
+  background: var(--wash);
   color: var(--ink-3);
 }
 
 select.input {
   appearance: none;
   padding-right: 32px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23878d96' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23878d96' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 10px center;
 }
@@ -238,23 +296,26 @@ select.input {
   resize: vertical;
 }
 
-/* ── Segmented control ───────────────────────────────────── */
+/* ── Segmented control: stops on one short line ──────────── */
 
 .segments {
   display: flex;
   gap: 2px;
   padding: 3px;
-  border-radius: var(--radius-s);
-  background: var(--ground-2);
+  border-radius: 999px;
+  background: var(--wash);
+  box-shadow: inset 0 1px 2px var(--wash);
 }
 
 .segment {
   flex: 1;
-  height: 30px;
-  border-radius: 7px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
   font-size: 13px;
   font-weight: 600;
   text-align: center;
+  white-space: nowrap;
   color: var(--ink-3);
   transition: color var(--dur-fast) ease-out;
 }
@@ -267,38 +328,145 @@ select.input {
 .segment[aria-checked="true"] {
   color: var(--ink);
   background: var(--card);
-  box-shadow: 0 1px 2px rgb(11 13 16 / 0.1), 0 0 0 1px var(--line);
+  box-shadow:
+    inset 0 0 0 1px var(--line-strong),
+    0 1px 3px var(--shade);
 }
 
-/* ── Switch ──────────────────────────────────────────────── */
+/* ── Switch and slider ───────────────────────────────────── */
 
 .switch {
   flex: none;
-  width: 40px;
-  height: 24px;
+  width: 46px;
+  height: 28px;
   padding: 3px;
   border-radius: 999px;
   background: var(--control-line);
+  box-shadow: inset 0 1px 3px var(--shade);
   transition: background-color var(--dur-fast) ease-out;
 }
 
 .switch::before {
   content: "";
   display: block;
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   background: #ffffff;
-  transition: transform 200ms var(--ease-out);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+  transition: transform 240ms var(--ease-settle);
 }
 
 .switch[aria-checked="true"] {
-  background: var(--key);
+  background: var(--accent);
+  box-shadow: inset 0 0 0 1.5px var(--edge);
 }
 
 .switch[aria-checked="true"]::before {
-  background: var(--on-key);
-  transform: translateX(16px);
+  background: var(--on-accent);
+  transform: translateX(18px);
+}
+
+.switch:disabled {
+  opacity: 0.5;
+}
+
+.slider {
+  width: 200px;
+  height: 24px;
+  appearance: none;
+  background: none;
+}
+
+.slider::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--accent);
+  box-shadow: inset 0 0 0 1.5px var(--edge);
+}
+
+.slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  margin-top: -7px;
+  border-radius: 50%;
+  background: var(--card);
+  box-shadow:
+    inset 0 0 0 5px var(--ink),
+    0 2px 5px var(--shade);
+}
+
+/* ── Stations and tear-off choices ───────────────────────── */
+
+.said {
+  max-width: 100%;
+  color: var(--ink);
+  font: 700 20px/1.45 var(--font-title);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.said.is-long {
+  font: 600 15.5px/1.65 var(--font-body);
+}
+
+.choices-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  filter: var(--die-cut);
+}
+
+/* A stub with a perforated end: tear it off to say it. */
+.tear {
+  position: relative;
+  min-height: 40px;
+  padding: 8px 16px 8px 26px;
+  font-weight: 600;
+  color: var(--ink);
+  text-align: left;
+  background: var(--card);
+  border-radius: 6px 10px 10px 6px;
+  mask:
+    radial-gradient(circle 5px at 12px 0, #0000 98%, #000),
+    radial-gradient(circle 5px at 12px 100%, #0000 98%, #000);
+  mask-composite: intersect;
+  transition:
+    background-color var(--dur-fast) ease-out,
+    transform var(--dur-fast) ease-out;
+}
+
+.tear::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 11px;
+  border-left: 2px dotted var(--line-strong);
+}
+
+.tear:hover:not(:disabled) {
+  color: var(--on-accent);
+  background: var(--accent);
+  transform: translateY(-2px);
+}
+
+.tear:focus-visible {
+  /* The mask would cut an outside ring away. */
+  outline-offset: -4px;
+}
+
+.tear:disabled {
+  color: var(--ink-3);
+}
+
+.tear[aria-pressed="true"] {
+  color: var(--on-accent);
+  background: var(--accent);
 }
 
 /* ── Dialogs ─────────────────────────────────────────────── */
@@ -307,17 +475,39 @@ select.input {
   margin: auto;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-l);
+  border-radius: var(--radius-m);
   color: var(--ink-2);
   background: var(--card);
-  box-shadow: var(--shadow-float);
-  animation: dialog-in 220ms var(--ease-out);
+  box-shadow:
+    0 0 0 1px var(--line-strong),
+    var(--shadow-float);
+  animation: dialog-in 240ms var(--ease-out);
 }
 
 @keyframes dialog-in {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.985);
+    transform: translateY(10px) scale(0.98);
+  }
+}
+
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+/* A ticket feeds out of the machine from its top edge. */
+@keyframes feed {
+  from {
+    opacity: 0;
+    clip-path: inset(0 -12px 100% -12px);
+    transform: translateY(-6px);
+  }
+
+  to {
+    clip-path: inset(0 -12px -16px -12px);
   }
 }
 
@@ -326,13 +516,12 @@ select.input {
 }
 
 .dialog-title {
-  font: 400 22px/1.25 var(--font-title);
-  letter-spacing: -0.01em;
+  font: 700 22px/1.3 var(--font-title);
   color: var(--ink);
 }
 
 .confirm {
-  width: 400px;
+  width: min(400px, calc(100vw - 32px));
   padding: 24px;
 }
 
@@ -351,28 +540,28 @@ select.input {
 
 .notice {
   position: fixed;
+  top: 16px;
   left: 50%;
-  bottom: 32px;
   z-index: 40;
   display: flex;
   align-items: center;
   gap: 12px;
-  height: 44px;
-  padding: 0 8px 0 20px;
+  min-height: 44px;
+  padding: 0 6px 0 20px;
   border-radius: 999px;
-  color: var(--on-key);
-  background: var(--key);
+  white-space: nowrap;
+  color: var(--ground);
+  background: var(--ink);
   box-shadow: var(--shadow-float);
   transform: translateX(-50%);
 }
 
 .notice .icon-button {
   color: inherit;
-  border-radius: 50%;
 }
 
 .notice .icon-button:hover {
-  background: color-mix(in oklab, var(--on-key) 16%, transparent);
+  background: color-mix(in oklab, var(--ground) 18%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {

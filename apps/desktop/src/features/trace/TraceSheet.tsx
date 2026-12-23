@@ -36,6 +36,7 @@ export function TraceSheet() {
     <aside className="sheet" aria-label="過程">
       <header className="sheet-bar">
         <h2 className="dialog-title">過程</h2>
+        <p className="sheet-about">{turn.user_text}</p>
         <button
           type="button"
           className="icon-button"
@@ -141,6 +142,7 @@ function PhaseRow({
   const left = Math.min(share(phase.from), 99);
   return (
     <li className={`phase is-${phase.end}`}>
+      <span className="phase-at">{(phase.from / 1000).toFixed(2)}</span>
       <div className="phase-head">
         <span>{nameOf(phase)}</span>
         <span className="phase-time">{seconds(to - phase.from)}</span>

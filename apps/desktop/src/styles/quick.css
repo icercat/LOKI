@@ -1,0 +1,124 @@
+/* The small window: clear around one card, the input at its foot. */
+html,
+body,
+#root {
+  background: transparent;
+}
+
+#root {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 12px;
+}
+
+.quick {
+  --line-x: 36px;
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  /* The tallest window is 560 with 12 clear around the card. */
+  max-height: 536px;
+  border-radius: 22px;
+  background: var(--card);
+  box-shadow:
+    0 0 0 1.5px light-dark(var(--ink), var(--line-strong)),
+    0 4px 10px rgb(0 0 0 / 0.22);
+  overflow: hidden;
+}
+
+.quick-scroll {
+  flex: 0 1 auto;
+  min-height: 0;
+  padding: 18px 20px 4px 0;
+  overflow-y: auto;
+  border-bottom: 2px dotted var(--line-strong);
+}
+
+/* The same line as the main window, shorter. */
+.quick-moment {
+  position: relative;
+  padding: 0 0 16px 66px;
+}
+
+.quick-moment::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--line-x) - 4px);
+  width: 8px;
+  background: var(--accent);
+  box-shadow:
+    inset 1.5px 0 var(--edge),
+    inset -1.5px 0 var(--edge);
+}
+
+.quick-moment:first-child::before {
+  top: 12px;
+}
+
+.quick-moment::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: calc(var(--line-x) - 9px);
+  width: 18px;
+  height: 18px;
+  border: 4px solid var(--ink);
+  border-radius: 50%;
+  background: var(--card);
+}
+
+.quick-moment .said {
+  font: 700 16px/1.5 var(--font-title);
+}
+
+.quick-moment .reply {
+  font-size: 14.5px;
+  margin-top: 6px;
+}
+
+.quick-moment > .button {
+  margin-top: 10px;
+}
+
+.quick-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  flex: none;
+  padding: 10px 10px 16px 0;
+  /* The stretch of line the character stands on. */
+  background:
+    linear-gradient(var(--edge) 0 0) bottom 7px left / 100% 1.5px no-repeat,
+    linear-gradient(var(--accent) 0 0) bottom left / 100% 7px no-repeat;
+}
+
+.quick-bar textarea {
+  max-height: 96px;
+}
+
+.quick-bar .icon-button {
+  margin-bottom: 3px;
+}
+
+.quick-face {
+  display: flex;
+  justify-content: center;
+  flex: none;
+  width: 66px;
+  margin-right: 0;
+  padding-left: 6px;
+  line-height: 0;
+}
+
+.quick-face .sprite {
+  margin: -4px 0 0;
+}
+
+.quick-notice {
+  padding: 10px 20px 0 66px;
+  font-size: 13px;
+  color: var(--negative);
+}

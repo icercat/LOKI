@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { plainText } from "../genui/parse";
 import { isDesktop, onLooked } from "../lib/platform";
 import { cutSentences } from "../lib/sentences";
 import type { TurnView } from "../protocol/TurnView";
@@ -89,7 +90,7 @@ function say(current: Reading, sentence: string): void {
 function feed(current: Reading, turn: TurnView): void {
   if (current.isWhole) return;
   const isDone = isFinished(turn.status);
-  const { sentences, next } = cutSentences(turn.reply_text, current.next, isDone);
+  const { sentences, next } = cutSentences(plainText(turn.reply_text), current.next, isDone);
   current.next = next;
   for (const sentence of sentences) say(current, sentence);
   if (!isDone) return;

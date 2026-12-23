@@ -5,8 +5,8 @@ import type { Moment } from "../../state/reduce";
 import { inspect, useLoki } from "../../state/store";
 import { Sprite } from "../../ui/Sprite";
 
-const FIRST_BRANCH = 32;
-const BRANCH_STEP = 36;
+const FIRST_BRANCH = 44;
+const BRANCH_STEP = 40;
 
 export const branchTop = (index: number) => FIRST_BRANCH + index * BRANCH_STEP;
 
@@ -14,7 +14,7 @@ const describe = ({ attempt, status }: TurnView) =>
   `第 ${attempt} 次${status === "failed" ? "失敗" : "已停止"}，查看過程`;
 
 /**
- * The timeline. Every attempt that ended early leaves a branch; the line
+ * The timeline. Every attempt that ended early leaves a side track; the line
  * carries on only through the answer that was kept.
  */
 export function Rail({ moment, isNow }: { moment: Moment; isNow: boolean }) {
@@ -34,9 +34,10 @@ export function Rail({ moment, isNow }: { moment: Moment; isNow: boolean }) {
           aria-pressed={inspecting === turn.id}
           onClick={() => inspect(inspecting === turn.id ? null : turn.id)}
         >
-          <svg width="26" height="34" fill="none" stroke="currentColor" strokeWidth="2">
-            <path d="M24 0C24 14 9 9 9 25" />
-            <path d="M4 26h10" strokeLinecap="round" />
+          <svg width="40" height="34" fill="none" aria-hidden="true">
+            <path className="spur-edge" d="M5 0C5 16 16 24 32 24" />
+            <path className="spur" d="M5 0C5 16 16 24 32 24" />
+            <path className="buffer" d="M33 16v16" />
           </svg>
         </button>
       ))}
@@ -50,7 +51,7 @@ function Now({ turn }: { turn: TurnView }) {
   const character = useTheme((state) => state.character);
   return (
     <span className="rail-now">
-      <Sprite character={character} action={moodOf(turn.status)} height={44} />
+      <Sprite character={character} action={moodOf(turn.status)} height={66} />
     </span>
   );
 }

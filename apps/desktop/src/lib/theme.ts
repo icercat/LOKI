@@ -70,13 +70,29 @@ export const importSheet = (id: string, picture: ArrayBuffer) =>
 
 const HEX = /^#[0-9a-f]{6}$/i;
 
-/** The rest of the palette is mixed from these three in tokens.css. */
+const PAPER = "#ffffff";
+const BLACK = "#0b0d10";
+
+/** Ink or white, whichever reads better on the accent. */
+const onAccent = (accent: string) =>
+  contrast(accent, BLACK) >= contrast(accent, PAPER) ? BLACK : PAPER;
+
+const variables = ({ accent, ground, ink }: Palette) =>
+  [accent, ground, ink].every((color) => HEX.test(color))
+    ? `--accent:${accent};--on-accent:${onAccent(accent)};--ground:${ground};--ink:${ink}`
+    : "";
+
+/**
+ * The rest of the palette is mixed from these three in tokens.css. A page may
+ * force a scheme with `data-theme`; otherwise the system decides.
+ */
 export function themeCss({ light, dark }: Colors): string {
-  const block = ({ accent, ground, ink }: Palette) =>
-    [accent, ground, ink].every((color) => HEX.test(color))
-      ? `:root{--accent:${accent};--ground:${ground};--ink:${ink}}`
-      : "";
-  return `${block(light)}@media(prefers-color-scheme:dark){${block(dark)}}`;
+  const day = variables(light);
+  const night = variables(dark);
+  const forced = night
+    ? `@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){${night}}}:root[data-theme="dark"]{${night}}`
+    : "";
+  return `${day ? `:root{${day}}` : ""}${forced}`;
 }
 
 let styles: HTMLStyleElement | null = null;

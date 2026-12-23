@@ -171,7 +171,9 @@ function Words({
   }
   return (
     <button type="button" className="bubble-words" onClick={onOpen}>
-      {turn.error ? TURN_ERRORS[turn.error.kind].title : lastWords(turn.reply_text)}
+      {turn.error
+        ? TURN_ERRORS[turn.error.kind].title
+        : lastWords(turn.reply_text) || "整理好了，點一下查看"}
     </button>
   );
 }

@@ -1,24 +1,18 @@
 import { type CSSProperties, memo } from "react";
-import Markdown from "react-markdown";
-import { STAGES, TURN_ERRORS } from "../../lib/explain";
-import { number, seconds } from "../../lib/format";
-import type { TurnStatus } from "../../protocol/TurnStatus";
+import { plainText } from "../../genui/parse";
+import { STAGES } from "../../lib/explain";
+import { clock, number, seconds } from "../../lib/format";
 import type { TurnView } from "../../protocol/TurnView";
 import { isFinished, type Moment } from "../../state/reduce";
 import { readTurn, stopReading, useSpeech } from "../../state/speech";
 import { inspect, retryTurn, useLoki } from "../../state/store";
-import { useTheme } from "../../lib/theme";
+import { CopyButton } from "../../ui/CopyButton";
 import { Icon } from "../../ui/Icon";
+import { Answer } from "./Answer";
 import { branchTop, Rail } from "./Rail";
-import { ToolCard } from "./ToolCard";
 
-const PROGRESS: Partial<Record<TurnStatus, string>> = {
-  queued: "排隊中",
-  building_context: "讀取對話",
-  calling_model: "等待模型",
-  streaming: "思考中",
-  running_tool: "使用工具",
-};
+/** Longer than this, a message is set as text rather than as a station name. */
+const LONG_MESSAGE = 60;
 
 interface Props {
   moment: Moment;
@@ -28,6 +22,7 @@ interface Props {
 export const MomentRow = memo(function MomentRow({ moment, isLast }: Props) {
   const { current, branches } = moment;
   const isCut = current.status === "failed" || current.status === "cancelled";
+  const isLong = current.user_text.length > LONG_MESSAGE || current.user_text.includes("\n");
   const style = {
     "--cut": `${branchTop(branches.length - 1)}px`,
     minHeight: branches.length ? branchTop(branches.length) + 24 : undefined,
@@ -40,60 +35,18 @@ export const MomentRow = memo(function MomentRow({ moment, isLast }: Props) {
       data-turn={current.id}
     >
       <Rail moment={moment} isNow={isLast && !isCut} />
-      <p className="said">
-        <span className="visually-hidden">你：</span>
-        {current.user_text}
-      </p>
-      <Reply turn={current} />
+      <div className="station">
+        <p className={isLong ? "said is-long" : "said"}>
+          <span className="visually-hidden">你：</span>
+          {current.user_text}
+        </p>
+        <time className="station-time">{clock(current.created_at)}</time>
+      </div>
+      <Answer turn={current} isLive={isLast && current.status === "completed"} />
       <Foot turn={current} canRetry={isLast && isCut} />
     </li>
   );
 });
-
-function Reply({ turn }: { turn: TurnView }) {
-  const name = useTheme((state) => state.theme.name);
-  const isTalking = turn.reply_text.trim() !== "" && turn.status === "streaming";
-  const waiting = !isTalking && PROGRESS[turn.status];
-  return (
-    <>
-      {turn.reply_text.trim() && (
-        <div className="reply">
-          <span className="visually-hidden">{name}：</span>
-          <Markdown
-            // Pictures would load from wherever the model points.
-            disallowedElements={["img"]}
-            components={{
-              a: ({ href, children }) => (
-                <a href={href} target="_blank" rel="noreferrer">
-                  {children}
-                </a>
-              ),
-            }}
-          >
-            {turn.reply_text}
-          </Markdown>
-        </div>
-      )}
-      {waiting && (
-        <p className="waiting" role="status">
-          {waiting}
-        </p>
-      )}
-      <ToolCard key={turn.pending?.call_id} turn={turn} />
-      {turn.error && (
-        <div className="failure" role="alert">
-          <p className="failure-title">{TURN_ERRORS[turn.error.kind].title}</p>
-          <p>{TURN_ERRORS[turn.error.kind].fix}</p>
-        </div>
-      )}
-      {turn.status === "cancelled" && (
-        <div className="failure is-stopped">
-          <p className="failure-title">已停止</p>
-        </div>
-      )}
-    </>
-  );
-}
 
 function Foot({ turn, canRetry }: { turn: TurnView; canRetry: boolean }) {
   const isInspecting = useLoki((state) => state.inspecting === turn.id);
@@ -107,9 +60,16 @@ function Foot({ turn, canRetry }: { turn: TurnView; canRetry: boolean }) {
 
   const canSpeak = useLoki((state) => state.status?.can_speak === true);
   const isReading = useSpeech((state) => state.turnId === turn.id);
+  const words = isFinished(turn.status) ? plainText(turn.reply_text).trim() : "";
 
   return (
     <div className="moment-foot">
+      {canRetry && (
+        <button type="button" className="button button-key" onClick={() => void retryTurn(turn)}>
+          <Icon name="retry" size={15} />
+          重試
+        </button>
+      )}
       <button
         type="button"
         className="trace-link"
@@ -120,7 +80,7 @@ function Foot({ turn, canRetry }: { turn: TurnView; canRetry: boolean }) {
         <Icon name="trace" size={15} />
         {facts.join(" · ")}
       </button>
-      {canSpeak && turn.reply_text && isFinished(turn.status) && (
+      {canSpeak && words && (
         <button
           type="button"
           className="trace-link"
@@ -131,16 +91,7 @@ function Foot({ turn, canRetry }: { turn: TurnView; canRetry: boolean }) {
           {isReading ? "停止朗讀" : "朗讀"}
         </button>
       )}
-      {canRetry && (
-        <button
-          type="button"
-          className="button button-small"
-          onClick={() => void retryTurn(turn)}
-        >
-          <Icon name="retry" size={15} />
-          重試
-        </button>
-      )}
+      {words && <CopyButton className="trace-link" label="複製" text={words} />}
     </div>
   );
 }

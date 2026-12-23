@@ -23,6 +23,8 @@ const settings: Settings = {
   sharing: false,
   addresses: [],
   data_dir: "/tmp",
+  shortcut: "",
+  shortcut_problem: null,
 };
 
 const shell = vi.hoisted(() => ({
