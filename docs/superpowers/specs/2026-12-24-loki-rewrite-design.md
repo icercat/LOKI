@@ -1,6 +1,6 @@
 # Loki 改寫設計
 
-日期：2026-12-24　狀態：已依審閱意見修正，待 Suko 核准
+日期：2026-12-24　狀態：已實作。Suko 授權實作者自行決定其餘選擇；本文已改為符合實際程式
 
 標記：【Suko】是 Suko 的決定；【提案】是我補上的選擇，可以直接改。
 
@@ -99,15 +99,11 @@ pub trait ModelProvider: Send + Sync {
         -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError>;
 }
 
-pub struct ModelDescriptor { pub kind: String, pub model: String, pub context_tokens: u32 }
+pub struct ModelDescriptor { pub kind: String, pub model: String, pub context_tokens: u32, pub max_output_tokens: u32 }
 pub struct WireRequest { pub endpoint: String, pub body: serde_json::Value }
-pub struct ModelHealth { pub reachable: bool, pub model_available: Option<bool> }
+pub struct ModelHealth { pub model_available: Option<bool> }   // unreachable is an error
 
-pub struct ModelRequest {
-    pub messages: Vec<ModelMessage>,
-    pub temperature: Option<f32>,
-    pub max_output_tokens: Option<u32>,
-}
+pub struct ModelRequest { pub messages: Vec<ModelMessage> }   // tuning belongs to the slot's config
 pub struct ModelMessage { pub role: Role, pub content: String }
 pub enum Role { System, User, Assistant }
 
@@ -161,7 +157,7 @@ pub trait TokenCounter: Send + Sync {
 
 `budget_tokens` 等於模型上下文長度減去保留給輸出的長度。`recent_messages` 從最新往回放，以整則為單位；系統提示與新訊息一定保留，放不下時回報 `MessageTooLong`，不截斷。`heuristic` 刻意高估，中日韓文字每字算 2，其餘每 3 個位元組算 1。模型若有回傳實際用量，過程中兩者並列。
 
-**模型的思考內容【提案】：** 沿用 v0.2，預設關閉。`reasoning_effort` 有設定時才放進請求；Ollama 以 `"none"` 關閉思考是否有效，實作時須以 `qwen3.5:9b` 實測。模型仍然回傳思考內容時，畫面顯示「思考中」，內容存進過程。第一個思考片段也算第一個字，不會誤判逾時。
+**模型的思考內容【提案】：** 沿用 v0.2，預設關閉。`reasoning_effort` 有設定時才放進請求；Ollama 以 `"none"` 關閉思考是否有效，已以 `qwen3:0.6b` 實測有效。模型仍然回傳思考內容時，畫面顯示「思考中」，內容存進過程。第一個思考片段也算第一個字，不會誤判逾時。
 
 ### 5.3 草案介面（方向，不進程式碼）
 
@@ -201,7 +197,7 @@ kind = "recent_messages"
 token_counter = "heuristic"
 ```
 
-設定檔放在各系統的應用程式資料目錄，首次啟動自動建立；`--config` 可指定其他位置。第一版以編輯檔案修改模型設定，App 只顯示目前內容與檔案位置。【提案】
+設定檔放在各系統的應用程式資料目錄，首次啟動自動建立；`--data-dir` 可指定其他資料夾。首次啟動使用 `scripted`。App 的設定可以更換模型，只改寫 `[model]` 這一段，其餘內容與註解保留。【提案】
 
 設定檔不存金鑰，只存環境變數名稱。從 Finder 或開始選單開啟 App 時通常讀不到終端機的環境變數，因此也讀取設定檔旁的 `.env`。
 
@@ -293,7 +289,7 @@ TypeScript 型別由 `crates/protocol` 產生，不手寫第二份。
 ## 10. 連線與安全
 
 - 預設只監聽本機。獨立主機要給區網使用時，須在設定檔明確改 `listen`；內建主機則由 App 設定開啟。
-- 遠端裝置加入：在內建主機的 App 設定中按「新增裝置」，或在獨立主機執行 `loki-server device add <名稱>`。隨機權杖只顯示一次，貼進另一台的 App。資料庫只存雜湊。停用後，既有連線在 30 秒內中斷。
+- 遠端裝置加入：在內建主機的 App 設定中按「新增裝置」，或在獨立主機執行 `loki-server device add <名稱>`。隨機權杖只顯示一次，貼進另一台的 App。資料庫只存雜湊。停用後，既有連線在 15 秒內中斷。
 - `device.*` 訊息只接受內建主機自己的 App，遠端裝置不能新增或停用裝置。
 - 內建模式每次啟動產生臨時權杖，由 App 自己使用。
 - App 將遠端權杖存在系統鑰匙圈。
@@ -316,7 +312,11 @@ TypeScript 型別由 `crates/protocol` 產生，不手寫第二份。
 └──────────────┴───────────────────────────────────────┘
 ```
 
-過程預設收合；失敗時自動展開到出錯的步驟。視覺風格在做畫面前另外提出方向給 Suko 選。
+上圖是最初的草圖。實際畫面把過程放在右側面板，左側以一條時間線貫穿對話：每則訊息是一個節點，失敗或停止的嘗試是岔出去的分支，黃點標示現在。失敗原因直接顯示在對話中，過程由使用者點開。
+
+視覺依循 Openfield 的 App 規格，黃色在每個畫面只出現一次。
+
+介面也能在一般瀏覽器開啟，此時只能連到另一台主機，且該來源須列入 `server.allowed_origins`。
 
 ## 12. 測試與驗收
 
@@ -324,7 +324,7 @@ TypeScript 型別由 `crates/protocol` 產生，不手寫第二份。
 - **流程測試：** 以 `scripted` 覆蓋成功、每一種錯誤、停止、排隊、重送與重新啟動。
 - **協定測試：** 真實 WebSocket 加暫存資料庫。
 - **畫面測試：** Vitest。實際 App 以人工逐項檢查。
-- 目標覆蓋率 80%，CI 在 macOS 與 Windows 執行。
+- 目標覆蓋率 80%，CI 在 macOS 與 Windows 執行：PR 與推送到 `main` 時。
 
 驗收：
 1. 新電腦不裝 Ollama，以模擬模型完成一次對話。

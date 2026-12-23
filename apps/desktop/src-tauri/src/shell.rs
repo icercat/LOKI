@@ -126,7 +126,10 @@ impl Shell {
                 .map_err(|error| explain(&error)),
             Mode::Remote => prefs::load_token()
                 .map(|token| (self.prefs.remote_url.clone(), token))
-                .map_err(|error| format!("讀不到已儲存的權杖，請重新輸入：{error}")),
+                .map_err(|error| {
+                    tracing::error!(%error, "the keychain gave no token");
+                    "讀不到鑰匙圈裡的權杖，請解鎖鑰匙圈，或到設定重新輸入".into()
+                }),
         };
         let (url, token, error) = match result {
             Ok((url, token)) => (url, token, None),
@@ -151,7 +154,10 @@ impl Shell {
     }
 
     pub async fn use_remote(&mut self, url: String, token: &str) -> Result<Session, String> {
-        prefs::save_token(token).map_err(|error| format!("無法儲存權杖：{error}"))?;
+        prefs::save_token(token).map_err(|error| {
+            tracing::error!(%error, "the keychain refused the token");
+            "無法把權杖存進系統的鑰匙圈，請解鎖鑰匙圈後再試一次"
+        })?;
         self.save_prefs(Prefs {
             mode: Mode::Remote,
             remote_url: url,

@@ -1,39 +1,25 @@
 # Loki Project Roadmap
 
-Updated: 2026-09-18
+Updated: 2026-12-24
 
-## Current working baseline
+## Current working baseline (v0.3, Rust)
 
-- Loki Core runs on Windows with PostgreSQL, FastAPI, Ollama, and Qwen3.5 9B.
-- Qwen uses a 32K context and runs fully on the RTX 5080.
-- HTTP chat and health endpoints are working.
-- Authenticated WebSocket Edge connections are working across the LAN.
-- `frostey-pc` and `frostey-client` can be connected simultaneously.
-- Edge text input, queued requests, heartbeat, reconnect, Windows SAPI TTS, and TTS interruption are working.
+- One desktop app holds the interface and the host. The host also runs alone as `loki-server`.
+- Conversations, turns and traces live in SQLite and survive a restart.
+- The model, the prompt builder and the token counter are slots, chosen in `config.toml`.
+- Any OpenAI-compatible service works, Ollama included. A scripted model needs no service at all.
+- Every reply keeps its trace: timing, the exact prompt, the response, or where and why it failed.
+- Several devices can share one conversation over the LAN, each with its own revocable token.
 
-## Next milestone: Core state and working memory
+## Next
 
-Goal: make consecutive messages part of one continuing conversation instead of independent prompts.
+- [ ] Sign and notarize the macOS app; build a Windows installer.
+- [ ] Encrypt LAN connections.
+- [ ] Rename and search conversations.
+- [ ] Long-term memory slot.
+- [ ] Tool slot, with a risk level and confirmation for each tool.
 
-- [ ] Add Alembic migrations.
-- [ ] Add persistent `devices` table.
-- [ ] Add persistent `device_sessions` table.
-- [ ] Add append-only `events` table.
-- [ ] Add `conversations` and `messages` tables.
-- [ ] Assign each Edge connection a conversation/session identity.
-- [ ] Save `speech.final` and `speech.say` events.
-- [ ] Rebuild recent conversation context for every inference request.
-- [ ] Limit context by token budget rather than message count alone.
-- [ ] Add conversation reset and new-session commands.
-- [ ] Add event retention and privacy controls before storing sensor data.
-- [ ] Verify that a conversation can continue across `frostey-pc` and `frostey-client`.
-
-Completion test:
-
-1. Tell Loki a temporary fact from one Edge.
-2. Ask about it in a later message without repeating it.
-3. Ask from the other Edge and receive the correct contextual answer.
-4. Restart Loki Server and confirm recent context is restored.
+The voice and avatar notes below predate the rewrite. "Edge" now means the desktop app and "Core" the host.
 
 ## Voice and audio backlog
 

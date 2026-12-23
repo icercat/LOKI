@@ -6,12 +6,6 @@
 *.pem
 *.pfx
 *.p12
-# Python
-.venv/
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.ruff_cache/
 # Runtime and local deployment artifacts
 logs/
 data/

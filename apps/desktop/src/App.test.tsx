@@ -1,0 +1,174 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Session, Settings } from "./lib/platform";
+import type { TraceStep } from "./protocol/TraceStep";
+import type { TurnView } from "./protocol/TurnView";
+import { useLoki } from "./state/store";
+
+const session: Session = {
+  mode: "embedded",
+  url: "",
+  token: "",
+  device_name: "mac",
+  error: null,
+};
+const settings: Settings = {
+  mode: "embedded",
+  remote_url: "",
+  model: { kind: "openai_compatible", base_url: "https://one.example/v1", model: "a", has_key: true },
+  sharing: false,
+  addresses: [],
+  data_dir: "/tmp",
+};
+
+const shell = vi.hoisted(() => ({
+  applyModel: vi.fn(),
+  listModels: vi.fn(),
+  loadSettings: vi.fn(),
+  useRemoteHost: vi.fn(),
+}));
+vi.mock("./lib/platform", async (original) => ({
+  ...(await original<typeof import("./lib/platform")>()),
+  ...shell,
+  isDesktop: true,
+}));
+
+const { App } = await import("./App");
+const initial = useLoki.getState();
+
+const turn = (over: Partial<TurnView>): TurnView => ({
+  id: "t1",
+  conversation_id: "c1",
+  position: 0,
+  attempt: 1,
+  status: "completed",
+  user_text: "你好",
+  reply_text: "嗨",
+  device: "mac",
+  error: null,
+  usage: { prompt_tokens: 5, output_tokens: 3 },
+  created_at: 1_000,
+  finished_at: 2_500,
+  ...over,
+});
+const failed = turn({
+  id: "t0",
+  status: "failed",
+  reply_text: "說到一",
+  usage: null,
+  error: { kind: "interrupted", stage: "stream", detail: "closed" },
+});
+
+beforeEach(() => {
+  HTMLElement.prototype.scrollTo = vi.fn() as typeof HTMLElement.prototype.scrollTo;
+  shell.loadSettings.mockResolvedValue(settings);
+  shell.listModels.mockResolvedValue(["a", "b"]);
+  shell.applyModel.mockResolvedValue({ ...session, error: "stopped by the test" });
+  useLoki.setState({ ...initial, session, link: "online", openId: "c1", loaded: true }, true);
+});
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+it("marks only the newest answer as now", () => {
+  useLoki.setState({ turns: [turn({}), turn({ id: "t2", position: 1 })] });
+  const { container } = render(<App />);
+  expect(container.querySelectorAll(".rail-now")).toHaveLength(1);
+  expect(container.querySelector(".moment:last-child .rail-now")).toBeTruthy();
+});
+
+it("keeps a failed attempt as a branch beside the answer that replaced it", () => {
+  useLoki.setState({ turns: [failed, turn({ attempt: 2 })] });
+  render(<App />);
+  expect(screen.getByRole("button", { name: "第 1 次失敗，查看過程" })).toBeTruthy();
+  expect(screen.getByText("1.50 秒 · 3 tokens")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "重試" })).toBeNull();
+});
+
+it("offers a retry when the newest attempt failed, and shows no now", () => {
+  useLoki.setState({ turns: [failed] });
+  const { container } = render(<App />);
+  expect(screen.getByRole("alert").textContent).toContain("回覆中途斷線");
+  expect(screen.getByRole("button", { name: "重試" })).toBeTruthy();
+  expect(container.querySelector(".rail-now")).toBeNull();
+});
+
+it("does not load pictures or run markup a model writes", () => {
+  useLoki.setState({
+    turns: [turn({ reply_text: "![x](https://spy.example/p.png) <script>1</script> **粗**" })],
+  });
+  const { container } = render(<App />);
+  expect(container.querySelector("img, .reply script")).toBeNull();
+  expect(screen.getByText("粗").tagName).toBe("STRONG");
+});
+
+it("shows what was sent to the model", () => {
+  const step = (seq: number, elapsed_ms: number, detail: object) =>
+    ({ turn_id: "t1", seq, elapsed_ms, detail }) as TraceStep;
+  useLoki.setState({
+    turns: [turn({})],
+    inspecting: "t1",
+    traces: {
+      t1: [
+        step(1, 0, { kind: "received", device: "mac" }),
+        step(2, 1, {
+          kind: "model_called",
+          model: "a",
+          endpoint: "https://one.example/v1",
+          body: { model: "a", messages: [{ role: "user", content: "逐字的提示" }] },
+        }),
+      ],
+    },
+  });
+  render(<App />);
+  const sheet = screen.getByRole("complementary", { name: "過程" });
+  expect(within(sheet).getByText("逐字的提示")).toBeTruthy();
+  expect(within(sheet).getByText("等待模型")).toBeTruthy();
+});
+
+it("does not send while a Chinese word is being composed", () => {
+  render(<App />);
+  const field = screen.getByLabelText("訊息");
+  fireEvent.change(field, { target: { value: "ㄋㄧ" } });
+  fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
+  expect((field as HTMLTextAreaElement).value).toBe("ㄋㄧ");
+});
+
+it("never carries a stored key to a new address", async () => {
+  useLoki.setState({ settingsOpen: true });
+  render(<App />);
+  const address = await screen.findByLabelText("網址");
+  expect(screen.getByLabelText("API 金鑰").getAttribute("placeholder")).toBe("已儲存");
+  fireEvent.change(address, { target: { value: "https://two.example/v1" } });
+  expect(screen.getByLabelText("API 金鑰").getAttribute("placeholder")).toBe("不需要時留空");
+  await waitFor(() => expect(shell.listModels).toHaveBeenCalledWith("https://two.example/v1", null));
+  const apply = screen.getByRole("button", { name: "套用" });
+  await waitFor(() => expect((apply as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(apply);
+  await waitFor(() =>
+    expect(shell.applyModel).toHaveBeenCalledWith(
+      expect.objectContaining({ base_url: "https://two.example/v1", api_key: "" }),
+    ),
+  );
+});
+
+it("connects to another host, and stays put when the token cannot be stored", async () => {
+  useLoki.setState({ settingsOpen: true });
+  shell.useRemoteHost.mockRejectedValue("無法把權杖存進系統的鑰匙圈");
+  render(<App />);
+  fireEvent.click(await screen.findByRole("radio", { name: "另一台主機" }));
+  fireEvent.change(screen.getByLabelText("位址"), { target: { value: "192.168.1.5" } });
+  fireEvent.change(screen.getByLabelText("權杖"), { target: { value: " loki_x " } });
+  fireEvent.click(screen.getByRole("button", { name: "連線" }));
+  expect((await screen.findByText("無法把權杖存進系統的鑰匙圈")).getAttribute("role")).toBe("alert");
+  expect(shell.useRemoteHost).toHaveBeenCalledWith("ws://192.168.1.5:8765/v1/ws", "loki_x");
+  expect(useLoki.getState().session?.mode).toBe("embedded");
+});
+
+it("explains a host that could not start", () => {
+  useLoki.setState({ session: { ...session, error: "連接埠 8765 已被其他程式使用" } });
+  render(<App />);
+  expect(screen.getByRole("alert").textContent).toContain("連接埠 8765 已被其他程式使用");
+  expect(screen.getByRole("button", { name: "再試一次" })).toBeTruthy();
+});
