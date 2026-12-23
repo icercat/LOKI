@@ -7,9 +7,11 @@ mod commands;
 mod memory;
 mod model;
 mod prefs;
+mod screen;
 mod shell;
 mod theme;
 mod voice;
+mod watch;
 
 use std::path::PathBuf;
 
@@ -41,6 +43,21 @@ fn hide_avatar(app: &AppHandle) {
     });
 }
 
+fn toggle_watch(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let shell = app.state::<Mutex<Shell>>();
+        let watch = shell.lock().await.watch().clone();
+        let next = prefs::WatchPrefs {
+            enabled: !watch.enabled,
+            ..watch
+        };
+        if let Err(problem) = watch::set_watch(app.clone(), shell, next).await {
+            tracing::warn!(%problem, "watching did not change");
+        }
+    });
+}
+
 fn main() {
     tracing_subscriber::fmt().init();
 
@@ -58,6 +75,8 @@ fn main() {
             let prefs = shell.avatar();
             app.manage(Mutex::new(shell));
             app.manage(avatar::Stand::default());
+            app.manage(watch::Watch::default());
+            tauri::async_runtime::spawn(watch::run(app.handle().clone()));
             if prefs.shown {
                 // The app is still of use without its avatar.
                 if let Err(error) = avatar::show(app.handle(), prefs) {
@@ -69,6 +88,7 @@ fn main() {
         .on_menu_event(|app, event| match event.id().as_ref() {
             avatar::OPEN => open_main(app),
             avatar::HIDE => hide_avatar(app),
+            avatar::WATCH => toggle_watch(app),
             avatar::QUIT => app.exit(0),
             _ => {}
         })
@@ -105,6 +125,9 @@ fn main() {
             commands::avatar_bubble,
             commands::avatar_menu,
             commands::open_main,
+            watch::set_watch,
+            watch::look_now,
+            watch::last_look,
         ])
         .build(tauri::generate_context!());
 

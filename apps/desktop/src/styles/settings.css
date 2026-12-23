@@ -337,3 +337,29 @@
     padding: 28px 20px;
   }
 }
+
+.look {
+  margin: 8px 0 0;
+  overflow: hidden;
+  border-radius: var(--radius-m);
+  background: var(--ground-2);
+}
+
+.look img {
+  display: block;
+  width: 100%;
+  max-height: 240px;
+  object-fit: contain;
+}
+
+.look figcaption {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 16px;
+}
+
+.look .setting-note {
+  flex: none;
+}

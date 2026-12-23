@@ -4,11 +4,14 @@ use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
     path::PathBuf,
+    sync::Arc,
 };
 
-use loki_core::StoreError;
-use loki_providers::{VoiceSetting, build_slots, build_voice};
-use loki_server::{Host, HostConfig, HostError, HostOptions, load_secrets, store_secret};
+use loki_core::{StoreError, slots::Onlooker};
+use loki_providers::{VoiceSetting, build_onlooker, build_slots, build_voice};
+use loki_server::{
+    Host, HostConfig, HostError, HostOptions, load_personality, load_secrets, store_secret,
+};
 use serde::Serialize;
 use toml::Table;
 use uuid::Uuid;
@@ -16,7 +19,7 @@ use uuid::Uuid;
 use crate::{
     memory::{self, MemorySettings},
     model::{self, ModelChange, ModelSettings, StoredKey},
-    prefs::{self, AvatarPrefs, Mode, Prefs},
+    prefs::{self, AvatarPrefs, Mode, Prefs, WatchPrefs},
     theme::{self, Theme, Themes},
     voice::{self, VoiceSettings},
 };
@@ -40,6 +43,7 @@ pub struct Settings {
     memory: MemorySettings,
     voice: VoiceSettings,
     avatar: AvatarPrefs,
+    watch: WatchPrefs,
     sharing: bool,
     addresses: Vec<String>,
     data_dir: String,
@@ -140,6 +144,43 @@ impl Shell {
             avatar,
             ..self.prefs.clone()
         })
+    }
+
+    pub fn watch(&self) -> &WatchPrefs {
+        &self.prefs.watch
+    }
+
+    pub fn save_watch(&mut self, watch: WatchPrefs) -> Result<(), String> {
+        self.save_prefs(Prefs {
+            watch,
+            ..self.prefs.clone()
+        })
+    }
+
+    /// Whoever looks at the screen, in the theme's character, with the service
+    /// set up for the host inside this app.
+    pub fn onlooker(&self) -> Result<Arc<dyn Onlooker>, String> {
+        let config = HostConfig::load(&self.data_dir).map_err(|error| error.to_string())?;
+        let secrets = load_secrets(&self.data_dir).map_err(|error| error.to_string())?;
+        let instead = self
+            .theme()
+            .ok()
+            .and_then(|theme| self.themes.personality_file(&theme.id));
+        let personality = load_personality(&self.data_dir, instead.as_deref())
+            .map_err(|error| error.to_string())?;
+        let secret = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .or_else(|| secrets.get(name).cloned())
+        };
+        build_onlooker(
+            &config.model,
+            &self.prefs.watch.model,
+            &personality,
+            &secret,
+        )
+        .map_err(|error| format!("設定不正確：{}", error.message))?
+        .ok_or_else(|| "模擬模型看不到畫面，請先連接真正的模型".into())
     }
 
     fn shared_port(&self) -> Result<u16, HostError> {
@@ -280,6 +321,7 @@ impl Shell {
             memory: memory::describe(&memory),
             voice: voice::describe(&voice),
             avatar: self.prefs.avatar,
+            watch: self.prefs.watch.clone(),
             sharing: self.prefs.sharing,
             addresses,
             data_dir: self.data_dir.display().to_string(),

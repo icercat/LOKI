@@ -19,6 +19,7 @@ const settings: Settings = {
   memory: { kind: "lexical", base_url: "", model: "" },
   voice: { kind: "off", base_url: "" },
   avatar: { shown: false, size: 150 },
+  watch: { enabled: false, every_minutes: 5, model: "" },
   sharing: false,
   addresses: [],
   data_dir: "/tmp",
@@ -30,6 +31,11 @@ const shell = vi.hoisted(() => ({
   loadSettings: vi.fn(),
   useRemoteHost: vi.fn(),
   onOpenConversation: vi.fn(async () => () => undefined),
+  loadLastLook: vi.fn(async () => null),
+  onLooked: vi.fn(async () => () => undefined),
+  onWatchChanged: vi.fn(async () => () => undefined),
+  setWatch: vi.fn(async (watch: Settings["watch"]) => watch),
+  lookNow: vi.fn(),
 }));
 vi.mock("./lib/platform", async (original) => ({
   ...(await original<typeof import("./lib/platform")>()),
@@ -209,4 +215,23 @@ it("asks before a tool runs and sends the answer once", async () => {
   expect(allow.disabled).toBe(true);
   // Without a connection the answer is lost, so it can be given again.
   await waitFor(() => expect(allow.disabled).toBe(false));
+});
+
+it("shows what a glance at the screen sent and what came of it", async () => {
+  shell.lookNow.mockResolvedValue({
+    at: 0,
+    took_ms: 900,
+    picture: "data:image/jpeg;base64,AA==",
+    outcome: { kind: "said", text: "測試沒過喔" },
+  });
+  useLoki.setState({ settingsOpen: true });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "看螢幕" }));
+  expect(screen.getByText(/截圖會傳給 one.example 上的 a/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("switch", { name: "定時看螢幕，有事才開口" }));
+  await screen.findByText(/桌面角色隱藏時不會看螢幕/);
+  expect(shell.setWatch).toHaveBeenCalledWith({ enabled: true, every_minutes: 5, model: "" });
+  fireEvent.click(screen.getByRole("button", { name: "現在看一次" }));
+  await screen.findByText("測試沒過喔");
+  expect(screen.getByAltText("傳給模型的截圖")).toBeTruthy();
 });

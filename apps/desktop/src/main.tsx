@@ -10,10 +10,12 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { followTheme } from "./lib/theme";
+import { followRemarks } from "./state/speech";
 import { start } from "./state/store";
 
 void start();
 void followTheme().catch(console.error);
+void followRemarks().catch(console.error);
 
 createRoot(document.getElementById("root") as HTMLElement).render(
   <StrictMode>

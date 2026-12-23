@@ -301,3 +301,18 @@ pub struct SpeakError(pub String);
 pub trait Speaker: Send + Sync {
     async fn speak(&self, text: &str) -> Result<Speech, SpeakError>;
 }
+
+/// What is on the screen right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Glimpse {
+    pub jpeg: Vec<u8>,
+    /// Recent remarks, oldest first, so they are not made again.
+    pub said: Vec<String>,
+}
+
+/// Looks at the screen now and then, and mostly keeps quiet.
+#[async_trait]
+pub trait Onlooker: Send + Sync {
+    /// `None` when there is nothing worth saying.
+    async fn remark(&self, glimpse: &Glimpse) -> Result<Option<String>, ModelError>;
+}

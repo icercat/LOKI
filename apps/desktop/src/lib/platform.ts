@@ -17,6 +17,7 @@ export interface Settings {
   memory: MemorySettings;
   voice: VoiceSettings;
   avatar: AvatarSettings;
+  watch: WatchSettings;
   sharing: boolean;
   /** Addresses other devices can use, when sharing. */
   addresses: string[];
@@ -46,6 +47,22 @@ export interface VoiceSettings {
 export interface AvatarSettings {
   shown: boolean;
   size: number;
+}
+
+/** Glances at the screen, while the character is on the desktop. */
+export interface WatchSettings {
+  enabled: boolean;
+  every_minutes: number;
+  /** Empty for the model that chats. */
+  model: string;
+}
+
+/** One glance: the picture the model got and what came of it. */
+export interface Look {
+  at: number;
+  took_ms: number;
+  picture: string | null;
+  outcome: { kind: "said" | "failed"; text: string } | { kind: "quiet" | "unchanged" };
 }
 
 export interface ModelChange {
@@ -91,6 +108,13 @@ export const applyMemory = (change: MemorySettings) =>
 export const applyVoice = (change: VoiceSettings) => invoke<Session>("apply_voice", { change });
 export const setAvatar = (shown: boolean, size: number) =>
   invoke<AvatarSettings>("set_avatar", { shown, size });
+export const setWatch = (watch: WatchSettings) => invoke<WatchSettings>("set_watch", { watch });
+export const lookNow = () => invoke<Look>("look_now");
+export const loadLastLook = () => invoke<Look | null>("last_look");
+export const onLooked = (follow: (look: Look) => void) =>
+  listen<Look>("watch-looked", ({ payload }) => follow(payload));
+export const onWatchChanged = (follow: (watch: WatchSettings) => void) =>
+  listen<WatchSettings>("watch-changed", ({ payload }) => follow(payload));
 export const openDataFolder = () => invoke<void>("open_data_folder");
 
 /** Accepts `192.168.1.5`, `host:8765`, `http://…` or a full ws address. */

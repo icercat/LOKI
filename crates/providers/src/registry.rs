@@ -1,15 +1,15 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use loki_core::slots::{ContextBuilder, Embedder, ModelProvider, Speaker, TokenCounter};
+use loki_core::slots::{ContextBuilder, Embedder, ModelProvider, Onlooker, Speaker, TokenCounter};
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 use toml::Table;
 
 use crate::{
     HeuristicCounter, Lexical, LlamaCppSpeaker, LlamaCppSpeakerConfig, OpenAiCompatible,
-    OpenAiConfig, OpenAiEmbedder, OpenAiEmbedderConfig, OpenAiSpeaker, OpenAiSpeakerConfig,
-    RecentMessages, Scripted, ScriptedConfig,
+    OpenAiConfig, OpenAiEmbedder, OpenAiEmbedderConfig, OpenAiOnlooker, OpenAiSpeaker,
+    OpenAiSpeakerConfig, RecentMessages, Scripted, ScriptedConfig,
 };
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -56,6 +56,33 @@ pub fn build_slots(
             slot: "memory",
             message,
         })?,
+    })
+}
+
+/// Uses the chat model's service, with another of its models when one is named.
+/// `None` when the chat model is not a real one.
+pub fn build_onlooker(
+    model: &Table,
+    other_model: &str,
+    personality: &str,
+    secret: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<Arc<dyn Onlooker>>, SlotError> {
+    let build = || {
+        let (kind, mut rest) = split_kind(model)?;
+        if kind != "openai_compatible" {
+            return Ok(None);
+        }
+        if !other_model.is_empty() {
+            rest.insert("model".into(), other_model.into());
+        }
+        let config: OpenAiConfig = parse(rest)?;
+        let key = key_of(config.api_key_env.as_deref(), secret)?;
+        let onlooker = OpenAiOnlooker::new(config, key, personality)?;
+        Ok(Some(Arc::new(onlooker) as Arc<dyn Onlooker>))
+    };
+    build().map_err(|message| SlotError {
+        slot: "model",
+        message,
     })
 }
 

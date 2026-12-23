@@ -2,6 +2,7 @@
 
 mod counter;
 mod embed;
+mod onlook;
 mod openai;
 mod recent;
 mod registry;
@@ -11,9 +12,12 @@ mod tools;
 
 pub use counter::HeuristicCounter;
 pub use embed::{Lexical, OpenAiEmbedder, OpenAiEmbedderConfig};
+pub use onlook::OpenAiOnlooker;
 pub use openai::{OpenAiCompatible, OpenAiConfig, list_models};
 pub use recent::RecentMessages;
-pub use registry::{MemorySettings, SlotError, Slots, VoiceSetting, build_slots, build_voice};
+pub use registry::{
+    MemorySettings, SlotError, Slots, VoiceSetting, build_onlooker, build_slots, build_voice,
+};
 pub use scripted::{Scripted, ScriptedConfig};
 pub use speech::{LlamaCppSpeaker, LlamaCppSpeakerConfig, OpenAiSpeaker, OpenAiSpeakerConfig};
 pub use tools::{AvatarStage, OnStage, ToolsConfig, build_tools, is_public};

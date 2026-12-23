@@ -15,8 +15,9 @@ import { MemorySection } from "./MemorySection";
 import { ModelSection } from "./ModelSection";
 import { ThemeSection } from "./ThemeSection";
 import { VoiceSection } from "./VoiceSection";
+import { WatchSection } from "./WatchSection";
 
-type Page = "model" | "theme" | "memory" | "voice" | "host";
+type Page = "model" | "theme" | "memory" | "voice" | "watch" | "host";
 
 /** Pages that change the host work only for the one inside this app. */
 const PAGES: readonly { id: Page; name: string; icon: IconName; needsOwnHost?: boolean }[] = [
@@ -24,6 +25,7 @@ const PAGES: readonly { id: Page; name: string; icon: IconName; needsOwnHost?: b
   { id: "theme", name: "主題", icon: "theme" },
   { id: "memory", name: "記憶", icon: "memory", needsOwnHost: true },
   { id: "voice", name: "語音", icon: "voice", needsOwnHost: true },
+  { id: "watch", name: "看螢幕", icon: "eye", needsOwnHost: true },
   { id: "host", name: "主機與裝置", icon: "devices" },
 ];
 
@@ -92,6 +94,7 @@ function PageBody({
   if (values && page === "model") return <ModelSection saved={values.model} onApplied={adopt} />;
   if (values && page === "theme") return <ThemeSection avatar={values.avatar} onApplied={adopt} />;
   if (values && page === "voice") return <VoiceSection saved={values.voice} onApplied={adopt} />;
+  if (values && page === "watch") return <WatchSection values={values} />;
   if (values && page === "memory") {
     return <MemorySection saved={values.memory} canManage={isOwner} onApplied={adopt} />;
   }

@@ -1,9 +1,10 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type PointerEvent, useEffect, useRef, useState } from "react";
 import { explainTool, TURN_ERRORS } from "../lib/explain";
-import { openMain, showAvatarBubble, showAvatarMenu } from "../lib/platform";
+import { type Look, openMain, showAvatarBubble, showAvatarMenu } from "../lib/platform";
 import { useTheme } from "../lib/theme";
 import { isFinished } from "../state/reduce";
+import { Icon } from "../ui/Icon";
 import { Sprite } from "../ui/Sprite";
 import { type Activity, lastWords, mood } from "./activity";
 
@@ -14,10 +15,13 @@ const DRAG_PX = 4;
 interface Props {
   activity: Activity;
   height: number;
+  isWatching: boolean;
+  /** The last glance at the screen that led to a remark. */
+  look: Look | null;
   onAnswer(allow: boolean): Promise<void>;
 }
 
-export function Avatar({ activity, height, onAnswer }: Props) {
+export function Avatar({ activity, height, isWatching, look, onAnswer }: Props) {
   const { theme, character } = useTheme();
   const { turn, gesture } = activity;
   const [played, setPlayed] = useState(0);
@@ -34,7 +38,17 @@ export function Avatar({ activity, height, onAnswer }: Props) {
     const timer = setTimeout(() => setDismissed(key), LINGER_MS);
     return () => clearTimeout(timer);
   }, [isShown, isDone, key]);
-  useEffect(() => void showAvatarBubble(isShown).catch(console.error), [isShown]);
+  // A conversation goes before a remark, which then stays unsaid.
+  const remark = !isShown && look?.outcome.kind === "said" ? look : null;
+  const [heard, setHeard] = useState(0);
+  const isRemarking = remark !== null && remark.at !== heard;
+  useEffect(() => {
+    if (!look) return;
+    const timer = setTimeout(() => setHeard(look.at), LINGER_MS);
+    return () => clearTimeout(timer);
+  }, [look]);
+  const hasBubble = isShown || isRemarking;
+  useEffect(() => void showAvatarBubble(hasBubble).catch(console.error), [hasBubble]);
 
   const press = useRef<{ x: number; y: number } | null>(null);
   const onPointerMove = (event: PointerEvent) => {
@@ -62,6 +76,13 @@ export function Avatar({ activity, height, onAnswer }: Props) {
               void openMain(turn.conversation_id);
             }}
           />
+        </div>
+      )}
+      {isRemarking && remark?.outcome.kind === "said" && (
+        <div className="bubble" role="status">
+          <button type="button" className="bubble-words" onClick={() => setHeard(remark.at)}>
+            {remark.outcome.text}
+          </button>
         </div>
       )}
       <button
@@ -92,6 +113,11 @@ export function Avatar({ activity, height, onAnswer }: Props) {
             else if (turn) setMourned(turn.id);
           }}
         />
+        {isWatching && (
+          <span className="watching" title="會定時看螢幕">
+            <Icon name="eye" size={14} />
+          </span>
+        )}
       </button>
     </div>
   );

@@ -21,6 +21,7 @@ import {
   Settings01Icon,
   SmileIcon,
   Tick02Icon,
+  ViewIcon,
   VolumeHighIcon,
   Wrench01Icon,
 } from "@hugeicons/core-free-icons";
@@ -37,6 +38,7 @@ const ICONS = {
   delete: Delete02Icon,
   devices: ComputerPhoneSyncIcon,
   down: ArrowDown02Icon,
+  eye: ViewIcon,
   file: File02Icon,
   folder: Folder01Icon,
   memory: Brain02Icon,

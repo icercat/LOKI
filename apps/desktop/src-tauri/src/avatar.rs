@@ -12,6 +12,8 @@ use crate::prefs::AvatarPrefs;
 
 const LABEL: &str = "avatar";
 pub const OPEN: &str = "avatar-open";
+/// Starts or stops the glances at the screen.
+pub const WATCH: &str = "avatar-watch";
 pub const HIDE: &str = "avatar-hide";
 pub const QUIT: &str = "avatar-quit";
 /// From the edge of the screen, when it appears for the first time.
@@ -169,7 +171,7 @@ fn fit(window: &WebviewWindow, stand: &Stand) -> tauri::Result<()> {
     window.set_size(size)
 }
 
-pub fn menu(app: &AppHandle, name: &str) -> tauri::Result<()> {
+pub fn menu(app: &AppHandle, name: &str, is_watching: bool) -> tauri::Result<()> {
     let Some(window) = window(app) else {
         return Ok(());
     };
@@ -178,9 +180,24 @@ pub fn menu(app: &AppHandle, name: &str) -> tauri::Result<()> {
         app,
         &[
             &item(OPEN, "開啟對話".into())?,
+            &item(
+                WATCH,
+                if is_watching {
+                    "停止看螢幕"
+                } else {
+                    "定時看螢幕"
+                }
+                .into(),
+            )?,
             &item(HIDE, format!("隱藏{name}"))?,
             &item(QUIT, "結束".into())?,
         ],
     )?;
     menu.popup(window.as_ref().window())
+}
+
+/// The screen the character stands on, as a point on it.
+pub fn spot(app: &AppHandle) -> Option<(i32, i32)> {
+    let (x, y) = app.state::<Stand>().place()?;
+    Some((x, y - 40))
 }

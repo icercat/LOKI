@@ -191,10 +191,7 @@ pub fn store_secret(data_dir: &Path, name: &str, value: Option<&str>) -> Result<
     write_whole(&path, &text, true)
 }
 
-pub(crate) fn load_personality(
-    data_dir: &Path,
-    instead: Option<&Path>,
-) -> Result<String, ConfigError> {
+pub fn load_personality(data_dir: &Path, instead: Option<&Path>) -> Result<String, ConfigError> {
     if let Some(path) = instead {
         let text = fs::read_to_string(path).map_err(io_error(path))?;
         return Ok(text.trim().to_owned());

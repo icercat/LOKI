@@ -27,6 +27,7 @@ pub struct Prefs {
     /// The folder name of the theme, or empty for the built-in one.
     pub theme: String,
     pub avatar: AvatarPrefs,
+    pub watch: WatchPrefs,
 }
 
 /// The character on the desktop.
@@ -38,6 +39,27 @@ pub struct AvatarPrefs {
     pub size: u32,
     /// Where its window was left, in physical pixels.
     pub place: Option<(i32, i32)>,
+}
+
+/// Whether the character glances at the screen, and how often.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WatchPrefs {
+    /// Off until someone turns it on: the screen can show anything.
+    pub enabled: bool,
+    pub every_minutes: u32,
+    /// A model that sees pictures, or empty for the one that chats.
+    pub model: String,
+}
+
+impl Default for WatchPrefs {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            every_minutes: 5,
+            model: String::new(),
+        }
+    }
 }
 
 impl Default for AvatarPrefs {
@@ -98,6 +120,11 @@ mod tests {
                 shown: true,
                 size: 200,
                 place: Some((-40, 90)),
+            },
+            watch: WatchPrefs {
+                enabled: true,
+                every_minutes: 15,
+                model: "eyes".into(),
             },
         };
         prefs.save(folder.path()).unwrap();

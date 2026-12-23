@@ -5,7 +5,14 @@ import "../styles/base.css";
 import "../styles/avatar.css";
 import { StrictMode, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { loadSession, loadSettings, onAvatarChanged } from "../lib/platform";
+import {
+  type Look,
+  loadSession,
+  loadSettings,
+  onAvatarChanged,
+  onLooked,
+  onWatchChanged,
+} from "../lib/platform";
 import { HostLink } from "../lib/socket";
 import { followTheme, useTheme } from "../lib/theme";
 import { Avatar } from "./Avatar";
@@ -77,10 +84,28 @@ function useHeight(): number {
   return height;
 }
 
+/** The eye shows for as long as the character may look at the screen. */
+function useWatch(): { isWatching: boolean; look: Look | null } {
+  const [isWatching, setWatching] = useState(false);
+  const [look, setLook] = useState<Look | null>(null);
+  useEffect(() => {
+    void loadSettings().then(({ watch }) => setWatching(watch.enabled));
+    const following = [
+      onWatchChanged(({ enabled }) => setWatching(enabled)),
+      onLooked((next) => next.outcome.kind === "said" && setLook(next)),
+    ];
+    return () => {
+      for (const each of following) void each.then((stop) => stop());
+    };
+  }, []);
+  return { isWatching, look };
+}
+
 function Root() {
   const { activity, answer } = useActivity();
   const height = useHeight();
-  return <Avatar activity={activity} height={height} onAnswer={answer} />;
+  const watch = useWatch();
+  return <Avatar activity={activity} height={height} {...watch} onAnswer={answer} />;
 }
 
 void followTheme().catch(console.error);

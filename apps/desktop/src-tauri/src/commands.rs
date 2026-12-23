@@ -186,6 +186,7 @@ pub async fn set_avatar(
         avatar::close(&app)
     };
     done.map_err(|error| format!("無法顯示角色：{error}"))?;
+    crate::watch::refresh(&app);
     if let Err(error) = app.emit("avatar-changed", prefs) {
         tracing::warn!(%error, "a window missed the new size");
     }
@@ -199,11 +200,14 @@ pub fn avatar_bubble(app: AppHandle, shown: bool) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn avatar_menu(app: AppHandle, shell: Shared<'_>) -> Result<(), String> {
-    let name = shell.lock().await.theme()?.manifest.name;
+    let shell = shell.lock().await;
+    let name = shell.theme()?.manifest.name;
+    let is_watching = shell.watch().enabled;
+    drop(shell);
     let handle = app.clone();
     // Menus belong to the main thread.
     app.run_on_main_thread(move || {
-        if let Err(error) = avatar::menu(&handle, &name) {
+        if let Err(error) = avatar::menu(&handle, &name, is_watching) {
             tracing::warn!(%error, "the menu did not open");
         }
     })

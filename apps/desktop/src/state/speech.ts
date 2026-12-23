@@ -1,9 +1,12 @@
 import { create } from "zustand";
+import { isDesktop, onLooked } from "../lib/platform";
 import { cutSentences } from "../lib/sentences";
 import type { TurnView } from "../protocol/TurnView";
 import { isFinished } from "./reduce";
 import { notify, request, useLoki } from "./store";
 
+/** In place of a turn, for a remark about the screen. */
+const REMARK = "remark";
 const READ_ALOUD = "loki.read-aloud";
 /** A sentence of speech, and before the first one possibly making the voice. */
 const SPEECH_TIMEOUT_MS = 125_000;
@@ -91,16 +94,13 @@ function feed(current: Reading, turn: TurnView): void {
   for (const sentence of sentences) say(current, sentence);
   if (!isDone) return;
   current.isWhole = true;
-  const finish = () => {
-    if (reading === current) stopReading();
-  };
-  current.played.then(finish, () => undefined);
+  finishAfter(current);
 }
 
-export function readTurn(turn: TurnView): void {
+function begin(turnId: string): Reading {
   stopReading();
-  reading = {
-    turnId: turn.id,
+  const begun: Reading = {
+    turnId,
     next: 0,
     fetched: Promise.resolve(),
     played: Promise.resolve(),
@@ -108,8 +108,37 @@ export function readTurn(turn: TurnView): void {
     isStopped: false,
     isWhole: false,
   };
-  useSpeech.setState({ turnId: turn.id });
-  feed(reading, turn);
+  reading = begun;
+  useSpeech.setState({ turnId });
+  return begun;
+}
+
+export function readTurn(turn: TurnView): void {
+  feed(begin(turn.id), turn);
+}
+
+function finishAfter(current: Reading): void {
+  const finish = () => {
+    if (reading === current) stopReading();
+  };
+  current.played.then(finish, () => undefined);
+}
+
+/** Something said without being asked never talks over a reply. */
+function readRemark(text: string): void {
+  if (reading) return;
+  const current = begin(REMARK);
+  current.isWhole = true;
+  for (const sentence of cutSentences(text, 0, true).sentences) say(current, sentence);
+  finishAfter(current);
+}
+
+export async function followRemarks(): Promise<void> {
+  if (!isDesktop) return;
+  await onLooked(({ outcome }) => {
+    const canSpeak = useLoki.getState().status?.can_speak && useSpeech.getState().automatic;
+    if (outcome.kind === "said" && canSpeak) readRemark(outcome.text);
+  });
 }
 
 export function setAutomatic(automatic: boolean): void {
@@ -124,8 +153,8 @@ useLoki.subscribe((state, before) => {
   const turn = state.turns.at(-1);
   if (reading) {
     const known = state.turns.find(({ id }) => id === reading?.turnId);
-    if (!known) stopReading();
-    else feed(reading, known);
+    if (known) feed(reading, known);
+    else if (reading.turnId !== REMARK) stopReading();
   }
   if (!turn || turn.id === reading?.turnId || !useSpeech.getState().automatic) return;
   const isMine = turn.device === state.welcome?.device_name;
