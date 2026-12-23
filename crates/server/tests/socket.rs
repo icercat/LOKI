@@ -1,0 +1,294 @@
+//! A real host on a random port, a real socket, a temporary data folder.
+
+use std::path::Path;
+
+use futures::{SinkExt, StreamExt};
+use loki_server::{Host, HostConfig, HostError, HostOptions};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::net::TcpStream;
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Message, client::IntoClientRequest},
+};
+
+const OWNER: &str = "owner-token";
+
+async fn start(folder: &Path) -> Result<Host, HostError> {
+    Host::start(HostOptions {
+        data_dir: folder.to_owned(),
+        listen: Some("127.0.0.1:0".parse().unwrap()),
+        owner_token: Some(OWNER.into()),
+        allowed_origins: Vec::new(),
+    })
+    .await
+}
+
+struct Client {
+    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    skipped: Vec<Value>,
+}
+
+impl Client {
+    async fn raw(host: &Host) -> Self {
+        let url = format!("ws://{}/v1/ws", host.address());
+        let (socket, _) = connect_async(url).await.unwrap();
+        Self {
+            socket,
+            skipped: Vec::new(),
+        }
+    }
+
+    async fn connect(host: &Host, token: &str) -> (Self, Value) {
+        let mut client = Self::raw(host).await;
+        let hello = json!({"token": token, "device_name": "test"});
+        let answer = client.ask("hello", hello).await;
+        (client, answer)
+    }
+
+    async fn send(&mut self, value: &Value) {
+        self.socket
+            .send(Message::Text(value.to_string().into()))
+            .await
+            .unwrap();
+    }
+
+    async fn next(&mut self) -> Option<Value> {
+        loop {
+            match self.socket.next().await? {
+                Ok(Message::Text(text)) => return serde_json::from_str(&text).ok(),
+                Ok(Message::Close(_)) | Err(_) => return None,
+                Ok(_) => {}
+            }
+        }
+    }
+
+    async fn ask(&mut self, kind: &str, data: Value) -> Value {
+        let id = format!("{kind}-{}", self.skipped.len());
+        let mut message = json!({"v": 1, "request_id": id, "type": kind});
+        if !data.is_null() {
+            message["data"] = data;
+        }
+        self.send(&message).await;
+        loop {
+            let answer = self.next().await.expect("an answer");
+            if answer.get("request_id") == Some(&json!(id)) || answer["type"] == "error" {
+                return answer;
+            }
+            self.skipped.push(answer);
+        }
+    }
+
+    async fn finished(&mut self, turn: &str) -> Value {
+        loop {
+            let message = self.next().await.expect("the turn to finish");
+            let data = &message["data"]["turn"];
+            if message["type"] == "turn.status"
+                && data["id"] == turn
+                && !data["finished_at"].is_null()
+            {
+                return data.clone();
+            }
+        }
+    }
+
+    async fn new_conversation(&mut self) -> String {
+        let answer = self.ask("conversation.create", Value::Null).await;
+        let id = answer["data"]["conversation"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        self.ask("conversation.open", json!({"id": id})).await;
+        id
+    }
+
+    async fn say(&mut self, conversation: &str, turn: &str, text: &str) -> Value {
+        self.ask(
+            "turn.start",
+            json!({"turn_id": turn, "conversation_id": conversation, "text": text}),
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn two_devices_share_one_conversation() {
+    let folder = TempDir::new().unwrap();
+    let host = start(folder.path()).await.unwrap();
+    let (mut owner, welcome) = Client::connect(&host, OWNER).await;
+    assert_eq!(welcome["data"]["owner"], true);
+    let added = owner.ask("device.add", json!({"name": "筆電"})).await;
+    let token = added["data"]["token"].as_str().unwrap();
+
+    let (mut laptop, welcome) = Client::connect(&host, token).await;
+    assert_eq!(welcome["data"]["owner"], false);
+    assert_eq!(welcome["data"]["device_name"], "筆電");
+
+    let conversation = owner.new_conversation().await;
+    owner.say(&conversation, "t1", "帶傘").await;
+    owner.finished("t1").await;
+
+    let opened = laptop
+        .ask("conversation.open", json!({"id": conversation}))
+        .await;
+    assert_eq!(opened["data"]["turns"][0]["user_text"], "帶傘");
+    laptop.say(&conversation, "t2", "剛才說什麼").await;
+    // Both see the answer, and it uses what the other device said.
+    for client in [&mut owner, &mut laptop] {
+        let turn = client.finished("t2").await;
+        assert!(turn["reply_text"].as_str().unwrap().contains("帶傘"));
+        assert_eq!(turn["device"], "筆電");
+    }
+
+    let trace = laptop.ask("turn.trace", json!({"turn_id": "t2"})).await;
+    let kinds: Vec<_> = trace["data"]["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| step["detail"]["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "received",
+            "context_built",
+            "model_called",
+            "first_token",
+            "completed"
+        ]
+    );
+
+    let devices = owner.ask("device.list", Value::Null).await;
+    assert_eq!(devices["data"]["items"][0]["online"], true);
+    let refused = laptop.ask("device.list", Value::Null).await;
+    assert_eq!(refused["data"]["code"], "forbidden");
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn strangers_are_turned_away() {
+    let folder = TempDir::new().unwrap();
+    let host = start(folder.path()).await.unwrap();
+    let (mut stranger, answer) = Client::connect(&host, "guess").await;
+    assert_eq!(answer["data"]["code"], "unauthorized");
+    assert!(stranger.next().await.is_none());
+
+    let mut early = Client::raw(&host).await;
+    let answer = early.ask("conversation.list", Value::Null).await;
+    assert_eq!(answer["data"]["code"], "hello_expected");
+
+    let mut old = Client::raw(&host).await;
+    old.send(&json!({"v": 99, "type": "hello", "data": {"token": OWNER, "device_name": ""}}))
+        .await;
+    assert_eq!(
+        old.next().await.unwrap()["data"]["code"],
+        "version_mismatch"
+    );
+
+    for (origin, allowed) in [("https://evil.example", false), ("tauri://localhost", true)] {
+        let mut request = format!("ws://{}/v1/ws", host.address())
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("origin", origin.parse().unwrap());
+        assert_eq!(connect_async(request).await.is_ok(), allowed, "{origin}");
+    }
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn conversations_survive_a_restart() {
+    let folder = TempDir::new().unwrap();
+    let host = start(folder.path()).await.unwrap();
+    let (mut client, _) = Client::connect(&host, OWNER).await;
+    let conversation = client.new_conversation().await;
+    client.say(&conversation, "t1", "鑰匙在抽屜").await;
+    client.finished("t1").await;
+    // Stopping mid-reply saves what was said so far.
+    client.say(&conversation, "t2", "慢慢說").await;
+    while client.next().await.unwrap()["type"] != "turn.delta" {}
+    host.stop().await;
+
+    let host = start(folder.path()).await.unwrap();
+    let (mut client, _) = Client::connect(&host, OWNER).await;
+    let opened = client
+        .ask("conversation.open", json!({"id": conversation}))
+        .await;
+    let turns = opened["data"]["turns"].as_array().unwrap();
+    assert_eq!(turns[0]["status"], "completed");
+    assert_eq!(turns[1]["status"], "cancelled");
+    assert!(!turns[1]["reply_text"].as_str().unwrap().is_empty());
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn only_one_host_per_data_folder() {
+    let folder = TempDir::new().unwrap();
+    let host = start(folder.path()).await.unwrap();
+    assert!(matches!(
+        start(folder.path()).await.err(),
+        Some(HostError::InUse(_))
+    ));
+    host.stop().await;
+    start(folder.path()).await.unwrap().stop().await;
+}
+
+#[tokio::test]
+async fn status_and_errors_are_specific() {
+    let folder = TempDir::new().unwrap();
+    let host = start(folder.path()).await.unwrap();
+    let (mut client, _) = Client::connect(&host, OWNER).await;
+    let status = client.ask("status.get", Value::Null).await;
+    assert_eq!(status["data"]["status"]["model_state"], "ready");
+    let missing = client.ask("conversation.open", json!({"id": "nope"})).await;
+    assert_eq!(missing["data"]["code"], "not_found");
+    client.send(&json!({"v": 1, "type": "make.coffee"})).await;
+    assert_eq!(client.next().await.unwrap()["data"]["code"], "bad_message");
+    let conversation = client.new_conversation().await;
+    let empty = client.say(&conversation, "t", "  ").await;
+    assert_eq!(empty["data"]["code"], "empty_message");
+    host.stop().await;
+}
+
+/// Acceptance: no key or token in the database, trace or config.
+#[tokio::test]
+async fn secrets_never_reach_the_disk_in_the_clear() {
+    const KEY: &str = "sk-very-secret-key";
+    let folder = TempDir::new().unwrap();
+    let mut config = HostConfig::load(folder.path()).unwrap();
+    config.model = "kind = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\napi_key_env = \"LOKI_TEST_ONLY_KEY\""
+        .parse()
+        .unwrap();
+    config.save(folder.path()).unwrap();
+    let error = start(folder.path()).await.err().unwrap().to_string();
+    assert!(error.contains("LOKI_TEST_ONLY_KEY is not set"), "{error}");
+
+    let secrets = folder.path().join(loki_server::SECRETS_FILE);
+    std::fs::write(&secrets, format!("LOKI_TEST_ONLY_KEY={KEY}\n")).unwrap();
+    let host = start(folder.path()).await.unwrap();
+    let (mut client, _) = Client::connect(&host, OWNER).await;
+    let added = client.ask("device.add", json!({"name": "x"})).await;
+    let token = added["data"]["token"].as_str().unwrap().to_owned();
+    let conversation = client.new_conversation().await;
+    client.say(&conversation, "t1", "hi").await;
+    let turn = client.finished("t1").await;
+    assert_eq!(turn["error"]["kind"], "unreachable");
+
+    let mut checked = 0;
+    for entry in std::fs::read_dir(folder.path()).unwrap() {
+        let path = entry.unwrap().path();
+        // Windows does not let anyone read the locked file; it is empty anyway.
+        if path == secrets || path.ends_with("loki.lock") {
+            continue;
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        for secret in [KEY, &token, OWNER] {
+            let found = bytes.windows(secret.len()).any(|w| w == secret.as_bytes());
+            assert!(!found, "{} contains a secret", path.display());
+        }
+        checked += 1;
+    }
+    assert!(checked >= 3);
+    host.stop().await;
+}

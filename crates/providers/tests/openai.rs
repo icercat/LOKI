@@ -1,0 +1,204 @@
+//! The real wire format, including the ways services misbehave.
+
+use std::time::Duration;
+
+use futures::StreamExt;
+use loki_core::slots::{
+    FinishReason, ModelError, ModelEvent, ModelMessage, ModelProvider, ModelRequest, Role,
+    TimeoutPhase,
+};
+use loki_protocol::Usage;
+use loki_providers::{OpenAiCompatible, OpenAiConfig, list_models};
+use serde_json::{Value, json};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{header, method, path},
+};
+
+fn provider(base: &str, extra: &str, key: Option<&str>) -> OpenAiCompatible {
+    let config: OpenAiConfig =
+        toml::from_str(&format!("base_url = \"{base}\"\nmodel = \"m\"\n{extra}")).unwrap();
+    OpenAiCompatible::new(config, key.map(str::to_owned)).unwrap()
+}
+
+fn hello() -> ModelRequest {
+    ModelRequest {
+        messages: vec![ModelMessage {
+            role: Role::User,
+            content: "hi".into(),
+        }],
+    }
+}
+
+async fn answer(response: ResponseTemplate) -> Result<Vec<ModelEvent>, ModelError> {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(response)
+        .mount(&server)
+        .await;
+    let stream = provider(&server.uri(), "", None)
+        .stream_chat(hello())
+        .await?;
+    let events: Vec<_> = stream.collect().await;
+    events.into_iter().collect()
+}
+
+fn sse(chunks: &[Value], done: bool) -> ResponseTemplate {
+    let mut body: String = chunks.iter().map(|c| format!("data: {c}\n\n")).collect();
+    if done {
+        body.push_str("data: [DONE]\n\n");
+    }
+    ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")
+}
+
+fn text(content: &str) -> Value {
+    json!({"choices": [{"delta": {"content": content}}]})
+}
+
+fn finish(reason: &str) -> Value {
+    json!({"choices": [{"delta": {}, "finish_reason": reason}]})
+}
+
+#[tokio::test]
+async fn reads_text_reasoning_and_usage() {
+    let events = answer(sse(
+        &[
+            json!({"choices": [{"delta": {"reasoning": "hmm"}}]}),
+            json!({"choices": [{"delta": {"reasoning_content": "ok"}}]}),
+            text("你"),
+            text("好"),
+            finish("length"),
+            json!({"choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 2}}),
+        ],
+        true,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        events,
+        [
+            ModelEvent::ReasoningDelta("hmm".into()),
+            ModelEvent::ReasoningDelta("ok".into()),
+            ModelEvent::TextDelta("你".into()),
+            ModelEvent::TextDelta("好".into()),
+            ModelEvent::Completed {
+                finish: FinishReason::Length,
+                usage: Some(Usage {
+                    prompt_tokens: 9,
+                    output_tokens: 2
+                })
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn accepts_services_that_never_send_done() {
+    let events = answer(sse(&[text("a"), finish("stop")], false))
+        .await
+        .unwrap();
+    assert!(matches!(
+        events.last(),
+        Some(ModelEvent::Completed { usage: None, .. })
+    ));
+}
+
+#[tokio::test]
+async fn a_stream_cut_short_is_an_interruption() {
+    let error = answer(sse(&[text("a")], false)).await.unwrap_err();
+    assert!(matches!(error, ModelError::Interrupted { .. }));
+}
+
+#[tokio::test]
+async fn an_error_inside_the_stream_keeps_its_message() {
+    let error = answer(sse(&[json!({"error": {"message": "out of memory"}})], true))
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "out of memory");
+}
+
+#[tokio::test]
+async fn garbage_is_an_invalid_response() {
+    let body = ResponseTemplate::new(200).set_body_raw("data: <html>\n\n", "text/event-stream");
+    assert!(matches!(
+        answer(body).await.unwrap_err(),
+        ModelError::InvalidResponse { .. }
+    ));
+}
+
+#[tokio::test]
+async fn http_errors_map_to_their_meaning() {
+    assert_eq!(
+        answer(ResponseTemplate::new(401)).await.unwrap_err(),
+        ModelError::Unauthorized
+    );
+    assert_eq!(
+        answer(ResponseTemplate::new(429).insert_header("retry-after", "7"))
+            .await
+            .unwrap_err(),
+        ModelError::RateLimited {
+            retry_after: Some(Duration::from_secs(7))
+        }
+    );
+    assert_eq!(
+        answer(ResponseTemplate::new(404).set_body_string("no such model"))
+            .await
+            .unwrap_err(),
+        ModelError::Rejected {
+            status: 404,
+            body: "no such model".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_closed_port_is_unreachable() {
+    let provider = provider("http://127.0.0.1:1/v1", "", None);
+    assert!(matches!(
+        provider.stream_chat(hello()).await.err().unwrap(),
+        ModelError::Unreachable { .. }
+    ));
+    assert!(matches!(
+        provider.health().await.unwrap_err(),
+        ModelError::Unreachable { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_silent_service_times_out() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
+        .mount(&server)
+        .await;
+    let provider = provider(&server.uri(), "first_token_timeout_seconds = 1", None);
+    assert_eq!(
+        provider.stream_chat(hello()).await.err().unwrap(),
+        ModelError::TimedOut {
+            phase: TimeoutPhase::FirstToken
+        }
+    );
+}
+
+#[tokio::test]
+async fn the_key_is_sent_but_never_recorded() {
+    let server = MockServer::start().await;
+    Mock::given(path("/models"))
+        .and(header("authorization", "Bearer s3cret"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "other"}]})))
+        .mount(&server)
+        .await;
+    let provider = provider(&server.uri(), "temperature = 0.6", Some("s3cret"));
+    assert_eq!(
+        provider.health().await.unwrap().model_available,
+        Some(false)
+    );
+    let wire = provider.wire_request(&hello());
+    assert!(!format!("{wire:?}").contains("s3cret"));
+    assert_eq!(wire.body["temperature"], json!(0.6));
+    assert!(wire.body.get("reasoning_effort").is_none());
+    assert_eq!(
+        list_models(&server.uri(), Some("s3cret")).await.unwrap(),
+        ["other"]
+    );
+}

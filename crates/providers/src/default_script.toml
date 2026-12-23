@@ -1,0 +1,50 @@
+# The pretend model's built-in lines. The first reply whose `match` appears in
+# the new message wins; the one without `match` answers everything else.
+#
+# fail: unreachable | unauthorized | rate_limited | timed_out | rejected
+#     | invalid_response | interrupted
+
+[[reply]]
+match = "斷線"
+text = "話說到一半，線路被剪斷，這條分支到此為"
+delta_ms = 60
+fail = "interrupted"
+
+[[reply]]
+match = "離線"
+text = ""
+fail = "unreachable"
+
+[[reply]]
+match = "金鑰"
+text = ""
+fail = "unauthorized"
+
+[[reply]]
+match = "逾時"
+text = ""
+first_token_ms = 1500
+fail = "timed_out"
+
+[[reply]]
+match = "剛才"
+text = "你剛才說的是「{previous}」。記得清楚，想賴也賴不掉。"
+
+[[reply]]
+match = "想一想"
+reasoning = "使用者要我想一想。先假裝沉思，再給一個聽起來深刻的答案。"
+text = "想過了。答案是先吃飯，其他的飯後再議。"
+first_token_ms = 500
+
+[[reply]]
+match = "慢"
+text = "好，慢慢來。每一個字都有自己的時間，這一句故意走得比平常久，方便你在中途按下停止。"
+first_token_ms = 1400
+delta_ms = 130
+
+[[reply]]
+match = "你是誰"
+text = "Loki。住在你的電腦裡，不是那個收集紀錄檔的，也沒有搶過誰的王座。目前這副腦袋是模擬的，接上真正的模型會聰明一點。"
+
+[[reply]]
+text = "收到「{message}」。現在回話的是模擬模型，台詞都是事先寫好的。"

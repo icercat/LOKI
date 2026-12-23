@@ -1,0 +1,182 @@
+use std::{
+    collections::HashMap,
+    fs::{self, File, TryLockError},
+    io,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+};
+
+use axum::{Router, routing::get};
+use loki_core::{Engine, EngineSettings, Store, StoreError};
+use loki_providers::{SlotError, build_slots};
+use thiserror::Error;
+use tokio::{net::TcpListener, task::JoinHandle};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    config::{ConfigError, HostConfig, load_personality, load_secrets},
+    socket,
+};
+
+pub const DATABASE_FILE: &str = "loki.db";
+const LOCK_FILE: &str = "loki.lock";
+const APP_ORIGINS: [&str; 3] = [
+    "tauri://localhost",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+];
+
+#[derive(Debug, Error)]
+pub enum HostError {
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
+    Slot(#[from] SlotError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("another Loki is already using {0}")]
+    InUse(PathBuf),
+    #[error("cannot listen on {address}: {source}")]
+    Listen {
+        address: SocketAddr,
+        source: io::Error,
+    },
+    #[error("{path}: {source}")]
+    Io { path: PathBuf, source: io::Error },
+}
+
+pub struct HostOptions {
+    pub data_dir: PathBuf,
+    /// Overrides the config file.
+    pub listen: Option<SocketAddr>,
+    /// The app that runs this host connects with this and may manage devices.
+    pub owner_token: Option<String>,
+    pub allowed_origins: Vec<String>,
+}
+
+pub(crate) struct HostState {
+    pub engine: Engine,
+    pub host_name: String,
+    pub owner_token: Option<String>,
+    pub allowed_origins: Vec<String>,
+    pub online: Mutex<HashMap<String, usize>>,
+    pub stopping: CancellationToken,
+}
+
+impl HostState {
+    pub fn online(&self) -> std::sync::MutexGuard<'_, HashMap<String, usize>> {
+        self.online.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A running host. Call [`Host::stop`] to save partial replies before exiting.
+pub struct Host {
+    address: SocketAddr,
+    state: Arc<HostState>,
+    task: JoinHandle<()>,
+    /// Released when dropped.
+    _lock: File,
+}
+
+fn lock(data_dir: &Path) -> Result<File, HostError> {
+    let path = data_dir.join(LOCK_FILE);
+    let failed = |source| HostError::Io {
+        path: path.clone(),
+        source,
+    };
+    let file = File::create(&path).map_err(failed)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(HostError::InUse(data_dir.to_owned())),
+        Err(TryLockError::Error(source)) => Err(failed(source)),
+    }
+}
+
+impl Host {
+    pub async fn start(options: HostOptions) -> Result<Self, HostError> {
+        let HostOptions {
+            data_dir,
+            listen,
+            owner_token,
+            allowed_origins,
+        } = options;
+        fs::create_dir_all(&data_dir).map_err(|source| HostError::Io {
+            path: data_dir.clone(),
+            source,
+        })?;
+        let lock = lock(&data_dir)?;
+
+        let config = HostConfig::load(&data_dir)?;
+        let secrets = load_secrets(&data_dir)?;
+        let secret = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .or_else(|| secrets.get(name).cloned())
+        };
+        let slots = build_slots(&config.model, &config.context, &secret)?;
+        let settings = EngineSettings {
+            system_prompt: load_personality(&data_dir)?,
+        };
+
+        let store = Store::open(&data_dir.join(DATABASE_FILE))?;
+        let unfinished = store.fail_unfinished()?;
+        if unfinished > 0 {
+            tracing::info!(unfinished, "marked replies cut short by the last exit");
+        }
+
+        let address = listen.unwrap_or(config.server.listen);
+        let listening = |source| HostError::Listen { address, source };
+        let listener = TcpListener::bind(address).await.map_err(listening)?;
+        let address = listener.local_addr().map_err(listening)?;
+
+        let state = Arc::new(HostState {
+            engine: Engine::new(Arc::new(store), slots.model, slots.context, settings),
+            host_name: gethostname::gethostname().to_string_lossy().into_owned(),
+            owner_token,
+            allowed_origins: APP_ORIGINS
+                .map(str::to_owned)
+                .into_iter()
+                .chain(config.server.allowed_origins)
+                .chain(allowed_origins)
+                .collect(),
+            online: Mutex::default(),
+            stopping: CancellationToken::new(),
+        });
+        let router = Router::new()
+            .route("/health", get(|| async { "ok" }))
+            .route("/v1/ws", get(socket::upgrade))
+            .with_state(Arc::clone(&state));
+        let stopping = state.stopping.clone();
+        let task = tokio::spawn(async move {
+            let serving = axum::serve(listener, router)
+                .with_graceful_shutdown(async move { stopping.cancelled().await });
+            if let Err(error) = serving.await {
+                tracing::error!(%error, "the host stopped serving");
+            }
+        });
+        tracing::info!(%address, "listening");
+        Ok(Self {
+            address,
+            state,
+            task,
+            _lock: lock,
+        })
+    }
+
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    pub async fn stop(self) {
+        self.state.engine.shut_down().await;
+        self.state.stopping.cancel();
+        let abort = self.task.abort_handle();
+        if tokio::time::timeout(std::time::Duration::from_secs(3), self.task)
+            .await
+            .is_err()
+        {
+            abort.abort();
+        }
+    }
+}

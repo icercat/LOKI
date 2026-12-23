@@ -1,0 +1,173 @@
+//! The stable slot interfaces. Each is chosen by `kind` in the config file and
+//! every implementation must pass the shared contract tests in `loki-providers`.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::stream::BoxStream;
+use loki_protocol::Usage;
+use serde_json::Value;
+use thiserror::Error;
+
+pub type ModelStream = BoxStream<'static, Result<ModelEvent, ModelError>>;
+
+#[async_trait]
+pub trait ModelProvider: Send + Sync {
+    fn descriptor(&self) -> ModelDescriptor;
+
+    async fn health(&self) -> Result<ModelHealth, ModelError>;
+
+    /// The exact request `stream_chat` will send, without credentials.
+    /// Core records it before calling, so failed calls are visible too.
+    fn wire_request(&self, request: &ModelRequest) -> WireRequest;
+
+    /// Dropping the stream cancels the upstream request.
+    async fn stream_chat(&self, request: ModelRequest) -> Result<ModelStream, ModelError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelDescriptor {
+    pub kind: String,
+    pub model: String,
+    pub context_tokens: u32,
+    /// Room kept free for the reply when the prompt is built.
+    pub max_output_tokens: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelHealth {
+    /// `None` when the service cannot list its models.
+    pub model_available: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WireRequest {
+    pub endpoint: String,
+    pub body: Value,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelRequest {
+    pub messages: Vec<ModelMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelMessage {
+    pub role: Role,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    System,
+    User,
+    Assistant,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::User => "user",
+            Self::Assistant => "assistant",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ModelEvent {
+    TextDelta(String),
+    /// Model thinking. Kept in the trace, never part of the reply or later prompts.
+    ReasoningDelta(String),
+    /// Exactly once, always last on success.
+    Completed {
+        finish: FinishReason,
+        usage: Option<Usage>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FinishReason {
+    Stop,
+    Length,
+    Other(String),
+}
+
+impl FinishReason {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Stop => "stop",
+            Self::Length => "length",
+            Self::Other(other) => other,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeoutPhase {
+    Connect,
+    FirstToken,
+    Idle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ModelError {
+    #[error("{detail}")]
+    Unreachable { detail: String },
+    #[error("the service rejected the API key")]
+    Unauthorized,
+    #[error("too many requests{}", retry_after.map(|d| format!(", retry after {}s", d.as_secs())).unwrap_or_default())]
+    RateLimited { retry_after: Option<Duration> },
+    #[error("timed out ({phase:?})")]
+    TimedOut { phase: TimeoutPhase },
+    #[error("HTTP {status}")]
+    Rejected { status: u16, body: String },
+    #[error("{detail}")]
+    InvalidResponse { detail: String },
+    #[error("{detail}")]
+    Interrupted { detail: String },
+}
+
+#[async_trait]
+pub trait ContextBuilder: Send + Sync {
+    async fn build(&self, input: ContextInput) -> Result<BuiltContext, ContextError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredMessage {
+    pub id: String,
+    pub role: Role,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextInput {
+    pub system_prompt: String,
+    /// Oldest first. Excludes the new message.
+    pub history: Vec<StoredMessage>,
+    pub user_message: String,
+    pub budget_tokens: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltContext {
+    pub messages: Vec<ModelMessage>,
+    /// Ids of the history messages that made it in, oldest first.
+    pub included: Vec<String>,
+    pub omitted: u32,
+    pub estimated_tokens: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ContextError {
+    #[error("the message needs about {estimated} tokens, but only {budget} fit")]
+    MessageTooLong { estimated: u32, budget: u32 },
+    /// For example a remote implementation that is down.
+    #[error("{detail}")]
+    Failed { detail: String },
+}
+
+/// Local and infallible by design; never a remote call.
+pub trait TokenCounter: Send + Sync {
+    fn count(&self, text: &str) -> u32;
+}

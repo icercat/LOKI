@@ -1,0 +1,25 @@
+# Loki 的設定。修改後重新啟動 Loki 生效。
+
+[server]
+# 要讓區網內的其他裝置連線，改為 "0.0.0.0:8765"。連線內容沒有加密，只適合可信任的網路。
+listen = "127.0.0.1:8765"
+
+# 模擬模型，不需要任何服務。
+[model]
+kind = "scripted"
+
+# 改用 Ollama 或其他 OpenAI 相容服務時，以下列內容取代上面的 [model]：
+#
+# [model]
+# kind = "openai_compatible"
+# base_url = "http://127.0.0.1:11434/v1"
+# model = "qwen3.5:9b"
+# api_key_env = "LOKI_MODEL_API_KEY"   # 需要金鑰時才加，金鑰寫在同一資料夾的 .env
+# context_tokens = 32768               # Ollama 端也要設為相同長度
+# max_output_tokens = 2048
+# temperature = 0.6
+# reasoning_effort = "none"            # 關閉思考；服務不支援時刪除這行
+
+[context]
+kind = "recent_messages"
+token_counter = "heuristic"

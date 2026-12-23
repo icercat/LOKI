@@ -1,0 +1,398 @@
+//! One WebSocket connection: authenticate, then relay requests and events.
+
+use std::{sync::Arc, time::Duration};
+
+use axum::{
+    extract::{
+        State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
+    },
+    http::{HeaderMap, StatusCode, header::ORIGIN},
+    response::{IntoResponse, Response},
+};
+use loki_core::{EngineError, Event, StoreError, slots::ModelError, store::NewTurn};
+use loki_protocol::{
+    ClientEnvelope, ClientMessage, HostStatus, ModelState, PROTOCOL_VERSION, ServerEnvelope,
+    ServerMessage,
+};
+use tokio::{
+    sync::{broadcast::error::RecvError, mpsc},
+    time::{Instant, interval, timeout},
+};
+
+use crate::host::HostState;
+
+const MAX_MESSAGE_BYTES: usize = 512 * 1024;
+const MAX_NAME_CHARS: usize = 40;
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// Also how long a revoked device can stay connected at most.
+const CHECK_EVERY: Duration = Duration::from_secs(15);
+const SILENCE_LIMIT: Duration = Duration::from_secs(50);
+
+struct Peer {
+    name: String,
+    /// `None` for the owner app, which is not a registered device.
+    device_id: Option<String>,
+}
+
+struct Closed;
+
+pub(crate) async fn upgrade(
+    State(state): State<Arc<HostState>>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    // Browsers always send an origin, so a web page cannot reach the host.
+    if let Some(origin) = headers.get(ORIGIN) {
+        let allowed = origin
+            .to_str()
+            .is_ok_and(|origin| state.allowed_origins.iter().any(|known| known == origin));
+        if !allowed {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+    upgrade
+        .max_message_size(MAX_MESSAGE_BYTES)
+        .on_upgrade(move |socket| async move {
+            let mut connection = Connection { socket, state };
+            // Closing is the normal way for a connection to end.
+            let _ = connection.serve().await;
+        })
+}
+
+struct Connection {
+    socket: WebSocket,
+    state: Arc<HostState>,
+}
+
+impl Connection {
+    async fn send(
+        &mut self,
+        request_id: Option<String>,
+        message: ServerMessage,
+    ) -> Result<(), Closed> {
+        let envelope = ServerEnvelope {
+            v: PROTOCOL_VERSION,
+            request_id,
+            message,
+        };
+        let json = serde_json::to_string(&envelope).map_err(|_| Closed)?;
+        self.socket
+            .send(Message::Text(json.into()))
+            .await
+            .map_err(|_| Closed)
+    }
+
+    async fn refuse(&mut self, code: &str, message: &str) -> Closed {
+        let _ = self.send(None, error(code, message)).await;
+        let _ = self.socket.send(Message::Close(None)).await;
+        Closed
+    }
+
+    async fn serve(&mut self) -> Result<(), Closed> {
+        let peer = self.greet().await?;
+        if let Some(id) = &peer.device_id {
+            *self.state.online().entry(id.clone()).or_default() += 1;
+        }
+        let result = self.relay(&peer).await;
+        if let Some(id) = &peer.device_id {
+            let mut online = self.state.online();
+            if let Some(count) = online.get_mut(id) {
+                *count -= 1;
+                if *count == 0 {
+                    online.remove(id);
+                }
+            }
+        }
+        result
+    }
+
+    async fn greet(&mut self) -> Result<Peer, Closed> {
+        let first = match timeout(HELLO_TIMEOUT, self.socket.recv()).await {
+            Ok(Some(Ok(Message::Text(text)))) => text,
+            _ => return Err(self.refuse("hello_expected", "send hello first").await),
+        };
+        let Ok(envelope) = serde_json::from_str::<ClientEnvelope>(&first) else {
+            return Err(self.refuse("hello_expected", "send hello first").await);
+        };
+        if envelope.v != PROTOCOL_VERSION {
+            let message = format!("this host speaks protocol version {PROTOCOL_VERSION}");
+            return Err(self.refuse("version_mismatch", &message).await);
+        }
+        let ClientMessage::Hello { token, device_name } = envelope.message else {
+            return Err(self.refuse("hello_expected", "send hello first").await);
+        };
+
+        let is_owner = self
+            .state
+            .owner_token
+            .as_deref()
+            .is_some_and(|owner| same(owner.as_bytes(), token.as_bytes()));
+        let peer = if is_owner {
+            Peer {
+                name: clean_name(&device_name).unwrap_or_else(|| self.state.host_name.clone()),
+                device_id: None,
+            }
+        } else {
+            match self.state.engine.store().authenticate(&token) {
+                Ok(Some(device)) => Peer {
+                    name: device.name,
+                    device_id: Some(device.id),
+                },
+                Ok(None) => return Err(self.refuse("unauthorized", "unknown token").await),
+                Err(problem) => {
+                    tracing::error!(%problem, "could not check a token");
+                    return Err(self.refuse("internal", "the host has a problem").await);
+                }
+            }
+        };
+        let welcome = ServerMessage::Welcome {
+            host_name: self.state.host_name.clone(),
+            device_name: peer.name.clone(),
+            owner: peer.device_id.is_none(),
+        };
+        self.send(envelope.request_id, welcome).await?;
+        Ok(peer)
+    }
+
+    async fn relay(&mut self, peer: &Peer) -> Result<(), Closed> {
+        let mut events = self.state.engine.subscribe();
+        let (slow, mut slow_answers) = mpsc::unbounded_channel();
+        let stopping = self.state.stopping.clone();
+        let mut check = interval(CHECK_EVERY);
+        let mut heard_at = Instant::now();
+        let mut opened: Option<String> = None;
+
+        loop {
+            tokio::select! {
+                () = stopping.cancelled() => {
+                    let _ = self.socket.send(Message::Close(None)).await;
+                    return Ok(());
+                }
+                incoming = self.socket.recv() => {
+                    heard_at = Instant::now();
+                    match incoming {
+                        Some(Ok(Message::Text(text))) => {
+                            let Ok(envelope) = serde_json::from_str::<ClientEnvelope>(&text) else {
+                                self.send(None, error("bad_message", "not a known message")).await?;
+                                continue;
+                            };
+                            let id = envelope.request_id;
+                            if envelope.message == ClientMessage::StatusGet {
+                                // Asks the model service, so it must not hold up the rest.
+                                let (state, slow) = (Arc::clone(&self.state), slow.clone());
+                                tokio::spawn(async move {
+                                    let _ = slow.send((id, status(&state).await));
+                                });
+                                continue;
+                            }
+                            if let ClientMessage::ConversationOpen { id } = &envelope.message {
+                                opened = Some(id.clone());
+                            }
+                            let answer = handle(&self.state, peer, envelope.message)
+                                .unwrap_or_else(|problem| describe(&problem));
+                            self.send(id, answer).await?;
+                        }
+                        Some(Ok(Message::Close(_)) | Err(_)) | None => return Ok(()),
+                        Some(Ok(_)) => {}
+                    }
+                }
+                Some((id, answer)) = slow_answers.recv() => self.send(id, answer).await?,
+                event = events.recv() => match event {
+                    Ok(event) => {
+                        if let Some(message) = relayed(event, opened.as_deref()) {
+                            self.send(None, message).await?;
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => self.send(None, ServerMessage::Resync).await?,
+                    Err(RecvError::Closed) => return Ok(()),
+                },
+                _ = check.tick() => {
+                    if let Some(id) = &peer.device_id {
+                        let active = self.state.engine.store().device_is_active(id);
+                        if matches!(active, Ok(false)) {
+                            return Err(self.refuse("unauthorized", "this device was removed").await);
+                        }
+                    }
+                    if heard_at.elapsed() > SILENCE_LIMIT {
+                        return Ok(());
+                    }
+                    self.socket.send(Message::Ping(Vec::new().into())).await.map_err(|_| Closed)?;
+                }
+            }
+        }
+    }
+}
+
+/// Compares without revealing how much matched.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |diff, (x, y)| diff | (x ^ y)) == 0
+}
+
+fn clean_name(name: &str) -> Option<String> {
+    let name: String = name
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NAME_CHARS)
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
+fn error(code: &str, message: &str) -> ServerMessage {
+    ServerMessage::Error {
+        code: code.into(),
+        message: message.into(),
+    }
+}
+
+fn describe(problem: &EngineError) -> ServerMessage {
+    let code = match problem {
+        EngineError::EmptyMessage => "empty_message",
+        EngineError::Store(StoreError::NotFound) => "not_found",
+        EngineError::Store(StoreError::NotRetryable) => "not_retryable",
+        EngineError::Store(problem) => {
+            tracing::error!(%problem, "request failed");
+            return error("internal", "the host could not read or save its data");
+        }
+    };
+    error(code, &problem.to_string())
+}
+
+/// Conversation details go only to connections that have it open.
+fn relayed(event: Event, opened: Option<&str>) -> Option<ServerMessage> {
+    let is_open = |id: &str| opened == Some(id);
+    Some(match event {
+        Event::ConversationChanged(conversation) => {
+            ServerMessage::ConversationChanged { conversation }
+        }
+        Event::ConversationRemoved(id) => ServerMessage::ConversationRemoved { id },
+        Event::TurnStatus(turn) if is_open(&turn.conversation_id) => {
+            ServerMessage::TurnStatus { turn }
+        }
+        Event::Delta {
+            turn_id,
+            conversation_id,
+            offset,
+            text,
+        } if is_open(&conversation_id) => ServerMessage::TurnDelta {
+            turn_id,
+            conversation_id,
+            offset,
+            text,
+        },
+        Event::Step {
+            conversation_id,
+            step,
+        } if is_open(&conversation_id) => ServerMessage::TurnStep {
+            conversation_id,
+            step,
+        },
+        _ => return None,
+    })
+}
+
+fn handle(
+    state: &HostState,
+    peer: &Peer,
+    message: ClientMessage,
+) -> Result<ServerMessage, EngineError> {
+    let engine = &state.engine;
+    let is_device_message = matches!(
+        message,
+        ClientMessage::DeviceAdd { .. }
+            | ClientMessage::DeviceList
+            | ClientMessage::DeviceRevoke { .. }
+    );
+    if is_device_message && peer.device_id.is_some() {
+        return Ok(error(
+            "forbidden",
+            "only the host's own app manages devices",
+        ));
+    }
+    Ok(match message {
+        ClientMessage::Hello { .. } => error("bad_message", "already connected"),
+        ClientMessage::ConversationList => ServerMessage::ConversationList {
+            items: engine.store().conversations()?,
+        },
+        ClientMessage::ConversationOpen { id } => {
+            let (conversation, turns) = engine.snapshot(&id)?;
+            ServerMessage::ConversationSnapshot {
+                conversation,
+                turns,
+            }
+        }
+        ClientMessage::ConversationCreate => ServerMessage::ConversationChanged {
+            conversation: engine.create_conversation()?,
+        },
+        ClientMessage::ConversationDelete { id } => {
+            engine.delete_conversation(&id)?;
+            ServerMessage::Ok
+        }
+        ClientMessage::TurnStart {
+            turn_id,
+            conversation_id,
+            text,
+        } => ServerMessage::TurnStatus {
+            turn: engine.start_turn(&NewTurn {
+                turn_id: &turn_id,
+                conversation_id: &conversation_id,
+                text: text.trim(),
+                device: &peer.name,
+            })?,
+        },
+        ClientMessage::TurnCancel { turn_id } => {
+            engine.cancel_turn(&turn_id)?;
+            ServerMessage::Ok
+        }
+        ClientMessage::TurnRetry { turn_id, retry_of } => ServerMessage::TurnStatus {
+            turn: engine.retry_turn(&turn_id, &retry_of, &peer.name)?,
+        },
+        ClientMessage::TurnTrace { turn_id } => ServerMessage::TurnTrace {
+            steps: engine.store().trace(&turn_id)?,
+            turn_id,
+        },
+        // Answered separately because it waits for the model service.
+        ClientMessage::StatusGet => ServerMessage::Ok,
+        ClientMessage::DeviceAdd { name } => match clean_name(&name) {
+            Some(name) => {
+                let (device, token) = engine.store().add_device(&name)?;
+                ServerMessage::DeviceAdded { device, token }
+            }
+            None => error("bad_message", "the device needs a name"),
+        },
+        ClientMessage::DeviceList => {
+            let online = state.online();
+            let mut items = engine.store().devices()?;
+            for device in &mut items {
+                device.online = online.contains_key(&device.id);
+            }
+            ServerMessage::DeviceList { items }
+        }
+        ClientMessage::DeviceRevoke { id } => {
+            engine.store().revoke_device(&id)?;
+            ServerMessage::Ok
+        }
+    })
+}
+
+async fn status(state: &HostState) -> ServerMessage {
+    let model = state.engine.model();
+    let descriptor = model.descriptor();
+    let model_state = match model.health().await {
+        Ok(health) if health.model_available == Some(false) => ModelState::ModelMissing,
+        Ok(_) => ModelState::Ready,
+        Err(ModelError::Unauthorized) => ModelState::Unauthorized,
+        Err(_) => ModelState::Unreachable,
+    };
+    ServerMessage::Status {
+        status: HostStatus {
+            host_name: state.host_name.clone(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            model_slot: descriptor.kind,
+            model: descriptor.model,
+            model_state,
+            context_tokens: descriptor.context_tokens,
+        },
+    }
+}
