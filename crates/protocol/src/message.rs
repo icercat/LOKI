@@ -1,0 +1,158 @@
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::{Conversation, Device, HostStatus, TraceStep, TurnView};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ClientEnvelope {
+    pub v: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub request_id: Option<String>,
+    #[serde(flatten)]
+    pub message: ClientMessage,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(tag = "type", content = "data")]
+pub enum ClientMessage {
+    /// Always the first message. The token travels here, never in the URL.
+    #[serde(rename = "hello")]
+    Hello { token: String, device_name: String },
+    #[serde(rename = "conversation.list")]
+    ConversationList,
+    /// Returns a snapshot and subscribes this connection to live updates.
+    #[serde(rename = "conversation.open")]
+    ConversationOpen { id: String },
+    #[serde(rename = "conversation.create")]
+    ConversationCreate,
+    #[serde(rename = "conversation.delete")]
+    ConversationDelete { id: String },
+    /// `turn_id` is chosen by the app, so sending twice is harmless.
+    #[serde(rename = "turn.start")]
+    TurnStart {
+        turn_id: String,
+        conversation_id: String,
+        text: String,
+    },
+    #[serde(rename = "turn.cancel")]
+    TurnCancel { turn_id: String },
+    #[serde(rename = "turn.retry")]
+    TurnRetry { turn_id: String, retry_of: String },
+    #[serde(rename = "turn.trace")]
+    TurnTrace { turn_id: String },
+    #[serde(rename = "status.get")]
+    StatusGet,
+    #[serde(rename = "device.add")]
+    DeviceAdd { name: String },
+    #[serde(rename = "device.list")]
+    DeviceList,
+    #[serde(rename = "device.revoke")]
+    DeviceRevoke { id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ServerEnvelope {
+    pub v: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub request_id: Option<String>,
+    #[serde(flatten)]
+    pub message: ServerMessage,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(tag = "type", content = "data")]
+pub enum ServerMessage {
+    #[serde(rename = "welcome")]
+    Welcome {
+        host_name: String,
+        device_name: String,
+        /// True for the app that runs this host; only it may manage devices.
+        owner: bool,
+    },
+    #[serde(rename = "conversation.list")]
+    ConversationList { items: Vec<Conversation> },
+    #[serde(rename = "conversation.snapshot")]
+    ConversationSnapshot {
+        conversation: Conversation,
+        turns: Vec<TurnView>,
+    },
+    #[serde(rename = "conversation.changed")]
+    ConversationChanged { conversation: Conversation },
+    #[serde(rename = "conversation.removed")]
+    ConversationRemoved { id: String },
+    #[serde(rename = "turn.status")]
+    TurnStatus { turn: TurnView },
+    /// `offset` counts UTF-16 units, matching `String.length` in the app.
+    #[serde(rename = "turn.delta")]
+    TurnDelta {
+        turn_id: String,
+        conversation_id: String,
+        offset: u32,
+        text: String,
+    },
+    #[serde(rename = "turn.step")]
+    TurnStep {
+        conversation_id: String,
+        step: TraceStep,
+    },
+    #[serde(rename = "turn.trace")]
+    TurnTrace {
+        turn_id: String,
+        steps: Vec<TraceStep>,
+    },
+    #[serde(rename = "status")]
+    Status { status: HostStatus },
+    #[serde(rename = "device.list")]
+    DeviceList { items: Vec<Device> },
+    /// The only time the token is ever shown.
+    #[serde(rename = "device.added")]
+    DeviceAdded { device: Device, token: String },
+    #[serde(rename = "ok")]
+    Ok,
+    /// Updates were lost; the app must open its conversation again.
+    #[serde(rename = "resync")]
+    Resync,
+    #[serde(rename = "error")]
+    Error { code: String, message: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_message_uses_the_documented_shape() {
+        let json = r#"{"v":1,"request_id":"r1","type":"turn.start",
+            "data":{"turn_id":"t","conversation_id":"c","text":"hi"}}"#;
+        let parsed: ClientEnvelope = serde_json::from_str(json).unwrap();
+        assert_eq!(parsed.request_id.as_deref(), Some("r1"));
+        assert_eq!(
+            parsed.message,
+            ClientMessage::TurnStart {
+                turn_id: "t".into(),
+                conversation_id: "c".into(),
+                text: "hi".into()
+            }
+        );
+    }
+
+    #[test]
+    fn messages_without_data_round_trip() {
+        let parsed: ClientEnvelope =
+            serde_json::from_str(r#"{"v":1,"type":"status.get"}"#).unwrap();
+        assert_eq!(parsed.message, ClientMessage::StatusGet);
+        let out = serde_json::to_string(&ServerEnvelope {
+            v: 1,
+            request_id: None,
+            message: ServerMessage::Ok,
+        })
+        .unwrap();
+        assert_eq!(out, r#"{"v":1,"type":"ok"}"#);
+    }
+}
