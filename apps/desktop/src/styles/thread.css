@@ -163,9 +163,7 @@
   z-index: 1;
   line-height: 0;
   transform: translateX(-50%);
-  filter: drop-shadow(0 3px 3px var(--shade))
-    drop-shadow(0 0 1px light-dark(transparent, rgb(255 255 255 / 0.7)))
-    drop-shadow(0 0 1px light-dark(transparent, rgb(255 255 255 / 0.7)));
+  filter: drop-shadow(0 3px 3px var(--shade));
 }
 
 .moment.is-now {
@@ -581,8 +579,7 @@
 }
 
 .start-mark {
-  filter: drop-shadow(0 8px 8px var(--shade))
-    drop-shadow(0 0 1px light-dark(transparent, rgb(255 255 255 / 0.7)));
+  filter: drop-shadow(0 8px 8px var(--shade));
 }
 
 .start-words {

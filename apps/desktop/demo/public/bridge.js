@@ -22,6 +22,19 @@
     value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0",
   });
 
+  // A page shown inside another may be refused storage: remember until it closes.
+  try {
+    window.localStorage.getItem("");
+  } catch {
+    const kept = new Map();
+    const storage = {
+      getItem: (key) => kept.get(key) ?? null,
+      setItem: (key, value) => void kept.set(key, String(value)),
+      removeItem: (key) => void kept.delete(key),
+    };
+    Object.defineProperty(window, "localStorage", { value: storage });
+  }
+
   // The page around cannot always hear keys pressed in here.
   window.addEventListener("keydown", (event) => {
     if (!event.ctrlKey || !event.altKey || event.code !== "KeyL") return;
@@ -32,9 +45,9 @@
   // The app needs a computer's width. On a phone its list slides over instead.
   const narrow = document.createElement("style");
   narrow.textContent = `@media (max-width: 640px) {
-    .app, .app.has-sheet { grid-template-columns: minmax(0, 1fr); }
-    .sidebar { display: none; }
-    .show-list .sidebar { display: flex; position: fixed; inset: 0; z-index: 9; background: Canvas; }
+    html .app, html .app.has-sheet { grid-template-columns: minmax(0, 1fr); }
+    html .sidebar { display: none; }
+    html.show-list .sidebar { display: flex; position: fixed; inset: 0; z-index: 9; background: Canvas; }
   }`;
   document.head.append(narrow);
   const root = document.documentElement;
