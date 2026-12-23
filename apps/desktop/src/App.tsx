@@ -30,13 +30,15 @@ export function App() {
   const isBlocked = session.error !== null || refusal !== null;
 
   return (
-    <div className={`app ${hasSheet && !isBlocked ? "has-sheet" : ""}`}>
-      <Sidebar />
-      {isBlocked ? <Blocked error={session.error} refusal={refusal} /> : <Thread />}
-      {hasSheet && !isBlocked && <TraceSheet />}
+    <>
+      <div className={`app ${hasSheet && !isBlocked ? "has-sheet" : ""}`}>
+        <Sidebar />
+        {isBlocked ? <Blocked error={session.error} refusal={refusal} /> : <Thread />}
+        {hasSheet && !isBlocked && <TraceSheet />}
+      </div>
       {settingsOpen && <Settings />}
       <Notice />
-    </div>
+    </>
   );
 }
 

@@ -1,5 +1,38 @@
 # Loki
 
+個人 AI 代理。桌面 App 內含主機，資料存在本機的 SQLite。
+
+## 執行
+
+需要 Rust 1.92、Node 與 pnpm。
+
+```bash
+pnpm install
+cd apps/desktop
+pnpm tauri dev                  # 開發
+pnpm tauri build --bundles app  # 建置 macOS App
+```
+
+第一次啟動使用模擬模型，不需要任何服務。Ollama 或其他 OpenAI 相容服務在「設定」切換。
+`LOKI_DATA_DIR` 可指定另一個資料夾，試用時不影響正式資料。
+
+只執行主機：
+
+```bash
+cargo run -p loki-server -- run
+cargo run -p loki-server -- device add 筆電
+```
+
+測試：`cargo test --workspace`、`cd apps/desktop && pnpm test`
+
+設計文件：`docs/superpowers/specs/2026-12-24-loki-rewrite-design.md`
+
+---
+
+以下是舊版 Python（`client/`、`server/`）的說明，尚未移除。
+
+# Loki
+
 Personal local AI agent with a Server (Core) and Windows Client (Edge).
 
 ## Repository layout
