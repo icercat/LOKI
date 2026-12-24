@@ -41,17 +41,23 @@ A theme supplies `--accent`, `--ground` and `--ink`; `--on-accent` is whichever 
 
 The accent is for send, what is switched on, the highlighted value of a chart and the small mark on the open conversation. It is never a text colour. Status colours are only for status.
 
+Two more places carry colour because it is the content: photos, and temperature, where the same degrees have the same colour in every reply.
+
 ## Conversation
 
 - Your message is a raised bubble on the right. Loki's reply is plain text on the sheet; only its parts are cards.
 - When a message was tried more than once, its attempts stand on a hairline above the reply. Each opens its trace.
 - The character stands by the newest answer and says what it is doing.
 - A command is shown in full, with its reason first and the folder it runs in. What the app finds risky is red; what the reviewer doubts is a line of its own.
+- Photos are the only things that lie askew. A pile is a stack of prints: a white margin, an uneven fan, a shadow on whatever lies below. Dragging the top one aside slips it under the others. Spread out, all outer edges meet the tray and each photo keeps its proportions; only a very long or tall one is cropped until it is opened.
+- Of things compared side by side, the one Loki would take lies one layer higher and has the solid button.
+- Of steps to follow, only the one at hand is a raised card; the others lie on the tray.
+- What the reader turned to in a part (the photo on top, the step, the answers) stays when they come back to the conversation.
 - What a dream changed lies in the memory page. Two memories that disagree share one well: delete one, or keep both.
 
 ## Motion
 
-120 to 240ms, only `transform`, `opacity` and colour. Raised things sink slightly when pressed; the key of a segmented control slides. Nothing loops except the character. Reduced motion removes all of it.
+120 to 240ms, only `transform`, `opacity` and colour. Raised things sink slightly when pressed; the key of a segmented control slides. Nothing loops except the character. A photo that goes to the back of a pile takes 360ms, because it travels out and in again. Reduced motion removes all of it.
 
 ## Rules
 
