@@ -36,11 +36,19 @@ async fn start(folder: &Path) -> Result<Host, HostError> {
 }
 
 async fn start_on(folder: &Path, listen: &str) -> Result<Host, HostError> {
+    start_with_owner(folder, listen, Some(OWNER.into())).await
+}
+
+async fn start_with_owner(
+    folder: &Path,
+    listen: &str,
+    owner_token: Option<String>,
+) -> Result<Host, HostError> {
     choose_storage(folder);
     Host::start(HostOptions {
         data_dir: folder.to_owned(),
         listen: Some(listen.parse().unwrap()),
-        owner_token: Some(OWNER.into()),
+        owner_token,
         allowed_origins: Vec::new(),
         personality: None,
         voice: None,
@@ -133,6 +141,54 @@ impl Client {
         )
         .await
     }
+}
+
+#[tokio::test]
+async fn only_the_designated_device_can_configure_a_standalone_server() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path();
+    choose_storage(path);
+    let store = loki_server::open_configured_store(path).await.unwrap();
+    let (device, token) = store.add_device("manager").await.unwrap();
+    let (_, other) = store.add_device("other").await.unwrap();
+    drop(store);
+    loki_server::set_setting(path, "server.settings_device", &device.id).unwrap();
+    let mut control = loki_server::Control::take(path).unwrap();
+    let host = start_with_owner(path, "127.0.0.1:0", None).await.unwrap();
+    let (mut guest, welcome) = Client::connect(&host, &other).await;
+    assert_eq!(welcome["data"]["can_configure"], false);
+    let section = json!({"section": "reply"});
+    for (kind, data) in [
+        ("settings.get", section.clone()),
+        ("settings.restart", Value::Null),
+    ] {
+        let answer = guest.ask(kind, data).await;
+        assert_eq!(answer["data"]["code"], "forbidden");
+    }
+    let (mut admin, welcome) = Client::connect(&host, &token).await;
+    assert_eq!(welcome["data"]["can_configure"], true);
+    assert_eq!(welcome["data"]["owner"], false);
+    let denied = admin.ask("settings.get", json!({"section":"server"})).await;
+    assert_eq!(denied["data"]["code"], "unknown_section");
+    let before = admin.ask("settings.get", section.clone()).await;
+    let mut change =
+        json!({"section":"reply", "previous":before["data"]["text"], "text":"components = false"});
+    let denied = guest.ask("settings.set", change.clone()).await;
+    assert_eq!(denied["data"]["code"], "forbidden");
+    let saved = admin.ask("settings.set", change.clone()).await;
+    assert_eq!(saved["type"], "settings.value", "{saved}");
+    assert!(!HostConfig::look(path).unwrap().reply.components);
+    let conflict = admin.ask("settings.set", change.clone()).await;
+    assert_eq!(conflict["data"]["code"], "conflict");
+    change["previous"] = saved["data"]["text"].clone();
+    change["text"] = json!("components = 42");
+    let invalid = admin.ask("settings.set", change).await;
+    assert_eq!(invalid["data"]["code"], "invalid_settings");
+    assert!(!HostConfig::look(path).unwrap().reply.components);
+    let restart = admin.ask("settings.restart", Value::Null).await;
+    assert_eq!(restart["type"], "ok");
+    assert_eq!(control.next().await, loki_server::Action::Restart);
+    host.stop().await;
 }
 
 #[tokio::test]

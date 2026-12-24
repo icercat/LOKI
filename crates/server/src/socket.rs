@@ -52,6 +52,10 @@ struct Peer {
 }
 
 impl Peer {
+    fn can_configure(&self, state: &HostState) -> bool {
+        self.device_id.is_some() && self.device_id == state.settings_device
+    }
+
     fn origin(&self) -> Origin {
         match self.device_id {
             None => Origin::Host,
@@ -179,6 +183,7 @@ impl Connection {
             host_name: self.state.host_name.clone(),
             device_name: peer.name.clone(),
             owner: peer.device_id.is_none(),
+            can_configure: peer.can_configure(&self.state),
         };
         self.send(envelope.request_id, welcome).await?;
         Ok(peer)
@@ -373,6 +378,65 @@ fn relayed(event: Event, opened: Option<&str>, has_avatar: bool) -> Option<Serve
     })
 }
 
+async fn remote_settings(
+    state: &HostState,
+    peer: &Peer,
+    section: String,
+    change: Option<(String, String)>,
+) -> ServerMessage {
+    if !peer.can_configure(state) {
+        return error("forbidden", "settings access required");
+    }
+    if !matches!(
+        section.as_str(),
+        "model"
+            | "context"
+            | "memory"
+            | "dream"
+            | "reply"
+            | "voice"
+            | "hearing"
+            | "search"
+            | "tools"
+            | "commands"
+    ) {
+        return error("unknown_section", "無法遠端調整這個區段");
+    }
+    let _lock = state.settings_lock.lock().await;
+    let folder = state.data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let read = || crate::get_setting(&folder, Some(&section));
+        let Ok(mut current) = read() else {
+            return error("read_failed", "無法讀取主機設定");
+        };
+        if let Some((previous, text)) = change {
+            if current != previous {
+                return error("conflict", "設定已被修改，請重新讀取後再編輯");
+            }
+            let Ok(document) = text.parse::<toml_edit::DocumentMut>() else {
+                return error("invalid_settings", "請檢查 TOML 格式");
+            };
+            let table = document.into_table().into_inline_table().to_string();
+            if crate::set_setting(&folder, &section, &table).is_err() {
+                return error(
+                    "invalid_settings",
+                    "無法儲存，請檢查設定欄位、服務與金鑰名稱",
+                );
+            }
+            let Ok(saved) = read() else {
+                return error("read_failed", "無法讀取儲存後的設定");
+            };
+            current = saved;
+        }
+        ServerMessage::SettingsValue {
+            section,
+            text: current,
+        }
+    })
+    .await
+    .unwrap_or_else(|_| error("internal", "無法處理主機設定"))
+}
+
 async fn handle(
     state: &HostState,
     peer: &Peer,
@@ -393,6 +457,21 @@ async fn handle(
     }
     Ok(match message {
         ClientMessage::Hello { .. } => error("bad_message", "already connected"),
+        ClientMessage::SettingsGet { section } => remote_settings(state, peer, section, None).await,
+        ClientMessage::SettingsSet {
+            section,
+            previous,
+            text,
+        } => remote_settings(state, peer, section, Some((previous, text))).await,
+        ClientMessage::SettingsRestart => {
+            if !peer.can_configure(state) {
+                return Ok(error("forbidden", "settings access required"));
+            }
+            match crate::ask(&state.data_dir, crate::Action::Restart) {
+                Ok(_) => ServerMessage::Ok,
+                Err(_) => error("restart_failed", "無法要求主機重新啟動"),
+            }
+        }
         ClientMessage::ConversationList => ServerMessage::ConversationList {
             items: engine.store().conversations().await?,
         },

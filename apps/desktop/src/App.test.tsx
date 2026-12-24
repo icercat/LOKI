@@ -263,7 +263,7 @@ const command = {
   doubt: null,
   may_last: true,
 };
-const owner = { host_name: "mac", device_name: "mac", owner: true };
+const owner = { host_name: "mac", device_name: "mac", owner: true, can_configure: false };
 
 it("shows why and exactly what before a command runs", () => {
   const pending = { ...command, risk: "deletes" as const, doubt: "會刪除檔案", may_last: false };

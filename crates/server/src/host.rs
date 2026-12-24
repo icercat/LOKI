@@ -77,6 +77,9 @@ const MAX_TRANSCRIBING: usize = 2;
 const MAX_GREETING: usize = 16;
 
 pub(crate) struct HostState {
+    pub settings_device: Option<String>,
+    pub data_dir: PathBuf,
+    pub settings_lock: tokio::sync::Mutex<()>,
     pub engine: Engine,
     pub stage: Arc<AvatarStage>,
     pub speaker: Option<Arc<dyn Speaker>>,
@@ -284,6 +287,12 @@ impl Host {
         let address = listener.local_addr().map_err(listening)?;
 
         let state = Arc::new(HostState {
+            settings_device: config
+                .server
+                .settings_device
+                .filter(|_| owner_token.is_none()),
+            data_dir,
+            settings_lock: tokio::sync::Mutex::new(()),
             engine: Engine::new(parts, settings),
             stage,
             speaker,

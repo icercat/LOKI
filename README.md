@@ -168,6 +168,14 @@ Loki 會自己搜尋網路，再讀找到的網頁。到「設定 → 搜尋」�
 .\loki-server.exe service install             # 隨 Windows 啟動，移除用 service uninstall
 ```
 
+### 從用戶端調整伺服器
+
+在獨立伺服器上執行 `loki-server device list`，找到要授權的裝置 ID。在資料目錄的 `config.toml` 的 `[server]` 下加入 `settings_device = "裝置 ID"`，再執行 `loki-server restart`。一次可指定一台受信任的管理裝置。移除這一行並重啟即可取消授權。
+
+只輸入 IP 時用戶端會使用明文 `ws://`。跨網路管理時，請使用受信任的 VPN，或透過支援 WebSocket 的 TLS 反向代理連到 `wss://` 位址。
+
+該裝置用原本的權杖連線後，開啟「設定 → 伺服器設定」，選擇區段並編輯 TOML 內容，省略區段標題。儲存後按「重新啟動伺服器」讓所有裝置套用變更。管理裝置能修改模型服務位址、檔案權限與執行指令等敏感設定，請只授權給主機管理者。連線、管理權限、資料庫與金鑰仍由主機端管理。
+
 `config set` 不接受無法啟動的設定，也不接受金鑰。金鑰寫在資料位置的 `.env`。
 
 ### Docker

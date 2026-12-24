@@ -98,7 +98,7 @@ export class DemoHost {
   private handle(peer: Peer, message: ClientEnvelope): ServerMessage {
     switch (message.type) {
       case "hello":
-        return { type: "welcome", data: { host_name: "這台電腦", device_name: "這台電腦", owner: true } };
+        return { type: "welcome", data: { host_name: "這台電腦", device_name: "這台電腦", owner: true, can_configure: false } };
       case "conversation.list":
         return { type: "conversation.list", data: { items: this.conversations } };
       case "conversation.open": {

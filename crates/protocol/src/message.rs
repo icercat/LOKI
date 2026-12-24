@@ -109,6 +109,16 @@ pub enum ClientMessage {
     },
     #[serde(rename = "status.get")]
     StatusGet,
+    #[serde(rename = "settings.get")]
+    SettingsGet { section: String },
+    #[serde(rename = "settings.set")]
+    SettingsSet {
+        section: String,
+        previous: String,
+        text: String,
+    },
+    #[serde(rename = "settings.restart")]
+    SettingsRestart,
     #[serde(rename = "device.add")]
     DeviceAdd { name: String },
     #[serde(rename = "device.list")]
@@ -138,7 +148,11 @@ pub enum ServerMessage {
         device_name: String,
         /// True for the app that runs this host; only it may manage devices.
         owner: bool,
+        #[serde(default)]
+        can_configure: bool,
     },
+    #[serde(rename = "settings.value")]
+    SettingsValue { section: String, text: String },
     #[serde(rename = "conversation.list")]
     ConversationList { items: Vec<Conversation> },
     #[serde(rename = "conversation.snapshot")]

@@ -18,6 +18,7 @@ import { HostSection } from "./HostSection";
 import { MemorySection } from "./MemorySection";
 import { ModelSection } from "./ModelSection";
 import { QuickSection } from "./QuickSection";
+import { RemoteSettings } from "./RemoteSettings";
 import { SearchSection } from "./SearchSection";
 import { ThemeSection } from "./ThemeSection";
 import { UsageChoice } from "./UsageChoice";
@@ -34,9 +35,10 @@ type Page =
   | "commands"
   | "watch"
   | "quick"
+  | "remote"
   | "host";
 
-/** Pages that change the host work only for the one inside this app. */
+/** Embedded controls use desktop commands. Remote settings use the active socket. */
 const PAGES: readonly { id: Page; name: string; icon: IconName; needsOwnHost?: boolean }[] = [
   { id: "model", name: "模型", icon: "model", needsOwnHost: true },
   { id: "theme", name: "主題", icon: "theme" },
@@ -47,6 +49,7 @@ const PAGES: readonly { id: Page; name: string; icon: IconName; needsOwnHost?: b
   { id: "commands", name: "執行指令", icon: "terminal", needsOwnHost: true },
   { id: "watch", name: "看螢幕", icon: "eye", needsOwnHost: true },
   { id: "quick", name: "快速對話", icon: "keys" },
+  { id: "remote", name: "伺服器設定", icon: "devices" },
   { id: "host", name: "主機與裝置", icon: "devices" },
 ];
 
@@ -63,9 +66,11 @@ export function Settings() {
   const adopt = (session: Session) => connect(session);
 
   const isOwnHost = values?.mode === "embedded";
-  const pages = PAGES.filter(({ id, needsOwnHost }) =>
-    needsOwnHost ? isOwnHost : id === "host" || values !== null,
-  );
+  const canConfigure = useLoki((state) => state.welcome?.can_configure === true);
+  const pages = PAGES.filter(({ id, needsOwnHost }) => {
+    if (id === "remote") return session?.mode === "remote" && canConfigure;
+    return needsOwnHost ? isOwnHost : id === "host" || values !== null;
+  });
   const page = pages.find(({ id }) => id === chosen) ?? (isOwnHost ? pages[0] : pages.at(-1));
 
   return (
@@ -116,6 +121,7 @@ function PageBody({
   reload(): void;
 }) {
   const isOwner = useLoki((state) => state.welcome?.owner === true);
+  if (page === "remote") return <RemoteSettings />;
   if (values && page === "model") return <ModelSection saved={values.model} onApplied={adopt} />;
   if (values && page === "quick") {
     return <QuickSection saved={values.shortcut} savedProblem={values.shortcut_problem} onSaved={reload} />;

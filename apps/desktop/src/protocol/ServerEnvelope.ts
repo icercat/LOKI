@@ -12,7 +12,7 @@ export type ServerEnvelope = { v: number, request_id?: string, } & ({ "type": "w
 /**
  * True for the app that runs this host; only it may manage devices.
  */
-owner: boolean, } } | { "type": "conversation.list", "data": { items: Array<Conversation>, } } | { "type": "conversation.snapshot", "data": { conversation: Conversation, turns: Array<TurnView>, 
+owner: boolean, can_configure: boolean, } } | { "type": "settings.value", "data": { section: string, text: string, } } | { "type": "conversation.list", "data": { items: Array<Conversation>, } } | { "type": "conversation.snapshot", "data": { conversation: Conversation, turns: Array<TurnView>, 
 /**
  * How much longer commands run here without asking. Counted from now,
  * because clocks on two computers need not agree.
