@@ -30,13 +30,6 @@ export function findStep<K extends Kind>(
   return steps.find((step) => step.detail.kind === kind) as never;
 }
 
-export function findLastStep<K extends Kind>(
-  steps: readonly TraceStep[],
-  kind: K,
-): StepOf<K> | undefined {
-  return steps.findLast((step) => step.detail.kind === kind) as never;
-}
-
 const ENDINGS: Partial<Record<Kind, PhaseEnd>> = {
   completed: "done",
   failed: "failed",
