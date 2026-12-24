@@ -5,6 +5,7 @@
 
 use std::{net::SocketAddr, path::Path};
 
+#[cfg(not(windows))]
 use crate::Outcome;
 
 #[derive(clap::Subcommand)]
