@@ -181,7 +181,20 @@ fn better_icon(one: (u32, Url), other: (u32, Url)) -> (u32, Url) {
 pub(crate) struct Sights {
     /// In the order of the page, each once.
     pub pictures: Vec<PagePicture>,
-    pub icon: Option<Url>,
+    pub icon: Option<Icon>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Icon {
+    /// Where the page was in the end, which may not be where it was asked for.
+    pub site: String,
+    pub address: Url,
+}
+
+/// The way every site is named here and on screen.
+fn site_of(address: &Url) -> Option<String> {
+    let host = address.host_str()?;
+    Some(host.strip_prefix("www.").unwrap_or(host).to_owned())
 }
 
 pub(crate) fn sights_of(document: &RcDom, page: &Url) -> Sights {
@@ -238,11 +251,15 @@ pub(crate) fn sights_of(document: &RcDom, page: &Url) -> Sights {
             None => {}
         }
     }
-    let icon = icon.map(|(_, address)| address);
+    let icon = icon
+        .map(|(_, address)| address)
+        // Where browsers look when a page names none.
+        .or_else(|| listable("/favicon.ico", page));
     Sights {
         pictures: found,
-        // Where browsers look when a page names none.
-        icon: icon.or_else(|| listable("/favicon.ico", page)),
+        icon: site_of(page)
+            .zip(icon)
+            .map(|(site, address)| Icon { site, address }),
     }
 }
 
@@ -292,7 +309,11 @@ mod tests {
         let icon = |head: &str| {
             let page = Url::parse("https://example.com/blog/post").unwrap();
             let document = config::plain().parse_html(head.as_bytes()).unwrap();
-            sights_of(&document, &page).icon.unwrap().to_string()
+            sights_of(&document, &page)
+                .icon
+                .unwrap()
+                .address
+                .to_string()
         };
         let small = r#"<link rel="shortcut icon" href="s.png" sizes="16x16">"#;
         let phone = r#"<link rel="apple-touch-icon" href="/phone.png">"#;

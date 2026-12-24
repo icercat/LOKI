@@ -225,7 +225,7 @@ mod tests {
         assert!(
             list.ends_with(
                 " A cat https://example.com/cat.jpg\n\
-                 Icon of this site: https://example.com/favicon.ico"
+                 Icon of example.com: https://example.com/favicon.ico"
             ),
             "{list}"
         );

@@ -1,7 +1,7 @@
 //! Makes a picture small enough to send, and nothing but a picture: whatever
 //! else the file held, such as where it was taken, is left behind.
 
-use std::io::Cursor;
+use std::{borrow::Cow, io::Cursor};
 
 use image::{
     DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Limits,
@@ -17,6 +17,8 @@ const MAX_SIDE: u32 = 20_000;
 const MAX_DECODED_BYTES: u64 = 320 * 1024 * 1024;
 const MAX_PROFILE_BYTES: usize = 64 * 1024;
 const MAX_LOSSLESS: u32 = 64;
+const PNG_MARK: &[u8] = b"\x89PNG\r\n\x1a\n";
+const ICON_MARK: &[u8] = b"\0\0\x01\0";
 const JPEG_QUALITY: u8 = 85;
 
 impl From<image::ImageError> for PictureError {
@@ -51,6 +53,36 @@ fn has_honest_parts(webp: &[u8]) -> bool {
         at += size.next_multiple_of(2);
     }
     true
+}
+
+/// The best picture in an icon file: a PNG as it is, or an icon file with only
+/// that one in it. The icon decoder reads a PNG without any limit, and one can
+/// unpack to many gigabytes.
+fn best_in_icon(icon: &[u8]) -> Option<Cow<'_, [u8]>> {
+    const HEAD: usize = 6;
+    const ENTRY: usize = 16;
+    let count = usize::from(u16::from_le_bytes([*icon.get(4)?, *icon.get(5)?]));
+    // A side of 256 is written as 0.
+    let side = |entry: &[u8]| (entry[0].wrapping_sub(1), entry[6]);
+    let entry = icon
+        .get(HEAD..)?
+        .chunks_exact(ENTRY)
+        .take(count)
+        .max_by_key(|entry| side(entry))?;
+    let number = |at: usize| {
+        let bytes = entry.get(at..at + 4)?.try_into().ok()?;
+        usize::try_from(u32::from_le_bytes(bytes)).ok()
+    };
+    let (size, start) = (number(8)?, number(12)?);
+    let picture = icon.get(start..start.checked_add(size)?)?;
+    if picture.starts_with(PNG_MARK) {
+        return Some(Cow::Borrowed(picture));
+    }
+    let mut alone = vec![0, 0, 1, 0, 1, 0];
+    alone.extend_from_slice(&entry[..12]);
+    alone.extend(u32::try_from(HEAD + ENTRY).ok()?.to_le_bytes());
+    alone.extend_from_slice(picture);
+    Some(Cow::Owned(alone))
 }
 
 fn fit(image: DynamicImage, longest: u32) -> DynamicImage {
@@ -100,6 +132,12 @@ fn encode(image: DynamicImage, profile: Option<Vec<u8>>) -> Result<Picture, Pict
 
 /// The first frame, upright, with at most `longest` pixels on its long side.
 pub(super) fn shrink(bytes: &[u8], longest: u32) -> Result<Picture, PictureError> {
+    let bytes = if bytes.starts_with(ICON_MARK) {
+        best_in_icon(bytes).ok_or(PictureError::NotAPicture)?
+    } else {
+        Cow::Borrowed(bytes)
+    };
+    let bytes = bytes.as_ref();
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| PictureError::NotAPicture)?;
@@ -182,6 +220,62 @@ pub(super) mod tests {
         assert_eq!((icon.media_type, icon.width), ("image/webp", 64));
         let thin = shrink(&photo(5_000, 1, ImageFormat::Png), 720).unwrap();
         assert_eq!((thin.width, thin.height), (720, 1));
+    }
+
+    /// An icon file with these in it, each with the side that it claims.
+    fn icon(pictures: &[(u8, &[u8])]) -> Vec<u8> {
+        let count = u8::try_from(pictures.len()).unwrap();
+        let mut file = vec![0, 0, 1, 0, count, 0];
+        let mut start = 6 + 16 * pictures.len();
+        for (side, picture) in pictures {
+            file.extend([*side, *side, 0, 0, 1, 0, 32, 0]);
+            for number in [picture.len(), start] {
+                file.extend(u32::try_from(number).unwrap().to_le_bytes());
+            }
+            start += picture.len();
+        }
+        pictures
+            .iter()
+            .for_each(|(_, picture)| file.extend(*picture));
+        file
+    }
+
+    #[test]
+    fn takes_the_best_picture_of_an_icon_and_holds_it_to_the_limits() {
+        let png = |side| photo(side, side, ImageFormat::Png);
+        let (small, large) = (png(16), png(256));
+        for order in [
+            [(16, &small[..]), (0, &large[..])],
+            [(0, &large[..]), (16, &small[..])],
+        ] {
+            assert_eq!(shrink(&icon(&order), 64).unwrap().width, 64);
+        }
+        // Two pixels of 32 bits, and the mask that counts as two rows more.
+        let mut drawn = Vec::new();
+        for number in [40_u32, 1, 2, 0x0020_0001, 0, 0, 0, 0, 0, 0] {
+            drawn.extend(number.to_le_bytes());
+        }
+        drawn.extend([10, 20, 30, 255, 0, 0, 0, 0]);
+        let picture = shrink(&icon(&[(1, &drawn)]), 64).unwrap();
+        assert_eq!((picture.width, picture.height), (1, 1));
+
+        let mut wide = png(8);
+        wide[16..20].copy_from_slice(&60_000_u32.to_be_bytes());
+        let mut cut = icon(&[(16, &small)]);
+        cut.truncate(60);
+        for bad in [icon(&[(8, &wide)]), icon(&[]), cut, ICON_MARK.to_vec()] {
+            assert!(shrink(&bad, 64).is_err());
+        }
+        // One icon file inside another is not opened again.
+        let inner = icon(&[(16, &small)]);
+        assert!(shrink(&icon(&[(16, &inner)]), 64).is_err());
+    }
+
+    #[test]
+    fn a_png_in_an_icon_never_reaches_the_icon_decoder() {
+        let png = photo(16, 16, ImageFormat::Png);
+        let file = icon(&[(16, &png)]);
+        assert!(matches!(best_in_icon(&file), Some(Cow::Borrowed(found)) if found == png));
     }
 
     #[test]
