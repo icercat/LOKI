@@ -601,7 +601,11 @@ async fn hidden_characters_are_shown_and_never_part_of_a_name() {
     ] {
         let asked = json!({ "path": kit.path("open").join(name), "content": "x" });
         let problem = kit.ask("write_file", &asked).unwrap_err();
-        assert!(problem.contains("cannot be seen"), "{name:?}: {problem}");
+        // Windows has no names with a line break in the first place.
+        let is_refused = ["cannot be seen", "cannot be used on Windows"]
+            .iter()
+            .any(|reason| problem.contains(reason));
+        assert!(is_refused, "{name:?}: {problem}");
     }
 }
 
