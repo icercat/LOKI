@@ -79,8 +79,7 @@ jobs:
         working-directory: apps/desktop
         run: pnpm build && pnpm test
       - run: cargo fmt --all --check
-      - if: runner.os != 'Windows'
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
       - name: Generated types are up to date
         run: git diff --exit-code -- apps/desktop/src/protocol
@@ -134,7 +133,7 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
-      - run: rustup toolchain install 1.93.0 --profile minimal --component clippy && rustup default 1.93.0
+      - run: rustup toolchain install 1.93.0 --profile minimal && rustup default 1.93.0
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
@@ -159,8 +158,3 @@ jobs:
           path: target/loki-tray.png
           if-no-files-found: warn
           retention-days: 30
-      - name: Check all of the code as Windows sees it
-        if: ${{ !cancelled() }}
-        run: |
-          mkdir -p apps/desktop/dist && touch apps/desktop/dist/index.html
-          cargo clippy --workspace --all-targets --locked -- -D warnings
