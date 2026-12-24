@@ -38,6 +38,7 @@ const shell = vi.hoisted(() => ({
   listModels: vi.fn(),
   loadSettings: vi.fn(),
   useRemoteHost: vi.fn(),
+  findHosts: vi.fn(async () => []),
   onOpenConversation: vi.fn(async () => () => undefined),
   loadLastLook: vi.fn(async () => null),
   onLooked: vi.fn(async () => () => undefined),

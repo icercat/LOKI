@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useRef, useState } from "react";
 import {
   hostUrl,
   isDesktop,
@@ -9,6 +9,7 @@ import {
 } from "../../lib/platform";
 import { openSettings } from "../../state/store";
 import { Segments } from "../../ui/Segments";
+import { NearbyHosts } from "./NearbyHosts";
 
 type Mode = Settings["mode"];
 
@@ -27,6 +28,7 @@ export function HostSection({ values, onChanged }: Props) {
   const [address, setAddress] = useState(values?.remote_url ?? "");
   const [token, setToken] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
+  const tokenField = useRef<HTMLInputElement>(null);
 
   const choose = async (next: Mode) => {
     setMode(next);
@@ -38,6 +40,12 @@ export function HostSection({ values, onChanged }: Props) {
         setProblem(String(error));
       }
     }
+  };
+
+  const pick = (found: string) => {
+    setAddress(found);
+    setProblem(null);
+    tokenField.current?.focus();
   };
 
   const connectRemote = async (event: FormEvent) => {
@@ -69,6 +77,7 @@ export function HostSection({ values, onChanged }: Props) {
           onChange={(next) => void choose(next)}
         />
       )}
+      {isDesktop && mode === "remote" && <NearbyHosts chosen={address} onPick={pick} />}
       {mode === "remote" && (
         <form className="settings-form" onSubmit={(event) => void connectRemote(event)}>
           <label className="field">
@@ -84,6 +93,7 @@ export function HostSection({ values, onChanged }: Props) {
           <label className="field">
             <span className="field-label">權杖</span>
             <input
+              ref={tokenField}
               className="input data"
               type="password"
               autoComplete="off"

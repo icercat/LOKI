@@ -4,6 +4,7 @@ import type {
   CommandSettings,
   Exam,
   FileSettings,
+  FoundHost,
   HearingSettings,
   HelperJob,
   HelperView,
@@ -96,6 +97,11 @@ const USAGE = {
   },
 };
 
+const NEARBY: readonly FoundHost[] = [
+  { name: "書房的電腦", address: "192.168.1.5:25654" },
+  { name: "HOME-SERVER", address: "192.168.1.12:25654" },
+];
+
 /** So that nobody waits for a download that does not happen. */
 const LOOKS_PER_DOWNLOAD = 24;
 const LOOKS_PER_DRAWING = 6;
@@ -163,6 +169,8 @@ export class DemoShell {
         return this.settings;
       case "use_embedded_host":
         return session();
+      case "find_hosts":
+        return NEARBY;
       case "use_remote_host":
       case "open_data_folder":
       case "import_sheet":

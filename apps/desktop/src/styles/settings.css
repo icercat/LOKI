@@ -249,6 +249,49 @@
   overflow-wrap: anywhere;
 }
 
+/* ── Hosts on the same network ───────────────────────────── */
+
+.nearby {
+  margin-top: 20px;
+}
+
+.nearby .settings-headline {
+  margin-bottom: 10px;
+}
+
+.nearby li + li {
+  border-top: 1px solid var(--line);
+}
+
+.nearby-host {
+  width: 100%;
+  border-radius: var(--r-control);
+}
+
+.nearby-host .setting-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.nearby-host .setting-note {
+  flex: none;
+}
+
+.nearby-host:hover .setting-note {
+  color: var(--ink);
+}
+
+.nearby-host svg {
+  flex: none;
+  color: var(--ink);
+  opacity: 0;
+}
+
+.nearby-host[aria-pressed="true"] svg {
+  opacity: 1;
+}
+
 /* ── Themes ──────────────────────────────────────────────── */
 
 .themes {

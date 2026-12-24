@@ -8,6 +8,7 @@ mod files;
 mod helpers;
 mod memory;
 mod model;
+mod nearby;
 mod pet;
 mod place;
 mod prefs;
@@ -147,6 +148,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::session,
+            nearby::find_hosts,
             commands::use_remote_host,
             commands::use_embedded_host,
             commands::settings,

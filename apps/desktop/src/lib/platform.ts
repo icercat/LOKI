@@ -173,6 +173,14 @@ export async function useRemoteHost(url: string, token: string): Promise<Session
   return loadSession();
 }
 
+/** A host on another computer of this network, under the name it gives itself. */
+export interface FoundHost {
+  name: string;
+  address: string;
+}
+
+/** Takes a second and a half. Rejects with a message to show. */
+export const findHosts = () => invoke<FoundHost[]>("find_hosts");
 export const useEmbeddedHost = () => invoke<Session>("use_embedded_host");
 export const loadSettings = () => invoke<Settings>("settings");
 export const applyModel = (change: ModelChange) => invoke<Session>("apply_model", { change });
