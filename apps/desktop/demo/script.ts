@@ -2,6 +2,7 @@ import type { StepDetail } from "../src/protocol/StepDetail";
 import type { Risk } from "../src/protocol/Risk";
 import type { TurnError } from "../src/protocol/TurnError";
 import type { Verdict } from "../src/protocol/Verdict";
+import { SCENES } from "./scenes";
 
 const FOLDER = "D:\\code\\garden";
 
@@ -27,6 +28,7 @@ const ui = (...components: object[]): string =>
   ["```ui", ...components.map((component) => JSON.stringify(component)), "```"].join("\n");
 
 export const LINES: Line[] = [
+  ...SCENES,
   {
     match: /斷線/,
     reply: "話說到一半，線路被剪斷，這條分支到此為",
@@ -164,9 +166,9 @@ export const LINES: Line[] = [
       {
         type: "stats",
         items: [
-          { label: "本週", value: "NT$ 3,820", change: "少 640", trend: "down" },
-          { label: "每天平均", value: "NT$ 546" },
-          { label: "本月剩下", value: "NT$ 7,410" },
+          { label: "本週", value: "NT$ 3,820", change: "少 640", trend: "down", points: [4100, 3900, 4700, 4460, 3820] },
+          { label: "每天平均", value: "NT$ 546", change: "少 91", trend: "down", points: [585, 557, 671, 637, 546] },
+          { label: "本月剩下", value: "NT$ 7,410", change: "夠用到月底", trend: "flat", points: [18000, 15300, 11230, 7410] },
         ],
       },
       {
@@ -182,6 +184,19 @@ export const LINES: Line[] = [
           { label: "五", value: 740 },
           { label: "六", value: 860 },
           { label: "日", value: 250 },
+        ],
+      },
+      {
+        type: "chart",
+        kind: "share",
+        title: "花在哪裡",
+        unit: "元",
+        points: [
+          { label: "吃飯", value: 1680 },
+          { label: "書", value: 890 },
+          { label: "交通", value: 520 },
+          { label: "日用品", value: 460 },
+          { label: "咖啡", value: 270 },
         ],
       },
     )}\n\n週三那 910 元有一半是書。`,
@@ -231,14 +246,28 @@ export const LINES: Line[] = [
     reply: `Loki。住在你的電腦裡，不是搶王座的那個。\n\n${ui({
       type: "choices",
       prompt: "可以從這裡開始",
-      options: ["幫我規劃京都旅行", "這週花了多少錢", "找出最大的檔案", "清掉暫存檔"],
+      options: ["看看京都的照片", "幫我選住的地方", "這週花了多少錢", "教我做溏心蛋", "找出最大的檔案"],
     })}`,
   },
   {
     match: /.*/,
     reply: `這裡的回覆是預先寫好的。試試下面幾句。\n\n${ui({
       type: "choices",
-      options: ["幫我規劃京都旅行", "找出最大的檔案", "陪我專心 25 分鐘", "關掉防毒", "假裝斷線"],
+      options: [
+        "看看京都的照片",
+        "幫我選住的地方",
+        "京都天氣怎麼樣",
+        "怎麼去嵐山",
+        "幫我排行事曆",
+        "教我做溏心蛋",
+        "寫一封請假信",
+        "考我三題",
+        "今年的目標進度",
+        "幫我配色",
+        "這週花了多少錢",
+        "找出最大的檔案",
+        "關掉防毒",
+      ],
     })}`,
   },
 ];

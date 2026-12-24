@@ -10,6 +10,7 @@ import type { ToolRequest } from "../src/protocol/ToolRequest";
 import type { TurnStatus } from "../src/protocol/TurnStatus";
 import type { TurnView } from "../src/protocol/TurnView";
 import { dream, forget, type Kept, undo } from "./dreams";
+import { pictureFor } from "./pictures";
 import { fill, type Line, lineFor, MEMORIES, PAST } from "./script";
 
 const HOUR = 3_600_000;
@@ -58,7 +59,19 @@ export class DemoHost {
 
   receive(peer: Peer, data: string): void {
     const { request_id, ...message } = JSON.parse(data) as ClientEnvelope;
+    if (message.type === "picture.get") {
+      void this.show(peer, request_id, message.data.src);
+      return;
+    }
     const answer = this.handle(peer, message as ClientEnvelope);
+    peer.send(JSON.stringify({ v: 1, request_id, ...answer }));
+  }
+
+  private async show(peer: Peer, request_id: ClientEnvelope["request_id"], src: string): Promise<void> {
+    const picture = await pictureFor(src).catch(() => null);
+    const answer: ServerMessage = picture
+      ? { type: "picture", data: picture }
+      : { type: "error", data: { code: "no_picture", message: "the picture cannot be shown" } };
     peer.send(JSON.stringify({ v: 1, request_id, ...answer }));
   }
 
@@ -325,7 +338,10 @@ export class DemoHost {
     const reply = fill(text, this.turn(id).user_text);
     this.step(id, { kind: "first_token", reasoning: Boolean(line.reasoning) });
     this.change(id, { status: "streaming" });
-    const pieces = reply.match(/[\s\S]{1,3}/gu) ?? [];
+    // Nobody reads the data of a component as it comes in, so it goes faster.
+    const pieces = reply.match(/^\{.*$|[\s\S]{1,3}?(?=\n\{)|[\s\S]{1,3}/gmu)?.flatMap((piece) =>
+      piece.length > 3 ? (piece.match(/.{1,24}/gu) ?? []) : piece,
+    ) ?? [];
     for (const piece of pieces) {
       await rest(line.pace ?? 24);
       if (running.isStopped) return;
