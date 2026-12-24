@@ -75,6 +75,19 @@ export const LINES: Line[] = [
     denied: "好，不讀。你可以把內容貼給我。",
   },
   {
+    match: /螢幕|畫面/,
+    tool: {
+      name: "look_at_screen",
+      arguments: { question: "測試為什麼沒過" },
+      asks: true,
+      output: "A code editor. The test adds up is red: left 2, right 1, at garden.rs:4.",
+      takes: 1_400,
+    },
+    reply:
+      "左邊是 2，右邊是 1，問題在 `garden.rs` 第 4 行：迴圈從 1 開始，少算了第一個。改成從 0 開始就會過。",
+    denied: "好，不看。你可以把錯誤訊息貼給我。",
+  },
+  {
     match: /防毒/,
     tool: {
       name: "run_command",

@@ -163,6 +163,8 @@ export class DemoHost {
       case "device.revoke":
         this.devices = this.devices.filter(({ id }) => id !== message.data.id);
         return { type: "ok" };
+      case "screen.offer":
+        return { type: "ok" };
       default:
         return { type: "error", data: { code: "unavailable", message: "not in the demo" } };
     }

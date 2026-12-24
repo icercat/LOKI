@@ -15,8 +15,9 @@ use loki_core::{
     store::fail_unfinished,
 };
 use loki_providers::{
-    AvatarStage, Pictures, SideJob, SlotError, VoiceSetting, Workshop, build_eyes, build_hearing,
-    build_pictures, build_search, build_side_model, build_slots, build_tools, build_voice,
+    AvatarStage, Pictures, Screens, SideJob, SlotError, VoiceSetting, Workshop, build_eyes,
+    build_hearing, build_pictures, build_search, build_side_model, build_slots, build_tools,
+    build_voice,
 };
 use loki_stores::open_store;
 use thiserror::Error;
@@ -82,6 +83,7 @@ pub(crate) struct HostState {
     pub settings_lock: tokio::sync::Mutex<()>,
     pub engine: Engine,
     pub stage: Arc<AvatarStage>,
+    pub screens: Arc<Screens>,
     pub speaker: Option<Arc<dyn Speaker>>,
     pub transcriber: Option<Arc<dyn Transcriber>>,
     /// One model on one processor: more at a time only makes everyone wait.
@@ -241,6 +243,7 @@ impl Host {
         })?;
         inbox.tidy(&*store).await;
         let stage = Arc::<AvatarStage>::default();
+        let screens = Arc::<Screens>::default();
         let memories = slots.memory.map(|memory| {
             Arc::new(Memories::new(
                 Arc::clone(&store),
@@ -256,6 +259,7 @@ impl Host {
         let workshop = Workshop {
             memories: memories.as_ref(),
             stage: &stage,
+            screens: &screens,
             commands: &config.commands,
             data_dir: &data_dir,
             inbox: inbox.folder(),
@@ -295,6 +299,7 @@ impl Host {
             settings_lock: tokio::sync::Mutex::new(()),
             engine: Engine::new(parts, settings),
             stage,
+            screens,
             speaker,
             transcriber,
             transcribing: Semaphore::new(MAX_TRANSCRIBING),

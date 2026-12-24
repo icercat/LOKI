@@ -34,6 +34,7 @@ fn kit_with(config: &ToolsConfig, searcher: Option<Arc<dyn Searcher>>) -> Kit {
         data_dir: std::path::Path::new("."),
         inbox: std::path::Path::new("./inbox"),
         eyes: None,
+        screens: &Arc::default(),
         searcher,
         key_names: &[],
     };

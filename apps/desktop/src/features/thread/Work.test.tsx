@@ -167,11 +167,11 @@ it("passes on each answer, once", () => {
   const { unmount } = render(<ToolCard turn={asking()} />);
   fireEvent.click(screen.getByRole("button", { name: LASTING }));
   fireEvent.click(screen.getByRole("button", { name: "允許一次" }));
-  expect(store.answerTool.mock.calls).toEqual([["t1", "e1", true, true]]);
+  expect(store.answerTool.mock.calls).toEqual([["t1", "e1", true, { isLasting: true }]]);
   unmount();
   render(<ToolCard turn={asking()} />);
   fireEvent.click(screen.getByRole("button", { name: "不要" }));
-  expect(store.answerTool).toHaveBeenLastCalledWith("t1", "e1", false, false);
+  expect(store.answerTool).toHaveBeenLastCalledWith("t1", "e1", false, {});
 });
 
 it("offers a lasting yes only where one counts", () => {

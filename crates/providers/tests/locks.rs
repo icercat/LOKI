@@ -189,6 +189,8 @@ impl Room {
             allow,
             lasting,
             device: "test".into(),
+            // Means nothing to a command, and opens no lock.
+            picture: Some(vec![1]),
         };
         self.engine
             .answer_tool(id, &question.call.call_id, reply)

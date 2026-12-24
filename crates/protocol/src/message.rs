@@ -55,7 +55,16 @@ pub enum ClientMessage {
         /// may say this, and only where the question offered it.
         #[serde(default)]
         lasting: bool,
+        /// What the user agreed to show, when the question was about their
+        /// screen: a JPEG in Base64. The host can only wait for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        picture: Option<String>,
     },
+    /// This connection can show the user's screen, when the user says yes. The
+    /// model may ask to look as long as such a connection lasts.
+    #[serde(rename = "screen.offer")]
+    ScreenOffer,
     /// Takes back a yes that covers a while.
     #[serde(rename = "trust.end")]
     TrustEnd { conversation_id: String },

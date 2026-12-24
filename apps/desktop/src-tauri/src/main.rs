@@ -196,6 +196,8 @@ fn main() {
             watch::set_watch,
             watch::look_now,
             watch::last_look,
+            screen::can_show_screen,
+            screen::capture_screens,
             telemetry::telemetry_status,
             telemetry::telemetry_set,
             telemetry::telemetry_note,

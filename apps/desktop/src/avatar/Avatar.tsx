@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type PointerEvent, useEffect, useRef, useState } from "react";
-import { COMMAND, dreamWords, explainTool, TURN_ERRORS } from "../lib/explain";
+import { COMMAND, dreamWords, explainTool, SCREEN, TURN_ERRORS } from "../lib/explain";
 import { nameOf } from "../lib/files";
 import { type Look, openMain, showAvatarBubble, showAvatarMenu } from "../lib/platform";
 import { useTheme } from "../lib/theme";
@@ -165,6 +165,7 @@ function Words({
     // Too much to judge in a bubble: a yes belongs where all of it is shown.
     const isCommand = turn.pending.name === COMMAND;
     const { change } = turn.pending;
+    const isScreen = turn.pending.name === SCREEN;
     const answer = (allow: boolean) => {
       setAnswered(true);
       onAnswer(allow).catch(() => setAnswered(false));
@@ -188,9 +189,9 @@ function Words({
             type="button"
             className="button button-small button-key"
             disabled={isAnswered}
-            onClick={() => (isCommand || change ? onOpen() : answer(true))}
+            onClick={() => (isCommand || isScreen || change ? onOpen() : answer(true))}
           >
-            {isCommand ? "查看指令" : change ? "查看內容" : "允許"}
+            {isCommand ? "查看指令" : isScreen ? "查看截圖" : change ? "查看內容" : "允許"}
           </button>
         </div>
       </>
