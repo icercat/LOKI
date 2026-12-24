@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Acting } from "./Actions";
 import { Icon } from "../ui/Icon";
+import { useNear } from "../ui/useNear";
 import { Panel } from "./Panel";
 import { usePictures } from "./pictures";
 import type { ComponentOf, Offer } from "./types";
@@ -9,7 +10,8 @@ import type { ComponentOf, Offer } from "./types";
 export function Compare({ title, items, isLive, onSend }: ComponentOf<"compare"> & Acting) {
   const [chosen, setChosen] = useState<number | null>(null);
   const sources = items.flatMap(({ src }) => (src ? [src] : []));
-  const loaded = usePictures(sources);
+  const { node, isNear } = useNear();
+  const loaded = usePictures(isNear ? sources : []);
   // All with a picture or none: otherwise the names do not line up.
   const hasPictures = sources.length === items.length && !loaded.includes(false);
   const choose = async (at: number) => {
@@ -18,6 +20,7 @@ export function Compare({ title, items, isLive, onSend }: ComponentOf<"compare">
   };
   return (
     <Panel kind="compare" title={title} isBare>
+      <div ref={node} />
       <ul className="offers">
         {items.map((item, at) => (
           <li key={at} className={item.pick ? "panel-card offer is-pick" : "panel-card offer"}>

@@ -316,7 +316,7 @@
 
 .step > button {
   display: grid;
-  grid-template-columns: 34px minmax(0, 1fr);
+  grid-template-columns: 34px minmax(0, 1fr) auto;
   align-items: center;
   gap: 16px;
   width: 100%;
@@ -338,6 +338,12 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--ink-3);
+}
+
+.step-clock {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
 }
 
 .step.is-done > button {
@@ -409,4 +415,14 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
+}
+
+.draft-options .button {
+  max-width: 100%;
+  height: auto;
+  min-height: 34px;
+  padding-block: 5px;
+  text-align: left;
+  white-space: normal;
 }

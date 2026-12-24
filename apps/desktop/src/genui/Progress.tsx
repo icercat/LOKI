@@ -8,6 +8,9 @@ const RADIUS = 31;
 const AROUND = 2 * Math.PI * RADIUS;
 
 const partOf = ({ value, max }: Goal) => Math.min(1, value / max);
+/** Rounded down, so that nothing is done before it is. The bit more keeps 29
+    of 100 from becoming 28. */
+const percentOf = ({ value, max }: Goal) => Math.floor((value * 100) / max + 1e-9);
 const isPercent = ({ unit, max }: Goal) => unit === "%" && max === 100;
 const amountOf = (goal: Goal) => {
   const { value, max, unit } = goal;
@@ -55,7 +58,7 @@ function Ring(goal: Goal) {
         )}
       </svg>
       <strong>
-        {part === 1 ? <Icon name="check" size={24} /> : `${Math.floor(part * 100)}%`}
+        {part === 1 ? <Icon name="check" size={24} /> : `${percentOf(goal)}%`}
         {part === 1 && <span className="visually-hidden">達成</span>}
       </strong>
     </span>

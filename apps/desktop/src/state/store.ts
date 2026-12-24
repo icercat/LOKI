@@ -263,3 +263,14 @@ export function saveDraft(id: string, text: string): void {
   if (text) localStorage.setItem(DRAFT + id, text);
   else localStorage.removeItem(DRAFT + id);
 }
+
+/** Resolves once there is a link to the host, at once if there is one. */
+export const whenOnline = (): Promise<void> =>
+  new Promise((resolve) => {
+    if (useLoki.getState().link === "online") return resolve();
+    const stop = useLoki.subscribe(({ link: state }) => {
+      if (state !== "online") return;
+      stop();
+      resolve();
+    });
+  });

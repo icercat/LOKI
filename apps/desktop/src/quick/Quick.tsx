@@ -99,6 +99,8 @@ export function Quick() {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       // Escape first closes an input method's list of words.
       if (event.key !== "Escape" || event.isComposing || event.keyCode === IME_KEY) return;
+      // The window comes after a photo that is open over it.
+      if (document.querySelector("dialog[open]")) return;
       void hideQuick();
     };
     window.addEventListener("keydown", onKeyDown);

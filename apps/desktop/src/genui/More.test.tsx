@@ -4,6 +4,8 @@ import { Components } from "./Components";
 import { type Fetch, PictureSource } from "./pictures";
 import { readComponent } from "./validate";
 
+// The test page has no layout, so nothing would ever come into sight.
+vi.stubGlobal("IntersectionObserver", undefined);
 afterEach(cleanup);
 
 const here: Fetch = async (src) => {
@@ -49,10 +51,30 @@ it("flicks the top photo away, and does not open it by mistake", async () => {
   await show(album);
   const top = button("一");
   fireEvent.pointerDown(top, { button: 0, clientX: 200, clientY: 10 });
-  fireEvent.pointerMove(top, { clientX: 90, clientY: 10 });
+  fireEvent.pointerMove(top, { buttons: 1, clientX: 90, clientY: 10 });
   fireEvent.pointerUp(top, { clientX: 90, clientY: 10 });
-  fireEvent.click(top);
+  fireEvent.click(top, { detail: 1 });
   expect(screen.getByText("2 / 3")).toBeTruthy();
+  // The keyboard is not part of the drag.
+  fireEvent.click(button("一"), { detail: 0 });
+  expect(screen.getByText("1 / 3")).toBeTruthy();
+});
+
+it("lets go of a photo that was released somewhere else", async () => {
+  await show(album);
+  const top = button("一");
+  fireEvent.pointerDown(top, { button: 0, clientX: 200, clientY: 10 });
+  fireEvent.pointerMove(top, { buttons: 0, clientX: 20, clientY: 10 });
+  fireEvent.pointerMove(top, { buttons: 0, clientX: 10, clientY: 10 });
+  expect(top.style.translate).toBe("");
+  expect(screen.getByText("1 / 3")).toBeTruthy();
+});
+
+it("keeps the keyboard on the photo on top", async () => {
+  await show(album);
+  button("一").focus();
+  fireEvent.keyDown(button("一"), { key: "ArrowRight" });
+  expect(document.activeElement).toBe(button("二"));
 });
 
 it("spreads a pile, and remembers it", async () => {
@@ -66,6 +88,9 @@ it("spreads a pile, and remembers it", async () => {
 
 it("leaves out a photo that is gone, and says so when all are", async () => {
   await show({ type: "photos", items: [{ src: "web:gone" }, { src: "web:1", caption: "河" }] });
+  expect(screen.getAllByRole("button")).toHaveLength(1);
+  cleanup();
+  await show({ type: "photos", layout: "stack", items: [{ src: "web:gone" }, { src: "web:1", caption: "河" }] });
   expect(screen.getAllByRole("button")).toHaveLength(1);
   cleanup();
   await show({ type: "photos", items: [{ src: "web:gone" }] });
@@ -92,9 +117,12 @@ it("goes through steps, and back", async () => {
   await press(/開始計時/);
   expect(button(/暫停計時/)).toBeTruthy();
   await press("下一步");
+  // It goes on in sight, and the keyboard is at the next step.
+  expect(button(/煮水/).textContent).toContain("01:00");
+  expect(document.activeElement).toBe(button("完成"));
   await press("完成");
   expect(screen.getByText("完成")).toBeTruthy();
-  await press("煮水");
+  await press(/煮水/);
   expect(button(/暫停計時/)).toBeTruthy();
 });
 
@@ -142,4 +170,20 @@ it("measures a journey past midnight", async () => {
   ];
   await show({ type: "route", legs });
   expect(screen.getByText("全程 50 分")).toBeTruthy();
+});
+
+it("gives no journey time across time zones", async () => {
+  const legs = [
+    { mode: "train", from: "A", to: "B", start: "08:00", end: "09:00" },
+    { mode: "flight", from: "B", to: "C", start: "11:00", end: "12:00" },
+  ];
+  await show({ type: "route", legs });
+  expect(screen.queryByText(/全程/)).toBeNull();
+  expect(screen.getByText("飛機")).toBeTruthy();
+});
+
+it("rounds a goal down, and never by one too many", async () => {
+  const items = [29, 57, 99.6].map((value) => ({ label: `目標 ${value}`, value }));
+  await show({ type: "progress", items });
+  expect(["29%", "57%", "99%"].map((text) => screen.queryByText(text) !== null)).toEqual([true, true, true]);
 });

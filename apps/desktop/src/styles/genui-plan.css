@@ -498,12 +498,14 @@ button.day:active:not(:disabled) > span {
 
 .palette {
   display: flex;
+  flex-wrap: wrap;
   min-height: 148px;
 }
 
 .palette li {
-  flex: 1 1 0;
-  min-width: 0;
+  /* Many of them take a second row before their names get too narrow. */
+  flex: 1 1 92px;
+  min-height: 92px;
 }
 
 .palette button {
@@ -550,8 +552,9 @@ button.day:active:not(:disabled) > span {
     column-gap: 9px;
   }
 
-  .palette {
-    flex-direction: column;
+  .palette li {
+    flex-basis: 100%;
+    min-height: 46px;
   }
 
   .palette button {

@@ -280,6 +280,7 @@ export interface Past {
 }
 
 export const PAST: Past[] = [
+  { title: "京都的照片", ago: 0.1, said: ["看看京都的照片"] },
   { title: "這週花了多少錢", ago: 0.4, said: ["記住我每週預算是 4,500 元", "這週花了多少錢"] },
   { title: "比較 32 GB 顯示卡能跑的模型", ago: 5, said: ["比較 32 GB 顯示卡能跑的模型"] },
   { title: "週末有什麼展覽", ago: 26, said: ["週末有什麼展覽"] },

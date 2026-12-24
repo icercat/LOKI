@@ -1,4 +1,5 @@
 import { Icon } from "../ui/Icon";
+import { useFocusAfter } from "../ui/useFocusAfter";
 import { useKept } from "./kept";
 import { Panel } from "./Panel";
 import { useTimer } from "./Timer";
@@ -7,6 +8,7 @@ import type { ComponentOf } from "./types";
 /** Instructions to follow along: the step at hand is open, the others wait. */
 export function Steps({ id, title, items }: ComponentOf<"steps"> & { id: string }) {
   const [at, setAt] = useKept(`${id}/step`, 0);
+  const key = useFocusAfter<HTMLButtonElement>(at);
   const isLast = at >= items.length - 1;
   return (
     <Panel
@@ -29,7 +31,12 @@ export function Steps({ id, title, items }: ComponentOf<"steps"> & { id: string 
                 {step.text && <p>{step.text}</p>}
                 <div className="step-keys">
                   {step.seconds && <StepTimer id={`${id}/${place}`} seconds={step.seconds} />}
-                  <button type="button" className="button button-key" onClick={() => setAt(at + 1)}>
+                  <button
+                    ref={key}
+                    type="button"
+                    className="button button-key"
+                    onClick={() => setAt(at + 1)}
+                  >
                     {isLast ? "完成" : "下一步"}
                   </button>
                 </div>
@@ -37,11 +44,16 @@ export function Steps({ id, title, items }: ComponentOf<"steps"> & { id: string 
             </li>
           ) : (
             <li key={place} className={place < at ? "step is-done" : "step"}>
-              <button type="button" onClick={() => setAt(place)}>
+              <button
+                ref={at >= items.length && place === items.length - 1 ? key : undefined}
+                type="button"
+                onClick={() => setAt(place)}
+              >
                 <span className="step-number">
                   {place < at ? <Icon name="check" size={15} /> : place + 1}
                 </span>
                 <span>{step.title}</span>
+                {step.seconds && <StepClock id={`${id}/${place}`} seconds={step.seconds} />}
               </button>
             </li>
           ),
@@ -49,6 +61,13 @@ export function Steps({ id, title, items }: ComponentOf<"steps"> & { id: string 
       </ol>
     </Panel>
   );
+}
+
+/** A timer that was started keeps showing after the reader has moved on. */
+function StepClock({ id, seconds }: { id: string; seconds: number }) {
+  const { clock, isOver, isStarted } = useTimer(id, seconds);
+  if (!isStarted) return null;
+  return <span className="step-clock">{isOver ? "時間到" : clock}</span>;
 }
 
 function StepTimer({ id, seconds }: { id: string; seconds: number }) {

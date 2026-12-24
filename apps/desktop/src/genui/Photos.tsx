@@ -2,13 +2,16 @@
 // that all edges meet. Every photo keeps its proportions in both.
 import {
   type KeyboardEvent,
+  type MouseEvent,
   type PointerEvent,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { IconButton } from "../ui/IconButton";
+import { useNear } from "../ui/useNear";
 import { useWidth } from "../ui/useWidth";
 import { type Arrangement, mosaic, pile, type Place, SHOWN_IN_PILE } from "./arrange";
 import { useKept } from "./kept";
@@ -127,6 +130,8 @@ function useDrag(isOn: boolean, onFlick: (drag: Drag) => void) {
       },
       onPointerMove: (event: PointerEvent<HTMLElement>) => {
         if (!start.current) return;
+        // Let go where this photo could not hear it.
+        if (!(event.buttons & 1)) return end(event, false);
         const { x, y } = offset(event);
         if (!wasDragged.current && Math.abs(x) < STILL) return;
         if (!wasDragged.current) event.currentTarget.setPointerCapture?.(event.pointerId);
@@ -140,14 +145,19 @@ function useDrag(isOn: boolean, onFlick: (drag: Drag) => void) {
 }
 
 export function Photos({ id, title, layout, items }: ComponentOf<"photos"> & { id: string }) {
-  const loaded = usePictures(items.map(({ src }) => src));
-  const isReady = loaded.every((picture) => picture !== null);
+  const { node, isNear } = useNear();
+  const loaded = usePictures(isNear ? items.map(({ src }) => src) : []);
+  const isReady = isNear && loaded.every((picture) => picture !== null);
   // One that cannot be shown leaves no gap once the others are here.
   const shown = items
     .map((item, at): Shown => ({ ...item, picture: loaded[at] || null }))
     .filter(({ picture }) => picture || !isReady);
   if (!shown.length) return <p className="parts-note">照片無法顯示</p>;
-  return <Album {...{ id, title, layout, shown, isReady }} />;
+  return (
+    <div ref={node}>
+      <Album {...{ id, title, layout, shown, isReady }} />
+    </div>
+  );
 }
 
 interface AlbumProps {
@@ -160,15 +170,19 @@ interface AlbumProps {
 
 function Album({ id, title, layout, shown, isReady }: AlbumProps) {
   const { box, width } = useWidth();
-  const [isPile, setPile] = useKept(`${id}/pile`, layout === "stack" && shown.length > 1);
-  const [first, setFirst] = useKept(`${id}/first`, 0);
+  const [wantsPile, setPile] = useKept(`${id}/pile`, layout === "stack");
+  // Known by name: places change when one of them cannot be shown.
+  const [first, setFirst] = useKept<string | null>(`${id}/first`, null);
   const [pointed, setPointed] = useState<number | null>(null);
   const [isOver, setOver] = useState(false);
-  const [open, setOpen] = useState<number | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
 
   const count = shown.length;
-  const top = first % count;
-  const go = (by: number) => setFirst((top + by + count) % count);
+  const isPile = wantsPile && count > 1;
+  const top = Math.max(0, shown.findIndex(({ src }) => src === first));
+  const opened = shown.findIndex(({ src }) => src === open);
+  const bringUp = (at: number) => setFirst(shown[at]?.src ?? null);
+  const go = (by: number) => bringUp((top + by + count) % count);
   // The fan opens once the photos are here, and a little more under the pointer.
   const spread = !isReady ? 0.15 : isOver ? 1.14 : 1;
   const shapes = shown.map(ratioOf).join();
@@ -184,13 +198,19 @@ function Album({ id, title, layout, shown, isReady }: AlbumProps) {
     go(1);
   });
 
-  const press = (at: number) => {
-    if (wasDragged.current) {
-      wasDragged.current = false;
-      return;
+  // The keyboard stays with the photo on top.
+  useEffect(() => {
+    const photos = box.current?.querySelectorAll<HTMLElement>(".photo");
+    if (isPile && photos && [...photos].includes(document.activeElement as HTMLElement)) {
+      photos[top]?.focus({ preventScroll: true });
     }
-    if (isPile && at !== top) setFirst(at);
-    else if (shown[at]?.picture) setOpen(at);
+  }, [box, isPile, top]);
+
+  const press = (event: MouseEvent, at: number) => {
+    // A press of a key counts no clicks, so it is never the end of a drag.
+    if (wasDragged.current && event.detail > 0) return;
+    if (isPile && at !== top) bringUp(at);
+    else if (shown[at]?.picture) setOpen(shown[at].src);
   };
   const turn = (event: KeyboardEvent) => {
     const by = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
@@ -231,6 +251,9 @@ function Album({ id, title, layout, shown, isReady }: AlbumProps) {
         className={isPile ? "photos is-pile" : "photos"}
         style={{ height }}
         onKeyDown={turn}
+        onPointerDownCapture={() => {
+          wasDragged.current = false;
+        }}
         onPointerEnter={() => setOver(true)}
         onPointerLeave={() => {
           setOver(false);
@@ -245,7 +268,7 @@ function Album({ id, title, layout, shown, isReady }: AlbumProps) {
               key={photo.src}
               ref={nodeAt(at)}
               type="button"
-              className="photo"
+              className={place.depth < SHOWN_IN_PILE ? "photo" : "photo is-under"}
               aria-label={photo.caption ?? `第 ${at + 1} 張照片`}
               tabIndex={isPile && !isTop ? -1 : 0}
               style={{
@@ -253,9 +276,8 @@ function Album({ id, title, layout, shown, isReady }: AlbumProps) {
                 height: place.height,
                 transform: put(place),
                 zIndex: isPile ? count - place.depth : undefined,
-                opacity: place.depth < SHOWN_IN_PILE ? 1 : 0,
               }}
-              onClick={() => press(at)}
+              onClick={(event) => press(event, at)}
               onPointerEnter={() => setPointed(at)}
               onFocus={() => setPointed(at)}
               {...(isTop && handlers)}
@@ -265,13 +287,13 @@ function Album({ id, title, layout, shown, isReady }: AlbumProps) {
           );
         })}
       </div>
-      {open !== null && (
+      {opened >= 0 && (
         <Lightbox
           photos={shown}
-          at={open}
+          at={opened}
           onMove={(at) => {
-            setOpen(at);
-            if (isPile) setFirst(at);
+            setOpen(shown[at]?.src ?? null);
+            if (isPile) bringUp(at);
           }}
           onClose={() => setOpen(null)}
         />
