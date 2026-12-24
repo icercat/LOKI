@@ -13,8 +13,8 @@ use super::{
 };
 use crate::{
     slots::{
-        ContextError, ContextInput, FinishReason, ModelError, ModelEvent, ModelMessage,
-        ModelRequest, Role, ToolCall,
+        ContextError, ContextInput, FinishReason, MAX_RESULT_CHARS, ModelError, ModelEvent,
+        ModelMessage, ModelRequest, Role, ToolCall,
     },
     store::Outcome,
 };
@@ -23,7 +23,6 @@ const SAVE_EVERY: Duration = Duration::from_secs(1);
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 /// Enough for real work, few enough to stop a model that goes in circles.
 const MAX_TOOL_ROUNDS: u32 = 8;
-const MAX_RESULT_CHARS: usize = 6_000;
 
 #[derive(Default)]
 struct Progress {

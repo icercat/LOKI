@@ -1,0 +1,205 @@
+//! Makes a picture small enough to send, and nothing but a picture: whatever
+//! else the file held, such as where it was taken, is left behind.
+
+use std::io::Cursor;
+
+use image::{
+    DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Limits,
+    codecs::{jpeg::JpegEncoder, webp::WebPEncoder},
+    imageops::FilterType,
+    metadata::Orientation,
+};
+
+use super::{Picture, PictureError};
+
+const MAX_SIDE: u32 = 20_000;
+/// Room for a photo of 100 million pixels.
+const MAX_DECODED_BYTES: u64 = 320 * 1024 * 1024;
+const MAX_PROFILE_BYTES: usize = 64 * 1024;
+const JPEG_QUALITY: u8 = 85;
+
+impl From<image::ImageError> for PictureError {
+    fn from(_: image::ImageError) -> Self {
+        Self::NotAPicture
+    }
+}
+
+/// Bytes 16 to 20 of a color profile name the colors that it is for.
+fn is_for_rgb(profile: &[u8]) -> bool {
+    profile.len() <= MAX_PROFILE_BYTES && profile.get(16..20) == Some(b"RGB ")
+}
+
+fn fit(image: DynamicImage, longest: u32) -> DynamicImage {
+    let side = image.width().max(image.height());
+    if side <= longest {
+        return image;
+    }
+    // Fast and rough first, because a careful filter takes long on a big photo.
+    let image = if side > longest * 3 {
+        image.thumbnail(longest * 2, longest * 2)
+    } else {
+        image
+    };
+    image.resize(longest, longest, FilterType::CatmullRom)
+}
+
+fn encode(image: DynamicImage, profile: Option<Vec<u8>>) -> Result<Picture, PictureError> {
+    let (width, height) = (image.width(), image.height());
+    let mut data = Vec::new();
+    let see_through =
+        image.color().has_alpha() && image.to_rgba8().pixels().any(|pixel| pixel.0[3] < u8::MAX);
+    let media_type = if see_through {
+        let mut encoder = WebPEncoder::new_lossless(&mut data);
+        if let Some(profile) = profile {
+            // Only a format without profiles refuses one.
+            let _ = encoder.set_icc_profile(profile);
+        }
+        image.into_rgba8().write_with_encoder(encoder)?;
+        "image/webp"
+    } else {
+        let mut encoder = JpegEncoder::new_with_quality(&mut data, JPEG_QUALITY);
+        if let Some(profile) = profile {
+            let _ = encoder.set_icc_profile(profile);
+        }
+        image.into_rgb8().write_with_encoder(encoder)?;
+        "image/jpeg"
+    };
+    Ok(Picture {
+        media_type,
+        data,
+        width,
+        height,
+    })
+}
+
+/// The first frame, upright, with at most `longest` pixels on its long side.
+pub(super) fn shrink(bytes: &[u8], longest: u32) -> Result<Picture, PictureError> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| PictureError::NotAPicture)?;
+    let is_known = matches!(
+        reader.format(),
+        Some(ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP | ImageFormat::Gif)
+    );
+    if !is_known {
+        return Err(PictureError::NotAPicture);
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(MAX_DECODED_BYTES);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder()?;
+    if decoder.total_bytes() > MAX_DECODED_BYTES {
+        return Err(PictureError::TooBig);
+    }
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let profile = decoder.icc_profile().ok().flatten();
+    let mut image = fit(DynamicImage::from_decoder(decoder)?, longest);
+    image.apply_orientation(orientation);
+    encode(image, profile.filter(|profile| is_for_rgb(profile)))
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use image::{Rgb, RgbImage, Rgba, RgbaImage};
+
+    use super::*;
+
+    pub fn photo(width: u32, height: u32, format: ImageFormat) -> Vec<u8> {
+        let image = RgbImage::from_fn(width, height, |x, _| {
+            Rgb([if x < width / 2 { 250 } else { 5 }, 40, 40])
+        });
+        let mut bytes = Cursor::new(Vec::new());
+        image.write_to(&mut bytes, format).unwrap();
+        bytes.into_inner()
+    }
+
+    /// A JPEG with the tag that phones write when they are held upright.
+    fn sideways(mut jpeg: Vec<u8>) -> Vec<u8> {
+        let mut exif = b"\xff\xe1\x00\x22Exif\0\0MM\0\x2a\0\0\0\x08\0\x01".to_vec();
+        exif.extend(b"\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0");
+        jpeg.splice(2..2, exif);
+        jpeg
+    }
+
+    #[test]
+    fn makes_big_pictures_small_and_leaves_small_ones() {
+        for format in [
+            ImageFormat::Jpeg,
+            ImageFormat::Png,
+            ImageFormat::WebP,
+            ImageFormat::Gif,
+        ] {
+            let picture = shrink(&photo(1600, 800, format), 720).unwrap();
+            assert_eq!((picture.width, picture.height), (720, 360), "{format:?}");
+            assert_eq!(picture.media_type, "image/jpeg");
+            let again = image::load_from_memory(&picture.data).unwrap();
+            assert_eq!((again.width(), again.height()), (720, 360));
+        }
+        let small = shrink(&photo(30, 20, ImageFormat::Png), 720).unwrap();
+        assert_eq!((small.width, small.height), (30, 20));
+        let thin = shrink(&photo(5_000, 1, ImageFormat::Png), 720).unwrap();
+        assert_eq!((thin.width, thin.height), (720, 1));
+    }
+
+    #[test]
+    fn turns_photos_upright_and_drops_what_the_camera_wrote() {
+        let original = sideways(photo(400, 200, ImageFormat::Jpeg));
+        let picture = shrink(&original, 720).unwrap();
+        assert_eq!((picture.width, picture.height), (200, 400));
+        let turned = image::load_from_memory(&picture.data).unwrap().into_rgb8();
+        assert!(turned.get_pixel(100, 20).0[0] > 200, "left is now on top");
+        assert!(turned.get_pixel(100, 380).0[0] < 60);
+        let holds_exif = |bytes: &[u8]| bytes.windows(4).any(|part| part == b"Exif");
+        assert!(holds_exif(&original) && !holds_exif(&picture.data));
+    }
+
+    #[test]
+    fn keeps_what_is_see_through() {
+        let write = |alpha| {
+            let mut bytes = Cursor::new(Vec::new());
+            RgbaImage::from_pixel(900, 900, Rgba([9, 9, 9, alpha]))
+                .write_to(&mut bytes, ImageFormat::Png)
+                .unwrap();
+            shrink(&bytes.into_inner(), 720).unwrap()
+        };
+        let glass = write(100);
+        assert_eq!((glass.media_type, glass.width), ("image/webp", 720));
+        let again = image::load_from_memory(&glass.data).unwrap().into_rgba8();
+        assert_eq!(again.get_pixel(5, 5).0[3], 100);
+        assert_eq!(write(255).media_type, "image/jpeg");
+    }
+
+    #[test]
+    fn keeps_a_color_profile_only_for_its_own_colors() {
+        let mut profile = vec![0; 128];
+        profile[16..20].copy_from_slice(b"RGB ");
+        assert!(is_for_rgb(&profile));
+        let mut jpeg = Vec::new();
+        let mut encoder = JpegEncoder::new(&mut jpeg);
+        encoder.set_icc_profile(profile.clone()).unwrap();
+        RgbImage::new(20, 20).write_with_encoder(encoder).unwrap();
+        let kept = shrink(&jpeg, 720).unwrap().data;
+        assert!(kept.windows(128).any(|part| part == profile));
+        profile[16..20].copy_from_slice(b"CMYK");
+        assert!(!is_for_rgb(&profile) && !is_for_rgb(b""));
+    }
+
+    #[test]
+    fn refuses_what_is_no_picture_or_unpacks_to_too_much() {
+        for bytes in [
+            &b""[..],
+            b"hello",
+            b"<svg xmlns='http://www.w3.org/2000/svg'/>",
+            b"\x89PNG\r\n\x1a\nnothing",
+            b"BM\0\0\0\0",
+        ] {
+            assert_eq!(shrink(bytes, 720), Err(PictureError::NotAPicture));
+        }
+        // Says that it is 60000 pixels wide, in a few bytes.
+        let mut png = photo(8, 8, ImageFormat::Png);
+        png[16..20].copy_from_slice(&60_000_u32.to_be_bytes());
+        assert!(shrink(&png, 720).is_err());
+    }
+}

@@ -476,3 +476,46 @@ async fn a_dream_is_told_to_everybody_and_can_be_undone() {
     assert_eq!((&list["items"], &list["changes"]), (&json!([]), &json!([])));
     host.stop().await;
 }
+
+#[tokio::test]
+async fn pictures_come_only_from_where_loki_may_look() {
+    let folder = TempDir::new().unwrap();
+    let photos = TempDir::new().unwrap();
+    for place in [folder.path(), photos.path()] {
+        image::RgbImage::new(1_440, 720)
+            .save(place.join("a.png"))
+            .unwrap();
+    }
+    HostConfig::load(folder.path()).unwrap();
+    let path = HostConfig::path(folder.path());
+    let text = std::fs::read_to_string(&path).unwrap();
+    // Single quotes, because a path on Windows has backslashes.
+    let opened = format!("folders = ['{}']", photos.path().display());
+    // The first is the one of [tools].
+    std::fs::write(&path, text.replacen("folders = []", &opened, 1)).unwrap();
+
+    let host = start(folder.path()).await.unwrap();
+    let (mut client, _) = Client::connect(&host, OWNER).await;
+    let conversation = client.new_conversation().await;
+    client.say(&conversation, "t1", "照片").await;
+    client.finished("t1").await;
+
+    let inside = photos.path().join("a.png").display().to_string();
+    let shown = client
+        .ask("picture.get", json!({"turn_id": "t1", "src": inside}))
+        .await;
+    assert_eq!(shown["type"], "picture");
+    assert_eq!(shown["data"]["media_type"], "image/jpeg");
+    assert_eq!(shown["data"]["width"], 720);
+    assert_eq!(shown["data"]["height"], 360);
+    assert!(shown["data"]["data"].as_str().unwrap().starts_with("/9j/"));
+
+    let outside = folder.path().join("a.png").display().to_string();
+    for src in [&outside, "web:1a2b3c4d", "https://example.com/a.png"] {
+        let ask = json!({"turn_id": "t1", "src": src, "large": true});
+        let refused = client.ask("picture.get", ask).await;
+        assert_eq!(refused["data"]["code"], "no_picture", "{src}");
+        assert_eq!(refused["data"]["message"], "this picture cannot be shown");
+    }
+    host.stop().await;
+}

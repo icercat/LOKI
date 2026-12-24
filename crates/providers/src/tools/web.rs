@@ -19,8 +19,12 @@ use reqwest::{
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::openai::describe;
+use crate::{
+    openai::describe,
+    pictures::{pictures_of, with_list},
+};
 
+pub(crate) const READ_WEB_PAGE: &str = "read_web_page";
 const TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
@@ -85,7 +89,7 @@ impl Resolve for PublicOnly {
 }
 
 /// The resolver never sees a numeric address, so those are checked here.
-fn check(url: &Url) -> Result<(), String> {
+pub(crate) fn check(url: &Url) -> Result<(), String> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err("only http and https addresses can be read".into());
     }
@@ -100,27 +104,39 @@ fn check(url: &Url) -> Result<(), String> {
     }
 }
 
+/// Reaches only the public internet, provided the first address went through
+/// [`check`]. Keeps no cookies and tells no site where it came from.
+pub(crate) fn public_client() -> Result<Client, String> {
+    let redirects = Policy::custom(|attempt| {
+        if attempt.previous().len() > MAX_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        match check(attempt.url()) {
+            Ok(()) => attempt.follow(),
+            Err(problem) => attempt.error(problem),
+        }
+    });
+    Client::builder()
+        .timeout(TIMEOUT)
+        .redirect(redirects)
+        .referer(false)
+        .dns_resolver(Arc::new(PublicOnly))
+        // A proxy would look names up itself, past the check above.
+        .no_proxy()
+        .user_agent("Mozilla/5.0 (compatible; personal assistant)")
+        .build()
+        .map_err(|error| error.to_string())
+}
+
+/// The text of a page, with its pictures listed below.
+fn render(html: &[u8], address: &Url) -> Result<String, html2text::Error> {
+    let text = html2text::from_read(html, LINE_WIDTH)?;
+    Ok(with_list(text, &pictures_of(html, address)))
+}
+
 impl ReadWebPage {
     pub fn new() -> Result<Self, String> {
-        let redirects = Policy::custom(|attempt| {
-            if attempt.previous().len() > MAX_REDIRECTS {
-                return attempt.error("too many redirects");
-            }
-            match check(attempt.url()) {
-                Ok(()) => attempt.follow(),
-                Err(problem) => attempt.error(problem),
-            }
-        });
-        let client = Client::builder()
-            .timeout(TIMEOUT)
-            .redirect(redirects)
-            .dns_resolver(Arc::new(PublicOnly))
-            // A proxy would look names up itself, past the check above.
-            .no_proxy()
-            .user_agent("Mozilla/5.0 (compatible; personal assistant)")
-            .build()
-            .map_err(|error| error.to_string())?;
-        Ok(Self { client })
+        public_client().map(|client| Self { client })
     }
 }
 
@@ -128,8 +144,8 @@ impl ReadWebPage {
 impl Tool for ReadWebPage {
     fn spec(&self) -> Option<ToolSpec> {
         super::spec(
-            "read_web_page",
-            "Reads the text of one public web page. The user is asked first. \
+            READ_WEB_PAGE,
+            "Reads the text of one public web page and lists its pictures. The user is asked first. \
              It cannot search; you need the address.",
             &[(
                 "url",
@@ -158,6 +174,8 @@ impl Tool for ReadWebPage {
             .and_then(|value| value.to_str().ok())
             .unwrap_or("text/html")
             .to_lowercase();
+        // Where redirects led, because that is what the page's links build on.
+        let address = response.url().clone();
         let is_html = kind.contains("html");
         if !is_html
             && !["text/", "json", "xml"]
@@ -179,11 +197,29 @@ impl Tool for ReadWebPage {
         if !is_html {
             return Ok(String::from_utf8_lossy(&bytes).into_owned().into());
         }
-        let text =
-            tokio::task::spawn_blocking(move || html2text::from_read(bytes.as_slice(), LINE_WIDTH))
-                .await
-                .map_err(|error| ToolError(error.to_string()))?
-                .map_err(|error| ToolError(error.to_string()))?;
+        let text = tokio::task::spawn_blocking(move || render(&bytes, &address))
+            .await
+            .map_err(|error| ToolError(error.to_string()))?
+            .map_err(|error| ToolError(error.to_string()))?;
         Ok(text.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_is_its_text_and_then_its_pictures() {
+        let address = Url::parse("https://example.com/post").unwrap();
+        let page = "<p>Hello</p><img src='cat.jpg' alt='A cat'>";
+        let text = render(page.as_bytes(), &address).unwrap();
+        assert!(text.starts_with("Hello"));
+        let (_, list) = text.split_once("for the photos component:\nweb:").unwrap();
+        assert!(
+            list.ends_with(" A cat https://example.com/cat.jpg"),
+            "{list}"
+        );
+        assert!(!render(b"<p>Hello</p>", &address).unwrap().contains("web:"));
     }
 }

@@ -25,7 +25,7 @@ use tokio::{
     time::{Instant, interval, timeout},
 };
 
-use crate::host::HostState;
+use crate::{host::HostState, picture::picture};
 
 /// Room for a minute of talking: 16 kHz, 16 bits, in Base64.
 const MAX_MESSAGE_BYTES: usize = 3 * 1024 * 1024;
@@ -216,6 +216,13 @@ impl Connection {
                                 });
                                 continue;
                             }
+                            if let ClientMessage::PictureGet { turn_id, src, large } = envelope.message {
+                                let (state, slow) = (Arc::clone(&self.state), slow.clone());
+                                tokio::spawn(async move {
+                                    let _ = slow.send((id, picture(&state, &turn_id, &src, large).await));
+                                });
+                                continue;
+                            }
                             if envelope.message == ClientMessage::StatusGet {
                                 // Asks the model service, so it must not hold up the rest.
                                 let (state, slow) = (Arc::clone(&self.state), slow.clone());
@@ -281,14 +288,14 @@ fn clean_name(name: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-fn error(code: &str, message: &str) -> ServerMessage {
+pub(crate) fn error(code: &str, message: &str) -> ServerMessage {
     ServerMessage::Error {
         code: code.into(),
         message: message.into(),
     }
 }
 
-fn describe(problem: &EngineError) -> ServerMessage {
+pub(crate) fn describe(problem: &EngineError) -> ServerMessage {
     let code = match problem {
         EngineError::EmptyMessage => "empty_message",
         EngineError::Store(StoreError::NotFound) => "not_found",
@@ -488,6 +495,7 @@ async fn handle(
         // Answered separately because it waits for the model service.
         ClientMessage::StatusGet
         | ClientMessage::SpeechGet { .. }
+        | ClientMessage::PictureGet { .. }
         | ClientMessage::TranscriptGet { .. } => ServerMessage::Ok,
         ClientMessage::DeviceAdd { name } => match clean_name(&name) {
             Some(name) => {

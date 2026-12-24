@@ -15,8 +15,8 @@ use loki_core::{
     store::fail_unfinished,
 };
 use loki_providers::{
-    AvatarStage, SideJob, SlotError, VoiceSetting, Workshop, build_hearing, build_side_model,
-    build_slots, build_tools, build_voice,
+    AvatarStage, Pictures, SideJob, SlotError, VoiceSetting, Workshop, build_hearing,
+    build_pictures, build_side_model, build_slots, build_tools, build_voice,
 };
 use loki_stores::open_store;
 use thiserror::Error;
@@ -80,6 +80,7 @@ pub(crate) struct HostState {
     pub transcriber: Option<Arc<dyn Transcriber>>,
     /// One model on one processor: more at a time only makes everyone wait.
     pub transcribing: Semaphore,
+    pub pictures: Pictures,
     /// Strangers may make the host keep a message each before they are known.
     pub greeting: Semaphore,
     pub host_name: String,
@@ -217,10 +218,12 @@ impl Host {
             data_dir: &data_dir,
             key_names: &key_names,
         };
-        let tools = build_tools(&config.tools, &workshop).map_err(|message| SlotError {
+        let failed = |message| SlotError {
             slot: "tools",
             message,
-        })?;
+        };
+        let tools = build_tools(&config.tools, &workshop).map_err(failed)?;
+        let pictures = build_pictures(&config.tools).map_err(failed)?;
         let guard = build_guard(&config, &data_dir, &secret)?;
         let dreamer = build_dreamer(&config, &secret)?;
         let parts = Parts {
@@ -244,6 +247,7 @@ impl Host {
             speaker,
             transcriber,
             transcribing: Semaphore::new(MAX_TRANSCRIBING),
+            pictures,
             greeting: Semaphore::new(MAX_GREETING),
             host_name: gethostname::gethostname().to_string_lossy().into_owned(),
             owner_token,

@@ -3,9 +3,9 @@
 mod avatar;
 mod clock;
 mod command;
-mod files;
+pub(crate) mod files;
 mod memory;
-mod web;
+pub(crate) mod web;
 
 use std::{
     path::{Path, PathBuf},

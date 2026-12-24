@@ -2,7 +2,7 @@ use std::{
     fmt::Write as _,
     fs::{self, File},
     io::{self, Read},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf, Prefix},
     sync::Arc,
 };
 
@@ -15,7 +15,7 @@ const MAX_ENTRIES: usize = 200;
 const MAX_FILE_BYTES: u64 = 64 * 1024;
 
 /// The folders the owner opened to the model, with links resolved.
-pub(super) struct Folders(Vec<PathBuf>);
+pub(crate) struct Folders(Vec<PathBuf>);
 
 pub(super) struct ListFolder(pub Arc<Folders>);
 pub(super) struct ReadFile(pub Arc<Folders>);
@@ -42,10 +42,34 @@ impl Folders {
             .map(Self)
     }
 
+    /// On Windows a path can name another computer, and only looking at it
+    /// would already make this one introduce itself there.
+    fn is_near(&self, path: &Path) -> bool {
+        let share = |path: &Path| match path.components().next() {
+            Some(Component::Prefix(start)) => match start.kind() {
+                Prefix::UNC(host, name) | Prefix::VerbatimUNC(host, name) => {
+                    Some((host.to_ascii_lowercase(), name.to_ascii_lowercase()))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        match path.components().next() {
+            Some(Component::Prefix(start)) => match start.kind() {
+                Prefix::Disk(_) | Prefix::VerbatimDisk(_) => true,
+                _ => {
+                    let wanted = share(path);
+                    wanted.is_some() && self.0.iter().any(|folder| share(folder) == wanted)
+                }
+            },
+            _ => true,
+        }
+    }
+
     /// Links are followed first, so none can lead outside.
     pub fn resolve(&self, path: &Path) -> Result<PathBuf, ToolError> {
         let outside = || ToolError(format!("only these folders are open: {}", self.names()));
-        if !path.is_absolute() {
+        if !path.is_absolute() || !self.is_near(path) {
             return Err(outside());
         }
         // The same answer for missing and forbidden, which gives nothing away.
@@ -121,7 +145,8 @@ async fn off_thread<T: Send + 'static>(
 impl Tool for ListFolder {
     fn spec(&self) -> Option<ToolSpec> {
         let about = format!(
-            "Lists what is in a folder. Open folders: {}",
+            "Lists what is in a folder. A picture there can be shown by its full path. \
+             Open folders: {}",
             self.0.names()
         );
         super::spec("list_folder", &about, &[("path", "The full path.")])
@@ -152,5 +177,31 @@ impl Tool for ReadFile {
         off_thread(move || read(&folders.resolve(&path)?))
             .await
             .map(ToolOutput::from)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn other_computers_are_not_even_asked() {
+        let folders = Folders(vec![
+            PathBuf::from(r"C:\Pictures"),
+            PathBuf::from(r"\\?\UNC\nas\photos\2026"),
+        ]);
+        for near in [r"C:\Pictures\a.jpg", r"\\?\C:\a.jpg", r"\\NAS\photos\a.jpg"] {
+            assert!(folders.is_near(Path::new(near)), "{near}");
+        }
+        for far in [
+            r"\\evil.example\photos\a.jpg",
+            "//evil.example/photos/a.jpg",
+            r"\\?\UNC\evil.example\photos\a.jpg",
+            r"\\.\UNC\evil.example\photos\a.jpg",
+            r"\\?\GLOBALROOT\Device\Mup\evil.example\a.jpg",
+            r"\\.\pipe\a",
+        ] {
+            assert!(!folders.is_near(Path::new(far)), "{far}");
+        }
     }
 }

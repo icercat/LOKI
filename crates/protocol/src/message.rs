@@ -85,6 +85,16 @@ pub enum ClientMessage {
         audio: String,
         media_type: String,
     },
+    /// Asks for a picture that a component in the reply of this turn names.
+    #[serde(rename = "picture.get")]
+    PictureGet {
+        turn_id: String,
+        /// `web:` and an id from a page that was read, or the path of a file.
+        src: String,
+        /// Up to 2000 pixels instead of 720 on the long side.
+        #[serde(default)]
+        large: bool,
+    },
     #[serde(rename = "status.get")]
     StatusGet,
     #[serde(rename = "device.add")]
@@ -181,6 +191,14 @@ pub enum ServerMessage {
     /// Empty when nothing was said.
     #[serde(rename = "transcript")]
     Transcript { text: String },
+    #[serde(rename = "picture")]
+    Picture {
+        media_type: String,
+        /// Base64.
+        data: String,
+        width: u32,
+        height: u32,
+    },
     #[serde(rename = "avatar.play")]
     AvatarPlay { action: String },
     #[serde(rename = "status")]

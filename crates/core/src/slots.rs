@@ -228,6 +228,9 @@ pub struct ToolSpec {
     pub parameters: Value,
 }
 
+/// What the model gets to read of one result at most. The rest is cut off.
+pub const MAX_RESULT_CHARS: usize = 6_000;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolOutput {
     pub text: String,

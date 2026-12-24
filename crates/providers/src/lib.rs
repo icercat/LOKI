@@ -6,6 +6,7 @@ mod exam;
 mod hearing;
 mod onlook;
 mod openai;
+mod pictures;
 mod recent;
 mod registry;
 mod scripted;
@@ -18,6 +19,7 @@ pub use exam::{ExamReport, exam_edition, hold_exam};
 pub use hearing::{OpenAiTranscriber, OpenAiTranscriberConfig};
 pub use onlook::OpenAiOnlooker;
 pub use openai::{OpenAiCompatible, OpenAiConfig, list_models};
+pub use pictures::{Picture, PictureError, Pictures, build_pictures, is_missing_from};
 pub use recent::RecentMessages;
 pub use registry::{
     MemorySettings, SideJob, SlotError, Slots, VoiceSetting, build_hearing, build_onlooker,

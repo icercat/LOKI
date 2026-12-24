@@ -9,4 +9,12 @@ lasting: boolean, } } | { "type": "trust.end", "data": { conversation_id: string
 /**
  * Base64.
  */
-audio: string, media_type: string, } } | { "type": "status.get" } | { "type": "device.add", "data": { name: string, } } | { "type": "device.list" } | { "type": "device.revoke", "data": { id: string, } });
+audio: string, media_type: string, } } | { "type": "picture.get", "data": { turn_id: string, 
+/**
+ * `web:` and an id from a page that was read, or the path of a file.
+ */
+src: string, 
+/**
+ * Up to 2000 pixels instead of 720 on the long side.
+ */
+large: boolean, } } | { "type": "status.get" } | { "type": "device.add", "data": { name: string, } } | { "type": "device.list" } | { "type": "device.revoke", "data": { id: string, } });
