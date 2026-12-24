@@ -4,11 +4,13 @@
 mod config;
 mod control;
 mod discovery;
+pub mod forms;
 mod guard;
 mod host;
 mod inbox;
 mod network;
 mod picture;
+mod remote;
 mod settings;
 mod socket;
 

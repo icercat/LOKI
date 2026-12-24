@@ -1,3 +1,4 @@
+import { useRemoteForms } from "./HostForms";
 import { CopyButton } from "../../ui/CopyButton";
 import type { CodexLink } from "./useCodex";
 
@@ -7,6 +8,16 @@ const INSTALL = navigator.userAgent.includes("Windows")
 
 /** What is still missing before Codex can be used, and how to get there. */
 export function CodexLogin({ link }: { link: CodexLink }) {
+  const remote = useRemoteForms();
+  if (remote && link.status?.state !== "ready") {
+    return (
+      <div className="codex">
+        <p className="setting-note">請在伺服器安裝 Codex 並執行 codex login 完成登入。</p>
+        {link.problem && <p className="settings-error">{link.problem}</p>}
+        <button className="button" type="button" onClick={link.check}>重新檢查伺服器</button>
+      </div>
+    );
+  }
   const { status, isWaiting, problem, check, signIn } = link;
   return (
     <div className="codex">

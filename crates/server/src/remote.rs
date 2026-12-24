@@ -1,0 +1,231 @@
+//! Desktop forms for the standalone server. Only the designated device can call these.
+use std::path::Path;
+
+use loki_helpers::{Helper, Job, Store, default_folder};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use toml::Table;
+
+use crate::{
+    HostConfig, change_table, exam_result, examine_reviewer,
+    forms::{files, memory, model, running, search, voice},
+    host::HostState,
+    load_secrets,
+};
+
+fn failed(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+fn decode<T: DeserializeOwned>(value: Value) -> Result<T, String> {
+    serde_json::from_value(value).map_err(|_| "請檢查設定欄位與格式".into())
+}
+
+fn helper(job: Job) -> Option<(Helper, Store)> {
+    Some((
+        Helper::for_this_computer(job)?,
+        Store::new(default_folder()?),
+    ))
+}
+
+fn installed(job: Job) -> bool {
+    helper(job).is_some_and(|(part, store)| store.is_installed(&part))
+}
+
+/// Only send the same form fields the local app displays. Never serialize a secret or the config.
+fn snapshot(folder: &Path, config: &HostConfig) -> Result<Value, String> {
+    let keys = load_secrets(folder).map_err(failed)?;
+    let key = model::stored_key(&config.model, &keys, None);
+    Ok(json!({
+        "model": model::describe(&config.model, key.as_ref()),
+        "memory": memory::describe(&config.memory, &keys),
+        "voice": voice::describe(&config.voice),
+        "hearing": voice::describe(&config.hearing),
+        "search": search::describe(&config.search, &keys),
+        "commands": running::describe(&config.commands),
+        "files": files::describe(&config.tools),
+        "exam": exam_result(folder).ok().flatten().map(running::Exam::from),
+        "dream": {"enabled": config.dream.enabled, "idle_minutes": config.dream.idle_minutes},
+        "helpers": {"memory":installed(Job::Memory), "voice":installed(Job::Voice), "hearing":installed(Job::Hearing)},
+    }))
+}
+
+fn validate_paths(folders: &[String], folder: &Path) -> Result<(), String> {
+    for entry in folders {
+        let path = Path::new(entry);
+        if !path.is_absolute() || !path.is_dir() {
+            return Err(format!("請輸入伺服器上現有資料夾的完整路徑：{entry}"));
+        }
+        let real = path.canonicalize().map_err(failed)?;
+        let own = folder.canonicalize().map_err(failed)?;
+        if real.starts_with(&own) || own.starts_with(&real) || real.parent().is_none() {
+            return Err("請選擇磁碟根目錄及 Loki 資料目錄以外的資料夾".into());
+        }
+    }
+    Ok(())
+}
+
+fn write(
+    folder: &Path,
+    section: &str,
+    table: &Table,
+    key: Option<(&str, &str)>,
+) -> Result<(), String> {
+    change_table(folder, section, table, key).map_err(failed)
+}
+
+async fn save(folder: &Path, config: HostConfig, name: &str, value: Value) -> Result<(), String> {
+    match name {
+        "model" => {
+            let change: model::ModelChange = decode(value)?;
+            let secrets = load_secrets(folder).map_err(failed)?;
+            let key = model::stored_key(&config.model, &secrets, None);
+            let table = model::changed(&config.model, &change, key.as_ref());
+            let new_key = change.api_key.as_deref().map(|key| (model::KEY_NAME, key));
+            write(folder, name, &table, new_key)
+        }
+        "voice" | "hearing" => {
+            let old = if name == "voice" {
+                &config.voice
+            } else {
+                &config.hearing
+            };
+            write(folder, name, &voice::changed(old, &decode(value)?), None)
+        }
+        "memory" => memory::save(folder, decode(value)?).await,
+        "search" => search::save(folder, decode(value)?).await,
+        "dream" => {
+            let mut dream = config.dream;
+            dream.enabled = decode(value)?;
+            write(folder, name, &Table::try_from(dream).map_err(failed)?, None)
+        }
+        "commands" => {
+            let change: running::CommandSettings = decode(value)?;
+            validate_paths(&change.folders, folder)?;
+            let commands = running::changed(&change, folder)?;
+            write(
+                folder,
+                name,
+                &Table::try_from(commands).map_err(failed)?,
+                None,
+            )
+        }
+        "files" => {
+            let change: files::FileSettings = decode(value)?;
+            validate_paths(&change.folders, folder)?;
+            files::save(folder, change).await
+        }
+        _ => Err("不支援這個設定區段".into()),
+    }
+}
+
+async fn download(state: &HostState, action: &str, job: Job) -> Result<Value, String> {
+    let (part, store) = helper(job).ok_or("這台伺服器不支援此內建服務")?;
+    let mut jobs = state.downloads.lock().await;
+    if action == "remove" {
+        let _guard = state
+            .settings_lock
+            .try_lock()
+            .map_err(|_| "請稍候再移除服務")?;
+        let config = HostConfig::load(&state.data_dir).map_err(failed)?;
+        let table = match job {
+            Job::Voice => config.voice,
+            Job::Hearing => config.hearing,
+            Job::Memory => config.memory,
+        };
+        if jobs.contains_key(&job)
+            || table.get("kind").and_then(toml::Value::as_str) == Some(voice::BUILT_IN)
+        {
+            return Err("請先暫停下載或切換到其他服務，重啟後再移除".into());
+        }
+        store.remove(&part).await.map_err(failed)?;
+    }
+    if action == "pause" {
+        if let Some(task) = jobs.remove(&job) {
+            task.abort();
+            let _ = task.await;
+        }
+    } else if jobs
+        .get(&job)
+        .is_some_and(tokio::task::JoinHandle::is_finished)
+        && let Some(task) = jobs.remove(&job)
+    {
+        task.await.map_err(failed)??;
+    }
+    if action == "install" && !store.is_installed(&part) && !jobs.contains_key(&job) {
+        let stop = state.stopping.clone();
+        jobs.insert(
+            job,
+            tokio::spawn(async move {
+                tokio::select! {
+                    () = stop.cancelled() => Ok(()),
+                    result = store.install(&part, |_| {}) => result.map_err(failed),
+                }
+            }),
+        );
+    }
+    let (part, store) = helper(job).ok_or("無法讀取內建服務")?;
+    Ok(
+        json!({"installed":store.is_installed(&part),"installing":jobs.contains_key(&job),
+        "bytes":part.bytes(),"bytes_here":store.bytes_here(&part)}),
+    )
+}
+
+pub(crate) async fn form(state: &HostState, action: &str, value: Value) -> Result<Value, String> {
+    if matches!(action, "install" | "pause" | "helper" | "remove") {
+        return download(state, action, decode(value)?).await;
+    }
+    let folder = &state.data_dir;
+    let _lock = if matches!(action, "models" | "codex") {
+        None
+    } else {
+        Some(
+            state
+                .settings_lock
+                .try_lock()
+                .map_err(|_| "伺服器正在處理其他設定，請稍候")?,
+        )
+    };
+    let config = HostConfig::load(folder).map_err(failed)?;
+    match action {
+        "read" => snapshot(folder, &config),
+        "models" => {
+            let kind = value["kind"].as_str().ok_or("請選擇服務類型")?;
+            let url = value["base_url"].as_str().ok_or("請填入服務位址")?;
+            let secrets = load_secrets(folder).map_err(failed)?;
+            let key =
+                model::stored_key(&config.model, &secrets, None).filter(|key| key.is_for(url));
+            let token = value["api_key"]
+                .as_str()
+                .or_else(|| key.as_ref().map(|key| key.value.as_str()));
+            let models = loki_providers::list_models(kind, url, token)
+                .await
+                .map_err(failed)?;
+            Ok(json!(models))
+        }
+        "codex" => {
+            let program = [&config.model, &config.hearing]
+                .into_iter()
+                .filter(|table| {
+                    table.get("kind").and_then(toml::Value::as_str) == Some(model::CODEX)
+                })
+                .find_map(|table| table.get("program")?.as_str())
+                .unwrap_or_default();
+            Ok(json!(loki_providers::codex_state(program).await))
+        }
+        "exam" => {
+            examine_reviewer(folder).await.map_err(failed)?;
+            snapshot(folder, &config)
+        }
+        "save" => {
+            let name = value["section"].as_str().ok_or("缺少設定區段")?;
+            let current = snapshot(folder, &config)?;
+            if current.get(name) != value.get("previous") || current.get(name).is_none() {
+                return Err("伺服器設定已改變，請重新讀取後再編輯".into());
+            }
+            save(folder, config, name, value["change"].clone()).await?;
+            snapshot(folder, &HostConfig::load(folder).map_err(failed)?)
+        }
+        _ => Err("伺服器不支援這個操作".into()),
+    }
+}

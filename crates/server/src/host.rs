@@ -81,6 +81,8 @@ pub(crate) struct HostState {
     pub settings_device: Option<String>,
     pub data_dir: PathBuf,
     pub settings_lock: tokio::sync::Mutex<()>,
+    pub downloads:
+        tokio::sync::Mutex<HashMap<loki_helpers::Job, tokio::task::JoinHandle<Result<(), String>>>>,
     pub engine: Engine,
     pub stage: Arc<AvatarStage>,
     pub screens: Arc<Screens>,
@@ -297,6 +299,7 @@ impl Host {
                 .filter(|_| owner_token.is_none()),
             data_dir,
             settings_lock: tokio::sync::Mutex::new(()),
+            downloads: Default::default(),
             engine: Engine::new(parts, settings),
             stage,
             screens,

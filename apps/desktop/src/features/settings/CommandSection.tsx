@@ -1,9 +1,9 @@
+import { useRemoteForms } from "./HostForms";
+import { useHostForms } from "./HostForms";
 import { useState } from "react";
 import {
-  applyCommands,
   type CommandSettings,
   type Exam,
-  examineReviewer,
   type Session,
   type Settings,
 } from "../../lib/platform";
@@ -17,6 +17,8 @@ interface Props {
 }
 
 export function CommandSection({ values, onApplied }: Props) {
+  const { applyCommands } = useHostForms();
+  const remote = useRemoteForms();
   const saved = values.commands;
   const [reviewer, setReviewer] = useState(saved.reviewer);
   const { apply, isApplying: isBusy, problem } = useApply(onApplied);
@@ -32,7 +34,7 @@ export function CommandSection({ values, onApplied }: Props) {
         </h3>
         <div className="rows">
           <SwitchRow
-            name="在這台電腦上執行指令"
+            name={remote ? "允許在伺服器上執行指令" : "在這台電腦上執行指令"}
             note="每次都說明原因，經你同意並通過審查才執行"
             isOn={saved.enabled}
             isDisabled={isBusy}
@@ -80,6 +82,7 @@ interface ReviewerProps {
 }
 
 function Reviewer(props: ReviewerProps) {
+  const { examineReviewer } = useHostForms();
   const { values, reviewer, setReviewer, isBusy, onSave, onExamined } = props;
   const [isExamining, setExamining] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);

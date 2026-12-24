@@ -1,4 +1,5 @@
-import { applyFiles, type FileSettings, type Session } from "../../lib/platform";
+import { useHostForms } from "./HostForms";
+import { type FileSettings, type Session } from "../../lib/platform";
 import { FolderList } from "./FolderList";
 import { SwitchRow } from "./SwitchRow";
 import { useApply } from "./useApply";
@@ -9,6 +10,7 @@ interface Props {
 }
 
 export function FileSection({ saved, onApplied }: Props) {
+  const { applyFiles } = useHostForms();
   const { apply, isApplying, problem } = useApply(onApplied);
   return (
     <>

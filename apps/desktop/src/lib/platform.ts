@@ -297,6 +297,7 @@ export interface Outing {
 /** `share` is how much of the room to use, to the left below zero. `null` when
  *  it stays where it is. */
 export const walkAvatar = (share: number) => invoke<Outing | null>("avatar_walk", { share });
+export const dragAvatar = (x: number, y: number) => invoke<void>("avatar_drag", { x, y });
 export const haltAvatar = () => invoke<void>("avatar_halt");
 export const showAvatarMenu = () => invoke<void>("avatar_menu");
 

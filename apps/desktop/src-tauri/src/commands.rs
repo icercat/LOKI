@@ -342,6 +342,24 @@ pub async fn avatar_walk(app: AppHandle, share: f64) -> Result<Option<Outing>, S
     Ok(stroll::set_off(&app, share))
 }
 
+/// A manual drag takes precedence over pending animation frames.
+#[tauri::command]
+pub async fn avatar_drag(window: tauri::WebviewWindow, x: f64, y: f64) -> Result<(), String> {
+    if window.label() != "avatar" || !x.is_finite() || !y.is_finite() {
+        return Err("invalid avatar drag".into());
+    }
+    window.state::<avatar::Stand>().halt();
+    let cursor = window
+        .cursor_position()
+        .map_err(|error| error.to_string())?;
+    let scale = window.scale_factor().map_err(|error| error.to_string())?;
+    let at = tauri::PhysicalPosition::new(
+        (cursor.x - x * scale).round() as i32,
+        (cursor.y - y * scale).round() as i32,
+    );
+    crate::place::shift(&window, at, scale).map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 pub async fn avatar_halt(app: AppHandle) -> Result<(), String> {
     app.state::<avatar::Stand>().halt();

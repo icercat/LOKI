@@ -128,6 +128,12 @@ pub enum ClientMessage {
     },
     #[serde(rename = "settings.restart")]
     SettingsRestart,
+    #[serde(rename = "settings.form")]
+    SettingsForm {
+        action: String,
+        #[ts(type = "unknown")]
+        value: serde_json::Value,
+    },
     #[serde(rename = "device.add")]
     DeviceAdd { name: String },
     #[serde(rename = "device.list")]
@@ -159,9 +165,17 @@ pub enum ServerMessage {
         owner: bool,
         #[serde(default)]
         can_configure: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        device_id: Option<String>,
     },
     #[serde(rename = "settings.value")]
     SettingsValue { section: String, text: String },
+    #[serde(rename = "settings.form")]
+    SettingsForm {
+        #[ts(type = "unknown")]
+        value: serde_json::Value,
+    },
     #[serde(rename = "conversation.list")]
     ConversationList { items: Vec<Conversation> },
     #[serde(rename = "conversation.snapshot")]

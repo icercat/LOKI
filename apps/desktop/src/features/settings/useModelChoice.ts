@@ -1,5 +1,6 @@
+import { useHostForms } from "./HostForms";
 import { useState } from "react";
-import { applyModel, type Dialect, type ModelSettings, type Session } from "../../lib/platform";
+import { type Dialect, type ModelSettings, type Session } from "../../lib/platform";
 import { useApply } from "./useApply";
 import { type CodexLink, useCodex } from "./useCodex";
 import { type Lookup, OLLAMA_URL, useModels } from "./useModels";
@@ -49,6 +50,7 @@ export function useModelChoice(
   onApplied: (session: Session) => void,
   first: Source = sourceOf(saved),
 ): ModelChoice {
+  const { applyModel } = useHostForms();
   const [source, setSource] = useState(first);
   const [otherUrl, setUrl] = useState(first === "other" ? saved.base_url : (saved.key_url ?? ""));
   const [dialect, setDialect] = useState<Dialect>(

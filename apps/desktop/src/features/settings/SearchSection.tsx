@@ -1,5 +1,6 @@
+import { useHostForms } from "./HostForms";
 import { type ReactNode, useState } from "react";
-import { applySearch, type SearchSettings, type Session } from "../../lib/platform";
+import { type SearchSettings, type Session } from "../../lib/platform";
 import { Segments } from "../../ui/Segments";
 import { ApplyRow } from "./ApplyRow";
 import { useApply } from "./useApply";
@@ -34,6 +35,7 @@ interface Props {
 }
 
 export function SearchSection({ saved, onApplied }: Props) {
+  const { applySearch } = useHostForms();
   const [kind, setKind] = useState(saved.kind);
   const [url, setUrl] = useState(saved.base_url);
   const [key, setKey] = useState("");

@@ -1,5 +1,6 @@
+import { useHostForms } from "./HostForms";
 import { useEffect, useRef, useState } from "react";
-import { type Dialect, listModels } from "../../lib/platform";
+import { type Dialect, } from "../../lib/platform";
 
 export const OLLAMA_URL = "http://127.0.0.1:11434/v1";
 const LOOKUP_DELAY_MS = 500;
@@ -14,6 +15,7 @@ export function useModels(
   tries = 0,
   dialect: Dialect = "openai_compatible",
 ): Lookup {
+  const { listModels } = useHostForms();
   const [lookup, setLookup] = useState<Lookup>({ state: "idle" });
   const latest = useRef(0);
   useEffect(() => {
@@ -34,6 +36,6 @@ export function useModels(
       );
     }, LOOKUP_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [baseUrl, apiKey, tries, dialect]);
+  }, [baseUrl, apiKey, tries, dialect, listModels]);
   return lookup;
 }

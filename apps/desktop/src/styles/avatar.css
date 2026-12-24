@@ -77,11 +77,17 @@ body {
 }
 
 .figure {
+  cursor: grab;
+  user-select: none;
+  -webkit-user-drag: none;
   position: relative;
   flex: none;
   line-height: 0;
   touch-action: none;
 }
+
+.figure:active { cursor: grabbing; }
+.figure * { pointer-events: none; }
 
 .figure:focus-visible {
   outline-offset: -2px;

@@ -1,5 +1,6 @@
+import { useHostForms, useRemoteForms } from "./HostForms";
 import { useState } from "react";
-import { applyHearing, type HearingSettings, type Session } from "../../lib/platform";
+import { type HearingSettings, type Session } from "../../lib/platform";
 import { CopyButton } from "../../ui/CopyButton";
 import { useHelpers } from "../../state/helpers";
 import { Segments } from "../../ui/Segments";
@@ -28,9 +29,12 @@ interface Props {
 }
 
 export function HearingSection({ saved, onApplied }: Props) {
+  const { applyHearing } = useHostForms();
   const [kind, setKind] = useState(saved.kind);
   const [url, setUrl] = useState(saved.base_url || LOCAL_URL);
-  const isInstalled = useHelpers((state) => state.hearing?.installed === true);
+  const remote = useRemoteForms();
+  const localInstalled = useHelpers((state) => state.hearing?.installed === true);
+  const isInstalled = remote?.saved.helpers.hearing ?? localInstalled;
   const codex = useCodex(kind === "codex");
   const { apply, isApplying, problem } = useApply(onApplied);
 
@@ -56,7 +60,7 @@ export function HearingSection({ saved, onApplied }: Props) {
       >
         {kind === "built_in" && (
           <HelperInstall job="hearing">
-            錄音由 Cohere Transcribe 在這台電腦上聽寫，不會傳到網路上，也不占顯示記憶體
+            錄音由 Cohere Transcribe 在主機上聽寫，不會傳到網路上，也不占顯示記憶體
           </HelperInstall>
         )}
         {kind === "codex" && <CodexHearing link={codex} />}

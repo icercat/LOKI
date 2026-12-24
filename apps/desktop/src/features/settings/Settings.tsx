@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { HostForms, serverCall, serverForms, type ServerValues } from "./HostForms";
+import { request } from "../../state/store";
+import { useEffect, useMemo, useState } from "react";
 import {
   isDesktop,
   loadSettings,
@@ -49,7 +51,7 @@ const PAGES: readonly { id: Page; name: string; icon: IconName; needsOwnHost?: b
   { id: "commands", name: "執行指令", icon: "terminal", needsOwnHost: true },
   { id: "watch", name: "看螢幕", icon: "eye", needsOwnHost: true },
   { id: "quick", name: "快速對話", icon: "keys" },
-  { id: "remote", name: "伺服器設定", icon: "devices" },
+  { id: "remote", name: "進階設定", icon: "devices" },
   { id: "host", name: "主機與裝置", icon: "devices" },
 ];
 
@@ -65,13 +67,62 @@ export function Settings() {
   useEffect(reload, [session]);
   const adopt = (session: Session) => connect(session);
 
-  const isOwnHost = values?.mode === "embedded";
+  const isOwnHost = session?.mode !== "remote" && values?.mode === "embedded";
   const canConfigure = useLoki((state) => state.welcome?.can_configure === true);
+  const welcome = useLoki((state) => state.welcome);
+  const remote = session?.mode === "remote";
+  const admin = remote && canConfigure && !!session;
+  const [snapshot, setSnapshot] = useState<{ session: Session; values: ServerValues } | null>(null);
+  const [problem, setProblem] = useState("");
+  const [restart, setRestart] = useState(false);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setSnapshot(null);
+    setProblem("");
+    setRestart(false);
+    if (admin) {
+      void serverCall<ServerValues>("read").then((next) => {
+        if (active) setSnapshot({ session, values: next });
+      }).catch(() => {
+        if (active) setProblem("讀取失敗，請確認伺服器版本為 0.3.2 或更新版本");
+      });
+    }
+    return () => { active = false; };
+  }, [admin, session, welcome, revision]);
+  const saved = admin && snapshot?.session === session ? snapshot.values : null;
+  const context = useMemo(() => saved && session ? {
+    saved,
+    deviceId: welcome?.device_id,
+    installed(job: import("../../lib/platform").HelperJob, ready: boolean) {
+      setSnapshot({ session, values: { ...saved, helpers: { ...saved.helpers, [job]: ready } } });
+    },
+    actions: serverForms(session, saved, (next, needsRestart) => {
+      setSnapshot({ session, values: next });
+      if (needsRestart) setRestart(true);
+    }),
+  } : null, [saved, session, welcome?.device_id]);
+
   const pages = PAGES.filter(({ id, needsOwnHost }) => {
-    if (id === "remote") return session?.mode === "remote" && canConfigure;
-    return needsOwnHost ? isOwnHost : id === "host" || values !== null;
+    if (id === "remote") return admin;
+    if (id === "watch") return isOwnHost || admin;
+    return needsOwnHost ? isOwnHost || admin : id === "host" || values !== null;
   });
-  const page = pages.find(({ id }) => id === chosen) ?? (isOwnHost ? pages[0] : pages.at(-1));
+  const page = pages.find(({ id }) => id === chosen) ?? (isOwnHost || admin ? pages[0] : pages.at(-1));
+
+  const useServer = admin && (page?.needsOwnHost || page?.id === "host" || page?.id === "remote");
+  const shown = saved && values ? { ...values, ...saved, mode: "remote" as const } : values;
+  const needsLoad = admin && page?.needsOwnHost && !saved;
+  const restartServer = async () => {
+    if (!window.confirm("重新啟動伺服器會暫時中斷所有連線，確定要繼續嗎？")) return;
+    try {
+      await request({ type: "settings.restart" });
+      setRestart(false);
+      setProblem("");
+    } catch (error) {
+      setProblem(String(error));
+    }
+  };
 
   return (
     <Dialog className="settings" label="設定" onClose={() => openSettings(false)}>
@@ -100,8 +151,32 @@ export function Settings() {
       </button>
       <div className="settings-page">
         <div className="settings-body" key={page?.id}>
-          {(values || !isDesktop) && page && (
-            <PageBody page={page.id} values={values} adopt={adopt} reload={reload} />
+          {remote && !admin && page?.id === "host" && (
+            <section className="server-summary">
+              <h3 className="settings-heading">伺服器管理權限</h3>
+              <p className="setting-note">要從這台裝置調整模型、記憶、語音和檔案等設定，請在伺服器授權後重新連線。</p>
+              {welcome?.device_id ? (
+                <code className="data server-grant">loki-server config set server.settings_device {welcome.device_id}<br />loki-server restart</code>
+              ) : <p className="setting-note">請更新伺服器至 0.3.2，並用 loki-server device list 查詢裝置 ID。</p>}
+            </section>
+          )}
+          {useServer && (
+            <section className="server-summary">
+              <div className="settings-headline server-heading">
+                <h3 className="settings-heading">伺服器 · {welcome?.host_name}</h3>
+                {restart && <button className="button button-key button-small" onClick={() => void restartServer()}>重新啟動套用</button>}
+              </div>
+              <p className="setting-note">{restart ? "已儲存到伺服器。重啟後所有裝置都會套用。" : "變更會影響這台伺服器上的所有裝置。"}</p>
+              {problem && <p role="alert" className="settings-error">{problem}</p>}
+              {problem && <button className="button" onClick={() => setRevision(revision + 1)}>重新讀取</button>}
+              {needsLoad && !problem && <p role="status">正在讀取伺服器設定…</p>}
+            </section>
+          )}
+          {(values || !isDesktop || saved) && page && !needsLoad && (
+            <HostForms.Provider value={useServer ? context : null}>
+              <PageBody page={page.id} values={useServer && page.id !== "host" ? shown : values}
+                adopt={useServer ? () => undefined : adopt} reload={reload} />
+            </HostForms.Provider>
           )}
         </div>
       </div>
@@ -121,6 +196,7 @@ function PageBody({
   reload(): void;
 }) {
   const isOwner = useLoki((state) => state.welcome?.owner === true);
+  const manages = useLoki((state) => state.welcome?.can_configure === true);
   if (page === "remote") return <RemoteSettings />;
   if (values && page === "model") return <ModelSection saved={values.model} onApplied={adopt} />;
   if (values && page === "quick") {
@@ -138,17 +214,27 @@ function PageBody({
   if (values && page === "search") return <SearchSection saved={values.search} onApplied={adopt} />;
   if (values && page === "files") return <FileSection saved={values.files} onApplied={adopt} />;
   if (values && page === "commands") return <CommandSection values={values} onApplied={adopt} />;
-  if (values && page === "watch") return <WatchSection values={values} />;
+  if (values && page === "watch") {
+    if (manages && values.mode === "remote") {
+      return (
+        <section className="settings-section">
+          <h3 className="settings-heading">看螢幕</h3>
+          <p className="setting-note">獨立伺服器沒有桌面。模型要求看螢幕時，請在要分享畫面的電腦上預覽並允許那張截圖。定時查看僅適用於此電腦的內建主機。</p>
+        </section>
+      );
+    }
+    return <WatchSection values={values} />;
+  }
   if (values && page === "memory") {
-    return <MemorySection values={values} canManage={isOwner} onApplied={adopt} />;
+    return <MemorySection values={values} canManage={isOwner || manages} onApplied={adopt} />;
   }
   return (
     <>
       <HostSection values={values} onChanged={adopt} />
-      {values?.mode === "embedded" && (
-        <DeviceSection values={values} canManage={isOwner} onChanged={adopt} />
+      {values && (values.mode === "embedded" || manages) && (
+        <DeviceSection values={values} canManage={isOwner || manages} onChanged={adopt} />
       )}
-      {values && (
+      {values?.mode === "embedded" && (
         <section className="settings-section">
           <div className="rows">
             <div className="setting-row">

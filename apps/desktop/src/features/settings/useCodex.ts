@@ -1,5 +1,6 @@
+import { useHostForms } from "./HostForms";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { type CodexState, codexSignIn, codexStatus } from "../../lib/platform";
+import { type CodexState, } from "../../lib/platform";
 
 export interface CodexLink {
   /** `null` while it is being looked up. */
@@ -13,6 +14,8 @@ export interface CodexLink {
 
 /** Whether the Codex on this computer can be used, looked up while `isWanted`. */
 export function useCodex(isWanted: boolean): CodexLink {
+  const { codexStatus } = useHostForms();
+  const { codexSignIn } = useHostForms();
   const [status, setStatus] = useState<CodexState | null>(null);
   const [isWaiting, setWaiting] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -36,7 +39,7 @@ export function useCodex(isWanted: boolean): CodexLink {
   const check = useCallback(() => {
     setStatus(null);
     follow(codexStatus());
-  }, [follow]);
+  }, [follow, codexStatus]);
   const signIn = () => {
     setWaiting(true);
     follow(codexSignIn());

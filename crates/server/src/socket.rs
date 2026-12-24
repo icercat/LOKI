@@ -184,6 +184,7 @@ impl Connection {
             device_name: peer.name.clone(),
             owner: peer.device_id.is_none(),
             can_configure: peer.can_configure(&self.state),
+            device_id: peer.device_id.clone(),
         };
         self.send(envelope.request_id, welcome).await?;
         Ok(peer)
@@ -246,6 +247,24 @@ impl Connection {
                                 tokio::spawn(async move {
                                     let answer = inbox::add(&state, part).await;
                                     drop(place);
+                                    let _ = slow.send((id, answer));
+                                });
+                                continue;
+                            }
+                            if let ClientMessage::SettingsForm { action, value } = envelope.message {
+                                if !peer.can_configure(&self.state) {
+                                    self.send(id, error("forbidden", "settings access required")).await?;
+                                    continue;
+                                }
+                                let (state, slow) = (Arc::clone(&self.state), slow.clone());
+                                tokio::spawn(async move {
+                                    let answer = tokio::select! {
+                                        () = state.stopping.cancelled() => return,
+                                        result = crate::remote::form(&state, &action, value) => match result {
+                                            Ok(value) => ServerMessage::SettingsForm { value },
+                                            Err(detail) => error("settings_failed", &detail),
+                                        },
+                                    };
                                     let _ = slow.send((id, answer));
                                 });
                                 continue;
@@ -391,6 +410,9 @@ async fn remote_settings(
     if !peer.can_configure(state) {
         return error("forbidden", "settings access required");
     }
+    if change.is_some() && matches!(section.as_str(), "tools" | "commands") {
+        return error("invalid_settings", "請使用檔案或執行指令表單設定伺服器路徑");
+    }
     if !matches!(
         section.as_str(),
         "model"
@@ -453,7 +475,7 @@ async fn handle(
             | ClientMessage::DeviceList
             | ClientMessage::DeviceRevoke { .. }
     );
-    if is_device_message && peer.device_id.is_some() {
+    if is_device_message && peer.device_id.is_some() && !peer.can_configure(state) {
         return Ok(error(
             "forbidden",
             "only the host's own app manages devices",
@@ -467,10 +489,14 @@ async fn handle(
             previous,
             text,
         } => remote_settings(state, peer, section, Some((previous, text))).await,
+        ClientMessage::SettingsForm { .. } => error("forbidden", "settings access required"),
         ClientMessage::SettingsRestart => {
             if !peer.can_configure(state) {
                 return Ok(error("forbidden", "settings access required"));
             }
+            let Ok(_guard) = state.settings_lock.try_lock() else {
+                return Ok(error("busy", "請等伺服器儲存完成再重啟"));
+            };
             match crate::ask(&state.data_dir, crate::Action::Restart) {
                 Ok(_) => ServerMessage::Ok,
                 Err(_) => error("restart_failed", "無法要求主機重新啟動"),
@@ -576,7 +602,9 @@ async fn handle(
             }
             ServerMessage::Ok
         }
-        ClientMessage::DreamStart if peer.origin() != Origin::Host => {
+        ClientMessage::DreamStart
+            if peer.origin() != Origin::Host && !peer.can_configure(state) =>
+        {
             error("forbidden", "only the host's own app may ask for that")
         }
         ClientMessage::DreamStart if !engine.can_dream() => {
@@ -625,6 +653,9 @@ async fn handle(
             ServerMessage::DeviceList { items }
         }
         ClientMessage::DeviceRevoke { id } => {
+            if peer.device_id.as_ref() == Some(&id) {
+                return Ok(error("forbidden", "請在伺服器上撤銷管理裝置"));
+            }
             engine.store().revoke_device(&id).await?;
             ServerMessage::Ok
         }

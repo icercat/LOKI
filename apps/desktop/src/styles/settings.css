@@ -604,3 +604,15 @@
   flex: none;
   gap: 8px;
 }
+
+.server-summary {
+  margin-bottom: 20px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--well);
+}
+
+.server-summary .settings-heading { margin: 0; overflow-wrap: anywhere; }
+.server-summary .setting-note { margin-top: 6px; }
+.server-grant { display: block; margin-top: 10px; overflow-wrap: anywhere; user-select: text; }

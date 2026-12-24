@@ -1,3 +1,4 @@
+import { serverCall, useRemoteForms } from "./HostForms";
 import { useEffect, useState } from "react";
 import type { HelperJob, HelperView } from "../../lib/platform";
 import { cardMemory, gigabytes } from "../../lib/sizes";
@@ -12,7 +13,61 @@ interface Props {
 }
 
 /** Fetches a helper with one button, or takes it away again. */
-export function HelperInstall({ job, children }: Props) {
+export function HelperInstall(props: Props) {
+  const remote = useRemoteForms();
+  return remote ? <ServerHelper job={props.job} installed={remote.saved.helpers[props.job]} /> : <LocalHelper {...props} />;
+}
+
+interface Transfer {
+  installed: boolean;
+  installing: boolean;
+  bytes: number;
+  bytes_here: number;
+}
+
+function ServerHelper({ job, installed }: { job: HelperJob; installed: boolean }) {
+  const remote = useRemoteForms();
+  const [status, setStatus] = useState<Transfer | null>(null);
+  const [problem, setProblem] = useState("");
+  const [busy, setBusy] = useState(false);
+  const run = async (action: string) => {
+    setBusy(true);
+    setProblem("");
+    try {
+      const next = await serverCall<Transfer>(action, job);
+      setStatus(next);
+      if (next.installed !== installed) remote?.installed(job, next.installed);
+    } catch (error) {
+      setProblem(String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  useEffect(() => { void run("helper"); }, [job]);
+  useEffect(() => {
+    if (!status?.installing || busy) return;
+    const timer = setTimeout(() => void run("helper"), 1500);
+    return () => clearTimeout(timer);
+  }, [status, busy]);
+  return (
+    <div className="helper">
+      <p className="setting-note">內建服務會在伺服器上安裝與執行。</p>
+      {problem && <p className="settings-error" role="alert">{problem}</p>}
+      {status && <p className="setting-note">{status.installed ? "伺服器已安裝，請按套用啟用" :
+        `${gigabytes(status.bytes_here)} / ${gigabytes(status.bytes)}`}</p>}
+      {installed && <button type="button" className="button" disabled={busy}
+        onClick={() => { if (window.confirm("確定要從伺服器移除這個內建服務？")) void run("remove"); }}>
+        從伺服器移除
+      </button>}
+      {!installed && <button type="button" disabled={busy} className="button"
+        onClick={() => void run(status?.installing ? "pause" : "install")}>
+        {status?.installing ? "暫停下載" : "在伺服器下載並安裝"}
+      </button>}
+    </div>
+  );
+}
+
+function LocalHelper({ job, children }: Props) {
   const view = useHelpers((state) => state[job]);
   const [problem, setProblem] = useState<string | null>(null);
   const [isBusy, setBusy] = useState(false);

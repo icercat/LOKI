@@ -1,6 +1,7 @@
+import { useHostForms } from "./HostForms";
 import { useEffect, useRef, useState } from "react";
 import { dreamWords } from "../../lib/explain";
-import { type DreamSettings, type Session, setDreaming } from "../../lib/platform";
+import { type DreamSettings, type Session, } from "../../lib/platform";
 import { notify, request, useLoki } from "../../state/store";
 
 interface Props {
@@ -11,6 +12,7 @@ interface Props {
 }
 
 export function DreamSection({ saved, canDream, onApplied }: Props) {
+  const { setDreaming } = useHostForms();
   const [isBusy, setBusy] = useState(false);
   const { isDreaming, outcome, dream } = useDream();
 

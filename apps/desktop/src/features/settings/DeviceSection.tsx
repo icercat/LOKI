@@ -1,3 +1,4 @@
+import { useRemoteForms } from "./HostForms";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import type { Device } from "../../protocol/Device";
 import { clock } from "../../lib/format";
@@ -13,6 +14,7 @@ interface Props {
 }
 
 export function DeviceSection({ values, canManage, onChanged }: Props) {
+  const remote = useRemoteForms();
   const [devices, setDevices] = useState<readonly Device[]>([]);
   const [added, setAdded] = useState<{ name: string; token: string } | null>(null);
   const [name, setName] = useState("");
@@ -62,6 +64,7 @@ export function DeviceSection({ values, canManage, onChanged }: Props) {
         其他裝置
       </h3>
       <div className="rows">
+        {values.mode === "embedded" && (
         <div className="setting-row">
           <div>
             <p className="setting-name" id="sharing">
@@ -85,6 +88,7 @@ export function DeviceSection({ values, canManage, onChanged }: Props) {
             onClick={() => run(async () => onChanged(await setSharing(!values.sharing)))}
           />
         </div>
+        )}
         {devices.map((device) => (
           <div className="setting-row" key={device.id}>
             <div>
@@ -100,7 +104,7 @@ export function DeviceSection({ values, canManage, onChanged }: Props) {
             <button
               type="button"
               className="button button-small"
-              disabled={isBusy}
+              disabled={isBusy || (remote !== null && device.id === remote.deviceId)}
               onClick={() => void remove(device.id)}
             >
               移除

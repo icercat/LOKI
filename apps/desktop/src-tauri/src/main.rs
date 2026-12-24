@@ -7,20 +7,20 @@ mod commands;
 mod files;
 mod helpers;
 mod memory;
-mod model;
+use loki_server::forms::model;
 mod nearby;
 mod pet;
 mod place;
 mod prefs;
 mod quick;
-mod running;
+use loki_server::forms::running;
 mod screen;
 mod search;
 mod shell;
 mod stroll;
 mod telemetry;
 mod theme;
-mod voice;
+use loki_server::forms::voice;
 mod watch;
 
 use std::path::PathBuf;
@@ -188,6 +188,7 @@ fn main() {
             commands::avatar_bubble,
             commands::avatar_walk,
             commands::avatar_halt,
+            commands::avatar_drag,
             commands::avatar_menu,
             commands::open_main,
             quick::set_shortcut,

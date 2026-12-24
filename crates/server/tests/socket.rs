@@ -185,6 +185,42 @@ async fn only_the_designated_device_can_configure_a_standalone_server() {
     let invalid = admin.ask("settings.set", change).await;
     assert_eq!(invalid["data"]["code"], "invalid_settings");
     assert!(!HostConfig::look(path).unwrap().reply.components);
+    let read = json!({"action":"read","value":null});
+    let denied = guest.ask("settings.form", read.clone()).await;
+    assert_eq!(denied["data"]["code"], "forbidden");
+    let forms = admin.ask("settings.form", read).await;
+    assert_eq!(forms["type"], "settings.form", "{forms}");
+    let settings = &forms["data"]["value"];
+    for key in [
+        "model", "memory", "voice", "hearing", "files", "search", "commands", "dream",
+    ] {
+        assert!(settings[key].is_object(), "{key}");
+    }
+    assert!(settings.get("server").is_none());
+    let directory = tempfile::tempdir().unwrap();
+    let mut edit = json!({"action":"save","value":{"section":"files","previous":settings["files"],
+        "change":{"folders":[path],"write":true}}});
+    let denied = admin.ask("settings.form", edit.clone()).await;
+    assert_eq!(denied["data"]["code"], "settings_failed");
+    edit["value"]["change"]["folders"] = json!([directory.path()]);
+    let denied = guest.ask("settings.form", edit.clone()).await;
+    assert_eq!(denied["data"]["code"], "forbidden");
+    let answer = admin.ask("settings.form", edit.clone()).await;
+    assert_eq!(answer["type"], "settings.form", "{answer}");
+    let config = HostConfig::look(path).unwrap();
+    assert!(config.tools.write);
+    assert_eq!(config.tools.folders, [directory.path()]);
+    let conflict = admin.ask("settings.form", edit).await;
+    assert_eq!(conflict["data"]["code"], "settings_failed");
+    let set = json!({"action":"save","value":{"section":"model","previous":settings["model"],
+        "change":{"kind":"openai_compatible","model":"test","base_url":"http://127.0.0.1:11434/v1","api_key":"test-private-value"}}});
+    let answer = admin.ask("settings.form", set).await;
+    assert_eq!(answer["type"], "settings.form", "{answer}");
+    assert!(!answer.to_string().contains("test-private-value"));
+    let list = admin.ask("device.list", Value::Null).await;
+    assert_eq!(list["type"], "device.list");
+    let refuse = admin.ask("device.revoke", json!({"id":device.id})).await;
+    assert_eq!(refuse["data"]["code"], "forbidden");
     let restart = admin.ask("settings.restart", Value::Null).await;
     assert_eq!(restart["type"], "ok");
     assert_eq!(control.next().await, loki_server::Action::Restart);

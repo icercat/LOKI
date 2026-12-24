@@ -10,8 +10,6 @@ const sections = {
   voice: "語音",
   hearing: "聽寫",
   search: "搜尋",
-  tools: "工具與檔案",
-  commands: "執行指令",
 };
 
 export function RemoteSettings() {
@@ -67,7 +65,7 @@ export function RemoteSettings() {
 
   return (
     <section className="settings-section">
-      <h3 className="settings-heading">伺服器設定 · {host}</h3>
+      <h3 className="settings-heading">進階設定 · {host}</h3>
       <p className="setting-note">變更會影響所有連線裝置。請用 api_key_env 指定伺服器上的金鑰名稱。</p>
       <label className="field">
         <span className="field-label">設定區段</span>

@@ -1,6 +1,7 @@
+import { useHostForms, useRemoteForms } from "./HostForms";
 import { useEffect, useState } from "react";
 import { EMBEDDING, isEmbedding } from "../../lib/models";
-import { applyMemory, type MemorySettings, type Session } from "../../lib/platform";
+import { type MemorySettings, type Session } from "../../lib/platform";
 import { useHelpers } from "../../state/helpers";
 import { useApply } from "./useApply";
 import { type Lookup, OLLAMA_URL, useModels } from "./useModels";
@@ -39,13 +40,16 @@ export function useMemoryChoice(
   onApplied: (session: Session) => void,
   first: Finder = finderOf(saved),
 ): MemoryChoice {
+  const { applyMemory } = useHostForms();
   const used = finderOf(saved);
   const [finder, setFinder] = useState(first);
   const [otherUrl, setUrl] = useState(used === "other" ? saved.base_url : "");
   const [model, setModel] = useState(first === used ? saved.model : "");
   const [apiKey, setApiKey] = useState<string | null>(null);
   const [tries, setTries] = useState(0);
-  const isInstalled = useHelpers(({ memory }) => memory?.installed === true);
+  const remote = useRemoteForms();
+  const localInstalled = useHelpers(({ memory }) => memory?.installed === true);
+  const isInstalled = remote?.saved.helpers.memory ?? localInstalled;
   const { apply, isApplying, problem, forget } = useApply(onApplied);
 
   const isService = finder === "ollama" || finder === "other";

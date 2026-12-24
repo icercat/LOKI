@@ -1,5 +1,6 @@
+import { useHostForms, useRemoteForms } from "./HostForms";
 import { useState } from "react";
-import { applyVoice, type Session, type VoiceSettings } from "../../lib/platform";
+import { type Session, type VoiceSettings } from "../../lib/platform";
 import { useHelpers } from "../../state/helpers";
 import { useTheme } from "../../lib/theme";
 import { setAutomatic, useSpeech } from "../../state/speech";
@@ -25,12 +26,15 @@ interface Props {
 }
 
 export function VoiceSection({ saved, onApplied }: Props) {
+  const { applyVoice } = useHostForms();
   const [kind, setKind] = useState(saved.kind);
   const [url, setUrl] = useState(saved.base_url || LOCAL_URL);
   const voice = useTheme((state) => state.theme.voice);
   const isAutomatic = useSpeech((state) => state.automatic);
   const { apply, isApplying, problem } = useApply(onApplied);
-  const isInstalled = useHelpers((state) => state.voice?.installed === true);
+  const remote = useRemoteForms();
+  const localInstalled = useHelpers((state) => state.voice?.installed === true);
+  const isInstalled = remote?.saved.helpers.voice ?? localInstalled;
   const hasUrl = kind === "llama_cpp" || kind === OTHER.value;
   const isOther = saved.kind === OTHER.value;
 
@@ -74,7 +78,7 @@ export function VoiceSection({ saved, onApplied }: Props) {
           </>
         )}
         {kind === "built_in" && (
-          <HelperInstall job="voice">聲音由 VoxCPM2 在這台電腦上產生，不會傳到網路上</HelperInstall>
+          <HelperInstall job="voice">聲音由 VoxCPM2 在主機上產生，不會傳到網路上</HelperInstall>
         )}
         {(kind === "built_in" || kind === "llama_cpp") && voice && (
           <div className="field">

@@ -1,5 +1,5 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { type PointerEvent, useEffect, useRef, useState } from "react";
+import { useAvatarDrag } from "./useAvatarDrag";
+import { useEffect, useState } from "react";
 import { COMMAND, dreamWords, explainTool, SCREEN, TURN_ERRORS } from "../lib/explain";
 import { nameOf } from "../lib/files";
 import { type Look, openMain, showAvatarBubble, showAvatarMenu } from "../lib/platform";
@@ -12,7 +12,7 @@ import { useStroll } from "./useStroll";
 
 /** How long the last words stay up. */
 const LINGER_MS = 9_000;
-const DRAG_PX = 4;
+
 
 interface Props {
   activity: Activity;
@@ -58,15 +58,8 @@ export function Avatar({ activity, height, roams, isWatching, look, onAnswer }: 
   const hasBubble = isShown || isRemarking || tidied !== null;
   useEffect(() => void showAvatarBubble(hasBubble).catch(console.error), [hasBubble]);
 
-  const press = useRef<{ x: number; y: number } | null>(null);
-  const onPointerMove = (event: PointerEvent) => {
-    const from = press.current;
-    if (!from || Math.hypot(event.screenX - from.x, event.screenY - from.y) < DRAG_PX) return;
-    press.current = null;
-    void getCurrentWindow().startDragging();
-  };
+  const drag = useAvatarDrag(() => void openMain(turn?.conversation_id ?? null));
 
-  // A failure is mourned once, not until the next message.
   const [mourned, setMourned] = useState<string | null>(null);
   const current = mood(activity);
   const resting = current === "sad" && mourned === turn?.id ? "idle" : current;
@@ -74,7 +67,7 @@ export function Avatar({ activity, height, roams, isWatching, look, onAnswer }: 
 
   // It stands still for the pointer, or nobody could click it.
   const [isTouched, setTouched] = useState(false);
-  const step = useStroll(roams && action === "idle" && !hasBubble && !isTouched);
+  const step = useStroll(roams && action === "idle" && !hasBubble && !isTouched && !drag.held);
   const canWalk = character.actions.walk !== undefined;
   const gait = step && (canWalk && step.gait === "walk" ? "stride" : step.gait);
 
@@ -111,18 +104,9 @@ export function Avatar({ activity, height, roams, isWatching, look, onAnswer }: 
         type="button"
         className="figure"
         aria-label={`開啟與 ${theme.name} 的對話`}
-        onPointerDown={(event) => {
-          if (event.button === 0) press.current = { x: event.screenX, y: event.screenY };
-        }}
-        onPointerMove={onPointerMove}
+        {...drag.handlers}
         onPointerEnter={() => setTouched(true)}
         onPointerLeave={() => setTouched(false)}
-        onClick={(event) => {
-          // Still set after a click, cleared once it became a drag. The
-          // keyboard presses nothing down and counts no clicks.
-          if (press.current || event.detail === 0) void openMain(turn?.conversation_id ?? null);
-          press.current = null;
-        }}
         onContextMenu={(event) => {
           event.preventDefault();
           void showAvatarMenu();
