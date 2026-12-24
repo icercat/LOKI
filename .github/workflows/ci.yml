@@ -5,6 +5,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      scope:
+        description: "Build scope (full runs all checks)"
+        type: choice
+        default: full
+        options: [full, windows, installer, server]
 
 permissions:
   contents: read
@@ -20,6 +26,7 @@ env:
 
 jobs:
   postgres:
+    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -38,6 +45,7 @@ jobs:
       - run: cargo test -p loki-stores -p loki-server --locked
 
   docker:
+    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -52,6 +60,7 @@ jobs:
           test "$(docker inspect --format '{{.State.ExitCode}}' "$(docker compose ps --all --quiet loki)")" = 0
 
   test:
+    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'full'
     strategy:
       fail-fast: false
       matrix:
@@ -90,6 +99,7 @@ jobs:
 
   # Beside the tests and not after them, because Windows is slow to build on.
   installer:
+    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'full' || inputs.scope == 'windows' || inputs.scope == 'installer'
     runs-on: windows-latest
     timeout-minutes: 40
     defaults:
@@ -126,6 +136,7 @@ jobs:
           retention-days: 30
 
   server:
+    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'full' || inputs.scope == 'windows' || inputs.scope == 'server'
     runs-on: windows-latest
     timeout-minutes: 40
     defaults:
