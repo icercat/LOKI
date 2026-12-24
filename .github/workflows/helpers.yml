@@ -42,8 +42,15 @@ jobs:
           $voice.SetOutputToWaveFile($env:LOKI_TEST_WAV)
           $voice.Speak("Good morning. How are you today?")
           $voice.Dispose()
-      - run: cargo test --config 'profile.dev.package."*".opt-level=0' -p loki-providers --test built_in --locked -- --ignored --nocapture hears
-      - run: cargo test --config 'profile.dev.package."*".opt-level=0' -p loki-providers --test built_in --locked -- --ignored --nocapture speaks
+      - name: Skip optimizing what does not work through gigabytes
+        shell: bash
+        run: |
+          { echo '[profile.dev.package."*"]'; echo 'opt-level = 0'
+            for name in sha2 digest block-buffer generic-array cpufeatures zip flate2 miniz_oxide crc32fast; do
+              echo "[profile.dev.package.$name]"; echo 'opt-level = 3'
+            done; } > target/quick.toml
+      - run: cargo test --config target/quick.toml -p loki-providers --test built_in --locked -- --ignored --nocapture hears
+      - run: cargo test --config target/quick.toml -p loki-providers --test built_in --locked -- --ignored --nocapture speaks
       - name: What they said
         if: failure()
         shell: pwsh
