@@ -8,6 +8,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[[bin]]
+name = "loki-server"
+path = "src/cli/main.rs"
+
 [dependencies]
 loki-core.workspace = true
 loki-helpers.workspace = true

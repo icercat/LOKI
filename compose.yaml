@@ -1,0 +1,19 @@
+# docker compose up -d
+# docker compose exec loki loki-server model --url http://host.docker.internal:11434/v1 <model>
+# docker compose restart
+# docker compose exec loki loki-server device add <name>
+services:
+  loki:
+    build: .
+    image: loki-server
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    volumes:
+      - loki-data:/data
+    extra_hosts:
+      # Ollama on the computer that runs Docker.
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  loki-data:

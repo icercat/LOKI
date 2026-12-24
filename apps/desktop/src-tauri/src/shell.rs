@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
+    net::{Ipv4Addr, SocketAddr, TcpListener},
     path::PathBuf,
     sync::Arc,
     time::Duration,
@@ -13,7 +13,7 @@ use loki_helpers::Job;
 use loki_providers::{VoiceSetting, build_hearing, build_onlooker, build_slots, build_voice};
 use loki_server::{
     Host, HostConfig, HostError, HostOptions, check_dream, exam_result, load_personality,
-    load_secrets, store_secret,
+    load_secrets, network_address, store_secret,
 };
 use serde::Serialize;
 use toml::Table;
@@ -94,15 +94,6 @@ fn port_taken(port: u16) -> String {
 
 fn describe(error: impl std::fmt::Display) -> String {
     format!("無法儲存設定：{error}")
-}
-
-/// The address this computer uses on the network. Nothing is sent: connecting
-/// a UDP socket only asks the system which interface it would use.
-fn network_address() -> Option<IpAddr> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
-    let address = socket.local_addr().ok()?.ip();
-    (!address.is_loopback() && !address.is_unspecified()).then_some(address)
 }
 
 impl Shell {

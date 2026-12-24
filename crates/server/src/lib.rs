@@ -4,6 +4,7 @@
 mod config;
 mod guard;
 mod host;
+mod network;
 mod picture;
 mod socket;
 
@@ -14,3 +15,4 @@ pub use config::{
 pub use guard::{exam_result, examine_reviewer};
 pub use host::{Host, HostError, HostOptions, check_dream, open_configured_store};
 pub use loki_stores::StorageConfig;
+pub use network::network_address;

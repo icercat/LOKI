@@ -91,9 +91,13 @@ components = true
 [voice]
 kind = "off"
 
-# 建議：llama.cpp + VoxCPM2，在 Windows 上不需要 Python 或 Docker。
-# 啟動後以下列內容取代上面的 [voice]：
-#   llama-server -hf ggml-org/VoxCPM2-GGUF:Q8_0 --port 8091
+# 內建：由 Loki 下載並執行，先執行 loki-server install voice 或在「設定 → 語音」安裝。
+#
+# [voice]
+# kind = "built_in"
+# voice = "溫柔的女聲，台灣口音，語速稍慢"   # 不寫時使用主題的聲音
+#
+# 自己執行 llama-server -hf ggml-org/VoxCPM2-GGUF:Q8_0 --port 8091：
 #
 # [voice]
 # kind = "llama_cpp"
@@ -115,7 +119,17 @@ kind = "off"
 [hearing]
 kind = "off"
 
-# 建議：CrispASR + Cohere Transcribe 2 Nano，只用 CPU，約占 1 GB 記憶體。
+# 內建：由 Loki 下載並執行，只用 CPU，約占 1 GB 記憶體。
+#
+# [hearing]
+# kind = "built_in"
+#
+# 用 Codex 登入的 ChatGPT 帳號聽寫，錄音會傳給 OpenAI：
+#
+# [hearing]
+# kind = "codex"
+#
+# 自己執行 CrispASR + Cohere Transcribe 2 Nano：
 # 下載 Windows 的 cpu 版與 q8_0 模型，啟動後以下列內容取代上面的 [hearing]：
 #   crispasr --server -m cohere-transcribe-2-nano-q8_0.gguf --host 127.0.0.1 --port 8092
 #

@@ -19,12 +19,7 @@ pnpm tauri build --bundles nsis # 建置 Windows 安裝檔，需要在 Windows �
 用 ChatGPT 帳號時，要先安裝 [Codex](https://github.com/openai/codex)，Loki 會借用它的登入，聽寫也能用同一個帳號。這不是 OpenAI 公開提供的連線方式，可能會突然失效。
 `LOKI_DATA_DIR` 可指定另一個資料夾，試用時不影響正式資料。
 
-只執行主機：
-
-```bash
-cargo run -p loki-server -- run
-cargo run -p loki-server -- device add 筆電
-```
+只執行主機，見[專用主機](#專用主機)。
 
 測試：`cargo test --workspace`、`cd apps/desktop && pnpm test`。設定 `LOKI_TEST_DATABASE_URL` 時，同一套測試也會在 PostgreSQL 上執行。
 
@@ -66,27 +61,23 @@ Loki 能查時間、讀網頁、讀指定資料夾的檔案、記住你交代的
 
 ### 語音
 
-先安裝 llama.cpp（Windows：`winget install llama.cpp`），再執行：
+到「設定 → 語音」選「內建」，按「下載並安裝」。Loki 會下載 llama.cpp 和 VoxCPM2，裝好就能用，不必另外安裝任何程式。聲音依主題裡的描述產生。
 
-```bash
-llama-server -hf ggml-org/VoxCPM2-GGUF:Q8_0 --port 8091
-```
+- 下載量：Windows 配 NVIDIA 顯示卡約 4.2 GB，其他約 3.6 GB。中斷後可以從原處繼續
+- 執行時約占 4.4 GB 顯示記憶體，隨 Loki 一起開關
+- 檔案放在 Windows 的 `%LOCALAPPDATA%\Loki\helpers`、macOS 的 `~/Library/Application Support/Loki/helpers`，用 `LOKI_HELPERS_DIR` 可換位置
 
-到「設定 → 語音」選 llama.cpp 並套用。第一次會下載約 3.6 GB。聲音依主題裡的描述產生。
+想自己管理服務，選「自己的服務」並填網址，例如 `llama-server -hf ggml-org/VoxCPM2-GGUF:Q8_0 --port 8091`。
 
 ### 聽寫
 
-按住麥克風說話，放開就送出。只用 CPU，約占 1 GB 記憶體：
+按住麥克風說話，放開就送出。到「設定 → 語音」開啟，有三種方式：
 
-1. 下載 [CrispASR](https://github.com/CrispStrobe/CrispASR/releases/latest) 的 `windows-x86_64-cpu`
-2. 下載 [Transcribe 2 Nano](https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF) 的 `q8_0` 模型
-3. 執行：
+- **內建**：下載約 515 MB（[CrispASR](https://github.com/CrispStrobe/CrispASR) 與 Cohere Transcribe 2 Nano），只用 CPU，約占 1 GB 記憶體
+- **ChatGPT**：借用 Codex 的登入，錄音會傳給 OpenAI
+- **自己的服務**：任何有 `/v1/audio/transcriptions` 的服務
 
-```
-crispasr --server -m cohere-transcribe-2-nano-q8_0.gguf --host 127.0.0.1 --port 8092
-```
-
-到「設定 → 語音」開啟聽寫。其他有 `/v1/audio/transcriptions` 的服務也能用。中文一律寫成台灣用字。
+中文一律寫成台灣用字。
 
 ### 快速對話
 
@@ -115,6 +106,39 @@ crispasr --server -m cohere-transcribe-2-nano-q8_0.gguf --host 127.0.0.1 --port 
 - 截圖傳給目前的模型服務，不寫入磁碟；換到另一個服務時會自動關閉
 - 畫面沒有變化時不會送出截圖
 - macOS 需要允許 Loki 錄製螢幕，Linux 還不支援
+
+## 專用主機
+
+讓一台一直開著的電腦執行 Loki，其他裝置連過去用同一份對話與記憶。
+
+### Windows
+
+下載 `loki-server.exe`，以系統管理員身分開啟終端機：
+
+```powershell
+.\loki-server.exe model                      # 列出 Ollama 的模型
+.\loki-server.exe model qwen3.8:27b          # 選一個；其他服務加 --url，ChatGPT 加 --codex
+.\loki-server.exe install voice              # 需要朗讀時
+.\loki-server.exe service install            # 立即啟動，之後隨 Windows 啟動
+.\loki-server.exe device add 筆電            # 顯示位址和權杖
+```
+
+不必有人登入，Loki 也會執行。防火牆只對「私人」網路開放。`service uninstall` 移除，對話和設定會留下。這台電腦若也裝了桌面 App，兩者預設用同一個資料夾，不能同時開；用 `--data-dir` 分開。
+
+### Docker
+
+```bash
+docker compose up -d
+docker compose exec loki loki-server model qwen3.8:27b --url http://host.docker.internal:11434/v1
+docker compose restart
+docker compose exec loki loki-server device add 筆電
+```
+
+映像檔不含內建語音。
+
+### 連線
+
+在另一台裝置打開「設定 → 主機與裝置 → 另一台主機」，填入位址和權杖。
 
 ## 資料在哪裡
 
@@ -161,6 +185,7 @@ pnpm demo
 | `crates/protocol` | 主機與 App 之間的訊息，TypeScript 型別由此產生 |
 | `crates/core` | 插槽介面、對話流程、過程紀錄、資料庫介面 |
 | `crates/providers` | 插槽的實作：模型、記憶搜尋、工具、語音、聽寫、看螢幕 |
+| `crates/helpers` | 下載並執行內建語音與聽寫，讀取顯示記憶體用量 |
 | `crates/stores` | 資料庫的實作：SQLite、PostgreSQL |
 | `crates/server` | WebSocket 主機，內嵌於 App，也可獨立執行 |
 | `apps/desktop` | Tauri 與 React |
