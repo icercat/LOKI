@@ -187,3 +187,12 @@ it("rounds a goal down, and never by one too many", async () => {
   await show({ type: "progress", items });
   expect(["29%", "57%", "99%"].map((text) => screen.queryByText(text) !== null)).toEqual([true, true, true]);
 });
+
+it("gives the keyboard back to the photo that was seen last", async () => {
+  await show(album);
+  await press("一");
+  fireEvent.keyDown(screen.getByRole("button", { name: "關閉" }), { key: "ArrowRight" });
+  await press("關閉");
+  expect(document.querySelector("dialog")).toBeNull();
+  expect(document.activeElement).toBe(button("二"));
+});

@@ -206,6 +206,16 @@ function Album({ id, title, layout, shown, isReady }: AlbumProps) {
     }
   }, [box, isPile, top]);
 
+  // And after a large one, with the photo that was seen last.
+  const seen = useRef<string | null>(null);
+  useEffect(() => {
+    const at = shown.findIndex(({ src }) => src === seen.current);
+    if (open === null && at >= 0) {
+      box.current?.querySelectorAll<HTMLElement>(".photo")[at]?.focus({ preventScroll: true });
+    }
+    seen.current = open;
+  }, [box, open, shown]);
+
   const press = (event: MouseEvent, at: number) => {
     // A press of a key counts no clicks, so it is never the end of a drag.
     if (wasDragged.current && event.detail > 0) return;
