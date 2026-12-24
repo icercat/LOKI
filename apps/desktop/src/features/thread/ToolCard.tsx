@@ -19,15 +19,15 @@ export function ToolCard({ turn }: { turn: TurnView }) {
   };
 
   return (
-    <div className="panel ask" role="group" aria-label={ask}>
-      <div className="panel-card ask-main">
+    <div className="ask" role="group" aria-label={ask}>
+      <div className="ask-main">
         <span className="ask-mark">
           <Icon name={icon} />
         </span>
         <p className="ask-title">{ask}</p>
         {detail && <p className="ask-detail data">{detail}</p>}
       </div>
-      <div className="panel-foot ask-actions">
+      <div className="ask-actions">
         <button
           type="button"
           className="button"

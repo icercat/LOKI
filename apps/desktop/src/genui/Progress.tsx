@@ -1,5 +1,5 @@
 import { Icon } from "../ui/Icon";
-import { Panel } from "./Panel";
+import { Part } from "./Part";
 import { valueLabel } from "./scale";
 import type { ComponentOf, Goal } from "./types";
 
@@ -22,7 +22,7 @@ const amountOf = (goal: Goal) => {
 export function Progress({ title, items }: ComponentOf<"progress">) {
   const hasRings = items.length <= MOST_RINGS;
   return (
-    <Panel kind="progress" title={title}>
+    <Part kind="progress" title={title}>
       <ul className={hasRings ? "goals" : "goals is-bars"}>
         {items.map((goal, place) => (
           <li key={place} className="goal">
@@ -37,7 +37,7 @@ export function Progress({ title, items }: ComponentOf<"progress">) {
           </li>
         ))}
       </ul>
-    </Panel>
+    </Part>
   );
 }
 

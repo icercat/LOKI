@@ -48,6 +48,17 @@ export interface Offer {
   pick: boolean;
 }
 
+export interface Found {
+  title: string;
+  /** Checked to be a web address. */
+  url?: string;
+  /** Where it is from, when that is not a web page. */
+  source?: string;
+  date?: string;
+  text?: string;
+  src?: string;
+}
+
 export interface Step {
   title: string;
   text?: string;
@@ -122,6 +133,7 @@ export type Component =
   | { type: "timer"; title?: string; seconds: number }
   | { type: "photos"; title?: string; layout: "stack" | "grid"; items: Photo[] }
   | { type: "compare"; title?: string; items: Offer[] }
+  | { type: "results"; title?: string; items: Found[] }
   | { type: "steps"; title?: string; items: Step[] }
   | { type: "draft"; to?: string; subject?: string; text: string; options: string[] }
   | { type: "weather"; place?: string; now?: number; sky: Sky; text?: string; days: Day[] }

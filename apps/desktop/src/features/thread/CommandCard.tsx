@@ -25,8 +25,8 @@ export function CommandCard({ turn, question }: { turn: TurnView; question: Ques
   };
 
   return (
-    <div className="panel ask" role="group" aria-label={`執行指令：${reason}`}>
-      <div className="panel-card ask-main">
+    <div className="ask" role="group" aria-label={`執行指令：${reason}`}>
+      <div className="ask-main">
         <span className="ask-mark">
           <Icon name="terminal" />
         </span>
@@ -54,7 +54,7 @@ export function CommandCard({ turn, question }: { turn: TurnView; question: Ques
           </p>
         )}
       </div>
-      <div className="panel-foot ask-actions">
+      <div className="ask-actions">
         <button
           type="button"
           className="button"
@@ -108,8 +108,8 @@ function BlockedCard({ command, why }: { command: string; why: string }) {
     setTimeout(() => setCopied(false), COPIED_MS);
   };
   return (
-    <div className="panel ask" role="group" aria-label="審查沒有通過">
-      <div className="panel-card ask-main">
+    <div className="ask" role="group" aria-label="審查沒有通過">
+      <div className="ask-main">
         <span className="ask-mark">
           <Icon name="shield" />
         </span>
@@ -119,7 +119,7 @@ function BlockedCard({ command, why }: { command: string; why: string }) {
         </div>
         <pre className="ask-detail ask-command data">{command}</pre>
       </div>
-      <div className="panel-foot ask-actions">
+      <div className="ask-actions">
         <button type="button" className="button" onClick={() => void copy().catch(console.error)}>
           <Icon name={isCopied ? "check" : "copy"} size={16} />
           {isCopied ? "已複製" : "複製指令"}

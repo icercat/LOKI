@@ -52,11 +52,8 @@
 .figures {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--tray-pad);
-}
-
-.figures .panel-card {
-  padding: 9px 12px 10px;
+  gap: 16px;
+  padding: 4px 4px 0;
 }
 
 .figures dt {

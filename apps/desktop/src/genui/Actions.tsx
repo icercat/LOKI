@@ -3,7 +3,7 @@
 import { type FormEvent, useId, useState } from "react";
 import { Icon } from "../ui/Icon";
 import { Slider } from "../ui/Slider";
-import { Panel } from "./Panel";
+import { Part } from "./Part";
 import type { ComponentOf, Field } from "./types";
 
 export interface Acting {
@@ -18,12 +18,12 @@ export function Checklist({ title, items, isLive }: ComponentOf<"checklist"> & A
   const isDone = (place: number) => ticked[place] ?? items[place]?.done === true;
   const count = items.filter((_, place) => isDone(place)).length;
   return (
-    <Panel
+    <Part
       kind="checklist"
       title={title}
-      aside={<span className="panel-aside">{`${count} / ${items.length}`}</span>}
+      aside={<span className="part-aside">{`${count} / ${items.length}`}</span>}
     >
-      <ul>
+      <ul className="ticks">
         {items.map((item, place) => (
           <li key={place}>
             <button
@@ -42,7 +42,7 @@ export function Checklist({ title, items, isLive }: ComponentOf<"checklist"> & A
           </li>
         ))}
       </ul>
-    </Panel>
+    </Part>
   );
 }
 
@@ -104,7 +104,7 @@ export function Form({ title, fields, submit, isLive, onSend }: ComponentOf<"for
   };
 
   const foot = (
-    <div className="panel-foot form-foot">
+    <div className="form-foot">
       {isSent && (
         <span className="form-sent">
           <Icon name="check" size={15} />
@@ -119,7 +119,7 @@ export function Form({ title, fields, submit, isLive, onSend }: ComponentOf<"for
 
   return (
     <form onSubmit={(event) => void send(event)}>
-      <Panel kind="form" title={title} foot={foot}>
+      <Part kind="form" title={title}>
         <fieldset disabled={!isOpen}>
           {fields.map((field) => (
             <FormField
@@ -130,7 +130,8 @@ export function Form({ title, fields, submit, isLive, onSend }: ComponentOf<"for
             />
           ))}
         </fieldset>
-      </Panel>
+        {foot}
+      </Part>
     </form>
   );
 }

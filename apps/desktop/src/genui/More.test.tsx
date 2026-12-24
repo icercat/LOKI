@@ -196,3 +196,23 @@ it("gives the keyboard back to the photo that was seen last", async () => {
   expect(document.querySelector("dialog")).toBeNull();
   expect(document.activeElement).toBe(button("二"));
 });
+
+it("names the site that a result really leads to", async () => {
+  const items = [
+    { title: "銀行", url: "https://www.evil.example/login", source: "bank.example" },
+    { title: "筆記", source: "文件" },
+    { title: "壞的", url: "javascript:alert(1)" },
+  ];
+  await show({ type: "results", items });
+  expect(screen.getByText("evil.example")).toBeTruthy();
+  expect(screen.queryByText(/bank/)).toBeNull();
+  expect(screen.getByText("文件")).toBeTruthy();
+  expect(screen.getAllByRole("link")).toHaveLength(1);
+});
+
+it("shows a few results first", async () => {
+  await show({ type: "results", items: Array.from({ length: 8 }, (_, at) => ({ title: `第 ${at} 篇` })) });
+  expect(screen.getAllByRole("heading")).toHaveLength(5);
+  await press("再看 3 筆");
+  expect(screen.getAllByRole("heading")).toHaveLength(8);
+});

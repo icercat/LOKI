@@ -13,58 +13,66 @@ export interface Place {
 
 export interface Arrangement {
   places: Place[];
+  /** As much of the given width as they take. */
+  width: number;
   height: number;
 }
 
 const GAP = 6;
-const PILE_HEIGHT = 286;
-const PILE_MARGIN = 26;
-/** The white margin of a print and a little more. */
-const PILE_EDGE = 8;
+const PILE_HEIGHT = 292;
+const PILE_WIDEST = 340;
+/** Above and below, where a leaning corner and the shadow go. */
+const PILE_MARGIN = 14;
+/** The white margin of a print, which stands where the words start. */
+const PILE_EDGE = 5;
 const ROW_HEIGHT = 180;
 const MAX_ROW = 330;
 
-/** How each one below the top peeks out. Uneven, like photos put down by hand. */
-const FAN = [
-  { x: 0, y: 0, turn: -1.2, scale: 1 },
-  { x: 0.3, y: 6, turn: 5, scale: 0.92 },
-  { x: -0.31, y: 9, turn: -6.5, scale: 0.9 },
-  { x: 0.52, y: 20, turn: 10, scale: 0.8 },
-  { x: -0.53, y: 22, turn: -11, scale: 0.78 },
-];
-export const SHOWN_IN_PILE = FAN.length;
+/** How far each one below the top looks out at the right. A little uneven, like
+    prints pushed aside by hand. */
+const DECK = [
+  { out: 0, turn: 0, scale: 1 },
+  { out: 38, turn: 2.2, scale: 0.94 },
+  { out: 68, turn: 3.4, scale: 0.87 },
+  { out: 93, turn: 5.4, scale: 0.81 },
+  { out: 112, turn: 6.6, scale: 0.75 },
+] as const;
+export const SHOWN_IN_PILE = DECK.length;
+/** What the last one needs at the right, leaning and with its margin. */
+const PILE_OUT = 146;
 
-/** `order` lists the photos from the top down; `spread` opens the fan further. */
+/** A deck that goes off to the right: the next one comes in from there. `order`
+    lists the photos from the top down; `spread` pulls them further out. */
 export function pile(
   ratios: readonly number[],
   order: readonly number[],
   width: number,
   spread = 1,
 ): Arrangement {
-  const most = Math.min(width * 0.62, 400);
+  const widest = Math.min(PILE_WIDEST, width - PILE_EDGE - PILE_OUT);
+  const tallOf = (ratio: number) => Math.min(PILE_HEIGHT, widest / ratio);
+  const wideOf = (ratio: number) => tallOf(ratio) * ratio;
+  const front = wideOf(ratios[order[0] ?? 0] ?? 1);
   const places: Place[] = ratios.map(() => ({ x: 0, y: 0, width: 0, height: 0, turn: 0, depth: 0 }));
-  const middle = PILE_MARGIN + PILE_HEIGHT / 2;
-  // The fan opens as far as there is room at the sides.
-  const reach = Math.min(width * 0.46, 330) * spread;
   order.forEach((photo, depth) => {
     const ratio = ratios[photo] ?? 1;
-    const { x, y, turn, scale } = FAN[Math.min(depth, FAN.length - 1)] as (typeof FAN)[number];
-    const tall = Math.min(PILE_HEIGHT, most / ratio) * scale;
-    const wide = tall * ratio;
-    // Turned, it takes more room; in a narrow window it moves in.
-    const lean = (Math.abs(turn * spread) * Math.PI) / 180;
-    const half = (wide * Math.cos(lean) + tall * Math.sin(lean)) / 2 + PILE_EDGE;
-    const centre = Math.min(Math.max(width / 2 + x * reach, half), Math.max(half, width - half));
+    const { out, turn, scale } = DECK[Math.min(depth, DECK.length - 1)] as (typeof DECK)[number];
+    const edge = front + out * spread;
+    // Never so wide that it would look out at the left as well.
+    const wide = depth ? Math.min(wideOf(ratio) * scale, edge - out * 0.3) : front;
+    const tall = wide / ratio;
     places[photo] = {
-      x: centre - wide / 2,
-      y: middle + y - tall / 2,
+      x: PILE_EDGE + edge - wide,
+      y: PILE_MARGIN + (PILE_HEIGHT - tall) / 2,
       width: wide,
       height: tall,
       turn: turn * spread,
       depth,
     };
   });
-  return { places, height: PILE_HEIGHT + PILE_MARGIN * 2 };
+  // The same whichever lies on top, so that nothing beside it moves.
+  const taken = PILE_EDGE + Math.max(...ratios.map(wideOf)) + PILE_OUT;
+  return { places, width: taken, height: PILE_HEIGHT + PILE_MARGIN * 2 };
 }
 
 interface Tile {
@@ -133,5 +141,5 @@ export function mosaic(ratios: readonly number[], width: number): Arrangement {
     for (const tile of block) places.push({ ...tile, y: tile.y + top, turn: 0, depth: 0 });
     top += height + GAP;
   }
-  return { places, height: Math.max(0, top - GAP) };
+  return { places, width, height: Math.max(0, top - GAP) };
 }

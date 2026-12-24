@@ -31,7 +31,7 @@ export function Lightbox({ photos, at, onMove, onClose }: Props) {
       <div className="lightbox-body" onKeyDown={turn}>
         <div className="lightbox-head">
           <p>{photo.caption}</p>
-          {photos.length > 1 && <span className="panel-aside">{`${at + 1} / ${photos.length}`}</span>}
+          {photos.length > 1 && <span className="part-aside">{`${at + 1} / ${photos.length}`}</span>}
           <IconButton icon="close" label="關閉" onClick={onClose} />
         </div>
         {picture && (

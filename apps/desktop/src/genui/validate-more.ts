@@ -1,7 +1,7 @@
 // Readers of the components for looking, planning and learning. Each name is
 // a component type.
 import { flag, LIMITS, list, entries, number, options, type Raw, text, word } from "./read";
-import type { Component, Day, Goal, Leg, Mark, Offer, Photo, Question, Step } from "./types";
+import type { Component, Day, Found, Goal, Leg, Mark, Offer, Photo, Question, Step } from "./types";
 
 type Read = Component | undefined;
 
@@ -52,6 +52,25 @@ export function compare(raw: Raw): Read {
     MAX_OFFERS,
   );
   return found.length ? { type: "compare", title: text(raw.title), items: found } : undefined;
+}
+
+/** Only addresses a browser may open. */
+function address(value: unknown): string | undefined {
+  const given = text(value);
+  if (!given || !URL.canParse(given)) return undefined;
+  const { protocol, href } = new URL(given);
+  return protocol === "https:" || protocol === "http:" ? href : undefined;
+}
+
+export function results(raw: Raw): Read {
+  const found = items<Found>(raw, (entry) => {
+    const url = address(entry.url);
+    const title = text(entry.title) ?? url;
+    if (!title) return undefined;
+    const [source, date] = [text(entry.source), text(entry.date)];
+    return { title, url, source, date, text: text(entry.text), src: text(entry.src) };
+  });
+  return found.length ? { type: "results", title: text(raw.title), items: found } : undefined;
 }
 
 export function steps(raw: Raw): Read {

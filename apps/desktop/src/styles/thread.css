@@ -376,6 +376,11 @@ button.rail-stop[aria-pressed="true"] {
 
 .ask {
   max-width: 480px;
+  padding: 14px;
+  border-radius: 14px;
+  line-height: 1.5;
+  background: var(--raised);
+  box-shadow: var(--e2);
   animation: arrive var(--dur) var(--ease-out);
 }
 
@@ -384,7 +389,6 @@ button.rail-stop[aria-pressed="true"] {
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: 12px;
-  padding: 12px;
 }
 
 .ask-mark {
@@ -469,6 +473,7 @@ button.rail-stop[aria-pressed="true"] {
 }
 
 .ask-actions {
+  margin-top: 14px;
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;

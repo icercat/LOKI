@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Panel } from "./Panel";
+import { Part } from "./Part";
 import { valueLabel } from "./scale";
 import type { ComponentOf } from "./types";
 
@@ -25,10 +25,10 @@ export function Share({ title, unit, points }: ComponentOf<"chart">) {
     `${name} shade-${place}${place === active ? " is-active" : ""}`;
 
   return (
-    <Panel
+    <Part
       kind="share"
       title={title}
-      aside={<span className="panel-aside">{`共 ${valueLabel(whole)}${unit ? ` ${unit}` : ""}`}</span>}
+      aside={<span className="part-aside">{`共 ${valueLabel(whole)}${unit ? ` ${unit}` : ""}`}</span>}
     >
       <div onPointerLeave={() => setChosen(null)}>
         <div className="share-bar" aria-hidden="true">
@@ -59,6 +59,6 @@ export function Share({ title, unit, points }: ComponentOf<"chart">) {
           ))}
         </ul>
       </div>
-    </Panel>
+    </Part>
   );
 }

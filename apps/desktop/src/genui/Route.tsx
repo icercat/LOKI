@@ -1,5 +1,5 @@
 import { Icon } from "../ui/Icon";
-import { Panel } from "./Panel";
+import { Part } from "./Part";
 import type { ComponentOf, Leg, Mode } from "./types";
 
 const DAY = 24 * 60;
@@ -47,10 +47,10 @@ export function Route({ title, legs }: ComponentOf<"route">) {
   const waits = legs.map(({ start }, at) => (at ? between(legs[at - 1]?.end, start) : 0));
   const whole = [...parts, ...waits].reduce<number>((sum, part) => sum + (part ?? 0), 0);
   return (
-    <Panel
+    <Part
       kind="route"
       title={title ?? `${first?.from} 到 ${last?.to}`}
-      aside={isKnown ? <span className="panel-aside">{`全程 ${spoken(whole)}`}</span> : undefined}
+      aside={isKnown ? <span className="part-aside">{`全程 ${spoken(whole)}`}</span> : undefined}
     >
       {hasBar && (
         <div className="way" aria-hidden="true">
@@ -86,6 +86,6 @@ export function Route({ title, legs }: ComponentOf<"route">) {
           </li>
         ))}
       </ol>
-    </Panel>
+    </Part>
   );
 }

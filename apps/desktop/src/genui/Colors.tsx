@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Panel } from "./Panel";
+import { Part } from "./Part";
 import type { ComponentOf } from "./types";
 
 const SHOWN_MS = 1_500;
@@ -26,7 +26,7 @@ export function Colors({ title, items }: ComponentOf<"colors">) {
       () => setCopied(null),
     );
   return (
-    <Panel kind="colors" title={title}>
+    <Part kind="colors" title={title}>
       <ul className="palette">
         {items.map(({ hex, name }, at) => (
           <li key={at}>
@@ -44,6 +44,6 @@ export function Colors({ title, items }: ComponentOf<"colors">) {
           </li>
         ))}
       </ul>
-    </Panel>
+    </Part>
   );
 }

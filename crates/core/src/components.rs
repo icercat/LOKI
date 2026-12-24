@@ -12,10 +12,10 @@ const LEFTOVER: [char; 4] = ['[', ']', '}', '"'];
 
 /// What a reader sees of a component, in reading order.
 const SHOWN: &[&str] = &[
-    "title", "place", "to", "subject", "name", "prompt", "date", "end", "time", "mode", "from",
-    "start", "label", "caption", "value", "max", "low", "high", "sky", "change", "unit", "price",
-    "text", "note", "answer", "why", "good", "bad", "hex", "columns", "rows", "items", "points",
-    "facts", "options", "fields", "days", "legs",
+    "title", "place", "to", "subject", "name", "prompt", "url", "source", "date", "end", "time",
+    "mode", "from", "start", "label", "caption", "value", "max", "low", "high", "sky", "change",
+    "unit", "price", "text", "note", "answer", "why", "good", "bad", "hex", "columns", "rows",
+    "items", "points", "facts", "options", "fields", "days", "legs",
 ];
 
 /// One example line each: small models copy examples better than schemas.
@@ -43,6 +43,7 @@ These components exist too:
 ```ui
 {"type":"photos","title":"Kyoto","items":[{"src":"web:1a2b3c4d5e6f","caption":"The bamboo grove"}]}
 {"type":"compare","title":"Hotels","items":[{"name":"Old town house","price":"$140","text":"per night","src":"web:1a2b3c4d5e6f","good":["Near the station"],"bad":["Steep stairs"],"pick":true}]}
+{"type":"results","items":[{"title":"Kyoto in autumn","url":"https://example.com/kyoto","date":"2026-11","text":"The hours with the fewest people."},{"title":"Trip.md","source":"Documents"}]}
 {"type":"steps","title":"Soft eggs","items":[{"title":"Boil them","text":"Straight from the fridge.","seconds":390}]}
 {"type":"draft","to":"Ms Lin","subject":"Friday","text":"Hello,\n\nI will be away on Friday.","options":["Shorter","Warmer"]}
 {"type":"weather","place":"Kyoto","now":14,"sky":"partly","text":"Cool after sunset","days":[{"label":"Fri","low":7,"high":16,"sky":"rain","rain":80}]}
@@ -53,7 +54,7 @@ These components exist too:
 {"type":"colors","title":"Lantern street","items":[{"name":"Lantern","hex":"#f2b84b"}]}
 ```
 A src is an id that read_web_page listed, copied exactly, or the full path of a picture file in an open folder; never a web address, and never one you made up. Leave out photos and src when you have none.
-A sky is "sun", "partly", "cloud", "rain", "storm", "snow" or "fog". A mode is "walk", "train", "bus", "flight", "car", "boat" or "bike". In compare, set pick on the one you would take. In calendar, set pick to let the user choose a free day. A draft is what the user will send as their own words; options are changes they may want."##;
+A sky is "sun", "partly", "cloud", "rain", "storm", "snow" or "fog". A mode is "walk", "train", "bus", "flight", "car", "boat" or "bike". Use results for pages, files or notes you found, with only addresses you were given. In compare, set pick on the one you would take. In calendar, set pick to let the user choose a free day. A draft is what the user will send as their own words; options are changes they may want."##;
 
 /// As much of the guide as is worth its place: a small context is better spent
 /// on the conversation.
@@ -166,7 +167,7 @@ mod tests {
     fn every_example_line_is_valid_json() {
         let whole = guide_for(u32::MAX);
         let lines: Vec<_> = whole.lines().filter(|line| line.starts_with('{')).collect();
-        assert_eq!(lines.len(), 19);
+        assert_eq!(lines.len(), 20);
         for line in lines {
             serde_json::from_str::<serde_json::Value>(line).unwrap();
         }

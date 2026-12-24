@@ -2,10 +2,6 @@
 
 /* ── Figures with their history ──────────────────────────── */
 
-.stat {
-  position: relative;
-}
-
 .spark {
   margin-top: 8px;
 }
@@ -91,7 +87,7 @@
 }
 
 .share-list {
-  margin: 8px -8px -6px;
+  margin: 10px -8px 0;
 }
 
 .share-row {
@@ -139,41 +135,28 @@
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(186px, 1fr);
-  gap: var(--tray-pad);
+  gap: 26px;
   overflow-x: auto;
-  /* Room for the shadow of the card that stands higher. */
-  margin: -6px;
+  /* Room for the shadows and the focus ring. */
+  margin: -6px -6px -16px;
   padding: 6px 6px 16px;
-  margin-bottom: -16px;
   scroll-snap-type: x proximity;
 }
 
 .offer {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 14px;
+  gap: 16px;
   scroll-snap-align: center;
-}
-
-/* The one Loki would take lies one layer up. */
-.offer.is-pick {
-  z-index: 1;
-  box-shadow:
-    var(--ring-strong),
-    var(--lit),
-    0 1px 2px -0.5px var(--s-near),
-    0 5px 8px -4px var(--s-mid),
-    0 12px 14px -8px var(--s-far);
 }
 
 .offer-picture {
   position: relative;
-  margin: -10px -10px 0;
-  aspect-ratio: 3 / 2;
+  aspect-ratio: 4 / 3;
   overflow: hidden;
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--well);
+  box-shadow: var(--e2);
 }
 
 .offer-picture::after {
@@ -206,7 +189,7 @@
 .offer h4,
 .step h4 {
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
   color: var(--ink);
 }
@@ -225,9 +208,10 @@
 
 .offer-price {
   margin-top: 2px;
-  font-size: 19px;
+  font-size: 24px;
   font-weight: 600;
-  letter-spacing: -0.02em;
+  line-height: 1.3;
+  letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
   color: var(--ink);
 }
@@ -241,10 +225,8 @@
 .offer-points {
   display: grid;
   gap: 5px;
-  margin-top: 11px;
-  padding-top: 11px;
-  border-top: 1px solid var(--line);
-  font-size: 13.5px;
+  margin-top: 12px;
+  font-size: 14px;
   color: var(--ink);
 }
 
@@ -271,46 +253,41 @@
 
 .step.is-open {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 16px;
-  margin: 3px 0;
-  padding: 16px;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 14px;
+  padding: 14px 0 18px;
   animation: arrive var(--dur) var(--ease-out);
 }
 
 .step.is-open .step-number {
-  width: 34px;
-  font-size: 34px;
+  font-size: 44px;
   font-weight: 600;
-  line-height: 1;
-  letter-spacing: -0.04em;
-  text-align: center;
+  line-height: 0.9;
+  letter-spacing: -0.05em;
   font-variant-numeric: tabular-nums;
   color: var(--ink);
 }
 
 .step-body h4 {
-  font-size: 16.5px;
+  font-size: 18px;
   line-height: 1.5;
 }
 
 .step-body p {
   margin-top: 3px;
-  font-size: 14.5px;
+  font-size: 15px;
   line-height: 1.7;
   color: var(--ink-2);
 }
 
 .step-keys {
   display: flex;
-  justify-content: flex-end;
   gap: 8px;
   margin-top: 14px;
 }
 
 .step-timer {
   min-width: 92px;
-  margin-right: auto;
   font-variant-numeric: tabular-nums;
 }
 
@@ -318,11 +295,12 @@
   display: grid;
   grid-template-columns: 34px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 16px;
-  width: 100%;
-  padding: 7px 16px;
+  gap: 14px;
+  width: calc(100% + 16px);
+  margin-inline: -8px;
+  padding: 7px 8px;
   border-radius: var(--r-control);
-  font-size: 14px;
+  font-size: 15px;
   text-align: left;
   color: var(--ink-2);
   transition: background-color var(--dur-fast) ease-out;
@@ -334,7 +312,8 @@
 
 .step > button .step-number {
   display: grid;
-  place-items: center;
+  align-items: center;
+  padding-left: 2px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--ink-3);
@@ -350,14 +329,83 @@
   color: var(--ink-3);
 }
 
-/* ── Draft ───────────────────────────────────────────────── */
+/* ── Search results ──────────────────────────────────────── */
 
-.panel.is-draft .panel-card {
-  padding: 0;
+.results {
+  display: grid;
+  gap: 22px;
+}
+
+.result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 20px;
+}
+
+.result-from {
+  font-size: 13px;
+  color: var(--ink-3);
+}
+
+.result h4 {
+  margin: 1px 0 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.result a {
+  color: inherit;
+  text-decoration: underline transparent 1px;
+  text-underline-offset: 4px;
+  transition: text-decoration-color var(--dur-fast) ease-out;
+}
+
+.result a:hover {
+  text-decoration-color: currentColor;
+}
+
+.result-text {
+  display: -webkit-box;
+  margin-top: 3px;
+  overflow: hidden;
+  font-size: 14.5px;
+  line-height: 1.65;
+  color: var(--ink-2);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.result-picture {
+  width: 112px;
+  height: 84px;
+  margin-top: 4px;
+  object-fit: cover;
+  border-radius: 8px;
+  box-shadow: var(--e2);
+  animation: fade-in var(--dur) ease-out;
+}
+
+.results-more {
+  margin-top: 20px;
+}
+
+/* ── Draft: words quoted, not a window ───────────────────── */
+
+.draft-sheet {
+  padding-left: 20px;
+  border-left: 2px solid var(--mark);
+  transition: border-color var(--dur-fast) ease-out;
+}
+
+.draft-sheet:focus-within {
+  border-color: var(--focus);
 }
 
 .draft-head {
-  padding: 4px 18px 0;
+  margin-bottom: 12px;
   font-size: 14px;
 }
 
@@ -365,8 +413,7 @@
   display: grid;
   grid-template-columns: 52px minmax(0, 1fr);
   gap: 12px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--line);
+  padding: 2px 0;
 }
 
 .draft-head dt {
@@ -381,26 +428,21 @@
 .draft-text {
   display: block;
   width: 100%;
-  min-height: 96px;
+  min-height: 72px;
   max-height: 60vh;
-  padding: 14px 18px 18px;
+  padding: 0;
   border: 0;
-  border-radius: 0 0 var(--r-card) var(--r-card);
   resize: none;
   field-sizing: content;
-  font-size: 15px;
-  line-height: 1.8;
+  font-size: 16px;
+  line-height: 1.85;
   color: var(--ink);
   background: none;
 }
 
+/* The rule at the side takes the colour instead. */
 .draft-text:focus {
   outline: none;
-}
-
-.panel.is-draft .panel-card:has(.draft-text:focus-visible) {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
 }
 
 .draft-foot {
@@ -408,7 +450,7 @@
   align-items: flex-end;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 4px 4px;
+  margin-top: 16px;
 }
 
 .draft-options {

@@ -16,7 +16,7 @@ import { useWidth } from "../ui/useWidth";
 import { type Arrangement, mosaic, pile, type Place, SHOWN_IN_PILE } from "./arrange";
 import { useKept } from "./kept";
 import { Lightbox } from "./Lightbox";
-import { Panel } from "./Panel";
+import { Part } from "./Part";
 import { type Picture, usePictures } from "./pictures";
 import type { ComponentOf, Photo } from "./types";
 
@@ -78,7 +78,7 @@ function useTravel(places: readonly Place[], width: number) {
       // The top one leaves sideways before it slips under the others.
       const isSentBack = isTop && place.depth > 0;
       if (isSentBack) {
-        const side = drop.x < 0 ? -1 : 1;
+        const side = drop.x > 0 ? 1 : -1;
         const aside = { ...from, x: lay.x + lay.width * 0.62 * side, turn: lay.turn + 7 * side };
         const above = places.length + 1;
         frames.splice(0, 1, { ...frames[0], zIndex: above });
@@ -170,6 +170,7 @@ interface AlbumProps {
 
 function Album({ id, title, layout, shown, isReady }: AlbumProps) {
   const { box, width } = useWidth();
+  const album = useRef<HTMLDivElement>(null);
   const [wantsPile, setPile] = useKept(`${id}/pile`, layout === "stack");
   // Known by name: places change when one of them cannot be shown.
   const [first, setFirst] = useKept<string | null>(`${id}/first`, null);
@@ -183,10 +184,10 @@ function Album({ id, title, layout, shown, isReady }: AlbumProps) {
   const opened = shown.findIndex(({ src }) => src === open);
   const bringUp = (at: number) => setFirst(shown[at]?.src ?? null);
   const go = (by: number) => bringUp((top + by + count) % count);
-  // The fan opens once the photos are here, and a little more under the pointer.
-  const spread = !isReady ? 0.15 : isOver ? 1.14 : 1;
+  // They come out once they are here, and a little more under the pointer.
+  const spread = !isReady ? 0.15 : isOver ? 1.16 : 1;
   const shapes = shown.map(ratioOf).join();
-  const { places, height }: Arrangement = useMemo(() => {
+  const { places, width: taken, height }: Arrangement = useMemo(() => {
     const ratios = shapes.split(",").map(Number);
     if (!isPile) return mosaic(ratios, width);
     const order = ratios.map((_, at) => (top + at) % ratios.length);
@@ -200,21 +201,21 @@ function Album({ id, title, layout, shown, isReady }: AlbumProps) {
 
   // The keyboard stays with the photo on top.
   useEffect(() => {
-    const photos = box.current?.querySelectorAll<HTMLElement>(".photo");
+    const photos = album.current?.querySelectorAll<HTMLElement>(".photo");
     if (isPile && photos && [...photos].includes(document.activeElement as HTMLElement)) {
       photos[top]?.focus({ preventScroll: true });
     }
-  }, [box, isPile, top]);
+  }, [isPile, top]);
 
   // And after a large one, with the photo that was seen last.
   const seen = useRef<string | null>(null);
   useEffect(() => {
     const at = shown.findIndex(({ src }) => src === seen.current);
     if (open === null && at >= 0) {
-      box.current?.querySelectorAll<HTMLElement>(".photo")[at]?.focus({ preventScroll: true });
+      album.current?.querySelectorAll<HTMLElement>(".photo")[at]?.focus({ preventScroll: true });
     }
     seen.current = open;
-  }, [box, open, shown]);
+  }, [open, shown]);
 
   const press = (event: MouseEvent, at: number) => {
     // A press of a key counts no clicks, so it is never the end of a drag.
@@ -232,34 +233,12 @@ function Album({ id, title, layout, shown, isReady }: AlbumProps) {
   const caption = named === null ? undefined : shown[named]?.caption;
 
   return (
-    <Panel
-      kind="photos"
-      title={title}
-      isBare
-      foot={
-        <div className="photos-foot">
-          <p className="photos-caption">{caption ?? (count > 1 && !isPile ? `${count} 張照片` : "")}</p>
-          {isPile && <span className="panel-aside">{`${top + 1} / ${count}`}</span>}
-          {isPile && (
-            <>
-              <IconButton icon="back" label="上一張" onClick={() => go(-1)} />
-              <IconButton icon="next" label="下一張" onClick={() => go(1)} />
-            </>
-          )}
-          {count > 1 && (
-            <IconButton
-              icon={isPile ? "grid" : "stack"}
-              label={isPile ? "攤開照片" : "疊起照片"}
-              onClick={() => setPile(!isPile)}
-            />
-          )}
-        </div>
-      }
-    >
+    <Part kind="photos" title={title}>
+      <div ref={box} />
       <div
-        ref={box}
+        ref={album}
         className={isPile ? "photos is-pile" : "photos"}
-        style={{ height }}
+        style={{ width: taken, height }}
         onKeyDown={turn}
         onPointerDownCapture={() => {
           wasDragged.current = false;
@@ -297,6 +276,23 @@ function Album({ id, title, layout, shown, isReady }: AlbumProps) {
           );
         })}
       </div>
+      <div className="photos-foot" style={{ maxWidth: taken }}>
+        <p className="photos-caption">{caption ?? (count > 1 && !isPile ? `${count} 張照片` : "")}</p>
+        {isPile && <span className="part-aside">{`${top + 1} / ${count}`}</span>}
+        {isPile && (
+          <>
+            <IconButton icon="back" label="上一張" onClick={() => go(-1)} />
+            <IconButton icon="next" label="下一張" onClick={() => go(1)} />
+          </>
+        )}
+        {count > 1 && (
+          <IconButton
+            icon={isPile ? "grid" : "stack"}
+            label={isPile ? "攤開照片" : "疊起照片"}
+            onClick={() => setPile(!isPile)}
+          />
+        )}
+      </div>
       {opened >= 0 && (
         <Lightbox
           photos={shown}
@@ -308,6 +304,6 @@ function Album({ id, title, layout, shown, isReady }: AlbumProps) {
           onClose={() => setOpen(null)}
         />
       )}
-    </Panel>
+    </Part>
   );
 }

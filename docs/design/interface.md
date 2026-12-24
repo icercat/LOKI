@@ -12,16 +12,16 @@ The tokens are in `apps/desktop/src/styles/tokens.css`.
 | Sheet | The conversation and the trace, set in 8px from the window's edge |
 | Raised | Cards, buttons, your messages, the selected row |
 | Float | The composer, dialogs, the quick window, the character's bubble |
-| Tray | A shallow recess that holds raised cards |
+| Tray | A shallow recess for groups of settings |
 | Well | Cut into a surface: inputs, tracks, the bed of a segmented control |
 
-**Tray and card** is the one container. A tray carries the title, one or more raised cards carry the content, and actions sit on the tray below. Every part Loki writes, tool approval and the figures in the trace use it (`src/genui/Panel.tsx`, `src/styles/surfaces.css`).
+**A reply has no containers.** What Loki lays out lies on the page like the words around it, on the same left edge, with nothing drawn around it (`src/genui/Part.tsx`). A box would make it a small program inside the answer; without one it is the answer. Size, weight, space and alignment hold a part together. Lines are for tables and for things that lead on to each other. Only what can be pressed or picked up is raised: buttons, answers, photos, colours. A tool that asks for permission is one raised card, because it interrupts.
 
 ## Edges and shadows
 
 - `--hair` is one device pixel at any scale. It is drawn as a shadow, so it never takes up space.
 - `--lit` is light from above: a bright top edge and a trace of shade at the bottom.
-- `--e1` to `--e4` stack the edge, the light, a tight contact shadow and wider, softer ones with negative spread. 1 is a control, 2 a card, 3 the composer, 4 a dialog. `--e2-in` is 2 inside a tray, where the shade has to end within the rim.
+- `--e1` to `--e4` stack the edge, the light, a tight contact shadow and wider, softer ones with negative spread. 1 is a control, 2 a card, 3 the composer, 4 a dialog.
 - Shadows are tinted with the ink's own hue, never plain grey.
 - In the dark a shadow says little: a higher surface is lighter, with a brighter edge.
 
@@ -45,13 +45,15 @@ Two more places carry colour because it is the content: photos, and temperature,
 
 ## Conversation
 
-- Your message is a raised bubble on the right. Loki's reply is plain text on the sheet; only its parts are cards.
+- Your message is a raised bubble on the right. Loki's reply is plain text on the sheet, and its parts lie on the sheet too.
 - When a message was tried more than once, its attempts stand on a hairline above the reply. Each opens its trace.
 - The character stands by the newest answer and says what it is doing.
 - A command is shown in full, with its reason first and the folder it runs in. What the app finds risky is red; what the reviewer doubts is a line of its own.
-- Photos are the only things that lie askew. A pile is a stack of prints: a white margin, an uneven fan, a shadow on whatever lies below. Dragging the top one aside slips it under the others. Spread out, all outer edges meet the tray and each photo keeps its proportions; only a very long or tall one is cropped until it is opened.
-- Of things compared side by side, the one Loki would take lies one layer higher and has the solid button.
-- Of steps to follow, only the one at hand is a raised card; the others lie on the tray.
+- Photos are the only things that lie askew. A pile is a small deck of prints at the left edge, never as wide as the page: a white margin, a shadow on whatever lies below, and the next ones looking out at the right, each a little smaller and more askew. It is read from right to left: the top one goes off to the left and slips under the others. Spread out, all outer edges meet the edges of the text and each photo keeps its proportions; only a very long or tall one is cropped until it is opened.
+- Of things compared side by side, the one Loki would take has the mark and the solid button.
+- Of steps to follow, the one at hand is told in full beside a large number; the others are one line each.
+- Search results are a list to read: where it is from, the title, two lines, a picture if there is one. The site is taken from the address, never from what the model says.
+- A draft is quoted beside a rule, which takes the colour of the focus while it is edited.
 - What the reader turned to in a part (the photo on top, the step, the answers) stays when they come back to the conversation.
 - What a dream changed lies in the memory page. Two memories that disagree share one well: delete one, or keep both.
 

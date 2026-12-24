@@ -1,8 +1,38 @@
-/* What Loki lays out in a reply. Panel, card and foot are in surfaces.css. */
+/* What Loki lays out in a reply. It lies on the page like the words around it,
+   on the same left edge. Size, space and alignment hold a part together; only
+   what can be pressed or picked up is raised. */
 .parts {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
+  gap: 34px;
+  margin-block: 12px;
+}
+
+.part {
+  min-width: 0;
+  line-height: 1.5;
+}
+
+.part-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin-bottom: 14px;
+}
+
+.part-title {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.part-aside {
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
 }
 
 .parts > * {
@@ -14,12 +44,12 @@
   color: var(--ink-3);
 }
 
-/* ── Figures: one card each ──────────────────────────────── */
+/* ── Figures ──────────────────────────────── */
 
 .stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
-  gap: var(--tray-pad);
+  gap: 24px 28px;
   /* Measured here, so that all figures in a row get one size. */
   container-type: inline-size;
 }
@@ -31,10 +61,6 @@
   }
 }
 
-.stat {
-  padding: 12px 16px 13px;
-}
-
 .stat dt {
   font-size: 13px;
   color: var(--ink-3);
@@ -42,10 +68,10 @@
 
 .stat-value {
   margin-top: 3px;
-  font-size: clamp(18px, 3.6cqi, 25px);
+  font-size: clamp(22px, 5cqi, 34px);
   font-weight: 600;
-  line-height: 1.3;
-  letter-spacing: -0.025em;
+  line-height: 1.2;
+  letter-spacing: -0.035em;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
   color: var(--ink);
@@ -64,19 +90,13 @@
 
 /* ── Table ───────────────────────────────────────────────── */
 
-.panel.is-table .panel-card {
-  padding: 0;
-  overflow: hidden;
-}
-
 .table-scroll {
-  padding: 2px 0 4px;
   overflow-x: auto;
 }
 
 .table-scroll:focus-visible {
-  border-radius: var(--r-card);
-  outline-offset: -2px;
+  border-radius: 4px;
+  outline-offset: 4px;
 }
 
 .table-scroll table {
@@ -88,14 +108,14 @@
 
 .table-scroll th,
 .table-scroll td {
-  padding: 9px 12px;
+  padding: 10px 12px;
   text-align: left;
   vertical-align: top;
 }
 
 .table-scroll th:first-child,
 .table-scroll td:first-child {
-  padding-left: 16px;
+  padding-left: 0;
 }
 
 .table-scroll td:first-child {
@@ -104,11 +124,12 @@
 
 .table-scroll th:last-child,
 .table-scroll td:last-child {
-  padding-right: 16px;
+  padding-right: 0;
 }
 
 .table-scroll th {
-  font-size: 12.5px;
+  padding-top: 0;
+  font-size: 13px;
   font-weight: 500;
   color: var(--ink-3);
 }
@@ -117,19 +138,11 @@
   border-top: 1px solid var(--line);
 }
 
-.table-scroll tbody tr:hover {
-  background: color-mix(in srgb, var(--ink) 3%, transparent);
-}
-
 .table-scroll .is-number {
   text-align: right;
 }
 
 /* ── Chart ───────────────────────────────────────────────── */
-
-.panel.is-chart .panel-card {
-  padding: 16px 12px 8px 14px;
-}
 
 .chart-readout {
   display: flex;
@@ -244,29 +257,30 @@
 /* ── Card ────────────────────────────────────────────────── */
 
 .card-title {
-  font-size: 17px;
+  font-size: 22px;
   font-weight: 600;
-  line-height: 1.45;
+  line-height: 1.35;
+  letter-spacing: -0.02em;
   color: var(--ink);
 }
 
 .card-text {
-  margin-top: 3px;
-  font-size: 14px;
-  line-height: 1.65;
+  margin-top: 4px;
+  font-size: 15px;
+  line-height: 1.7;
   color: var(--ink-2);
 }
 
 .facts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-  gap: 12px 20px;
-  padding: 11px 16px 10px;
-  font-size: 14px;
+  gap: 14px 28px;
+  margin-top: 16px;
+  font-size: 16px;
 }
 
 .facts dt {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-3);
 }
 
@@ -277,8 +291,9 @@
 
 /* ── Checklist ───────────────────────────────────────────── */
 
-.panel.is-checklist .panel-card {
-  padding: 5px;
+/* Pressed as a whole line, which starts where the words do. */
+.ticks {
+  margin-inline: -8px;
 }
 
 .tick {
@@ -286,9 +301,9 @@
   align-items: flex-start;
   gap: 11px;
   width: 100%;
-  padding: 7px 11px;
+  padding: 7px 8px;
   border-radius: 7px;
-  font-size: 14px;
+  font-size: 15px;
   line-height: 22px;
   color: var(--ink);
   transition: background-color var(--dur-fast) ease-out;
@@ -346,8 +361,8 @@
   display: grid;
   grid-template-columns: fit-content(96px) minmax(0, 1fr);
   column-gap: 34px;
-  row-gap: 16px;
-  font-size: 14px;
+  row-gap: 20px;
+  font-size: 15px;
 }
 
 .stop {
@@ -367,7 +382,7 @@
 
 .stop:not(:last-child)::before {
   top: 18px;
-  bottom: -20px;
+  bottom: -24px;
   left: -17.5px;
   width: 1px;
   background: var(--mark);
@@ -379,7 +394,7 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--raised);
+  background: var(--sheet);
   box-shadow:
     inset 0 0 0 1.5px var(--ink-2),
     0 1px 2px var(--s-mid);
@@ -387,8 +402,8 @@
 
 .stop-time {
   grid-column: 1;
-  font-size: 13px;
-  line-height: 21px;
+  font-size: 13.5px;
+  line-height: 22px;
   font-variant-numeric: tabular-nums;
   text-align: right;
   color: var(--ink-3);
@@ -402,39 +417,32 @@
 
 .stop-note {
   grid-column: 2;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--ink-3);
 }
 
 /* ── Choices ─────────────────────────────────────────────── */
 
 .choices-prompt {
-  margin-bottom: 8px;
-  font-size: 14px;
-  font-weight: 500;
+  margin-bottom: 11px;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--ink);
 }
 
 /* ── Form ────────────────────────────────────────────────── */
-
-.panel.is-form .panel-card {
-  padding: 4px 16px;
-}
 
 .form-row {
   display: grid;
   grid-template-columns: minmax(80px, 0.5fr) minmax(0, 1fr);
   align-items: center;
   gap: 16px;
-  min-height: 52px;
-  padding: 7px 0;
-  font-size: 14px;
+  min-height: 48px;
+  padding: 5px 0;
+  font-size: 15px;
   font-weight: 500;
   color: var(--ink);
-}
-
-.form-row + .form-row {
-  border-top: 1px solid var(--line);
 }
 
 .form-row .input {
@@ -469,6 +477,7 @@
   align-items: center;
   justify-content: flex-end;
   gap: 12px;
+  margin-top: 12px;
 }
 
 .form-sent {
@@ -491,10 +500,11 @@
 }
 
 .timer-clock {
-  font-size: 46px;
+  font-size: 68px;
+  margin-left: -3px;
   font-weight: 600;
-  line-height: 1.15;
-  letter-spacing: -0.04em;
+  line-height: 1.05;
+  letter-spacing: -0.05em;
   font-variant-numeric: tabular-nums;
   color: var(--ink);
 }

@@ -6,6 +6,50 @@ const ui = (...components: object[]): string =>
 
 export const SCENES: Line[] = [
   {
+    match: /搜尋|找.*(資料|文章|餐廳|咖啡)|查一下/,
+    reply: `找到六篇，前兩篇最實用。\n\n${ui({
+      type: "results",
+      items: [
+        {
+          title: "京都賞楓，避開人潮的七個時段",
+          url: "https://example.com/kyoto/autumn",
+          date: "2026 年 11 月",
+          text: "清晨六點半到八點人最少。嵐山建議從渡月橋北側進竹林，走到底再折返，可以避開大部分旅行團。",
+          src: "web:bamboo",
+        },
+        {
+          title: "市場裡值得排隊的五個攤位",
+          url: "https://travel.example.org/market",
+          date: "2026 年 9 月",
+          text: "十點前到，串燒和醃菜最齊。多數攤位只收現金，週三有一半公休。",
+          src: "web:market",
+        },
+        {
+          title: "一間只有八個座位的抹茶店",
+          url: "https://notes.example.net/matcha",
+          text: "不接受訂位，下午三點後通常不用等。和菓子每天換，賣完就關門。",
+          src: "web:matcha",
+        },
+        {
+          title: "京都行程.md",
+          source: "文件/旅行",
+          date: "上週修改",
+          text: "第二天早上去嵐山，下午回市區。旅館在車站北口，走路七分鐘。",
+        },
+        {
+          title: "老街點燈的時間表",
+          url: "https://example.com/lights",
+          text: "冬季五點半亮燈，十點熄燈。雨天照常。",
+        },
+        {
+          title: "嵐電一日券怎麼買最划算",
+          url: "https://travel.example.org/tram",
+          text: "搭三趟以上就回本，車站自動售票機可以刷卡。",
+        },
+      ],
+    })}\n\n你存的行程和第一篇的時段對得上，可以直接照走。`,
+  },
+  {
     match: /照片|相片|圖片/,
     tool: {
       name: "read_web_page",

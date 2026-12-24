@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Acting } from "./Actions";
-import { Panel } from "./Panel";
+import { Part } from "./Part";
 import type { ComponentOf, Mark } from "./types";
 
 const WEEK = ["日", "一", "二", "三", "四", "五", "六"];
@@ -35,69 +35,71 @@ export function Calendar({ title, month, days, pick, isLive, onSend }: Component
   };
 
   return (
-    <Panel
+    <Part
       kind="calendar"
       title={title ?? `${year} 年 ${number} 月`}
-      aside={title && <span className="panel-aside">{`${year} 年 ${number} 月`}</span>}
+      aside={title && <span className="part-aside">{`${year} 年 ${number} 月`}</span>}
     >
-      <div className="month">
-        {WEEK.map((name) => (
-          <span key={name} className="month-name">
-            {name}
-          </span>
-        ))}
-        {dates.map((date, at) => {
-          const mark = days.findIndex((day) => day.date <= date && date <= day.end);
-          const found = days[mark];
-          const classes = [
-            "day",
-            found && "is-marked",
-            found?.date === date && "is-start",
-            found?.end === date && "is-end",
-            mark >= 0 && mark === pointed && "is-pointed",
-            date === now && "is-today",
-            chosen === date && "is-chosen",
-          ];
-          const shared = {
-            className: classes.filter(Boolean).join(" "),
-            style: at === 0 ? { gridColumnStart: new Date(first).getUTCDay() + 1 } : undefined,
-            "aria-label": [wordsFor(date), found?.label].filter(Boolean).join("，"),
-            onPointerEnter: () => setPointed(mark < 0 ? null : mark),
-            onPointerLeave: () => setPointed(null),
-          };
-          return pick ? (
-            <button
-              key={date}
-              type="button"
-              {...shared}
-              aria-pressed={chosen === date}
-              disabled={!isLive || chosen !== null || !!found}
-              onClick={() => void choose(date)}
-            >
-              <span>{at + 1}</span>
-            </button>
-          ) : (
-            <span key={date} role="img" {...shared}>
-              <span>{at + 1}</span>
+      <div className="calendar">
+        <div className="month">
+          {WEEK.map((name) => (
+            <span key={name} className="month-name">
+              {name}
             </span>
-          );
-        })}
-      </div>
-      {days.length > 0 && (
-        <ul className="month-list">
-          {days.map((day, at) => (
-            <li
-              key={at}
-              className={at === pointed ? "is-pointed" : undefined}
-              onPointerEnter={() => setPointed(at)}
-              onPointerLeave={() => setPointed(null)}
-            >
-              <span className="month-span">{spanOf(day)}</span>
-              {day.label}
-            </li>
           ))}
-        </ul>
-      )}
-    </Panel>
+          {dates.map((date, at) => {
+            const mark = days.findIndex((day) => day.date <= date && date <= day.end);
+            const found = days[mark];
+            const classes = [
+              "day",
+              found && "is-marked",
+              found?.date === date && "is-start",
+              found?.end === date && "is-end",
+              mark >= 0 && mark === pointed && "is-pointed",
+              date === now && "is-today",
+              chosen === date && "is-chosen",
+            ];
+            const shared = {
+              className: classes.filter(Boolean).join(" "),
+              style: at === 0 ? { gridColumnStart: new Date(first).getUTCDay() + 1 } : undefined,
+              "aria-label": [wordsFor(date), found?.label].filter(Boolean).join("，"),
+              onPointerEnter: () => setPointed(mark < 0 ? null : mark),
+              onPointerLeave: () => setPointed(null),
+            };
+            return pick ? (
+              <button
+                key={date}
+                type="button"
+                {...shared}
+                aria-pressed={chosen === date}
+                disabled={!isLive || chosen !== null || !!found}
+                onClick={() => void choose(date)}
+              >
+                <span>{at + 1}</span>
+              </button>
+            ) : (
+              <span key={date} role="img" {...shared}>
+                <span>{at + 1}</span>
+              </span>
+            );
+          })}
+        </div>
+        {days.length > 0 && (
+          <ul className="month-list">
+            {days.map((day, at) => (
+              <li
+                key={at}
+                className={at === pointed ? "is-pointed" : undefined}
+                onPointerEnter={() => setPointed(at)}
+                onPointerLeave={() => setPointed(null)}
+              >
+                <span className="month-span">{spanOf(day)}</span>
+                {day.label}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </Part>
   );
 }

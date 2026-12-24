@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { Acting } from "./Actions";
 import { Icon } from "../ui/Icon";
 import { useNear } from "../ui/useNear";
-import { Panel } from "./Panel";
+import { Part } from "./Part";
 import { usePictures } from "./pictures";
 import type { ComponentOf, Offer } from "./types";
 
@@ -19,11 +19,11 @@ export function Compare({ title, items, isLive, onSend }: ComponentOf<"compare">
     if (!(await onSend(`選「${items[at]?.name}」`))) setChosen(null);
   };
   return (
-    <Panel kind="compare" title={title} isBare>
+    <Part kind="compare" title={title}>
       <div ref={node} />
       <ul className="offers">
         {items.map((item, at) => (
-          <li key={at} className={item.pick ? "panel-card offer is-pick" : "panel-card offer"}>
+          <li key={at} className="offer">
             {hasPictures && (
               <div className="offer-picture">
                 {loaded[at] && <img src={loaded[at].url} alt="" />}
@@ -41,7 +41,7 @@ export function Compare({ title, items, isLive, onSend }: ComponentOf<"compare">
           </li>
         ))}
       </ul>
-    </Panel>
+    </Part>
   );
 }
 

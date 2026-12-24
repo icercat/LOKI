@@ -1,5 +1,5 @@
 import { Icon, type IconName } from "../ui/Icon";
-import { Panel } from "./Panel";
+import { Part } from "./Part";
 import type { ComponentOf, Sky } from "./types";
 
 const SKIES: Record<Sky, { icon: IconName; word: string }> = {
@@ -31,7 +31,7 @@ export function Weather({ place, now, sky, text, days }: ComponentOf<"weather">)
   const at = (degrees: number) => `${((degrees - low) / span) * 100}%`;
   const hasRain = days.some(({ rain }) => rain !== undefined);
   return (
-    <Panel kind="weather" title={place}>
+    <Part kind="weather" title={place}>
       {now !== undefined && (
         <div className="weather-now">
           <p className="weather-degrees">{`${Math.round(now)}°`}</p>
@@ -75,6 +75,6 @@ export function Weather({ place, now, sky, text, days }: ComponentOf<"weather">)
           ))}
         </ul>
       )}
-    </Panel>
+    </Part>
   );
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mosaic, pile, type Place } from "./arrange";
+import { mosaic, pile, type Place, SHOWN_IN_PILE } from "./arrange";
 
 const RATIOS = [0.75, 0.7, 1, 1.26, 1.5, 1.33];
 const right = ({ x, width }: Place) => x + width;
@@ -43,13 +43,26 @@ describe("spreading photos out", () => {
 
 describe("piling photos up", () => {
   it.each([280, 380, 704])("stays inside a box %i wide", (width) => {
-    const { places, height } = pile(RATIOS, [2, 3, 4, 5, 0, 1], width, 1.14);
+    const { places, width: taken, height } = pile(RATIOS, [2, 3, 4, 5, 0, 1], width, 1.16);
+    expect(taken).toBeLessThanOrEqual(width);
     for (const place of places) {
       const middle = place.x + place.width / 2;
       expect(middle - reach(place)).toBeGreaterThanOrEqual(0);
-      expect(middle + reach(place)).toBeLessThanOrEqual(width);
+      expect(middle + reach(place)).toBeLessThanOrEqual(taken);
       expect(bottom(place)).toBeLessThan(height);
     }
     expect(places.map(({ depth }) => depth)).toEqual([4, 5, 0, 1, 2, 3]);
+  });
+
+  it("shows the edge of each one below at the right, and none at the left", () => {
+    for (const first of [0, 1, 2, 3, 4, 5]) {
+      const order = RATIOS.map((_, at) => (first + at) % RATIOS.length);
+      const { places } = pile(RATIOS, order, 704);
+      const deck = order.slice(0, SHOWN_IN_PILE).map((at) => places[at] as Place);
+      deck.slice(1).forEach((place, at) => {
+        expect(right(place)).toBeGreaterThan(right(deck[at] as Place) + 12);
+        expect(place.x).toBeGreaterThan((deck[0] as Place).x);
+      });
+    }
   });
 });

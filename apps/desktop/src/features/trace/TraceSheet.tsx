@@ -88,7 +88,7 @@ function Clockwork({ turn, steps }: { turn: TurnView; steps: readonly TraceStep[
 
   return (
     <>
-      <dl className="panel figures">
+      <dl className="figures">
         <Figure name="總時間" value={(elapsed / 1000).toFixed(2)} unit="秒" />
         <Figure
           name="第一個字"
@@ -118,7 +118,7 @@ function Clockwork({ turn, steps }: { turn: TurnView; steps: readonly TraceStep[
 
 function Figure({ name, value, unit }: { name: string; value: string; unit: string }) {
   return (
-    <div className="panel-card">
+    <div>
       <dt>{name}</dt>
       <dd>
         {value}

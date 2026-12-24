@@ -1,6 +1,6 @@
 // Components that only show: figures, a table, a card and a timeline.
 import { Icon } from "../ui/Icon";
-import { Panel } from "./Panel";
+import { Part } from "./Part";
 import { Spark } from "./Spark";
 import type { ComponentOf, Trend } from "./types";
 
@@ -9,10 +9,10 @@ const TREND_ICONS = { up: "rise", down: "fall", flat: "flat" } as const;
 
 export function Stats({ items }: ComponentOf<"stats">) {
   return (
-    <section className="panel is-stats">
+    <section className="part is-stats">
       <dl className="stats">
         {items.map((item, place) => (
-          <div className="panel-card stat" key={place}>
+          <div className="stat" key={place}>
             <dt>{item.label}</dt>
             <dd className="stat-value">{item.value}</dd>
             {(item.change || item.trend) && (
@@ -39,7 +39,7 @@ export function Table({ title, columns, rows }: ComponentOf<"table">) {
   const isNumeric = columns.map((_, at) => rows.every((row) => typeof row[at] === "number"));
   const sideOf = (at: number) => (isNumeric[at] ? "is-number" : undefined);
   return (
-    <Panel kind="table" title={title}>
+    <Part kind="table" title={title}>
       <div className="table-scroll" tabIndex={0} role="group" aria-label={title ?? "表格"}>
         <table>
           <thead>
@@ -64,17 +64,15 @@ export function Table({ title, columns, rows }: ComponentOf<"table">) {
           </tbody>
         </table>
       </div>
-    </Panel>
+    </Part>
   );
 }
 
 export function Card({ title, text, facts }: ComponentOf<"card">) {
   return (
-    <section className="panel is-card" aria-label={title}>
-      <div className="panel-card">
-        <h3 className="card-title">{title}</h3>
-        {text && <p className="card-text">{text}</p>}
-      </div>
+    <section className="part is-card" aria-label={title}>
+      <h3 className="card-title">{title}</h3>
+      {text && <p className="card-text">{text}</p>}
       {facts.length > 0 && (
         <dl className="facts">
           {facts.map((fact, place) => (
@@ -91,7 +89,7 @@ export function Card({ title, text, facts }: ComponentOf<"card">) {
 
 export function Timeline({ title, items }: ComponentOf<"timeline">) {
   return (
-    <Panel kind="timeline" title={title}>
+    <Part kind="timeline" title={title}>
       <ol className="stops">
         {items.map((item, place) => (
           <li className="stop" key={place}>
@@ -101,6 +99,6 @@ export function Timeline({ title, items }: ComponentOf<"timeline">) {
           </li>
         ))}
       </ol>
-    </Panel>
+    </Part>
   );
 }

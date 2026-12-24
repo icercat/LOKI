@@ -1,7 +1,7 @@
 import { type KeyboardEvent, useState } from "react";
 import { useWidth } from "../ui/useWidth";
 import { axisLabel, ticksFor, valueLabel } from "./scale";
-import { Panel } from "./Panel";
+import { Part } from "./Part";
 import { Share } from "./Share";
 import type { ComponentOf, Point } from "./types";
 
@@ -62,7 +62,7 @@ function Axes({ kind, title, unit, points }: ComponentOf<"chart">) {
   );
 
   return (
-    <Panel kind="chart" title={title} aside={readout}>
+    <Part kind="chart" title={title} aside={readout}>
       <div ref={box} className="chart">
         <svg width={width} height={HEIGHT} role="group" aria-label={title ?? "圖表"}>
           <rect
@@ -122,7 +122,7 @@ function Axes({ kind, title, unit, points }: ComponentOf<"chart">) {
           </g>
         </svg>
       </div>
-    </Panel>
+    </Part>
   );
 }
 

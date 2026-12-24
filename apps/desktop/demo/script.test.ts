@@ -20,5 +20,5 @@ test("every component in the script can be shown", () => {
   expect(written.filter((line) => !readComponent(line))).toEqual([]);
   const kinds = new Set(written.map((line) => readComponent(line)?.type));
   // Only the plain card has no scene of its own.
-  expect(kinds.size).toBe(18);
+  expect(kinds.size).toBe(19);
 });

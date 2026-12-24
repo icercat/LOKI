@@ -1,7 +1,7 @@
 import { Icon } from "../ui/Icon";
 import { useFocusAfter } from "../ui/useFocusAfter";
 import { useKept } from "./kept";
-import { Panel } from "./Panel";
+import { Part } from "./Part";
 import { useTimer } from "./Timer";
 import type { ComponentOf } from "./types";
 
@@ -11,12 +11,11 @@ export function Steps({ id, title, items }: ComponentOf<"steps"> & { id: string 
   const key = useFocusAfter<HTMLButtonElement>(at);
   const isLast = at >= items.length - 1;
   return (
-    <Panel
+    <Part
       kind="steps"
       title={title}
-      isBare
       aside={
-        <span className="panel-aside">
+        <span className="part-aside">
           {at < items.length ? `${at + 1} / ${items.length}` : "完成"}
         </span>
       }
@@ -24,7 +23,7 @@ export function Steps({ id, title, items }: ComponentOf<"steps"> & { id: string 
       <ol className="steps">
         {items.map((step, place) =>
           place === at ? (
-            <li key={place} className="panel-card step is-open" aria-current="step">
+            <li key={place} className="step is-open" aria-current="step">
               <span className="step-number">{place + 1}</span>
               <div className="step-body">
                 <h4>{step.title}</h4>
@@ -59,7 +58,7 @@ export function Steps({ id, title, items }: ComponentOf<"steps"> & { id: string 
           ),
         )}
       </ol>
-    </Panel>
+    </Part>
   );
 }
 

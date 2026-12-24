@@ -75,9 +75,6 @@
   /* 2: a card, something you can pick up. */
   --e2: var(--ring), var(--lit), 0 1px 1px -0.5px var(--s-near), 0 3px 5px -2px var(--s-mid),
     0 8px 14px -8px var(--s-far);
-  /* The same inside a tray, where the shade must end within the rim. */
-  --e2-in: var(--ring), var(--lit), 0 1px 1px -0.5px var(--s-near), 0 2px 3px -1px var(--s-mid),
-    0 4px 6px -4px var(--s-far);
   /* 3: floats over the page. */
   --e3: var(--ring), var(--lit), 0 1px 2px -0.5px var(--s-near), 0 5px 8px -4px var(--s-mid),
     0 14px 22px -12px var(--s-far), 0 28px 44px -24px var(--s-far);

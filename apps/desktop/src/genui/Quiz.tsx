@@ -1,7 +1,7 @@
 import { Icon } from "../ui/Icon";
 import { useFocusAfter } from "../ui/useFocusAfter";
 import { useKept } from "./kept";
-import { Panel } from "./Panel";
+import { Part } from "./Part";
 import type { ComponentOf } from "./types";
 
 interface State {
@@ -21,7 +21,7 @@ export function Quiz({ id, title, items }: ComponentOf<"quiz"> & { id: string })
 
   if (!question) {
     return (
-      <Panel kind="quiz" title={title}>
+      <Part kind="quiz" title={title}>
         <div className="quiz-end">
           <p>
             答對 <strong>{right}</strong> / {items.length} 題
@@ -30,17 +30,17 @@ export function Quiz({ id, title, items }: ComponentOf<"quiz"> & { id: string })
             再做一次
           </button>
         </div>
-      </Panel>
+      </Part>
     );
   }
 
   const picked = given[at];
   const isAnswered = picked !== undefined;
   return (
-    <Panel
+    <Part
       kind="quiz"
       title={title}
-      aside={<span className="panel-aside">{`${at + 1} / ${items.length}`}</span>}
+      aside={<span className="part-aside">{`${at + 1} / ${items.length}`}</span>}
     >
       <p className="quiz-prompt">{question.prompt}</p>
       <ul className="quiz-options" aria-label={question.prompt}>
@@ -79,6 +79,6 @@ export function Quiz({ id, title, items }: ComponentOf<"quiz"> & { id: string })
           </button>
         </div>
       )}
-    </Panel>
+    </Part>
   );
 }

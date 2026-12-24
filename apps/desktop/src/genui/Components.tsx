@@ -8,6 +8,7 @@ import { Draft } from "./Draft";
 import { Photos } from "./Photos";
 import { Progress } from "./Progress";
 import { Quiz } from "./Quiz";
+import { Results } from "./Results";
 import { Route } from "./Route";
 import { Card, Stats, Table, Timeline } from "./Static";
 import { Steps } from "./Steps";
@@ -50,6 +51,8 @@ function One({ component, id, ...acting }: { component: Component; id: string } 
       return <Photos {...component} id={id} />;
     case "compare":
       return <Compare {...component} {...acting} />;
+    case "results":
+      return <Results {...component} />;
     case "steps":
       return <Steps {...component} id={id} />;
     case "draft":
