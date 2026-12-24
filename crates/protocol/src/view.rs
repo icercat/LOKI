@@ -88,6 +88,8 @@ pub enum ErrorKind {
     Unauthorized,
     RateLimited,
     TimedOut,
+    /// The account has nothing left to pay with.
+    Unpaid,
     Rejected,
     ToolsUnsupported,
     InvalidResponse,

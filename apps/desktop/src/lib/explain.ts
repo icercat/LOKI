@@ -20,6 +20,7 @@ export const TURN_ERRORS: Record<ErrorKind, Explanation> = {
   unauthorized: { title: "模型服務不接受這次登入", fix: "在設定的「模型」重新登入，或更換金鑰" },
   rate_limited: { title: "用量達到服務的上限", fix: "稍候再重試，或在設定中更換模型" },
   timed_out: { title: "模型太久沒有回應", fix: "模型可能仍在載入，稍候再重試" },
+  unpaid: { title: "模型服務的餘額不足", fix: "到服務的網站儲值，或在設定中更換模型。有訂閱方案時，確認填的是方案專用的網址" },
   tools_unsupported: { title: "模型不支援工具", fix: "在設定中更換模型" },
   rejected: { title: "模型服務拒絕這次請求", fix: "過程的「回應」有服務回傳的原因" },
   invalid_response: { title: "模型沒有傳回可用的內容", fix: "重試，或在設定中更換模型" },

@@ -101,6 +101,8 @@ impl Ending {
             ModelError::RateLimited { .. } => ErrorKind::RateLimited,
             ModelError::TimedOut { .. } => ErrorKind::TimedOut,
             ModelError::ToolsUnsupported => ErrorKind::ToolsUnsupported,
+            // Payment required.
+            ModelError::Rejected { status: 402, .. } => ErrorKind::Unpaid,
             ModelError::Rejected { .. } => ErrorKind::Rejected,
             ModelError::InvalidResponse { .. } => ErrorKind::InvalidResponse,
             ModelError::Interrupted { .. } => ErrorKind::Interrupted,

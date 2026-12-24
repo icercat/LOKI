@@ -26,6 +26,7 @@ const CODES = [
   "unauthorized",
   "rate_limited",
   "timed_out",
+  "unpaid",
   "rejected",
   "tools_unsupported",
   "invalid_response",

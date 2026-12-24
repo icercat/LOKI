@@ -83,6 +83,7 @@ pub enum Code {
     Unauthorized,
     RateLimited,
     TimedOut,
+    Unpaid,
     Rejected,
     ToolsUnsupported,
     InvalidResponse,
