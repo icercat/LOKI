@@ -1,5 +1,5 @@
-// Where each photo lies. Both arrangements keep a photo's own proportions, so
-// that one can turn into the other by moving, turning and scaling alone.
+// Where each photo lies: spread out it keeps its own proportions, in a pile it
+// is a square. One turns into the other by moving, turning and scaling.
 
 export interface Place {
   x: number;
@@ -18,13 +18,12 @@ export interface Arrangement {
   height: number;
 }
 
-const GAP = 6;
-const PILE_HEIGHT = 292;
-const PILE_WIDEST = 340;
+const GAP = 8;
+const PILE_SIDE = 276;
 /** Above and below, where a leaning corner and the shadow go. */
 const PILE_MARGIN = 14;
 /** The white margin of a print, which stands where the words start. */
-const PILE_EDGE = 5;
+const PILE_EDGE = 4;
 const ROW_HEIGHT = 180;
 const MAX_ROW = 330;
 
@@ -39,40 +38,27 @@ const DECK = [
 ] as const;
 export const SHOWN_IN_PILE = DECK.length;
 /** What the last one needs at the right, leaning and with its margin. */
-const PILE_OUT = 146;
+const PILE_OUT = 152;
 
-/** A deck that goes off to the right: the next one comes in from there. `order`
-    lists the photos from the top down; `spread` pulls them further out. */
-export function pile(
-  ratios: readonly number[],
-  order: readonly number[],
-  width: number,
-  spread = 1,
-): Arrangement {
-  const widest = Math.min(PILE_WIDEST, width - PILE_EDGE - PILE_OUT);
-  const tallOf = (ratio: number) => Math.min(PILE_HEIGHT, widest / ratio);
-  const wideOf = (ratio: number) => tallOf(ratio) * ratio;
-  const front = wideOf(ratios[order[0] ?? 0] ?? 1);
-  const places: Place[] = ratios.map(() => ({ x: 0, y: 0, width: 0, height: 0, turn: 0, depth: 0 }));
+/** A deck of squares that goes off to the right: the next one comes in from
+    there. `order` lists the photos from the top down; `spread` pulls them
+    further out. */
+export function pile(order: readonly number[], width: number, spread = 1): Arrangement {
+  const side = Math.max(0, Math.min(PILE_SIDE, width - PILE_EDGE - PILE_OUT));
+  const places: Place[] = order.map(() => ({ x: 0, y: 0, width: 0, height: 0, turn: 0, depth: 0 }));
   order.forEach((photo, depth) => {
-    const ratio = ratios[photo] ?? 1;
     const { out, turn, scale } = DECK[Math.min(depth, DECK.length - 1)] as (typeof DECK)[number];
-    const edge = front + out * spread;
-    // Never so wide that it would look out at the left as well.
-    const wide = depth ? Math.min(wideOf(ratio) * scale, edge - out * 0.3) : front;
-    const tall = wide / ratio;
+    const size = side * scale;
     places[photo] = {
-      x: PILE_EDGE + edge - wide,
-      y: PILE_MARGIN + (PILE_HEIGHT - tall) / 2,
-      width: wide,
-      height: tall,
+      x: PILE_EDGE + side + out * spread - size,
+      y: PILE_MARGIN + (side - size) / 2,
+      width: size,
+      height: size,
       turn: turn * spread,
       depth,
     };
   });
-  // The same whichever lies on top, so that nothing beside it moves.
-  const taken = PILE_EDGE + Math.max(...ratios.map(wideOf)) + PILE_OUT;
-  return { places, width: taken, height: PILE_HEIGHT + PILE_MARGIN * 2 };
+  return { places, width: PILE_EDGE + side + PILE_OUT, height: side + PILE_MARGIN * 2 };
 }
 
 interface Tile {

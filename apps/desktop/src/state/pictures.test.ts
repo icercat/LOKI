@@ -41,6 +41,16 @@ it("asks again when the link was lost, but not when the host says no", async () 
   expect(request).toHaveBeenCalledTimes(1);
 });
 
+it("remembers which sites have no icon to show", async () => {
+  request.mockRejectedValue(new RequestError("no_picture", ""));
+  for (let time = 0; time < 2; time += 1) {
+    await expect(fetchPicture("t", "icon:example.com", false)).rejects.toThrow();
+  }
+  expect(request).toHaveBeenCalledTimes(1);
+  await expect(fetchPicture("later", "icon:example.com", false)).rejects.toThrow();
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
 it("asks for a few at a time", async () => {
   const answers: ((value: unknown) => void)[] = [];
   request.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));

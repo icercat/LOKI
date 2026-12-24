@@ -61,7 +61,14 @@ export function fetchPicture(turn_id: string, src: string, large: boolean): Prom
   known.delete(key);
   const wanted = found ?? askAgain(turn_id, src, large);
   known.set(key, wanted);
-  if (!found) wanted.catch(() => known.delete(key));
+  if (!found) {
+    wanted.catch((error: unknown) => {
+      // Most sites were never read. The host looks far back to find that out,
+      // and for a reply that stands the answer stays the same.
+      const isFinal = error instanceof RequestError && error.code === "no_picture";
+      if (!(src.startsWith("icon:") && isFinal)) known.delete(key);
+    });
+  }
   const [oldest] = known.keys();
   if (known.size > MOST && oldest !== undefined) known.delete(oldest);
   return wanted;

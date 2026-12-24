@@ -22,7 +22,10 @@ export function Results({ title, items, id }: ComponentOf<"results"> & { id: str
   const firstNew = useFocusAfter<HTMLLIElement>(isWhole);
   const { node, isNear } = useNear<HTMLOListElement>();
   const shown = isWhole ? items : items.slice(0, FIRST);
-  const sources = shown.flatMap((item) => [item.src, iconOf(item)].filter((src) => src !== undefined));
+  // Pictures first: they are what is waited for.
+  const sources = [...shown.map(({ src }) => src), ...shown.map(iconOf)].filter(
+    (src) => src !== undefined,
+  );
   const loaded = usePictures(isNear ? sources : []);
   const find = (src?: string): Loaded =>
     src ? (isNear ? (loaded[sources.indexOf(src)] ?? null) : null) : false;

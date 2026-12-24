@@ -13,7 +13,7 @@
   top: 0;
   left: 0;
   overflow: hidden;
-  border-radius: 7px;
+  border-radius: 16px;
   background: var(--raised);
   box-shadow: var(--ring);
   cursor: zoom-in;
@@ -51,11 +51,11 @@
 .is-pile .photo {
   --paper: light-dark(#ffffff, #d9dbdf);
   overflow: visible;
-  border-radius: 5px;
+  border-radius: 32px;
   box-shadow:
-    0 0 0 5px var(--paper),
-    0 0 0 calc(5px + var(--hair)) var(--edge-strong),
-    0 1px 2px 5px var(--s-near),
+    0 0 0 4px var(--paper),
+    0 0 0 calc(4px + var(--hair)) var(--edge-strong),
+    0 1px 2px 4px var(--s-near),
     0 6px 10px 2px var(--s-mid),
     0 18px 30px -6px var(--s-far);
   cursor: grab;
@@ -66,11 +66,7 @@
 }
 
 .is-pile .photo img {
-  border-radius: 2.5px;
-}
-
-.is-pile .photo::after {
-  border-radius: 2.5px;
+  border-radius: inherit;
 }
 
 .is-pile .photo:focus-visible {
@@ -141,7 +137,7 @@
   min-width: 0;
   max-width: 100%;
   max-height: 100%;
-  border-radius: 8px;
+  border-radius: 20px;
   object-fit: contain;
   box-shadow: var(--e3);
   animation: dialog-in var(--dur) var(--ease-out);
@@ -158,10 +154,10 @@
 
 .lightbox-strip button {
   flex: none;
-  width: 58px;
-  height: 44px;
+  width: 52px;
+  height: 52px;
   overflow: hidden;
-  border-radius: 6px;
+  border-radius: 14px;
   box-shadow: var(--ring);
   opacity: 0.6;
   transition: opacity var(--dur-fast) ease-out;

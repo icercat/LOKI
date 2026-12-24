@@ -132,6 +132,17 @@ a:hover {
   }
 }
 
+/* Pictures bend into their corners little by little, where the browser can. */
+.photo,
+.photo img,
+.photo::after,
+.offer-picture,
+.offer-picture::after,
+.result-picture,
+.lightbox-strip button {
+  corner-shape: superellipse(1.4);
+}
+
 /* ── Shimmer: light passes over what is on its way ─────── */
 
 .shimmer {

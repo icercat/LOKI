@@ -47,13 +47,14 @@ describe("spreading photos out", () => {
 
 describe("piling photos up", () => {
   it.each([280, 380, 704])("stays inside a box %i wide", (width) => {
-    const { places, width: taken, height } = pile(RATIOS, [2, 3, 4, 5, 0, 1], width, 1.16);
+    const { places, width: taken, height } = pile([2, 3, 4, 5, 0, 1], width, 1.16);
     expect(taken).toBeLessThanOrEqual(width);
     for (const place of places) {
       const middle = place.x + place.width / 2;
       expect(middle - reach(place)).toBeGreaterThanOrEqual(0);
       expect(middle + reach(place)).toBeLessThanOrEqual(taken);
       expect(bottom(place)).toBeLessThan(height);
+      expect(place.width).toBe(place.height);
     }
     expect(places.map(({ depth }) => depth)).toEqual([4, 5, 0, 1, 2, 3]);
   });
@@ -61,7 +62,7 @@ describe("piling photos up", () => {
   it("shows the edge of each one below at the right, and none at the left", () => {
     for (const first of [0, 1, 2, 3, 4, 5]) {
       const order = RATIOS.map((_, at) => (first + at) % RATIOS.length);
-      const { places } = pile(RATIOS, order, 704);
+      const { places } = pile(order, 704);
       const deck = order.slice(0, SHOWN_IN_PILE).map((at) => places[at] as Place);
       deck.slice(1).forEach((place, at) => {
         expect(right(place)).toBeGreaterThan(right(deck[at] as Place) + 12);

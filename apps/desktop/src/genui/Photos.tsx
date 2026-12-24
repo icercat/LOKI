@@ -1,5 +1,5 @@
 // Several photos lie in a pile that can be leafed through, or spread out so
-// that all edges meet. Every photo keeps its proportions in both.
+// that all edges meet and each photo has its own proportions.
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -192,7 +192,7 @@ function Album({ id, title, layout, shown, isReady }: AlbumProps) {
     const ratios = shapes.split(",").map(Number);
     if (!isPile) return mosaic(ratios, width);
     const order = ratios.map((_, at) => (top + at) % ratios.length);
-    return pile(ratios, order, width, spread);
+    return pile(order, width, spread);
   }, [shapes, isPile, top, width, spread]);
   const { nodeAt, dropped } = useTravel(places, width);
   const { wasDragged, handlers } = useDrag(isPile && count > 1, (drag) => {
