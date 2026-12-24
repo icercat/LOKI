@@ -22,7 +22,7 @@ const DREAM_MS = 2_600;
 /** For a part of a file, so that it can be seen on its way. */
 const PART_MS = 220;
 const TOOL_MS = 500;
-const INBOX = "C:\\Users\\loki\\AppData\\Roaming\\com.icercat.loki\\inbox";
+const INBOX = "C:\\Users\\loki\\AppData\\Roaming\\Loki\\inbox";
 const TRUST_MS = 15 * 60_000;
 const MODEL = "qwen3.8:27b";
 const newId = () => crypto.randomUUID();
