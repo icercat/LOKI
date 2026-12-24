@@ -25,9 +25,8 @@ const restOf = ({ left, until }: State) =>
 export const isTimerRunning = () =>
   [...started.values()].some(({ until }) => until !== null && until > Date.now());
 
-type Props = ComponentOf<"timer"> & { id: string; isLive: boolean };
-
-export function Timer({ id, title, seconds, isLive }: Props) {
+/** One countdown, known by its place in a reply. */
+export function useTimer(id: string, seconds: number) {
   const full = seconds * 1000;
   const [state, setState] = useState<State>(() => started.get(id) ?? { left: full, until: null });
   const { until } = state;
@@ -49,22 +48,32 @@ export function Timer({ id, title, seconds, isLive }: Props) {
     return () => clearInterval(timer);
   }, [until, change]);
 
-  const isRunning = until !== null;
-  const isStarted = isRunning || left < full;
+  return {
+    clock: clockOf(Math.ceil(left / 1000)),
+    /** How much is left, from 1 to 0. */
+    rest: left / full,
+    isOver: left === 0,
+    isRunning: until !== null,
+    isStarted: until !== null || left < full,
+    toggle: () => change({ left, until: until === null ? Date.now() + left : null }),
+    reset: () => change({ left: full, until: null }),
+  };
+}
+
+type Props = ComponentOf<"timer"> & { id: string; isLive: boolean };
+
+export function Timer({ id, title, seconds, isLive }: Props) {
+  const { clock, rest, isOver, isRunning, isStarted, toggle, reset } = useTimer(id, seconds);
   // One already started stays in the reader's hands after the chat moves on.
   const canUse = isLive || isStarted;
-  const toggle = () => {
-    change({ left, until: until === null ? Date.now() + left : null });
-  };
-  const reset = () => change({ left: full, until: null });
 
   return (
     <Panel kind="timer" title={title}>
       <div className="timer">
         <p className="timer-clock" role="timer" aria-label={title ?? "計時器"}>
-          {clockOf(Math.ceil(left / 1000))}
+          {clock}
         </p>
-        {left === 0 && (
+        {isOver && (
           <p className="timer-over" role="status">
             時間到
           </p>
@@ -73,7 +82,7 @@ export function Timer({ id, title, seconds, isLive }: Props) {
           <button
             type="button"
             className="button button-key"
-            disabled={!canUse || left === 0}
+            disabled={!canUse || isOver}
             onClick={toggle}
           >
             <Icon name={isRunning ? "pause" : "play"} size={16} />
@@ -85,7 +94,7 @@ export function Timer({ id, title, seconds, isLive }: Props) {
         </div>
       </div>
       <div className="timer-track" aria-hidden="true">
-        <span style={{ transform: `scaleX(${left / full})` }} />
+        <span style={{ transform: `scaleX(${rest})` }} />
       </div>
     </Panel>
   );

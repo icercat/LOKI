@@ -1,9 +1,19 @@
 import { Component as Boundary, type ReactNode } from "react";
 import { type Acting, Checklist, Choices, Form } from "./Actions";
+import { Calendar } from "./Calendar";
 import { Chart } from "./Chart";
+import { Colors } from "./Colors";
+import { Compare } from "./Compare";
+import { Draft } from "./Draft";
+import { Photos } from "./Photos";
+import { Progress } from "./Progress";
+import { Quiz } from "./Quiz";
+import { Route } from "./Route";
 import { Card, Stats, Table, Timeline } from "./Static";
+import { Steps } from "./Steps";
 import { Timer } from "./Timer";
 import type { Component } from "./types";
+import { Weather } from "./Weather";
 
 const UNREADABLE = <p className="parts-note">這部分內容無法顯示</p>;
 
@@ -36,6 +46,26 @@ function One({ component, id, ...acting }: { component: Component; id: string } 
       return <Form {...component} {...acting} />;
     case "timer":
       return <Timer {...component} id={id} isLive={acting.isLive} />;
+    case "photos":
+      return <Photos {...component} id={id} />;
+    case "compare":
+      return <Compare {...component} {...acting} />;
+    case "steps":
+      return <Steps {...component} id={id} />;
+    case "draft":
+      return <Draft {...component} id={id} {...acting} />;
+    case "weather":
+      return <Weather {...component} />;
+    case "progress":
+      return <Progress {...component} />;
+    case "route":
+      return <Route {...component} />;
+    case "calendar":
+      return <Calendar {...component} {...acting} />;
+    case "quiz":
+      return <Quiz {...component} id={id} />;
+    case "colors":
+      return <Colors {...component} />;
   }
 }
 

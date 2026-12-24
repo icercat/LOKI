@@ -1,0 +1,563 @@
+/* Parts for planning and learning: weather, goals, routes, days, questions. */
+
+/* ── Weather ─────────────────────────────────────────────── */
+
+.panel.is-weather {
+  --cold: light-dark(#4d94d8, #64a8e8);
+  --mild: light-dark(#f0c75e, #ecc866);
+  --hot: light-dark(#e2602f, #f07a4a);
+}
+
+.weather-now {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  color: var(--ink);
+}
+
+.weather-degrees {
+  font-size: 58px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.05em;
+  font-variant-numeric: tabular-nums;
+}
+
+.weather-word {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.weather-text {
+  font-size: 14px;
+  color: var(--ink-2);
+}
+
+.weather-now > svg {
+  color: var(--ink-2);
+}
+
+.weather-days {
+  display: grid;
+  grid-template-columns: fit-content(88px) 20px auto minmax(40px, 1fr) auto;
+  column-gap: 14px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.weather-days.has-rain {
+  grid-template-columns: fit-content(88px) 20px auto auto minmax(40px, 1fr) auto;
+}
+
+* + .weather-days {
+  margin-top: 14px;
+}
+
+.weather-days li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  min-height: 38px;
+  border-top: 1px solid var(--line);
+}
+
+.weather-days li:first-child:is(.weather-days:first-child > li) {
+  border-top: 0;
+}
+
+.weather-day {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.weather-rain,
+.weather-low {
+  text-align: right;
+  color: var(--ink-3);
+}
+
+.weather-rain {
+  font-size: 13px;
+}
+
+.weather-high {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.weather-track {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--well);
+  box-shadow: var(--e-tray);
+}
+
+.weather-track > span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 6px;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 var(--hair) var(--edge);
+}
+
+/* ── Progress ────────────────────────────────────────────── */
+
+.goals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 16px 8px;
+}
+
+.goal {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  font-size: 14px;
+  text-align: center;
+}
+
+.goal-label {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.goal-amount {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+.ring {
+  position: relative;
+  display: grid;
+  place-items: center;
+  margin-bottom: 7px;
+}
+
+.ring circle {
+  fill: none;
+  stroke-width: 8;
+}
+
+.ring-bed {
+  stroke: color-mix(in srgb, var(--ink) 8%, transparent);
+}
+
+.ring-part {
+  stroke: var(--accent);
+  stroke-linecap: round;
+  transform: rotate(-90deg);
+  transform-origin: center;
+  /* The accent alone is too pale on white. */
+  filter: drop-shadow(0 0 0.4px var(--accent-edge)) drop-shadow(0 1px 1px var(--s-mid));
+}
+
+.ring strong {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.goals.is-bars {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 13px;
+}
+
+.is-bars .goal {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 5px 12px;
+  justify-items: stretch;
+  align-items: baseline;
+  text-align: left;
+}
+
+.goal-track {
+  grid-column: 1 / -1;
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--well);
+  box-shadow: var(--e-well);
+}
+
+.goal-track span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  box-shadow: inset 0 0 0 var(--hair) var(--accent-edge);
+  transform-origin: left;
+}
+
+/* ── Route ───────────────────────────────────────────────── */
+
+.way {
+  display: flex;
+  gap: 2px;
+  height: 38px;
+  margin-bottom: 8px;
+}
+
+.way-part {
+  display: grid;
+  place-items: center;
+  flex-basis: 0;
+  min-width: 26px;
+  border-radius: 4px;
+  color: var(--ink-2);
+  background: color-mix(in oklab, var(--ink) 9%, var(--raised));
+  box-shadow: inset 0 0 0 var(--hair) var(--edge);
+}
+
+.way-part:first-child {
+  border-start-start-radius: 9px;
+  border-end-start-radius: 9px;
+}
+
+.way-part:last-child {
+  border-start-end-radius: 9px;
+  border-end-end-radius: 9px;
+}
+
+/* On foot the ground stays bare. */
+.way-part.is-walk {
+  background: none;
+}
+
+.way-part:is(.is-train, .is-flight, .is-boat) {
+  color: var(--ground);
+  background: color-mix(in oklab, var(--ink) 80%, var(--ground));
+}
+
+.leg {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+}
+
+.leg + .leg {
+  border-top: 1px solid var(--line);
+}
+
+.leg:last-child {
+  padding-bottom: 2px;
+}
+
+.leg-mode {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--r-control);
+  color: var(--ink-2);
+  background: var(--well);
+  box-shadow: var(--e-tray);
+}
+
+.leg-ends {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.leg-ends svg {
+  color: var(--ink-3);
+}
+
+.leg-note {
+  font-size: 13px;
+  color: var(--ink-3);
+}
+
+.leg-time {
+  font-size: 14px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+/* ── Calendar ────────────────────────────────────────────── */
+
+.month {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  row-gap: 3px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.month-name {
+  padding-bottom: 5px;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.day {
+  display: grid;
+  place-items: center;
+  height: 36px;
+  color: var(--ink);
+}
+
+.day > span {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-control);
+  transition: background-color var(--dur-fast) ease-out;
+}
+
+button.day:hover:not(:disabled) > span {
+  background: var(--wash);
+}
+
+button.day:active:not(:disabled) > span {
+  transform: scale(0.94);
+}
+
+/* Days in a row are one strip. */
+.day.is-marked {
+  font-weight: 600;
+  background: color-mix(in oklab, var(--ink) 9%, transparent);
+  background-clip: content-box;
+  padding: 2px 0;
+}
+
+.day.is-start {
+  margin-left: 4px;
+  border-radius: 11px 0 0 11px;
+}
+
+.day.is-end {
+  margin-right: 4px;
+  border-radius: 0 11px 11px 0;
+}
+
+.day.is-start.is-end {
+  border-radius: 11px;
+}
+
+.day.is-pointed {
+  color: var(--on-accent);
+  background-color: var(--accent);
+}
+
+.day.is-today > span {
+  box-shadow: inset 0 0 0 1.5px var(--ink-3);
+}
+
+.day.is-chosen > span {
+  font-weight: 600;
+  color: var(--on-accent);
+  background: var(--accent);
+  box-shadow: inset 0 0 0 var(--hair) var(--accent-edge);
+}
+
+.month-list {
+  margin-top: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.month-list li {
+  display: grid;
+  grid-template-columns: 124px minmax(0, 1fr);
+  gap: 12px;
+  margin: 0 -8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+}
+
+.month-list .is-pointed {
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+
+.month-span {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+/* ── Quiz ────────────────────────────────────────────────── */
+
+.quiz-prompt {
+  padding: 2px 2px 12px;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+.quiz-options {
+  display: grid;
+  gap: 7px;
+}
+
+.quiz-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 42px;
+  padding: 9px 14px;
+  border-radius: var(--r-control);
+  font-size: 14.5px;
+  text-align: left;
+  color: var(--ink);
+  background: var(--raised);
+  box-shadow: var(--e1);
+  transition:
+    background-color var(--dur-fast) ease-out,
+    transform var(--dur-fast) ease-out;
+}
+
+.quiz-option:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--ink) 4%, var(--raised));
+}
+
+.quiz-option:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.quiz-option:disabled {
+  color: var(--ink-3);
+  box-shadow: var(--e-tray);
+}
+
+.quiz-option.is-right {
+  font-weight: 600;
+  color: var(--on-accent);
+  background: var(--accent);
+  box-shadow: inset 0 0 0 var(--hair) var(--accent-edge);
+}
+
+.quiz-option.is-wrong {
+  color: var(--negative);
+  background: var(--negative-bg);
+}
+
+.quiz-after {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 14px;
+  animation: arrive var(--dur) var(--ease-out);
+}
+
+.quiz-after p > * {
+  display: block;
+}
+
+.quiz-after strong,
+.quiz-end strong {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.quiz-end {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: 15px;
+}
+
+.quiz-end strong {
+  font-size: 34px;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Colours ─────────────────────────────────────────────── */
+
+.panel.is-colors .panel-card {
+  padding: 0;
+  overflow: hidden;
+}
+
+.palette {
+  display: flex;
+  min-height: 148px;
+}
+
+.palette li {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.palette button {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 1px;
+  width: 100%;
+  height: 100%;
+  padding: 12px;
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: left;
+}
+
+.palette button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -5px;
+}
+
+.palette-hex {
+  font: 400 12px/1.5 var(--font-data);
+}
+
+/* ── Narrow windows ──────────────────────────────────────── */
+
+@media (max-width: 460px) {
+  .leg {
+    grid-template-columns: 34px minmax(0, 1fr);
+  }
+
+  .leg-time {
+    grid-row: 1;
+    grid-column: 2;
+    font-size: 13px;
+  }
+
+  .leg-mode {
+    grid-row: 1 / span 2;
+  }
+
+  .weather-days,
+  .weather-days.has-rain {
+    column-gap: 9px;
+  }
+
+  .palette {
+    flex-direction: column;
+  }
+
+  .palette button {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 46px;
+  }
+}

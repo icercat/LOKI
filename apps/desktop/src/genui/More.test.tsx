@@ -1,0 +1,145 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { Components } from "./Components";
+import { type Fetch, PictureSource } from "./pictures";
+import { readComponent } from "./validate";
+
+afterEach(cleanup);
+
+const here: Fetch = async (src) => {
+  if (src.includes("gone")) throw new Error("no_picture");
+  return { url: `data:image/jpeg;base64,${btoa(src)}`, width: 400, height: 300 };
+};
+
+let shown = 0;
+const show = async (value: object, isLive = true, fetch = here, onSend = vi.fn(async () => true)) => {
+  const component = readComponent(JSON.stringify(value));
+  if (!component) throw new Error("not a component");
+  const id = `more-${++shown}`;
+  const view = (
+    <PictureSource value={fetch}>
+      <Components id={id} components={[component]} isOpen={false} isLive={isLive} onSend={onSend} />
+    </PictureSource>
+  );
+  await act(async () => void render(view));
+  return { onSend, view };
+};
+const button = (name: string | RegExp) => screen.getByRole("button", { name }) as HTMLButtonElement;
+const press = (name: string | RegExp) => act(async () => void fireEvent.click(button(name)));
+
+const album = {
+  type: "photos",
+  items: ["一", "二", "三"].map((caption, at) => ({ src: `web:${at}`, caption })),
+};
+
+it("leafs through a pile, with the keyboard too", async () => {
+  await show(album);
+  expect(screen.getByText("1 / 3")).toBeTruthy();
+  await press("下一張");
+  expect(screen.getByText("二")).toBeTruthy();
+  fireEvent.keyDown(button("二"), { key: "ArrowLeft" });
+  fireEvent.keyDown(button("一"), { key: "ArrowLeft" });
+  expect(screen.getByText("3 / 3")).toBeTruthy();
+  // One that lies below comes to the top first.
+  await press("一");
+  expect(screen.getByText("1 / 3")).toBeTruthy();
+});
+
+it("flicks the top photo away, and does not open it by mistake", async () => {
+  await show(album);
+  const top = button("一");
+  fireEvent.pointerDown(top, { button: 0, clientX: 200, clientY: 10 });
+  fireEvent.pointerMove(top, { clientX: 90, clientY: 10 });
+  fireEvent.pointerUp(top, { clientX: 90, clientY: 10 });
+  fireEvent.click(top);
+  expect(screen.getByText("2 / 3")).toBeTruthy();
+});
+
+it("spreads a pile, and remembers it", async () => {
+  const { view } = await show(album);
+  await press("攤開照片");
+  expect(screen.getByText("3 張照片")).toBeTruthy();
+  cleanup();
+  await act(async () => void render(view));
+  expect(button("疊起照片")).toBeTruthy();
+});
+
+it("leaves out a photo that is gone, and says so when all are", async () => {
+  await show({ type: "photos", items: [{ src: "web:gone" }, { src: "web:1", caption: "河" }] });
+  expect(screen.getAllByRole("button")).toHaveLength(1);
+  cleanup();
+  await show({ type: "photos", items: [{ src: "web:gone" }] });
+  expect(screen.getByText("照片無法顯示")).toBeTruthy();
+});
+
+it("never loads a picture from an address the model wrote", async () => {
+  const fetch = vi.fn(here);
+  await show({ type: "photos", items: [{ src: "https://x.example/gone.png" }] }, true, fetch);
+  expect(fetch).toHaveBeenCalledWith("https://x.example/gone.png", false);
+  expect(document.querySelector("img")).toBeNull();
+});
+
+it("sends the one that was picked, once", async () => {
+  const { onSend } = await show({ type: "compare", items: [{ name: "町屋", pick: true }, { name: "旅館" }] });
+  const [, second] = screen.getAllByRole("button", { name: "選這個" });
+  await act(async () => void fireEvent.click(second as HTMLElement));
+  expect(onSend.mock.calls).toEqual([["選「旅館」"]]);
+  expect(button("選這個").disabled).toBe(true);
+});
+
+it("goes through steps, and back", async () => {
+  await show({ type: "steps", items: [{ title: "煮水", seconds: 60 }, { title: "放蛋" }] });
+  await press(/開始計時/);
+  expect(button(/暫停計時/)).toBeTruthy();
+  await press("下一步");
+  await press("完成");
+  expect(screen.getByText("完成")).toBeTruthy();
+  await press("煮水");
+  expect(button(/暫停計時/)).toBeTruthy();
+});
+
+it("sends a changed draft along with the wish", async () => {
+  const { onSend } = await show({ type: "draft", text: "您好", options: ["短一點"] });
+  fireEvent.change(screen.getByLabelText("草稿"), { target: { value: "哈囉" } });
+  await press("短一點");
+  expect(onSend).toHaveBeenCalledWith("短一點\n\n哈囉");
+});
+
+it("offers free days only", async () => {
+  const { onSend } = await show({
+    type: "calendar",
+    month: "2027-03",
+    days: [{ date: "2027-03-12", end: "2027-03-14", label: "爸媽" }],
+    pick: true,
+  });
+  expect(button("3 月 13 日，爸媽").disabled).toBe(true);
+  await press("3 月 19 日");
+  expect(onSend).toHaveBeenCalledWith("3 月 19 日");
+});
+
+it("counts what was answered right", async () => {
+  const items = ["甲", "乙"].map((prompt) => ({ prompt, options: ["對", "錯"], answer: "對" }));
+  await show({ type: "quiz", items });
+  await press("對");
+  await press("下一題");
+  await press("錯");
+  expect(screen.getByText("答案是「對」")).toBeTruthy();
+  await press("看結果");
+  expect(screen.getByText(/答對/).textContent).toBe("答對 1 / 2 題");
+});
+
+it("names every share, with the small ones together", async () => {
+  const points = [50, 20, 10, 8, 6, 4, 2].map((value, at) => ({ label: `項${at}`, value }));
+  await show({ type: "chart", kind: "share", points });
+  expect(screen.getByText("其他").parentElement?.textContent).toBe("其他66%");
+  expect(screen.getAllByRole("listitem")).toHaveLength(6);
+});
+
+it("measures a journey past midnight", async () => {
+  const legs = [
+    { mode: "train", from: "A", to: "B", start: "23:30", end: "00:10" },
+    { mode: "walk", from: "B", to: "C", start: "00:10", end: "00:20" },
+  ];
+  await show({ type: "route", legs });
+  expect(screen.getByText("全程 50 分")).toBeTruthy();
+});

@@ -1,6 +1,8 @@
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useState } from "react";
+import { useWidth } from "../ui/useWidth";
 import { axisLabel, ticksFor, valueLabel } from "./scale";
 import { Panel } from "./Panel";
+import { Share } from "./Share";
 import type { ComponentOf, Point } from "./types";
 
 const HEIGHT = 190;
@@ -19,23 +21,11 @@ interface Plot {
   active: number;
 }
 
-/** Follows the width of the chart's box, so text is never scaled. */
-function useWidth() {
-  const box = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(520);
-  useEffect(() => {
-    const element = box.current;
-    if (!element || typeof ResizeObserver === "undefined") return;
-    const watcher = new ResizeObserver(([entry]) => {
-      if (entry && entry.contentRect.width > 0) setWidth(entry.contentRect.width);
-    });
-    watcher.observe(element);
-    return () => watcher.disconnect();
-  }, []);
-  return { box, width };
+export function Chart(chart: ComponentOf<"chart">) {
+  return chart.kind === "share" ? <Share {...chart} /> : <Axes {...chart} />;
 }
 
-export function Chart({ kind, title, unit, points }: ComponentOf<"chart">) {
+function Axes({ kind, title, unit, points }: ComponentOf<"chart">) {
   const { box, width } = useWidth();
   const [chosen, setChosen] = useState<number | null>(null);
   const active = Math.min(chosen ?? points.length - 1, points.length - 1);

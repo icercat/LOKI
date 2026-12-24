@@ -1,0 +1,412 @@
+/* Parts for figures, choosing, following along and writing. */
+
+/* ── Figures with their history ──────────────────────────── */
+
+.stat {
+  position: relative;
+}
+
+.spark {
+  margin-top: 8px;
+}
+
+.spark svg {
+  display: block;
+  width: 100%;
+  max-width: 132px;
+  height: auto;
+  overflow: visible;
+}
+
+.spark path {
+  fill: none;
+  stroke: var(--ink-3);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.spark circle {
+  fill: var(--accent);
+  stroke: var(--ink);
+  stroke-width: 1.25;
+}
+
+/* Bars grow out of the line they stand on, once. */
+.chart-bar {
+  transform-box: fill-box;
+  transform-origin: bottom;
+  animation: grow var(--dur) var(--ease-out);
+}
+
+@keyframes grow {
+  from {
+    transform: scaleY(0.2);
+  }
+}
+
+/* ── Shares of a whole ───────────────────────────────────── */
+
+.share-bar {
+  display: flex;
+  gap: 2px;
+  height: 44px;
+}
+
+.share-part {
+  flex-basis: 0;
+  min-width: 3px;
+  border-radius: 3px;
+  background: var(--shade);
+  box-shadow: inset 0 0 0 var(--hair) var(--edge);
+  transition: background-color var(--dur-fast) ease-out;
+}
+
+.share-part:first-child {
+  border-radius: 8px 3px 3px 8px;
+}
+
+.share-part:last-child {
+  border-radius: 3px 8px 8px 3px;
+}
+
+.share-part:only-child {
+  border-radius: 8px;
+}
+
+.shade-0 { --shade: color-mix(in oklab, var(--ink) 78%, var(--raised)); }
+.shade-1 { --shade: color-mix(in oklab, var(--ink) 60%, var(--raised)); }
+.shade-2 { --shade: color-mix(in oklab, var(--ink) 45%, var(--raised)); }
+.shade-3 { --shade: color-mix(in oklab, var(--ink) 32%, var(--raised)); }
+.shade-4 { --shade: color-mix(in oklab, var(--ink) 21%, var(--raised)); }
+.shade-5 { --shade: color-mix(in oklab, var(--ink) 12%, var(--raised)); }
+
+.share-part.is-active,
+.share-row.is-active {
+  --shade: var(--accent);
+}
+
+.share-part.is-active {
+  box-shadow: inset 0 0 0 var(--hair) var(--accent-edge);
+}
+
+.share-list {
+  margin: 8px -8px -6px;
+}
+
+.share-row {
+  display: grid;
+  grid-template-columns: 11px minmax(0, 1fr) auto 44px;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.share-row.is-active {
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+
+.share-key {
+  width: 11px;
+  height: 11px;
+  border-radius: 3.5px;
+  background: var(--shade);
+  box-shadow: inset 0 0 0 var(--hair) var(--edge-strong);
+}
+
+.share-label {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.share-value {
+  font-size: 13px;
+  color: var(--ink-3);
+}
+
+.share-row strong {
+  font-weight: 600;
+  text-align: right;
+  color: var(--ink);
+}
+
+/* ── Side by side ────────────────────────────────────────── */
+
+.offers {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(186px, 1fr);
+  gap: var(--tray-pad);
+  overflow-x: auto;
+  /* Room for the shadow of the card that stands higher. */
+  margin: -6px;
+  padding: 6px 6px 16px;
+  margin-bottom: -16px;
+  scroll-snap-type: x proximity;
+}
+
+.offer {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px;
+  scroll-snap-align: center;
+}
+
+/* The one Loki would take lies one layer up. */
+.offer.is-pick {
+  z-index: 1;
+  box-shadow:
+    var(--ring-strong),
+    var(--lit),
+    0 1px 2px -0.5px var(--s-near),
+    0 5px 8px -4px var(--s-mid),
+    0 12px 14px -8px var(--s-far);
+}
+
+.offer-picture {
+  position: relative;
+  margin: -10px -10px 0;
+  aspect-ratio: 3 / 2;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--well);
+}
+
+.offer-picture::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 var(--hair) light-dark(rgb(0 0 0 / 0.14), rgb(255 255 255 / 0.16));
+}
+
+.offer-picture img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  animation: fade-in var(--dur) ease-out;
+}
+
+.offer-text {
+  flex: 1;
+}
+
+.offer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.offer h4,
+.step h4 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.offer-pick {
+  flex: none;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 21px;
+  color: var(--on-accent);
+  background: var(--accent);
+  box-shadow: inset 0 0 0 var(--hair) var(--accent-edge);
+}
+
+.offer-price {
+  margin-top: 2px;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.offer-note {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--ink-3);
+}
+
+.offer-points {
+  display: grid;
+  gap: 5px;
+  margin-top: 11px;
+  padding-top: 11px;
+  border-top: 1px solid var(--line);
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.offer-points li {
+  display: grid;
+  grid-template-columns: 15px minmax(0, 1fr);
+  gap: 7px;
+}
+
+.offer-points svg {
+  margin-top: 3px;
+}
+
+.offer-points .is-bad {
+  color: var(--ink-3);
+}
+
+/* ── Steps ───────────────────────────────────────────────── */
+
+.steps {
+  display: grid;
+  gap: 2px;
+}
+
+.step.is-open {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 16px;
+  margin: 3px 0;
+  padding: 16px;
+  animation: arrive var(--dur) var(--ease-out);
+}
+
+.step.is-open .step-number {
+  width: 34px;
+  font-size: 34px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.step-body h4 {
+  font-size: 16.5px;
+  line-height: 1.5;
+}
+
+.step-body p {
+  margin-top: 3px;
+  font-size: 14.5px;
+  line-height: 1.7;
+  color: var(--ink-2);
+}
+
+.step-keys {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.step-timer {
+  min-width: 92px;
+  margin-right: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.step > button {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  padding: 7px 16px;
+  border-radius: var(--r-control);
+  font-size: 14px;
+  text-align: left;
+  color: var(--ink-2);
+  transition: background-color var(--dur-fast) ease-out;
+}
+
+.step > button:hover {
+  background: var(--wash);
+}
+
+.step > button .step-number {
+  display: grid;
+  place-items: center;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+.step.is-done > button {
+  color: var(--ink-3);
+}
+
+/* ── Draft ───────────────────────────────────────────────── */
+
+.panel.is-draft .panel-card {
+  padding: 0;
+}
+
+.draft-head {
+  padding: 4px 18px 0;
+  font-size: 14px;
+}
+
+.draft-head > div {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.draft-head dt {
+  color: var(--ink-3);
+}
+
+.draft-head dd {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.draft-text {
+  display: block;
+  width: 100%;
+  min-height: 96px;
+  max-height: 60vh;
+  padding: 14px 18px 18px;
+  border: 0;
+  border-radius: 0 0 var(--r-card) var(--r-card);
+  resize: none;
+  field-sizing: content;
+  font-size: 15px;
+  line-height: 1.8;
+  color: var(--ink);
+  background: none;
+}
+
+.draft-text:focus {
+  outline: none;
+}
+
+.panel.is-draft .panel-card:has(.draft-text:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.draft-foot {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 4px 4px;
+}
+
+.draft-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

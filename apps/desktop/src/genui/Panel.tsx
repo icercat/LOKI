@@ -8,11 +8,13 @@ interface Props {
   aside?: ReactNode;
   /** Lies on the tray below the card. */
   foot?: ReactNode;
+  /** What it holds is raised by itself and lies on the tray. */
+  isBare?: boolean;
   children: ReactNode;
 }
 
 /** A shallow tray with one raised card in it. */
-export function Panel({ kind, title, aside, foot, children }: Props) {
+export function Panel({ kind, title, aside, foot, isBare, children }: Props) {
   return (
     <section className={`panel is-${kind}`} aria-label={title}>
       {(title || aside) && (
@@ -21,7 +23,7 @@ export function Panel({ kind, title, aside, foot, children }: Props) {
           {aside}
         </header>
       )}
-      <div className="panel-card">{children}</div>
+      {isBare ? children : <div className="panel-card">{children}</div>}
       {foot}
     </section>
   );

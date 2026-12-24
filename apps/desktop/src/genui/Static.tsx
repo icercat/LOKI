@@ -1,6 +1,7 @@
 // Components that only show: figures, a table, a card and a timeline.
 import { Icon } from "../ui/Icon";
 import { Panel } from "./Panel";
+import { Spark } from "./Spark";
 import type { ComponentOf, Trend } from "./types";
 
 const TREND_WORDS: Record<Trend, string> = { up: "上升", down: "下降", flat: "持平" };
@@ -25,6 +26,7 @@ export function Stats({ items }: ComponentOf<"stats">) {
                 {item.change}
               </dd>
             )}
+            {item.points.length > 1 && <Spark points={item.points} />}
           </div>
         ))}
       </dl>
