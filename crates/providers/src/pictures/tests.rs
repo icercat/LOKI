@@ -19,8 +19,17 @@ fn open(folder: &Path) -> Pictures {
     .unwrap()
 }
 
+async fn look(
+    pictures: &Pictures,
+    src: &str,
+    large: bool,
+    steps: &[TraceStep],
+) -> Result<Arc<Picture>, PictureError> {
+    pictures.get(&pictures.place()?, src, large, steps).await
+}
+
 async fn ask(pictures: &Pictures, path: &Path) -> Result<Arc<Picture>, PictureError> {
-    pictures.get(&path.display().to_string(), false, &[]).await
+    look(pictures, &path.display().to_string(), false, &[]).await
 }
 
 #[tokio::test]
@@ -37,7 +46,7 @@ async fn shows_what_is_in_the_open_folders_and_nothing_else() {
     let small = ask(&pictures, &inside.join("貓 1.jpg")).await.unwrap();
     assert_eq!((small.width, small.height), (720, 360));
     let src = inside.join("貓 1.jpg").display().to_string();
-    let large = pictures.get(&src, true, &[]).await.unwrap();
+    let large = look(&pictures, &src, true, &[]).await.unwrap();
     assert_eq!((large.width, large.height), (2_000, 1_000));
 
     for outside in ["../secret.jpg", "missing.jpg"] {
@@ -54,7 +63,7 @@ async fn shows_what_is_in_the_open_folders_and_nothing_else() {
         "https://example.com/a.jpg",
         "web:12345678",
     ] {
-        let answer = pictures.get(src, false, &[]).await;
+        let answer = look(&pictures, src, false, &[]).await;
         assert_eq!(answer, Err(PictureError::Unknown), "{src}");
     }
     let closed = build_pictures(&ToolsConfig::default()).unwrap();
@@ -95,7 +104,7 @@ async fn an_address_on_this_network_is_never_asked_for() {
     for host in ["127.0.0.1", "localhost", "[::1]"] {
         let (id, output) = entry(&format!("http://{host}:{port}/cat.jpg"));
         let steps = trace(READ_WEB_PAGE, ToolOutcome::Done, &output);
-        let answer = pictures.get(&id, false, &steps).await;
+        let answer = look(&pictures, &id, false, &steps).await;
         let Err(PictureError::Refused(why)) = answer else {
             panic!("{host}: {answer:?}");
         };
@@ -109,7 +118,7 @@ async fn an_address_on_this_network_is_never_asked_for() {
     };
     let (id, output) = entry("https://example.com/cat.jpg");
     let steps = trace(READ_WEB_PAGE, ToolOutcome::Done, &output);
-    let answer = build_pictures(&off).unwrap().get(&id, false, &steps).await;
+    let answer = look(&build_pictures(&off).unwrap(), &id, false, &steps).await;
     assert_eq!(answer, Err(PictureError::Unknown));
 }
 
@@ -144,4 +153,15 @@ async fn downloads_only_so_much_and_tells_nobody_where_from() {
     for name in ["referer", "cookie"] {
         assert!(requests.iter().all(|r| !r.headers.contains_key(name)));
     }
+}
+
+#[test]
+fn only_so_many_can_wait() {
+    let pictures = build_pictures(&ToolsConfig::default()).unwrap();
+    let mut places: Vec<_> = (0..MAX_WAITING)
+        .map(|_| pictures.place().unwrap())
+        .collect();
+    assert_eq!(pictures.place().err(), Some(PictureError::Busy));
+    places.pop();
+    assert!(pictures.place().is_ok());
 }

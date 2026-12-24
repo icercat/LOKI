@@ -29,6 +29,29 @@ fn is_for_rgb(profile: &[u8]) -> bool {
     profile.len() <= MAX_PROFILE_BYTES && profile.get(16..20) == Some(b"RGB ")
 }
 
+/// Whether no part of a WebP says that it is longer than the file. The decoder
+/// believes it, and makes room for up to 4 GB before it reads.
+fn has_honest_parts(webp: &[u8]) -> bool {
+    const PART_HEADER: usize = 8;
+    let size_at = |at: usize| {
+        let size = webp.get(at + 4..at + PART_HEADER)?;
+        u32::from_le_bytes(size.try_into().ok()?).try_into().ok()
+    };
+    let end = size_at(0).unwrap_or(0_usize).saturating_add(PART_HEADER);
+    let mut at = 12;
+    while at < end {
+        let Some(size) = size_at(at) else {
+            return true;
+        };
+        at += PART_HEADER;
+        if size > webp.len() - at {
+            return false;
+        }
+        at += size.next_multiple_of(2);
+    }
+    true
+}
+
 fn fit(image: DynamicImage, longest: u32) -> DynamicImage {
     let side = image.width().max(image.height());
     if side <= longest {
@@ -82,6 +105,9 @@ pub(super) fn shrink(bytes: &[u8], longest: u32) -> Result<Picture, PictureError
         Some(ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP | ImageFormat::Gif)
     );
     if !is_known {
+        return Err(PictureError::NotAPicture);
+    }
+    if reader.format() == Some(ImageFormat::WebP) && !has_honest_parts(bytes) {
         return Err(PictureError::NotAPicture);
     }
     let mut limits = Limits::default();
@@ -197,6 +223,23 @@ pub(super) mod tests {
         ] {
             assert_eq!(shrink(bytes, 720), Err(PictureError::NotAPicture));
         }
+        // Has a part that says it is 4 GB long, after the picture.
+        let mut webp = photo(8, 8, ImageFormat::WebP);
+        let plain = webp.split_off(12);
+        webp.extend(b"VP8X\x0a\0\0\0\x08\0\0\0\x07\0\0\x07\0\0");
+        webp.extend(plain);
+        let with_exif = |size: u32| {
+            let mut webp = webp.clone();
+            webp.extend(b"EXIF");
+            webp.extend(size.to_le_bytes());
+            webp.extend([0; 4]);
+            let length = u32::try_from(webp.len() - 8).unwrap();
+            webp[4..8].copy_from_slice(&length.to_le_bytes());
+            webp
+        };
+        assert_eq!(shrink(&with_exif(4), 720).unwrap().width, 8);
+        let bomb = shrink(&with_exif(0xffff_ff00), 720);
+        assert_eq!(bomb, Err(PictureError::NotAPicture));
         // Says that it is 60000 pixels wide, in a few bytes.
         let mut png = photo(8, 8, ImageFormat::Png);
         png[16..20].copy_from_slice(&60_000_u32.to_be_bytes());

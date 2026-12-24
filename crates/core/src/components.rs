@@ -41,8 +41,8 @@ const MORE: &str = r##"
 
 These components exist too:
 ```ui
-{"type":"photos","title":"Kyoto","items":[{"src":"web:1a2b3c4d","caption":"The bamboo grove"}]}
-{"type":"compare","title":"Hotels","items":[{"name":"Old town house","price":"$140","text":"per night","src":"web:1a2b3c4d","good":["Near the station"],"bad":["Steep stairs"],"pick":true}]}
+{"type":"photos","title":"Kyoto","items":[{"src":"web:1a2b3c4d5e6f","caption":"The bamboo grove"}]}
+{"type":"compare","title":"Hotels","items":[{"name":"Old town house","price":"$140","text":"per night","src":"web:1a2b3c4d5e6f","good":["Near the station"],"bad":["Steep stairs"],"pick":true}]}
 {"type":"steps","title":"Soft eggs","items":[{"title":"Boil them","text":"Straight from the fridge.","seconds":390}]}
 {"type":"draft","to":"Ms Lin","subject":"Friday","text":"Hello,\n\nI will be away on Friday.","options":["Shorter","Warmer"]}
 {"type":"weather","place":"Kyoto","now":14,"sky":"partly","text":"Cool after sunset","days":[{"label":"Fri","low":7,"high":16,"sky":"rain","rain":80}]}
@@ -181,7 +181,7 @@ mod tests {
 
     #[test]
     fn a_picture_is_remembered_by_its_caption() {
-        let reply = "```ui\n{\"type\":\"photos\",\"items\":[{\"src\":\"web:1a2b3c4d\",\"caption\":\"The river\"}]}\n```";
+        let reply = "```ui\n{\"type\":\"photos\",\"items\":[{\"src\":\"web:1a2b3c4d5e6f\",\"caption\":\"The river\"}]}\n```";
         assert_eq!(prose(reply), "The river");
     }
 }

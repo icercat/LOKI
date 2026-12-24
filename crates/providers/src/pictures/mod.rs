@@ -17,7 +17,7 @@ use futures::StreamExt;
 use loki_protocol::TraceStep;
 use reqwest::{Client, Url, header::ACCEPT};
 use thiserror::Error;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use self::kept::{Kept, Key, Origin};
 use crate::tools::{ToolsConfig, files::Folders, web};
@@ -32,7 +32,7 @@ const MAX_WEB_BYTES: usize = 12 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 40 * 1024 * 1024;
 const MAX_FETCHING: usize = 6;
 /// Each can take hundreds of megabytes for a moment.
-const MAX_SHRINKING: usize = 3;
+const MAX_SHRINKING: usize = 2;
 const MAX_WAITING: usize = 64;
 
 /// Ready to be shown, whatever it was before.
@@ -67,6 +67,9 @@ pub struct Pictures {
     shrinking: Semaphore,
     kept: Mutex<Kept>,
 }
+
+/// Leave to ask for one picture. Taken before anything else is done for it.
+pub struct Place<'a>(#[allow(dead_code)] SemaphorePermit<'a>);
 
 /// Opens what the tools may read, and no more.
 pub fn build_pictures(config: &ToolsConfig) -> Result<Pictures, String> {
@@ -149,14 +152,19 @@ impl Pictures {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub fn place(&self) -> Result<Place<'_>, PictureError> {
+        let place = self.waiting.try_acquire();
+        place.map(Place).map_err(|_| PictureError::Busy)
+    }
+
     /// `steps` are those of the turn that read the page with the picture.
     pub async fn get(
         &self,
+        _place: &Place<'_>,
         src: &str,
         large: bool,
         steps: &[TraceStep],
     ) -> Result<Arc<Picture>, PictureError> {
-        let _place = self.waiting.try_acquire().map_err(|_| PictureError::Busy)?;
         let origin = self.find(src, steps).await?;
         let key = Key { origin, large };
         if let Some(picture) = self.kept().get(&key) {

@@ -1,6 +1,6 @@
 //! Finds the pictures of a web page that are worth showing.
 
-use html2text::{Element, Handle, config};
+use html2text::{Element, Handle, RcDom};
 use reqwest::Url;
 
 const MAX_PICTURES: usize = 12;
@@ -139,10 +139,7 @@ fn picture_in(tag: &str, attributes: &Attributes, base: &Url) -> Option<PagePict
 }
 
 /// In the order of the page, each once.
-pub(crate) fn pictures_of(html: &[u8], page: &Url) -> Vec<PagePicture> {
-    let Ok(document) = config::plain().parse_html(html) else {
-        return Vec::new();
-    };
+pub(crate) fn pictures_of(document: &RcDom, page: &Url) -> Vec<PagePicture> {
     let mut base = page.clone();
     let mut has_base = false;
     let mut found: Vec<PagePicture> = Vec::new();
@@ -168,32 +165,39 @@ pub(crate) fn pictures_of(html: &[u8], page: &Url) -> Vec<PagePicture> {
             })
             .collect();
         if tag == "base" && !has_base {
-            let given = value(&attributes, "href").and_then(|href| page.join(href).ok());
+            // A long one would be copied for each picture.
+            let given = value(&attributes, "href")
+                .filter(|href| href.len() <= MAX_ADDRESS_CHARS)
+                .and_then(|href| page.join(href).ok());
             has_base = given.is_some();
             base = given.unwrap_or(base);
         }
         let Some(picture) = picture_in(tag, &attributes, &base) else {
             continue;
         };
+        let has_room = found.len() < MAX_PICTURES;
         match found
             .iter_mut()
             .find(|known| known.address == picture.address)
         {
             Some(known) => known.alt = known.alt.take().or(picture.alt),
-            None => found.push(picture),
+            None if has_room => found.push(picture),
+            None => {}
         }
     }
-    found.truncate(MAX_PICTURES);
     found
 }
 
 #[cfg(test)]
 mod tests {
+    use html2text::config;
+
     use super::*;
 
     fn found(html: &str) -> Vec<(String, String)> {
         let page = Url::parse("https://example.com/blog/post").unwrap();
-        pictures_of(html.as_bytes(), &page)
+        let document = config::plain().parse_html(html.as_bytes()).unwrap();
+        pictures_of(&document, &page)
             .into_iter()
             .map(|picture| (picture.about(), picture.address.to_string()))
             .collect()
@@ -244,6 +248,11 @@ mod tests {
         );
         let many: String = (0..40).map(|n| format!("<img src='{n}.jpg'>")).collect();
         assert_eq!(found(&many).len(), MAX_PICTURES);
+        let endless = format!("<base href='/{}/'><img src='a.jpg'>", "a".repeat(9_000));
+        assert_eq!(
+            found(&endless),
+            [pair("a.jpg", "https://example.com/blog/a.jpg")]
+        );
         let deep = format!("{}<img src='deep.jpg'>", "<div>".repeat(5_000));
         assert_eq!(found(&deep).len(), 1);
     }

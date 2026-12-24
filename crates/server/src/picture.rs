@@ -3,7 +3,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use loki_core::{StoreError, store::Store};
 use loki_protocol::{ServerMessage, TraceStep};
-use loki_providers::{PictureError, is_missing_from};
+use loki_providers::is_missing_from;
 
 use crate::{
     host::HostState,
@@ -46,18 +46,20 @@ pub(crate) async fn picture(
     src: &str,
     large: bool,
 ) -> ServerMessage {
+    let Ok(place) = state.pictures.place() else {
+        return error("busy", "too many pictures at once");
+    };
     let steps = match steps_with(state.engine.store(), turn_id, src).await {
         Ok(steps) => steps,
         Err(problem) => return describe(&problem.into()),
     };
-    match state.pictures.get(src, large, &steps).await {
+    match state.pictures.get(&place, src, large, &steps).await {
         Ok(picture) => ServerMessage::Picture {
             media_type: picture.media_type.into(),
             data: STANDARD.encode(&picture.data),
             width: picture.width,
             height: picture.height,
         },
-        Err(PictureError::Busy) => error("busy", "too many pictures at once"),
         Err(problem) => {
             tracing::debug!(%problem, "could not show a picture");
             // The same for all, so that nobody learns which files there are.
@@ -74,9 +76,9 @@ mod tests {
 
     use super::*;
 
-    const LISTED: &str = "web:777460db";
+    const LISTED: &str = "web:777460dbe029";
     const PAGE: &str = "Cats\n\nPictures on this page, for the photos component:\n\
-        web:777460db A cat https://example.com/cat.jpg";
+        web:777460dbe029 A cat https://example.com/cat.jpg";
 
     async fn say(store: &dyn Store, conversation_id: &str, turn_id: &str) {
         let new = NewTurn {

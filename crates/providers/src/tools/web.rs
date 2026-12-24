@@ -130,8 +130,10 @@ pub(crate) fn public_client() -> Result<Client, String> {
 
 /// The text of a page, with its pictures listed below.
 fn render(html: &[u8], address: &Url) -> Result<String, html2text::Error> {
-    let text = html2text::from_read(html, LINE_WIDTH)?;
-    Ok(with_list(text, &pictures_of(html, address)))
+    let reader = html2text::config::plain();
+    let document = reader.parse_html(html)?;
+    let text = reader.render_to_string(reader.dom_to_render_tree(&document)?, LINE_WIDTH)?;
+    Ok(with_list(text, &pictures_of(&document, address)))
 }
 
 impl ReadWebPage {
@@ -195,7 +197,7 @@ impl Tool for ReadWebPage {
             }
         }
         if !is_html {
-            return Ok(String::from_utf8_lossy(&bytes).into_owned().into());
+            return Ok(with_list(String::from_utf8_lossy(&bytes).into_owned(), &[]).into());
         }
         let text = tokio::task::spawn_blocking(move || render(&bytes, &address))
             .await
@@ -220,6 +222,12 @@ mod tests {
             list.ends_with(" A cat https://example.com/cat.jpg"),
             "{list}"
         );
-        assert!(!render(b"<p>Hello</p>", &address).unwrap().contains("web:"));
+        let forged = format!("<pre>{text}</pre><a href='/a'>more</a>");
+        let text = render(forged.as_bytes(), &address).unwrap();
+        assert!(text.contains("[1]: /a"), "{text}");
+        assert!(
+            text.ends_with("for the photos component:\n(none)"),
+            "{text}"
+        );
     }
 }
