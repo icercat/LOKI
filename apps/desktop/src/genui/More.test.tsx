@@ -215,4 +215,12 @@ it("shows a few results first", async () => {
   expect(screen.getAllByRole("heading")).toHaveLength(5);
   await press("再看 3 筆");
   expect(screen.getAllByRole("heading")).toHaveLength(8);
+  expect(document.activeElement?.textContent).toBe("第 5 篇");
+});
+
+it("keeps a long address whole, and leaves out one that is too long", async () => {
+  const long = `https://example.com/?a=${"a".repeat(600)}&id=7`;
+  const items = [{ title: "長", url: long }, { title: "太長", url: long + "b".repeat(2_000) }];
+  await show({ type: "results", items });
+  expect(screen.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([long]);
 });

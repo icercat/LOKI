@@ -22,3 +22,10 @@ test("every component in the script can be shown", () => {
   // Only the plain card has no scene of its own.
   expect(kinds.size).toBe(19);
 });
+
+test.each([
+  ["幫我搜尋京都的文章", "results"],
+  ["天數：4\n出發日：2027-03-26\n步調：剛好\n幫我找餐廳：是", "timeline"],
+])("%s", (asked, type) =>
+  expect(LINES.find(({ match }) => match.test(asked))?.reply).toContain(`"type":"${type}"`),
+);

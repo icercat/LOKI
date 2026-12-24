@@ -52,7 +52,7 @@ function One({ component, id, ...acting }: { component: Component; id: string } 
     case "compare":
       return <Compare {...component} {...acting} />;
     case "results":
-      return <Results {...component} />;
+      return <Results {...component} id={id} />;
     case "steps":
       return <Steps {...component} id={id} />;
     case "draft":

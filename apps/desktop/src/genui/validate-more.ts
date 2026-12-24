@@ -54,10 +54,13 @@ export function compare(raw: Raw): Read {
   return found.length ? { type: "compare", title: text(raw.title), items: found } : undefined;
 }
 
-/** Only addresses a browser may open. */
+const MAX_ADDRESS = 2_048;
+
+/** Only addresses a browser may open. One that is too long is left out: cut
+    short, it would lead somewhere else. */
 function address(value: unknown): string | undefined {
-  const given = text(value);
-  if (!given || !URL.canParse(given)) return undefined;
+  const given = typeof value === "string" ? value.trim() : "";
+  if (given.length > MAX_ADDRESS || !URL.canParse(given)) return undefined;
   const { protocol, href } = new URL(given);
   return protocol === "https:" || protocol === "http:" ? href : undefined;
 }
@@ -65,7 +68,7 @@ function address(value: unknown): string | undefined {
 export function results(raw: Raw): Read {
   const found = items<Found>(raw, (entry) => {
     const url = address(entry.url);
-    const title = text(entry.title) ?? url;
+    const title = text(entry.title) ?? text(url);
     if (!title) return undefined;
     const [source, date] = [text(entry.source), text(entry.date)];
     return { title, url, source, date, text: text(entry.text), src: text(entry.src) };

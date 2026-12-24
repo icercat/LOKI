@@ -99,8 +99,8 @@ function row(ratios: readonly number[], width: number): Tile[] {
   const sum = ratios.reduce((total, ratio) => total + ratio, 0);
   const flush = (width - GAP * (ratios.length - 1)) / sum;
   const height = Math.min(flush, MAX_ROW);
-  // Too tall to reach both edges, so it stands in the middle.
-  let x = (width - height * sum - GAP * (ratios.length - 1)) / 2;
+  // Too tall to reach both edges, it keeps to the left one, like the text.
+  let x = 0;
   return ratios.map((ratio) => {
     const tile = { x, y: 0, width: ratio * height, height };
     x += tile.width + GAP;

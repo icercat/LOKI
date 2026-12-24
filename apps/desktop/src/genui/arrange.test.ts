@@ -31,6 +31,10 @@ describe("spreading photos out", () => {
     }
   });
 
+  it.each([[[0.75]], [[0.55, 0.55]]])("starts at the left edge when too narrow for the row", (ratios) => {
+    expect(mosaic(ratios, 704).places[0]?.x).toBe(0);
+  });
+
   it("puts a wide one beside two smaller ones, all edges flush", () => {
     const { places, height } = mosaic([1.5, 1.4, 1.3], 704);
     const [large, upper, lower] = places as [Place, Place, Place];

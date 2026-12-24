@@ -6,7 +6,7 @@ const ui = (...components: object[]): string =>
 
 export const SCENES: Line[] = [
   {
-    match: /搜尋|找.*(資料|文章|餐廳|咖啡)|查一下/,
+    match: /搜尋|找.*(資料|文章)|查一下/,
     reply: `找到六篇，前兩篇最實用。\n\n${ui({
       type: "results",
       items: [
