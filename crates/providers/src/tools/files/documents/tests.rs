@@ -50,7 +50,7 @@ const HELVETICA: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
 
 async fn read_now(bytes: Vec<u8>) -> Result<String, String> {
     assert!(is_document(&bytes));
-    read_apart(Path::new("test"), bytes).await
+    read_apart(bytes).await
 }
 
 #[tokio::test]
@@ -237,4 +237,55 @@ fn other_files_say_what_they_are() {
     // Source code may well mention the mark of a PDF.
     let code = b"if bytes.starts_with(\"%PDF-\")".to_vec();
     assert!(!is_document(&code) && read(code).is_ok());
+}
+
+#[tokio::test]
+async fn a_row_with_very_many_cells_is_read_in_one_go() {
+    let cells = "<w:tc><w:p><w:t>x</w:t></w:p></w:tc>".repeat(300_000);
+    let document = format!("<w:document xmlns:w='w'><w:tr>{cells}</w:tr></w:document>");
+    let begun = std::time::Instant::now();
+    let text = read_now(archive(&[("word/document.xml", &document)]));
+    assert!(text.await.unwrap().starts_with("x | x | x"));
+    assert!(
+        begun.elapsed() < Duration::from_secs(12),
+        "{:?}",
+        begun.elapsed()
+    );
+}
+
+#[test]
+fn what_takes_too_long_is_cut_and_says_so() {
+    let row = "<w:tc><w:p><w:t>x</w:t></w:p></w:tc>".repeat(100);
+    let document = format!("<w:document xmlns:w='w'><w:tr>{row}</w:tr></w:document>");
+    let file = archive(&[("word/document.xml", &document)]);
+    let late = Instant::now() - Duration::from_secs(1);
+    let text = office::read(&file, late).unwrap();
+    assert_eq!(text, "[the rest is left out]\n");
+    let table = workbook("<row r='1'><c r='A1'><v>1</v></c></row>");
+    assert!(!office::read(&table, late).unwrap().contains('1'));
+}
+
+#[tokio::test]
+async fn a_document_that_hangs_does_not_stop_the_others() {
+    let desk = Desk::new(Duration::from_millis(50));
+    let hang = |_: Vec<u8>| -> Result<String, String> {
+        std::thread::sleep(Duration::from_secs(2));
+        Ok("late".into())
+    };
+    let fine = |_: Vec<u8>| Ok("read".to_owned());
+    for number in 1..=MOST_STUCK {
+        let problem = desk.read(vec![number as u8], hang).await.unwrap_err();
+        assert!(problem.contains("too long"), "{problem}");
+        // The same one again costs no other place.
+        let again = desk.read(vec![number as u8], fine).await.unwrap_err();
+        assert!(again.contains("too long"), "{again}");
+        if number < MOST_STUCK {
+            assert_eq!(desk.read(vec![0], fine).await.as_deref(), Ok("read"));
+        }
+    }
+    let problem = desk.read(vec![0], fine).await.unwrap_err();
+    assert!(problem.contains("started again"), "{problem}");
+    // They end after all, and everything goes on.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(desk.read(vec![0], fine).await.as_deref(), Ok("read"));
 }

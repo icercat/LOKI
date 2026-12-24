@@ -1,24 +1,20 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use pdf_oxide::PdfDocument;
 
 use super::Sheet;
 
-/// Pages after this are left out, and the reader is told.
-const LIMIT: Duration = Duration::from_secs(30);
-
-pub(super) fn read(bytes: Vec<u8>) -> Result<String, String> {
+pub(super) fn read(bytes: Vec<u8>, until: Instant) -> Result<String, String> {
     let broken = |_| "this PDF is broken and cannot be read".to_owned();
     let document = PdfDocument::from_bytes(bytes).map_err(broken)?;
     if document.is_encrypted() && !document.authenticate(b"").unwrap_or(false) {
         return Err("this PDF has a password. Ask the user for a copy without one".into());
     }
     let count = document.page_count().map_err(broken)?;
-    let begun = Instant::now();
-    let mut sheet = Sheet::default();
+    let mut sheet = Sheet::new(until);
     let mut has_text = false;
     for page in 0..count {
-        if begun.elapsed() > LIMIT || sheet.is_full() {
+        if sheet.is_full() {
             sheet.line(&format!("[pages {} to {count} are left out]", page + 1));
             break;
         }

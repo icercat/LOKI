@@ -198,3 +198,18 @@ async fn what_could_not_be_deleted_goes_at_the_next_start() {
     assert!(!Path::new(&gone).exists() && Path::new(&kept_file).exists());
     assert_eq!(fs::read_dir(kit.inbox.folder()).unwrap().count(), 1);
 }
+
+#[tokio::test]
+async fn all_conversations_together_have_a_limit() {
+    let mut kit = kit().await;
+    kit.inbox.most_bytes = 10;
+    let path = kit.add("a.txt", b"12345", None).await.unwrap();
+    let other = kit.store.create_conversation().await.unwrap().id;
+    assert!(kit.add_to(&other, "b.txt", b"12345", None).await.is_ok());
+    for path in [None, Some(path.as_str())] {
+        let answer = kit.add("a.txt", b"6", path).await;
+        assert_eq!(answer, Err("inbox_full".into()));
+    }
+    // What is there already is still whole.
+    assert_eq!(fs::read(&path).unwrap(), b"12345");
+}

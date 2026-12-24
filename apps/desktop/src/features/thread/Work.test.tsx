@@ -132,6 +132,35 @@ it("shows which file changes and every line with its sign", () => {
   expect(shown).toEqual(["# 週末", "−找展覽", "+看攝影展", "⋯", "+帶雨傘"]);
 });
 
+it("says how much of a change is still out of sight", () => {
+  own(true);
+  // Lines of 20 px in a box of 60 px, measured from the top of the box.
+  const at = (box: Partial<Record<keyof HTMLElement, (this: HTMLElement) => number>>) =>
+    Object.entries(box).map(([name, get]) =>
+      vi.spyOn(HTMLElement.prototype, name as "offsetTop", "get").mockImplementation(get),
+    );
+  const place = (line: HTMLElement) => [...(line.parentElement?.children ?? [])].indexOf(line);
+  const spies = at({
+    offsetTop() {
+      return place(this) * 20;
+    },
+    offsetHeight: () => 20,
+    clientHeight: () => 60,
+  });
+  const diff = Array.from({ length: 10 }, (_, n) => `+line ${n}`).join("\n");
+  render(<ToolCard turn={asking({ diff })} />);
+  const more = () => screen.queryByRole("button", { name: /^下面還有/ })?.textContent;
+  expect(more()).toBe("下面還有 9 行");
+  const box = screen.getByRole("region", { name: "修改內容" });
+  box.scrollTop = 80;
+  fireEvent.scroll(box);
+  expect(more()).toBe("下面還有 5 行");
+  box.scrollTop = 140;
+  fireEvent.scroll(box);
+  expect(more()).toBeUndefined();
+  for (const spy of spies) spy.mockRestore();
+});
+
 it("passes on each answer, once", () => {
   own(true);
   store.answerTool.mockResolvedValue({});

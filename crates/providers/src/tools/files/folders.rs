@@ -7,6 +7,9 @@ use std::{
 
 use loki_core::slots::ToolError;
 
+use super::identity;
+use crate::tools::signs::is_deceiving;
+
 /// The folders the owner opened to the model, with links resolved.
 pub(crate) struct Folders(Vec<PathBuf>);
 
@@ -215,6 +218,11 @@ impl Places {
         real.starts_with(&self.data_dir)
     }
 
+    /// Whether `real` is one of Loki's own files under another name.
+    pub fn is_linked_to_own(&self, real: &Path) -> bool {
+        real.is_file() && identity::is_also_in(real, &self.data_dir)
+    }
+
     /// Whether `real` was handed over in a conversation that still exists.
     fn is_handed_over(&self, real: &Path) -> bool {
         let Ok(inbox) = dunce::canonicalize(&self.inbox) else {
@@ -241,7 +249,7 @@ impl Places {
             }
         }
         let real = self.folders.resolve(path)?;
-        match self.is_own(&real) {
+        match self.is_own(&real) || self.is_linked_to_own(&real) {
             true => Err(self.folders.outside()),
             false => Ok(real),
         }
@@ -255,10 +263,7 @@ impl Places {
     /// Where a change to `path` would really go. Creates nothing.
     pub fn writable(&self, path: &Path) -> Result<Target, ToolError> {
         let refuse = |why: &str| Err(ToolError(format!("path: {why}")));
-        let is_plain = path
-            .components()
-            .all(|part| !matches!(part, Component::ParentDir | Component::CurDir));
-        if !path.is_absolute() || !is_near(path, self.folders.0.iter()) || !is_plain {
+        if !path.is_absolute() || !is_near(path, self.folders.0.iter()) || !is_plain(path) {
             return Err(self.folders.outside());
         }
         if has_trap(path) {
@@ -290,8 +295,12 @@ impl Places {
             .iter()
             .rev()
             .fold(anchor.clone(), |path, name| path.join(name));
-        if self.is_own(&path) {
+        if self.is_own(&path) || self.is_linked_to_own(&path) {
             return Err(self.folders.outside());
+        }
+        let inside = path.strip_prefix(folder).unwrap_or(&path);
+        if inside.to_string_lossy().contains(is_unseen) {
+            return refuse("this name has characters that cannot be seen. Leave them out");
         }
         if is_in_hidden(folder, &path) {
             return refuse("hidden files and folders, such as .git, cannot be changed");
@@ -301,6 +310,16 @@ impl Places {
         }
         Ok(Target { path, anchor })
     }
+}
+
+/// Whether nothing in it leads back up.
+fn is_plain(path: &Path) -> bool {
+    let mut parts = path.components();
+    parts.all(|part| !matches!(part, Component::ParentDir | Component::CurDir))
+}
+
+fn is_unseen(char: char) -> bool {
+    char.is_control() || is_deceiving(char)
 }
 
 /// Whether anything on the way from `folder` to `path` is hidden.

@@ -41,6 +41,10 @@ encoding_rs = "0.8"
 chardetng = "1"
 similar = "3"
 
+[target.'cfg(windows)'.dependencies]
+# Which file a name leads to, without unsafe code of our own.
+winapi-util = "0.1.11"
+
 [dev-dependencies]
 loki-stores.workspace = true
 tempfile = "3"

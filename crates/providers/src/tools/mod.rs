@@ -7,6 +7,7 @@ pub(crate) mod files;
 mod found;
 mod memory;
 mod search;
+mod signs;
 pub(crate) mod web;
 
 use std::{
@@ -26,6 +27,7 @@ use crate::Eyes;
 pub use avatar::{AvatarStage, OnStage};
 pub use command::{CommandsConfig, risk_of};
 pub use files::GONE;
+pub use signs::is_deceiving;
 pub use web::is_public;
 
 /// What a tool gives back of something long at once, with what it says about

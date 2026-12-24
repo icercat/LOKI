@@ -16,7 +16,7 @@ use loki_core::slots::{Permission, Proposal, Tool, ToolError, ToolOutput, ToolSp
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::files::Folders;
+use super::{files::Folders, signs::is_deceiving};
 
 pub use risk::risk_of;
 
@@ -65,17 +65,6 @@ fn is_stretched(command: &str) -> bool {
         .map(|gap| gap.chars().count())
         .max();
     blank_lines > 2 || widest > Some(80)
-}
-
-/// Characters that make a command look like another one: controls, and marks
-/// that turn or hide text.
-fn is_deceiving(char: char) -> bool {
-    (char.is_control() && !matches!(char, '\n' | '\t'))
-        || matches!(char,
-            '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
-            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
-            | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 impl RunCommand {

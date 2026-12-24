@@ -9,7 +9,7 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use loki_core::{EngineError, StoreError, store::Store};
 use loki_protocol::ServerMessage;
-use loki_providers::GONE;
+use loki_providers::{GONE, is_deceiving};
 use tokio::sync::Mutex;
 
 use crate::{
@@ -23,6 +23,8 @@ const MAX_PART_BYTES: usize = 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_FILES: usize = 100;
 const MAX_CONVERSATION_BYTES: u64 = 200 * 1024 * 1024;
+/// All conversations together, so that no device can fill the disk.
+const MAX_INBOX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Leaves room for a number after it, and for the way to it on Windows.
 const MAX_NAME_CHARS: usize = 80;
 const MAX_NAME_BYTES: usize = 200;
@@ -34,6 +36,7 @@ pub(crate) struct Inbox {
     /// Held while files come or go, so that none can be added to a
     /// conversation that is being deleted.
     turn: Mutex<()>,
+    most_bytes: u64,
 }
 
 #[derive(Debug)]
@@ -41,6 +44,7 @@ enum Refusal {
     Foreign,
     TooLarge,
     TooMany,
+    Full,
     Io(io::Error),
 }
 
@@ -56,19 +60,16 @@ impl Refusal {
             Self::Foreign => error("bad_message", "this file is not one of this conversation"),
             Self::TooLarge => error("too_large", "a file may have 20 MB at most"),
             Self::TooMany => error("too_many", "this conversation has too many files"),
+            Self::Full => error(
+                "inbox_full",
+                "all conversations together have too many files",
+            ),
             Self::Io(problem) => {
                 tracing::error!(%problem, "could not keep a file");
                 error("internal", "the host could not save the file")
             }
         }
     }
-}
-
-/// Marks that turn or hide text, which could make a name look like another.
-fn is_deceiving(char: char) -> bool {
-    char.is_control()
-        || matches!(char, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
 
 /// Whether Windows takes the name for a device, whatever its ending.
@@ -94,7 +95,7 @@ fn clean(name: &str) -> (String, String) {
     let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let name: String = name
         .chars()
-        .filter(|char| !is_deceiving(*char))
+        .filter(|char| !char.is_control() && !is_deceiving(*char))
         .map(|char| if "<>:\"|?*".contains(char) { '_' } else { char })
         .collect();
     let name = name
@@ -120,6 +121,18 @@ fn taken(folder: &Path) -> io::Result<(u64, usize)> {
         taken = (taken.0 + entry?.metadata()?.len(), taken.1 + 1);
     }
     Ok(taken)
+}
+
+/// Size of everything that was ever handed over and is still there.
+fn taken_by_all(inbox: &Path) -> io::Result<u64> {
+    let mut bytes = 0;
+    for entry in fs::read_dir(inbox)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            bytes += taken(&entry.path())?.0;
+        }
+    }
+    Ok(bytes)
 }
 
 /// A new file under this name or the next free one like it.
@@ -203,6 +216,7 @@ impl Inbox {
         Ok(Self {
             folder: std::path::absolute(data_dir)?.join(INBOX),
             turn: Mutex::default(),
+            most_bytes: MAX_INBOX_BYTES,
         })
     }
 
@@ -236,7 +250,12 @@ impl Inbox {
         if let Err(problem) = store.conversation(&part.conversation_id).await {
             return describe(&problem.into());
         }
+        let (inbox, most_bytes) = (self.folder.clone(), self.most_bytes);
         let saving = tokio::task::spawn_blocking(move || {
+            fs::create_dir_all(&inbox)?;
+            if taken_by_all(&inbox)? + data.len() as u64 > most_bytes {
+                return Err(Refusal::Full);
+            }
             save(
                 &folder,
                 &part.name,

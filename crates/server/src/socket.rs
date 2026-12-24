@@ -21,7 +21,7 @@ use loki_protocol::{
     ServerMessage, Vram,
 };
 use tokio::{
-    sync::{broadcast::error::RecvError, mpsc},
+    sync::{Semaphore, broadcast::error::RecvError, mpsc},
     time::{Instant, interval, timeout},
 };
 
@@ -35,6 +35,8 @@ use crate::{
 /// Base64.
 const MAX_MESSAGE_BYTES: usize = 3 * 1024 * 1024;
 const MAX_NAME_CHARS: usize = 40;
+/// Parts of files that one connection may have in memory at the same time.
+const MAX_PARTS: usize = 2;
 const MAX_SPOKEN_CHARS: usize = 600;
 /// How many changes that dreams made are listed: weeks of them.
 const MAX_CHANGES: u32 = 300;
@@ -185,6 +187,7 @@ impl Connection {
     async fn relay(&mut self, peer: &Peer) -> Result<(), Closed> {
         let mut events = self.state.engine.subscribe();
         let (slow, mut slow_answers) = mpsc::unbounded_channel();
+        let parts = Arc::new(Semaphore::new(MAX_PARTS));
         let stopping = self.state.stopping.clone();
         let mut check = interval(CHECK_EVERY);
         let mut heard_at = Instant::now();
@@ -198,7 +201,9 @@ impl Connection {
                     let _ = self.socket.send(Message::Close(None)).await;
                     return Ok(());
                 }
-                incoming = self.socket.recv() => {
+                // Nothing more is read until a part is saved. The answer to it
+                // brings the loop back here.
+                incoming = self.socket.recv(), if parts.available_permits() > 0 => {
                     heard_at = Instant::now();
                     match incoming {
                         Some(Ok(Message::Text(text))) => {
@@ -231,8 +236,11 @@ impl Connection {
                             if let ClientMessage::FileAdd { conversation_id, name, data, path } = envelope.message {
                                 let (state, slow) = (Arc::clone(&self.state), slow.clone());
                                 let part = Part { conversation_id, name, data, path };
+                                let place = Arc::clone(&parts).try_acquire_owned();
                                 tokio::spawn(async move {
-                                    let _ = slow.send((id, inbox::add(&state, part).await));
+                                    let answer = inbox::add(&state, part).await;
+                                    drop(place);
+                                    let _ = slow.send((id, answer));
                                 });
                                 continue;
                             }

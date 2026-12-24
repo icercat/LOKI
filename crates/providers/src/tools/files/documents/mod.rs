@@ -4,18 +4,23 @@ mod office;
 mod pdf;
 
 use std::{
+    collections::HashSet,
     panic::{AssertUnwindSafe, catch_unwind},
-    path::Path,
-    sync::Arc,
-    time::Duration,
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
+use sha2::{Digest, Sha256};
 use tokio::sync::{Semaphore, oneshot};
 
 use super::text::Text;
 
-/// Past this, the thread is left alone; pages stop earlier by themselves.
+/// Readers look at the clock and leave out what comes after this.
+const ENOUGH: Duration = Duration::from_secs(30);
+/// Past this a parser hangs somewhere it does not look at the clock.
 const LIMIT: Duration = Duration::from_secs(45);
+/// A thread cannot be ended from outside, so this many may hang.
+const MOST_STUCK: usize = 3;
 /// Broken files can be nested deeply, and running out would end all of Loki.
 const STACK_BYTES: usize = 64 * 1024 * 1024;
 /// What is kept of one document.
@@ -28,8 +33,20 @@ const OLD_OFFICE_MARK: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
 const PICTURE_MARKS: [&[u8]; 3] = [b"\x89PNG", b"\xff\xd8\xff", b"GIF8"];
 const WEBP: (&[u8], &[u8]) = (b"RIFF", b"WEBP");
 
-/// A document that hangs keeps this, so no second one can hang beside it.
-static READING: Semaphore = Semaphore::const_new(1);
+static DESK: LazyLock<Desk> = LazyLock::new(|| Desk::new(LIMIT));
+
+/// Where documents are read, one at a time.
+struct Desk {
+    limit: Duration,
+    turn: Semaphore,
+    /// Held by each thread until it ends, however long that takes.
+    threads: Arc<Semaphore>,
+    /// Would hang again, so nobody starts them a second time.
+    stuck: Mutex<HashSet<Mark>>,
+}
+
+/// Tells one content from another.
+type Mark = [u8; 32];
 
 fn is_pdf(bytes: &[u8]) -> bool {
     // Some programs write a little before the mark.
@@ -50,11 +67,12 @@ pub(super) fn is_document(bytes: &[u8]) -> bool {
 }
 
 pub(super) fn read(bytes: Vec<u8>) -> Result<String, String> {
+    let until = Instant::now() + ENOUGH;
     if is_pdf(&bytes) {
-        return pdf::read(bytes);
+        return pdf::read(bytes, until);
     }
     if bytes.starts_with(ZIP_MARK) {
-        return office::read(&bytes);
+        return office::read(&bytes, until);
     }
     if bytes.starts_with(OLD_OFFICE_MARK) {
         return Err(
@@ -71,42 +89,95 @@ pub(super) fn read(bytes: Vec<u8>) -> Result<String, String> {
         .ok_or_else(|| "this is not a text file".into())
 }
 
-/// Runs apart, because a parser may give up on a broken file in any way there
-/// is.
-pub(super) async fn read_apart(path: &Path, bytes: Vec<u8>) -> Result<String, String> {
-    let place = tokio::time::timeout(LIMIT, READING.acquire());
-    let Ok(Ok(place)) = place.await else {
-        return Err("another document is still being read. Try again later".into());
-    };
-    let (done, result) = oneshot::channel();
-    std::thread::Builder::new()
-        .name("reading a document".into())
-        .stack_size(STACK_BYTES)
-        .spawn(move || {
-            let _place = place;
-            let _ = done.send(catch_unwind(AssertUnwindSafe(|| read(bytes))));
-        })
-        .map_err(|error| error.to_string())?;
-    match tokio::time::timeout(LIMIT, result).await {
-        Ok(Ok(Ok(text))) => text,
-        Ok(_) => {
-            tracing::warn!(path = %path.display(), "a parser gave up on a document");
-            Err("this file is broken and cannot be read".into())
+impl Desk {
+    fn new(limit: Duration) -> Self {
+        Self {
+            limit,
+            turn: Semaphore::new(1),
+            threads: Arc::new(Semaphore::new(MOST_STUCK)),
+            stuck: Mutex::default(),
         }
-        Err(_) => Err("this file takes too long to read".into()),
+    }
+
+    fn stuck(&self) -> MutexGuard<'_, HashSet<Mark>> {
+        self.stuck.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs apart, because a parser may give up on a broken file in any way
+    /// there is. One that hangs is left behind, and the next can go on.
+    async fn read(
+        &self,
+        bytes: Vec<u8>,
+        reader: fn(Vec<u8>) -> Result<String, String>,
+    ) -> Result<String, String> {
+        const TOO_LONG: &str = "this file takes too long to read";
+        let mark: Mark = Sha256::digest(&bytes).into();
+        if self.stuck().contains(&mark) {
+            return Err(TOO_LONG.into());
+        }
+        let turn = tokio::time::timeout(self.limit, self.turn.acquire());
+        let Ok(Ok(_turn)) = turn.await else {
+            return Err("another document is still being read. Try again later".into());
+        };
+        let Ok(place) = Arc::clone(&self.threads).try_acquire_owned() else {
+            return Err(
+                "several documents hang and keep others from being read. Tell the user \
+                        that Loki has to be started again before it can read PDF and Office \
+                        files"
+                    .into(),
+            );
+        };
+        let (done, result) = oneshot::channel();
+        std::thread::Builder::new()
+            .name("reading a document".into())
+            .stack_size(STACK_BYTES)
+            .spawn(move || {
+                let _place = place;
+                let _ = done.send(catch_unwind(AssertUnwindSafe(|| reader(bytes))));
+            })
+            .map_err(|error| error.to_string())?;
+        match tokio::time::timeout(self.limit, result).await {
+            Ok(Ok(Ok(text))) => text,
+            Ok(_) => {
+                tracing::warn!("a parser gave up on a document");
+                Err("this file is broken and cannot be read".into())
+            }
+            Err(_) => {
+                tracing::warn!("a parser hangs on a document");
+                self.stuck().insert(mark);
+                Err(TOO_LONG.into())
+            }
+        }
     }
 }
 
-/// Collects text up to a limit, without trailing room and empty stretches.
-#[derive(Default)]
+pub(super) async fn read_apart(bytes: Vec<u8>) -> Result<String, String> {
+    DESK.read(bytes, read).await
+}
+
+/// Collects text up to a limit in size and time, without trailing room and
+/// empty stretches.
 struct Sheet {
     text: String,
     blank: usize,
+    until: Instant,
+    is_cut: bool,
 }
 
 impl Sheet {
-    fn is_full(&self) -> bool {
-        self.text.len() > MAX_TEXT_BYTES
+    fn new(until: Instant) -> Self {
+        Self {
+            text: String::new(),
+            blank: 0,
+            until,
+            is_cut: false,
+        }
+    }
+
+    /// Once this is so, it stays so.
+    fn is_full(&mut self) -> bool {
+        self.is_cut |= self.text.len() > MAX_TEXT_BYTES || Instant::now() > self.until;
+        self.is_cut
     }
 
     fn line(&mut self, line: &str) {
@@ -119,7 +190,7 @@ impl Sheet {
     }
 
     fn finish(mut self) -> String {
-        if self.is_full() {
+        if self.is_cut {
             self.text.push_str("[the rest is left out]\n");
         }
         self.text
@@ -128,7 +199,7 @@ impl Sheet {
 
 /// The last document that was read, because pages are asked for one by one.
 #[derive(Default)]
-pub(super) struct Kept(std::sync::Mutex<Option<(Version, Arc<str>)>>);
+pub(super) struct Kept(Mutex<Option<(Version, Arc<str>)>>);
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Version {
@@ -138,10 +209,8 @@ pub(super) struct Version {
 }
 
 impl Kept {
-    fn slot(&self) -> std::sync::MutexGuard<'_, Option<(Version, Arc<str>)>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn slot(&self) -> MutexGuard<'_, Option<(Version, Arc<str>)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn get(&self, version: &Version) -> Option<Arc<str>> {

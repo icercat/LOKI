@@ -143,6 +143,7 @@ const FILE_PROBLEMS: Record<string, string> = {
   unavailable: "主機的版本太舊，不能接收檔案",
   too_large: "檔案太大，或這段對話的附件已經超過 200 MB",
   too_many: "這段對話的附件已滿，請開新對話",
+  inbox_full: "所有對話的附件已滿 2 GB，請先刪除舊對話",
 };
 export const explainFileProblem = (code: string): string =>
   FILE_PROBLEMS[code] ?? "主機沒有收下，請重新加入";

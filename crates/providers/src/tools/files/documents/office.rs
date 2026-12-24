@@ -1,6 +1,9 @@
 //! Word, PowerPoint and Excel files: XML in a ZIP archive.
 
-use std::io::{self, Cursor, Read};
+use std::{
+    io::{self, Cursor, Read},
+    time::Instant,
+};
 
 use calamine::{Data, DataRef, Reader as _, Xlsx};
 use quick_xml::{Reader, events::Event};
@@ -98,14 +101,12 @@ fn write_words(xml: &[u8], sheet: &mut Sheet) -> Result<(), String> {
                 "Fallback" => copies = copies.saturating_sub(1),
                 "tc" => {
                     cells = cells.saturating_sub(1);
-                    line = format!("{} | ", line.trim_end());
+                    // In place: a row can have very many.
+                    line.truncate(line.trim_end().len());
+                    line.push_str(" | ");
                 }
                 "p" if cells > 0 => line.push(' '),
-                "p" | "tr" => {
-                    let done = std::mem::take(&mut line);
-                    let done = done.trim_end().trim_end_matches(" |");
-                    done.split('\n').for_each(|line| sheet.line(line));
-                }
+                "p" | "tr" => end_line(&mut line, sheet),
                 _ => {}
             },
             Event::Eof => break,
@@ -119,6 +120,12 @@ fn write_words(xml: &[u8], sheet: &mut Sheet) -> Result<(), String> {
     Ok(())
 }
 
+fn end_line(line: &mut String, sheet: &mut Sheet) {
+    let done = std::mem::take(line);
+    let done = done.trim_end().trim_end_matches(" |");
+    done.split('\n').for_each(|line| sheet.line(line));
+}
+
 /// `&amp;`, `&#20320;` and the like.
 fn spelled_out(name: &quick_xml::events::BytesRef) -> String {
     if let Ok(Some(char)) = name.resolve_char_ref() {
@@ -128,11 +135,11 @@ fn spelled_out(name: &quick_xml::events::BytesRef) -> String {
     known.unwrap_or_default().into()
 }
 
-fn read_word(archive: &mut Archive) -> Result<String, String> {
-    let mut sheet = Sheet::default();
+fn read_word(archive: &mut Archive, until: Instant) -> Result<String, String> {
+    let mut sheet = Sheet::new(until);
     write_words(&unpack(archive, "word/document.xml")?, &mut sheet)?;
     if archive.index_for_name("word/footnotes.xml").is_some() {
-        let mut notes = Sheet::default();
+        let mut notes = Sheet::new(until);
         write_words(&unpack(archive, "word/footnotes.xml")?, &mut notes)?;
         if !notes.text.trim().is_empty() {
             sheet.line("[footnotes]");
@@ -142,9 +149,12 @@ fn read_word(archive: &mut Archive) -> Result<String, String> {
     Ok(sheet.finish())
 }
 
-fn read_slides(archive: &mut Archive) -> Result<String, String> {
-    let mut sheet = Sheet::default();
+fn read_slides(archive: &mut Archive, until: Instant) -> Result<String, String> {
+    let mut sheet = Sheet::new(until);
     for (number, name) in numbered(archive, "ppt/slides/slide") {
+        if sheet.is_full() {
+            break;
+        }
         sheet.line(&format!("[slide {number}]"));
         write_words(&unpack(archive, &name)?, &mut sheet)?;
     }
@@ -167,9 +177,9 @@ fn cell(value: &DataRef) -> String {
 
 /// Cell by cell, because a whole sheet in memory has room for every cell
 /// between the first and the last, which can be billions.
-fn read_table(bytes: &[u8]) -> Result<String, String> {
+fn read_table(bytes: &[u8], until: Instant) -> Result<String, String> {
     let mut book: Xlsx<_> = Xlsx::new(Cursor::new(bytes)).map_err(broken)?;
-    let mut sheet = Sheet::default();
+    let mut sheet = Sheet::new(until);
     for name in book.sheet_names() {
         // Charts have no cells.
         let Ok(mut cells) = book.worksheet_cells_reader(&name) else {
@@ -203,7 +213,7 @@ fn read_table(bytes: &[u8]) -> Result<String, String> {
     Ok(sheet.finish())
 }
 
-pub(super) fn read(bytes: &[u8]) -> Result<String, String> {
+pub(super) fn read(bytes: &[u8], until: Instant) -> Result<String, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(broken)?;
     let has = |name: &str| archive.index_for_name(name).is_some();
     let (is_word, is_table) = (has("word/document.xml"), has("xl/workbook.xml"));
@@ -215,10 +225,10 @@ pub(super) fn read(bytes: &[u8]) -> Result<String, String> {
         return Err("this file is too large once it is unpacked".into());
     }
     if is_word {
-        read_word(&mut archive)
+        read_word(&mut archive, until)
     } else if is_slides {
-        read_slides(&mut archive)
+        read_slides(&mut archive, until)
     } else {
-        read_table(bytes)
+        read_table(bytes, until)
     }
 }

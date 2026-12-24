@@ -1,8 +1,8 @@
 //! Copies of files as they were before a change.
 
 use std::{
-    fs::{self, Metadata},
-    io,
+    fs::{self, File, Metadata},
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -21,25 +21,33 @@ fn name_for(path: &Path) -> String {
         .map(|char| if char.is_alphanumeric() { char } else { '_' })
         .collect();
     let end = &place[place.len().saturating_sub(MAX_PLACE_CHARS)..];
-    let when = Local::now().format("%Y%m%d-%H%M%S-%3f");
+    let when = Local::now().format("%Y%m%d-%H%M%S-%6f");
     format!(
         "{when} {}",
         end.iter().collect::<String>().trim_matches('_')
     )
 }
 
-/// Each copy has a folder of its own and its old name.
+/// Each copy has a folder of its own and its old name. It is safe on the disk
+/// when this returns.
 pub(super) fn keep(before: &Path, path: &Path, bytes: &[u8], about: &Metadata) -> io::Result<()> {
     let folder = before.join(name_for(path));
     fs::create_dir_all(&folder)?;
     let copy = folder.join(path.file_name().unwrap_or_default());
-    fs::write(&copy, bytes)?;
+    let file = File::create(&copy)?;
+    // First, so that what only its owner may read is never open to others.
     fs::set_permissions(&copy, about.permissions())?;
+    fill(file, bytes)?;
     // The copy counts; old ones can also go next time.
     if let Err(error) = tidy(before) {
         tracing::warn!(%error, "old copies of changed files stay");
     }
     Ok(())
+}
+
+pub(super) fn fill(mut file: File, bytes: &[u8]) -> io::Result<()> {
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 fn size_of(folder: &Path) -> io::Result<u64> {

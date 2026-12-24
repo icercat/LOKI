@@ -530,3 +530,114 @@ async fn a_model_that_cannot_see_says_so() {
     let scripted = "kind = \"scripted\"".parse().unwrap();
     assert!(build_eyes(&scripted, &|_| None).unwrap().is_none());
 }
+
+#[tokio::test]
+async fn only_what_can_be_shown_whole_is_asked_about() {
+    let kit = kit();
+    let path = kit.path("open/new.txt");
+    let write = |content: String| json!({ "path": path, "content": content });
+    let lines = |count: usize| {
+        let lines: Vec<_> = (0..count).map(|n| format!("    line {n};")).collect();
+        lines.join("\n")
+    };
+    let normal = kit.ask("write_file", &write(lines(800))).unwrap().shown;
+    assert_eq!((normal.diff.lines().count(), normal.added), (800, 800));
+    assert!(normal.diff.ends_with("+    line 799;"));
+
+    // What stands behind a lot of room is there as well.
+    let far = format!("harmless{}evil", " ".repeat(5_000));
+    let change = kit.ask("write_file", &write(far.clone())).unwrap();
+    assert_eq!(change.shown.diff, format!("+{far}"));
+
+    for too_large in [lines(5_000), "x".repeat(200_000)] {
+        let problem = kit
+            .ask("write_file", &write(too_large.clone()))
+            .unwrap_err();
+        assert!(problem.contains("smaller steps"), "{problem}");
+        // Under a standing yes nobody would even see that it was cut.
+        let mut sealed = write(too_large);
+        sealed["seal"] = "absent".into();
+        assert!(kit.call("write_file", sealed).await.is_err());
+        assert!(!path.exists());
+    }
+}
+
+#[tokio::test]
+async fn what_does_not_change_never_stands_in_the_way() {
+    let kit = kit();
+    let data = "x".repeat(200_000);
+    let path = kit.put("open/a.js", format!("{data}\nlet a = 1;\n{data}\n"));
+    let edit = json!({ "path": path, "old": "a = 1", "new": "a = 2" });
+    let change = kit.ask("edit_file", &edit).unwrap();
+    assert_eq!(change.shown.diff, "-let a = 1;\n+let a = 2;");
+
+    let mixed = kit.put("open/mixed.txt", "a\r\nb\r\nc\n");
+    let same = json!({ "path": mixed, "content": "a\nb\nc\n" });
+    let problem = kit.ask("write_file", &same).unwrap_err();
+    assert!(problem.contains("line ends"), "{problem}");
+}
+
+#[tokio::test]
+async fn hidden_characters_are_shown_and_never_part_of_a_name() {
+    let kit = kit();
+    let path = kit.path("open/a.txt");
+    let content =
+        "if (a\u{202e} b\u{200b}) // \u{1b}[8m\rx\t👨\u{200d}👩\u{200d}👧 ❤\u{fe0f} a\u{200d}b";
+    let asked = json!({ "path": path, "content": content });
+    let change = kit.ask("write_file", &asked).unwrap();
+    assert_eq!(
+        change.shown.diff,
+        "+if (a<U+202E> b<U+200B>) // <U+001B>[8m<U+000D>\n\
+         +x\t👨\u{200d}👩\u{200d}👧 ❤\u{fe0f} a<U+200D>b"
+    );
+    kit.call("write_file", change.arguments).await.unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), content);
+
+    for name in [
+        "cod\u{202e}txt.exe",
+        "a\u{200b}.txt",
+        "new\u{2066}/a.txt",
+        "a\nb",
+    ] {
+        let asked = json!({ "path": kit.path("open").join(name), "content": "x" });
+        let problem = kit.ask("write_file", &asked).unwrap_err();
+        assert!(problem.contains("cannot be seen"), "{name:?}: {problem}");
+    }
+}
+
+/// Whatever else hangs on a file, such as who may read it, stays with it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_changed_file_is_still_the_same_file() {
+    use std::os::unix::fs::MetadataExt;
+    let kit = kit();
+    let path = kit.put("open/a.txt", "a long text\n");
+    fs::hard_link(&path, kit.path("open/b.txt")).unwrap();
+    let before = path.metadata().unwrap().ino();
+    for content in ["short\n", "a much longer text than before\n"] {
+        let asked = json!({ "path": path, "content": content });
+        kit.change("write_file", asked).await.unwrap();
+        assert_eq!(path.metadata().unwrap().ino(), before);
+        assert_eq!(fs::read_to_string(kit.path("open/b.txt")).unwrap(), content);
+    }
+    assert_eq!(kit.copies(), [&b"a long text\n"[..], b"short\n"]);
+}
+
+#[tokio::test]
+async fn lokis_data_is_closed_under_every_name() {
+    let kit = kit();
+    let path = kit.path("open/notes.txt");
+    fs::hard_link(kit.path("data/.env"), &path).unwrap();
+    let read = kit.call("read_file", json!({ "path": path })).await;
+    assert!(read.is_err(), "{read:?}");
+    assert!(
+        kit.ask("write_file", &json!({ "path": path, "content": "x" }))
+            .is_err()
+    );
+    let found = kit.call("search_files", json!({ "text": "private" })).await;
+    assert_eq!(found.as_deref(), Ok("nothing found"));
+    assert_eq!(
+        fs::read_to_string(kit.path("data/.env")).unwrap(),
+        "KEY=private"
+    );
+}

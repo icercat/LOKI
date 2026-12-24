@@ -168,7 +168,7 @@ impl Search {
         self.found.push(line);
     }
 
-    fn look_inside(&mut self, path: &Path, wanted: &str) {
+    fn look_inside(&mut self, path: &Path, wanted: &str, places: &Places) {
         // What cannot be read has nothing to show.
         let Some(text) = load(path, MAX_FILE_BYTES)
             .ok()
@@ -177,14 +177,19 @@ impl Search {
             return;
         };
         let lines = text.body.lines().enumerate();
-        let matching = lines.filter(|(_, line)| line.to_lowercase().contains(wanted));
+        let mut matching = lines
+            .filter(|(_, line)| line.to_lowercase().contains(wanted))
+            .peekable();
+        if matching.peek().is_none() || places.is_linked_to_own(path) {
+            return;
+        }
         for (number, line) in matching.take(MAX_PER_FILE) {
             let shown = clip(line, wanted);
             self.add(format!("{}:{}: {shown}", path.display(), number + 1));
         }
     }
 
-    fn visit(&mut self, path: &Path, name: &str, inside: &Path) {
+    fn visit(&mut self, path: &Path, name: &str, inside: &Path, places: &Places) {
         if self
             .name
             .as_ref()
@@ -193,7 +198,7 @@ impl Search {
             return;
         }
         match self.text.clone() {
-            Some(wanted) => self.look_inside(path, &wanted),
+            Some(wanted) => self.look_inside(path, &wanted, places),
             None => self.add(path.display().to_string()),
         }
     }
@@ -226,7 +231,8 @@ impl Search {
                         waiting.push_back(path);
                     }
                 } else if about.is_file() && (self.text.is_none() || !is_elsewhere(&about)) {
-                    self.visit(&path, &name, path.strip_prefix(root).unwrap_or(&path));
+                    let inside = path.strip_prefix(root).unwrap_or(&path);
+                    self.visit(&path, &name, inside, places);
                 }
             }
         }

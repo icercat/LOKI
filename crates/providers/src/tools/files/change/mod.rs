@@ -3,10 +3,12 @@
 mod diff;
 mod edits;
 mod keep;
+mod rewrite;
+mod runs;
 
 use std::{
-    fs::{self, File, Metadata, OpenOptions},
-    io::{self, Write},
+    fs::{self, Metadata, OpenOptions},
+    io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -83,6 +85,8 @@ struct Draft {
     found: Option<Found>,
     new: Vec<u8>,
     shown: FileChange,
+    /// Whether it may be a yes for a while that lets it through.
+    may_last: bool,
     seal: String,
 }
 
@@ -91,6 +95,16 @@ fn seal_of(bytes: Option<&[u8]>) -> String {
         || ABSENT.to_owned(),
         |bytes| hex::encode(Sha256::digest(bytes)),
     )
+}
+
+#[cfg(unix)]
+fn is_program(about: &Metadata) -> bool {
+    std::os::unix::fs::PermissionsExt::mode(&about.permissions()) & 0o111 != 0
+}
+/// Windows goes by the name alone.
+#[cfg(not(unix))]
+fn is_program(_: &Metadata) -> bool {
+    false
 }
 
 fn find(target: &Target) -> Result<Option<Found>, ToolError> {
@@ -155,10 +169,19 @@ impl Writer {
                 MAX_BYTES >> 20
             )));
         }
+        let may_last = !runs::by_itself(&target.path, old.unwrap_or_default(), &body)
+            && !found.as_ref().is_some_and(|found| is_program(&found.about));
         let old = old.map(edits::plain);
         let path = target.path.display().to_string();
+        let shown = diff::change(path, old.as_deref(), &edits::plain(&body)).map_err(ToolError)?;
+        if old.is_some() && (shown.added, shown.removed) == (0, 0) {
+            return Err(ToolError(
+                "this would only change line ends, which nobody could see".into(),
+            ));
+        }
         Ok(Draft {
-            shown: diff::change(path, old.as_deref(), &edits::plain(&body)),
+            shown,
+            may_last,
             seal: seal_of(found.as_ref().map(|found| found.bytes.as_slice())),
             target,
             found,
@@ -182,6 +205,7 @@ impl Writer {
         arguments[SEAL] = draft.seal.into();
         Ok(Permission::Change(Change {
             shown: draft.shown,
+            may_last: draft.may_last,
             arguments,
         }))
     }
@@ -218,23 +242,14 @@ impl Writer {
                         ))
                     },
                 )?;
-                replace(&draft.target.path, &draft.new, &found.about)
+                rewrite::rewrite(&draft.target.path, &found.bytes, &draft.new)
             }
-            None => self.create(&draft),
+            None => self
+                .create(&draft)
+                .map_err(|error| format!("nothing was changed: {error}")),
         }
-        .map_err(|error| ToolError(format!("nothing was changed: {error}")))?;
-        let done = if draft.shown.is_new {
-            "Created"
-        } else {
-            "Changed"
-        };
-        let FileChange {
-            path,
-            added,
-            removed,
-            ..
-        } = draft.shown;
-        Ok(format!("{done} {path}: +{added} -{removed}"))
+        .map_err(ToolError)?;
+        Ok(summary(&draft.shown))
     }
 
     /// Never writes over a file that came up in the meantime.
@@ -248,33 +263,26 @@ impl Writer {
             }
         }
         let file = OpenOptions::new().write(true).create_new(true).open(path)?;
-        fill(file, &draft.new).inspect_err(|_| forget(path))
+        keep::fill(file, &draft.new).inspect_err(|_| forget(path))
     }
 }
 
-fn fill(mut file: File, bytes: &[u8]) -> io::Result<()> {
-    file.write_all(bytes)?;
-    file.sync_all()
+/// All the model hears of a change it wrote itself.
+fn summary(done: &FileChange) -> String {
+    let FileChange {
+        path,
+        added,
+        removed,
+        ..
+    } = done;
+    let verb = if done.is_new { "Created" } else { "Changed" };
+    format!("{verb} {path}: +{added} -{removed}")
 }
 
 fn forget(path: &Path) {
     if let Err(error) = fs::remove_file(path) {
         tracing::warn!(%error, "an unfinished file stays");
     }
-}
-
-/// Writes beside the file first, so a crash never leaves half of it.
-fn replace(path: &Path, bytes: &[u8], about: &Metadata) -> io::Result<()> {
-    let draft = path.with_file_name(format!(".loki-{}", loki_core::new_id()));
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&draft)?;
-    // First, so that what only its owner may read is never open to others.
-    fs::set_permissions(&draft, about.permissions())
-        .and_then(|()| fill(file, bytes))
-        .and_then(|()| fs::rename(&draft, path))
-        .inspect_err(|_| forget(&draft))
 }
 
 impl Pieces {
@@ -291,8 +299,8 @@ impl Tool for WriteFile {
         }
         super::super::spec(
             "write_file",
-            "Writes a whole text file in an open folder, new or not. The user sees the change \
-             first and decides. To change a part, use edit_file.",
+            "Writes a whole text file in an open folder, new or not, up to 1000 lines. The user \
+             sees the change first and decides. To change a part, use edit_file.",
             &[
                 ("path", "The full path."),
                 ("content", "All of the file's text."),

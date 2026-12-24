@@ -282,6 +282,9 @@ impl Proposal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     pub shown: FileChange,
+    /// Whether a yes for a while covers it. Not when the file later runs by
+    /// itself, because then this is the last time anybody looks.
+    pub may_last: bool,
     /// What [`Tool::call`] gets instead of the model's own arguments, so that a
     /// tool can tell whether the file is still the one that was shown.
     pub arguments: Value,

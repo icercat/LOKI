@@ -3,6 +3,7 @@
 mod change;
 mod documents;
 mod folders;
+mod identity;
 mod look;
 mod page;
 mod read;

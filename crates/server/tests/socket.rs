@@ -32,10 +32,14 @@ fn choose_storage(folder: &Path) {
 }
 
 async fn start(folder: &Path) -> Result<Host, HostError> {
+    start_on(folder, "127.0.0.1:0").await
+}
+
+async fn start_on(folder: &Path, listen: &str) -> Result<Host, HostError> {
     choose_storage(folder);
     Host::start(HostOptions {
         data_dir: folder.to_owned(),
-        listen: Some("127.0.0.1:0".parse().unwrap()),
+        listen: Some(listen.parse().unwrap()),
         owner_token: Some(OWNER.into()),
         allowed_origins: Vec::new(),
         personality: None,
@@ -421,7 +425,7 @@ async fn another_device_hands_over_a_file_that_goes_with_the_conversation() {
     let (mut phone, _) = Client::connect(&host, &token).await;
 
     let part = STANDARD.encode(vec![b'a'; 1024 * 1024]);
-    let mut file = json!({"conversation_id": conversation, "name": "筆記.txt", "data": part});
+    let mut file = json!({"conversation_id": conversation, "name": "筆記.txt", "data": &part});
     let answer = phone.ask("file.add", file.clone()).await;
     assert_eq!(answer["type"], "file.added");
     file["path"] = answer["data"]["path"].clone();
@@ -430,6 +434,17 @@ async fn another_device_hands_over_a_file_that_goes_with_the_conversation() {
     assert_eq!(again["data"]["path"], file["path"]);
     let path = Path::new(again["data"]["path"].as_str().unwrap());
     assert_eq!(path.metadata().unwrap().len(), 1024 * 1024 + 1);
+
+    // More at once than are taken at once: none is lost.
+    for number in 0..20 {
+        let data = json!({"conversation_id": conversation, "name": "a.bin", "data": part});
+        phone
+            .send(&json!({"v": 1, "request_id": format!("p{number}"), "type": "file.add", "data": data}))
+            .await;
+    }
+    for _ in 0..20 {
+        assert_eq!(phone.next().await.unwrap()["type"], "file.added");
+    }
 
     file["path"] = json!(folder.path().join("config.toml"));
     let refused = phone.ask("file.add", file.clone()).await;
@@ -553,4 +568,37 @@ async fn pictures_come_only_from_where_loki_may_look() {
         assert_eq!(refused["data"]["message"], "this picture cannot be shown");
     }
     host.stop().await;
+}
+
+/// The answer to the question the settings of another computer send.
+async fn found_at(port: u16) -> Option<Value> {
+    let mut question = b"loki:find:1\nabcdefgh".to_vec();
+    question.resize(512, 0);
+    let asker = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    asker.send_to(&question, ("127.0.0.1", port)).await.unwrap();
+    let mut buffer = [0; 1_024];
+    let answer = asker.recv_from(&mut buffer);
+    let answer = tokio::time::timeout(std::time::Duration::from_millis(500), answer).await;
+    let (length, _) = answer.ok()?.ok()?;
+    serde_json::from_slice(&buffer[..length]).ok()
+}
+
+#[tokio::test]
+async fn a_host_is_found_only_while_it_lets_other_devices_in() {
+    let folder = tempfile::tempdir().unwrap();
+    let host = start(folder.path()).await.unwrap();
+    assert_eq!(found_at(host.address().port()).await, None);
+    host.stop().await;
+
+    let host = start_on(folder.path(), "0.0.0.0:0").await.unwrap();
+    let port = host.address().port();
+    let answer = found_at(port).await.unwrap();
+    assert_eq!(answer["port"], port);
+    assert_eq!(answer["nonce"], "6162636465666768");
+    // Whoever asks learns a name and a port, and nothing else.
+    let mut told: Vec<_> = answer.as_object().unwrap().keys().collect();
+    told.sort();
+    assert_eq!(told, ["name", "nonce", "port", "v"]);
+    host.stop().await;
+    assert_eq!(found_at(port).await, None);
 }

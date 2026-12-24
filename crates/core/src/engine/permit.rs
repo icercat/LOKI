@@ -3,15 +3,13 @@
 
 use std::{collections::HashMap, time::Duration};
 
-use loki_protocol::{
-    Answer, FileChange, Question, StepDetail, ToolRequest, TurnStatus, TurnView, Verdict,
-};
+use loki_protocol::{Answer, Question, StepDetail, ToolRequest, TurnStatus, TurnView, Verdict};
 use tokio::{sync::oneshot, time::Instant};
 
 use super::{Engine, EngineError, Event};
 use crate::{
     now_ms,
-    slots::{Case, Opinion, Permission, Proposal, Role},
+    slots::{Case, Change, Opinion, Permission, Proposal, Role},
 };
 
 /// How long "for a while" is.
@@ -165,9 +163,9 @@ impl Engine {
         &self,
         turn: &TurnView,
         call: ToolRequest,
-        change: FileChange,
+        change: Change,
     ) -> Result<Decision, EngineError> {
-        let may_last = self.is_at_host(turn).await;
+        let may_last = change.may_last && self.is_at_host(turn).await;
         if may_last && self.is_trusted(turn, Scope::Files).await {
             let step = StepDetail::ToolAnswered {
                 call_id: call.call_id,
@@ -182,7 +180,7 @@ impl Engine {
             risk: None,
             doubt: None,
             may_last,
-            change: Some(change),
+            change: Some(change.shown),
         };
         self.only_ask(turn, question).await
     }
@@ -205,7 +203,7 @@ impl Engine {
                 };
                 self.only_ask(turn, question).await
             }
-            Permission::Change(change) => self.change_file(turn, call, change.shown).await,
+            Permission::Change(change) => self.change_file(turn, call, change).await,
             Permission::Both(proposal) => {
                 let decision = self.two_locks(turn, call, proposal).await?;
                 if matches!(decision, Decision::Blocked(_)) {

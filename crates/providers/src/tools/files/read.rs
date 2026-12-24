@@ -123,7 +123,7 @@ impl ReadFile {
         match found.await? {
             Found::Text(text) => Ok(text),
             Found::Document(version, bytes) => {
-                let read = documents::read_apart(&version.path, bytes).await;
+                let read = documents::read_apart(bytes).await;
                 let text: Arc<str> = read.map_err(ToolError)?.into();
                 self.kept.put(version, &text);
                 Ok(text)
