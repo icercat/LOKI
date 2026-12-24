@@ -9,12 +9,14 @@ const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 beforeEach(() => {
   vi.useFakeTimers();
+  // Rests of the same length every time.
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
   platform.haltAvatar.mockResolvedValue(undefined);
 });
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
-  vi.clearAllMocks();
+  vi.restoreAllMocks();
 });
 
 it("walks, rests and walks again", async () => {

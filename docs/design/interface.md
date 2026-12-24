@@ -57,6 +57,12 @@ Two more places carry colour because it is the content: photos, and temperature,
 - What the reader turned to in a part (the photo on top, the step, the answers) stays when they come back to the conversation.
 - What a dream changed lies in the memory page. Two memories that disagree share one well: delete one, or keep both.
 
+## Welcome
+
+- Loki stands large at the left and does the talking; the sheet at the right holds one question at a time. The first screen has nothing but a greeting and one button.
+- Each step says what the user gets, not how it works, and each can be skipped. A long download goes on while the user does.
+- Loki says that something works only once it does.
+
 ## Motion
 
 120 to 240ms, only `transform`, `opacity` and colour. Raised things sink slightly when pressed; the key of a segmented control slides. Nothing loops except the character. One other thing does: light passes over words and places that are waiting for something, sideways and never in and out. A photo that goes to the back of a pile takes 360ms, because it travels out and in again. Reduced motion removes all of it.

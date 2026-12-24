@@ -14,7 +14,7 @@ pnpm tauri build --bundles app  # 建置 macOS App
 pnpm tauri build --bundles nsis # 建置 Windows 安裝檔，需要在 Windows 上執行
 ```
 
-第一次啟動使用模擬模型，不需要任何服務。ChatGPT 帳號、Ollama 或其他 OpenAI 相容服務在「設定」切換。
+第一次啟動會有引導：接上模型、安裝語音和聽寫、選桌面角色，每一步都能跳過。略過時使用模擬模型，不需要任何服務。「設定 → 主機與裝置」可以重新看一次。
 
 用 ChatGPT 帳號時，要先安裝 [Codex](https://github.com/openai/codex)，Loki 會借用它的登入，聽寫也能用同一個帳號。這不是 OpenAI 公開提供的連線方式，可能會突然失效。
 `LOKI_DATA_DIR` 可指定另一個資料夾，試用時不影響正式資料。
@@ -57,7 +57,11 @@ Loki 能查時間、讀網頁、讀指定資料夾的檔案、記住你交代的
 
 ### 主題與桌面角色
 
-「設定 → 主題」可以換掉名稱、顏色、個性、聲音與角色。角色由一張動作圖組成：複製頁面上的提示詞，用任何產圖工具畫好後匯入，Loki 會自動去背並裁切。每個主題是資料夾 `themes/` 裡的一個子資料夾，可以直接分享。
+「設定 → 主題」可以換掉名稱、顏色、個性、聲音與角色。
+
+想要自己的角色，寫下它的樣子，讓 Codex 畫。需要先安裝 Codex，會用到 ChatGPT 帳號的額度，畫好後先看過再決定要不要用。也可以複製提示詞，用其他產圖工具畫好後匯入，Loki 會自動去背並裁切。
+
+每個主題是資料夾 `themes/` 裡的一個子資料夾，可以直接分享。
 
 ### 語音
 
@@ -140,6 +144,10 @@ docker compose exec loki loki-server device add 筆電
 
 在另一台裝置打開「設定 → 主機與裝置 → 另一台主機」，填入位址和權杖。
 
+## 使用統計
+
+預設關閉，而且只有編譯時設定了接收網址的版本才會詢問。同意後每天最多送一次匿名統計，對話、記憶、畫面、錄音和檔案都不會送出，開啟前可以先看完整內容。接收端在 `services/telemetry`，部署方式見[它的說明](services/telemetry/README.md)。
+
 ## 資料在哪裡
 
 macOS 在 `~/Library/Application Support/Loki`，Windows 在 `%APPDATA%\Loki`。
@@ -151,6 +159,7 @@ macOS 在 `~/Library/Application Support/Loki`，Windows 在 `%APPDATA%\Loki`。
 | `personality.md` | 內建主題的個性，修改後重新啟動生效 |
 | `themes/` | 自己新增的主題 |
 | `voices/` | 依描述產生的聲音樣本 |
+| `usage.json` | 還沒送出的使用統計，只有同意時才有 |
 | `.env` | 模型的 API 金鑰、PostgreSQL 網址 |
 
 ### 改用 PostgreSQL
@@ -189,6 +198,7 @@ pnpm demo
 | `crates/stores` | 資料庫的實作：SQLite、PostgreSQL |
 | `crates/server` | WebSocket 主機，內嵌於 App，也可獨立執行 |
 | `apps/desktop` | Tauri 與 React |
+| `services/telemetry` | 使用統計的接收端，Cloudflare Worker |
 
 換掉一個部分：實作 `crates/core/src/slots.rs` 的介面，在 `crates/providers/src/registry.rs` 登記一個 `kind`，再到 `config.toml` 選用。
 
