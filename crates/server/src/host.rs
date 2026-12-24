@@ -126,6 +126,14 @@ pub async fn open_configured_store(data_dir: &Path) -> Result<Arc<dyn Store>, Ho
     Ok(open_store(&config.storage, data_dir, &secret).await?)
 }
 
+/// Whether a host with these settings can start as far as dreams go.
+pub fn check_dream(
+    config: &HostConfig,
+    secret: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), SlotError> {
+    build_dreamer(config, secret).map(|_| ())
+}
+
 /// `None` when dreaming is off, or when there is no real model to do it.
 fn build_dreamer(
     config: &HostConfig,

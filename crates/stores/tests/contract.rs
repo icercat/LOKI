@@ -568,6 +568,16 @@ async fn merged_memories_wait_out_of_sight_until_the_merge_is_undone() {
         let apart = store.kept_apart().await.unwrap();
         assert!(apart.contains(&pair(&b, &a)), "not merged again tomorrow");
 
+        // What one of them becomes later stays apart from the other.
+        store
+            .save_dream(0, &[merge("ac", &[&a, &c])])
+            .await
+            .unwrap();
+        let merged = store.dream_changes(10).await.unwrap().remove(0);
+        let apart = store.kept_apart().await.unwrap();
+        assert!(apart.contains(&pair(&merged.memory.id, &b)));
+        store.undo_change(&merged.id).await.unwrap();
+
         // Forgetting what they became forgets them too.
         store
             .save_dream(0, &[merge("ab", &[&a, &b])])
@@ -598,6 +608,11 @@ async fn two_memories_that_disagree_are_only_pointed_out() {
         let open = store.dream_changes(10).await.unwrap().remove(0);
         assert_eq!(open.memory.id, a);
         assert_eq!(open.others[0].id, b);
+
+        // The last one saved counts, even within the same moment.
+        store.save_dream(i64::MAX, &[]).await.unwrap();
+        store.save_dream(7, &[]).await.unwrap();
+        assert_eq!(store.last_dream().await.unwrap().unwrap().heard_until, 7);
 
         // Both may stand, and it is not brought up again.
         store.undo_change(&open.id).await.unwrap();

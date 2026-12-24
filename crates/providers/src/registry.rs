@@ -119,7 +119,9 @@ pub fn build_side_model(
             "max_output_tokens".into(),
             i64::from(job.max_output_tokens).into(),
         );
-        let config: OpenAiConfig = parse(rest)?;
+        let mut config: OpenAiConfig = parse(rest)?;
+        // Whatever model it is, the question needs room too.
+        config.max_output_tokens = config.max_output_tokens.min(config.context_tokens / 2);
         let key = key_of(config.api_key_env.as_deref(), secret)?;
         Ok(Some(Arc::new(OpenAiCompatible::new(config, key)?) as _))
     };

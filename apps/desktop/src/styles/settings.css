@@ -500,3 +500,9 @@
 .conflict .rows + .conflict-foot {
   margin-top: 0;
 }
+
+.row-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}

@@ -73,3 +73,22 @@ it("leaves it to the user which of two is right", async () => {
   expect(request).toHaveBeenCalledWith({ type: "dream.undo", data: { change_id: "x" } });
   await screen.findByText("對花生過敏");
 });
+
+it("says what goes with a merged memory before it is deleted", async () => {
+  const merged = memory("對花生過敏");
+  changes = [change({ kind: "merged", memory: merged, others: [memory("a"), memory("b")] })];
+  open();
+  fireEvent.click(await screen.findByRole("button", { name: "刪除記憶：對花生過敏" }));
+  expect(screen.getByRole("alert").textContent).toContain("合併前的 2 則");
+  expect(request).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "刪除" }));
+  expect(request).toHaveBeenCalledWith({ type: "memory.remove", data: { id: merged.id } });
+  await screen.findByText("記住的事");
+});
+
+it("shows the newest changes first and the others on request", async () => {
+  changes = Array.from({ length: 11 }, (_, at) => change({ id: `${at}`, memory: memory(`第 ${at} 則`) }));
+  open();
+  fireEvent.click(await screen.findByRole("button", { name: "顯示較早的 3 項" }));
+  expect(screen.getByText("第 10 則")).toBeTruthy();
+});

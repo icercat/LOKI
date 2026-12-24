@@ -188,7 +188,10 @@ async fn a_word_ends_the_dream_and_changes_nothing() {
     let dreaming = tokio::spawn(async move { engine.dream().await });
     tokio::time::sleep(MINUTE).await;
     assert_eq!(night.asked(), 1);
-    assert!(matches!(night.engine.dream().await, Err(DreamError::Busy)));
+    assert!(matches!(
+        night.engine.dream().await,
+        Err(DreamError::Already)
+    ));
     night.say("還在嗎").await;
     assert!(matches!(
         dreaming.await.unwrap(),
@@ -233,4 +236,39 @@ async fn nothing_said_means_nothing_to_dream_about() {
     let report = night.engine.dream().await.unwrap();
     assert_eq!(report.merged, 1);
     assert_eq!(night.facts().await, ["對花生過敏，不能吃"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_day_is_gone_through_in_parts() {
+    let mut night = night(Some("NONE"), MINUTE).await;
+    for _ in 0..25 {
+        night.say(&"字".repeat(590)).await;
+    }
+    night.engine.dream().await.unwrap();
+    assert_eq!(night.asked(), 2);
+    let last = night.engine.store().last_dream().await.unwrap().unwrap();
+    let left = night.engine.store().said_since(last.heard_until, 1).await;
+    assert!(left.unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn taking_a_change_back_ends_a_dream_that_does_not_know_of_it() {
+    let mut night = night(Some(CAT), MINUTE).await;
+    night.say("我家的貓叫豆豆").await;
+    night.engine.dream().await.unwrap();
+    let store = night.engine.store();
+    let change = store.dream_changes(10).await.unwrap().remove(0);
+
+    night.say("我家的貓叫豆豆").await;
+    let engine = night.engine.clone();
+    let dreaming = tokio::spawn(async move { engine.dream().await });
+    tokio::time::sleep(MINUTE / 2).await;
+    assert!(matches!(
+        night.engine.dream().await,
+        Err(DreamError::Already)
+    ));
+    night.engine.undo_dream_change(&change.id).await.unwrap();
+    let ended = dreaming.await.unwrap();
+    assert!(matches!(ended, Err(DreamError::Interrupted)));
+    assert!(night.facts().await.is_empty());
 }

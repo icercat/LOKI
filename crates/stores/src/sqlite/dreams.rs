@@ -157,11 +157,25 @@ impl Sqlite {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// What a merge made of a memory stands apart from the same ones.
     pub(super) fn kept_apart(&self) -> Result<Vec<(String, String)>, Fail> {
         let connection = self.lock();
         let mut statement = connection.prepare(
-            "SELECT one_id, other_id FROM kept_apart
-             UNION SELECT memory_id, other_id FROM dream_changes WHERE other_id IS NOT NULL",
+            "WITH RECURSIVE
+                 apart(one, other) AS (
+                     SELECT one_id, other_id FROM kept_apart
+                     UNION SELECT memory_id, other_id FROM dream_changes
+                     WHERE other_id IS NOT NULL
+                 ),
+                 became(id, now) AS (
+                     SELECT id, id FROM memories WHERE turn_id IS NULL
+                     UNION ALL SELECT became.id, memories.replaced_by
+                     FROM became JOIN memories ON memories.id = became.now
+                     WHERE memories.replaced_by IS NOT NULL
+                 )
+             SELECT DISTINCT a.now, b.now FROM apart
+             JOIN became a ON a.id = apart.one
+             JOIN became b ON b.id = apart.other",
         )?;
         let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         rows.map(|row| {
@@ -178,10 +192,16 @@ impl Sqlite {
     ) -> Result<DreamReport, Fail> {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
-        let dream = new_id();
+        let (dream, now) = (new_id(), now_ms());
+        // After a clock that was ahead, this one is the last all the same.
+        transaction.execute(
+            "UPDATE dreams SET created_at = ?1 - 1, heard_until = min(heard_until, ?1)
+             WHERE created_at >= ?1",
+            [now],
+        )?;
         transaction.execute(
             "INSERT INTO dreams (id, created_at, heard_until) VALUES (?, ?, ?)",
-            params![dream, now_ms(), heard_until],
+            params![dream, now, heard_until],
         )?;
         let mut report = DreamReport::default();
         for change in changes {
@@ -216,7 +236,7 @@ impl Sqlite {
              JOIN memories m ON m.id = c.memory_id
              LEFT JOIN memories o ON o.id = c.other_id
              WHERE m.replaced_by IS NULL AND o.replaced_by IS NULL
-             ORDER BY d.created_at DESC, c.id LIMIT ?",
+             ORDER BY c.kind = 'conflict' DESC, d.created_at DESC, c.id LIMIT ?",
         )?;
         let mut rows = statement.query([limit])?;
         let mut changes = Vec::new();

@@ -11,7 +11,7 @@ use std::{
 use loki_core::{StoreError, slots::Onlooker};
 use loki_providers::{VoiceSetting, build_hearing, build_onlooker, build_slots, build_voice};
 use loki_server::{
-    DreamConfig, Host, HostConfig, HostError, HostOptions, exam_result, load_personality,
+    Host, HostConfig, HostError, HostOptions, check_dream, exam_result, load_personality,
     load_secrets, store_secret,
 };
 use serde::Serialize;
@@ -503,13 +503,22 @@ impl Shell {
         Ok(self.session().await)
     }
 
-    pub async fn set_dreaming(&mut self, enabled: bool) -> Result<Session, String> {
-        let config = HostConfig::load(&self.data_dir).map_err(describe)?;
-        let dream = DreamConfig {
-            enabled,
-            ..config.dream
+    /// A host that cannot start would take the switch with it.
+    fn check_dream(&self, config: &HostConfig) -> Result<(), String> {
+        let secrets = load_secrets(&self.data_dir).map_err(describe)?;
+        let secret = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .or_else(|| secrets.get(name).cloned())
         };
-        let table = Table::try_from(dream).map_err(describe)?;
+        check_dream(config, &secret).map_err(|error| format!("設定不正確：{}", error.message))
+    }
+
+    pub async fn set_dreaming(&mut self, enabled: bool) -> Result<Session, String> {
+        let mut config = HostConfig::load(&self.data_dir).map_err(describe)?;
+        config.dream.enabled = enabled;
+        self.check_dream(&config)?;
+        let table = Table::try_from(config.dream).map_err(describe)?;
         HostConfig::replace_table(&self.data_dir, "dream", &table).map_err(describe)?;
         self.stop_host().await;
         Ok(self.session().await)
@@ -697,6 +706,21 @@ mod tests {
             idle_minutes: 45,
         };
         assert_eq!(shell.settings(None).dream, expected);
+
+        // A model with little room can do it too.
+        shell.set_dreaming(false).await.unwrap();
+        let small = "kind = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\nmodel = \"m\"\ncontext_tokens = 4096\nmax_output_tokens = 1024";
+        let table = small.parse().unwrap();
+        HostConfig::replace_table(folder.path(), "model", &table).unwrap();
+        let session = shell.set_dreaming(true).await.unwrap();
+        assert_eq!(session.error, None);
+
+        // One that no host can start with is refused, and nothing changes.
+        shell.set_dreaming(false).await.unwrap();
+        let broken = small.replace("4096", "0").parse().unwrap();
+        HostConfig::replace_table(folder.path(), "model", &broken).unwrap();
+        assert!(shell.set_dreaming(true).await.is_err());
+        assert!(!shell.settings(None).dream.enabled);
         shell.stop_host().await;
     }
 

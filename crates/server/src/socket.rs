@@ -12,7 +12,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use loki_core::{
-    EngineError, Event, Origin, Reply, StoreError,
+    DreamError, EngineError, Event, Origin, Reply, StoreError,
     slots::{ModelError, Recording},
     store::NewTurn,
 };
@@ -31,8 +31,8 @@ use crate::host::HostState;
 const MAX_MESSAGE_BYTES: usize = 3 * 1024 * 1024;
 const MAX_NAME_CHARS: usize = 40;
 const MAX_SPOKEN_CHARS: usize = 600;
-/// How many changes a dream made are listed.
-const MAX_CHANGES: u32 = 50;
+/// How many changes that dreams made are listed: weeks of them.
+const MAX_CHANGES: u32 = 300;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Also how long a revoked device can stay connected at most.
 const CHECK_EVERY: Duration = Duration::from_secs(15);
@@ -468,9 +468,13 @@ async fn handle(
         ClientMessage::DreamStart => {
             let engine = engine.clone();
             tokio::spawn(async move {
-                if let Err(problem) = engine.dream().await {
-                    tracing::warn!(%problem, "could not dream when asked to");
-                    engine.dream_failed();
+                match engine.dream().await {
+                    // The one that is going on is news soon enough.
+                    Ok(_) | Err(DreamError::Already) => {}
+                    Err(problem) => {
+                        tracing::warn!(%problem, "could not dream when asked to");
+                        engine.dream_failed();
+                    }
                 }
             });
             ServerMessage::Ok

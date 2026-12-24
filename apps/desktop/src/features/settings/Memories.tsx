@@ -8,6 +8,9 @@ import { notify, request, useLoki } from "../../state/store";
 import { Icon } from "../../ui/Icon";
 import { DreamSection } from "./DreamSection";
 
+/** How many changes are shown at first. */
+const FEW = 8;
+
 type Known = Extract<ServerMessage, { type: "memory.list" }>["data"];
 
 interface Props {
@@ -18,6 +21,7 @@ interface Props {
 /** What Loki was told, and what it made of that by itself. */
 export function Memories({ dream, onApplied }: Props) {
   const [known, setKnown] = useState<Known | null>(null);
+  const [isLong, setLong] = useState(false);
   const dreams = useLoki((state) => state.dreams.count);
   const link = useLoki((state) => state.link);
   const refresh = useCallback(async () => {
@@ -53,7 +57,13 @@ export function Memories({ dream, onApplied }: Props) {
             互相矛盾
           </h3>
           {conflicts.map((change) => (
-            <Conflict key={change.id} change={change} onRemove={remove} onKeep={undo} />
+            <Conflict
+              key={change.id}
+              change={change}
+              changes={tidied}
+              onRemove={remove}
+              onKeep={undo}
+            />
           ))}
         </section>
       )}
@@ -63,7 +73,7 @@ export function Memories({ dream, onApplied }: Props) {
             做夢時整理的
           </h3>
           <ul className="rows">
-            {tidied.map((change) => (
+            {tidied.slice(0, isLong ? undefined : FEW).map((change) => (
               <li key={change.id} className="setting-row">
                 <div>
                   <p className="memory-text">{change.memory.text}</p>
@@ -80,6 +90,11 @@ export function Memories({ dream, onApplied }: Props) {
               </li>
             ))}
           </ul>
+          {!isLong && tidied.length > FEW && (
+            <button type="button" className="button button-small" onClick={() => setLong(true)}>
+              顯示較早的 {tidied.length - FEW} 項
+            </button>
+          )}
         </section>
       )}
       <section className="settings-section" aria-labelledby="memories-heading">
@@ -87,7 +102,9 @@ export function Memories({ dream, onApplied }: Props) {
           記住的事
         </h3>
         {known.items.length === 0 && <p className="setting-note">目前沒有記憶</p>}
-        {known.items.length > 0 && <Facts items={known.items} onRemove={remove} />}
+        {known.items.length > 0 && (
+          <Facts items={known.items} changes={tidied} onRemove={remove} />
+        )}
       </section>
     </>
   );
@@ -98,24 +115,49 @@ const origin = ({ kind, others, because }: DreamChange) =>
     ? `合併自${others.map(({ text }) => `「${text}」`).join("")}`
     : `因為你說過「${because}」`;
 
-function Facts({ items, onRemove }: { items: readonly Memory[]; onRemove(id: string): void }) {
+interface FactsProps {
+  items: readonly Memory[];
+  /** What dreams did, to know which of the items stand for others. */
+  changes: readonly DreamChange[];
+  onRemove(id: string): void;
+}
+
+function Facts({ items, changes, onRemove }: FactsProps) {
+  const [asked, setAsked] = useState<string | null>(null);
+  const originals = (id: string) =>
+    changes.find(({ kind, memory }) => kind === "merged" && memory.id === id)?.others.length ?? 0;
   return (
     <ul className="rows">
       {items.map((item) => (
         <li key={item.id} className="setting-row">
           <div>
             <p className="memory-text">{item.text}</p>
-            <p className="setting-note">{clock(item.created_at)}</p>
+            <p className="setting-note" role={asked === item.id ? "alert" : undefined}>
+              {asked === item.id
+                ? `合併前的 ${originals(item.id)} 則也會一併刪除，無法復原`
+                : clock(item.created_at)}
+            </p>
           </div>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={`刪除記憶：${item.text}`}
-            title="刪除"
-            onClick={() => onRemove(item.id)}
-          >
-            <Icon name="delete" size={16} />
-          </button>
+          {asked === item.id ? (
+            <div className="row-actions">
+              <button type="button" className="button button-small" onClick={() => setAsked(null)}>
+                取消
+              </button>
+              <button type="button" className="button button-small" onClick={() => onRemove(item.id)}>
+                刪除
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={`刪除記憶：${item.text}`}
+              title="刪除"
+              onClick={() => (originals(item.id) > 0 ? setAsked(item.id) : onRemove(item.id))}
+            >
+              <Icon name="delete" size={16} />
+            </button>
+          )}
         </li>
       ))}
     </ul>
@@ -124,14 +166,15 @@ function Facts({ items, onRemove }: { items: readonly Memory[]; onRemove(id: str
 
 interface ConflictProps {
   change: DreamChange;
+  changes: readonly DreamChange[];
   onRemove(id: string): void;
   onKeep(id: string): void;
 }
 
-function Conflict({ change, onRemove, onKeep }: ConflictProps) {
+function Conflict({ change, changes, onRemove, onKeep }: ConflictProps) {
   return (
     <div className="conflict" role="group" aria-label={change.because || "互相矛盾的記憶"}>
-      <Facts items={[change.memory, ...change.others]} onRemove={onRemove} />
+      <Facts items={[change.memory, ...change.others]} changes={changes} onRemove={onRemove} />
       <div className="conflict-foot">
         <p className="setting-note">{change.because || "刪除不對的那一則"}</p>
         <button type="button" className="button button-small" onClick={() => onKeep(change.id)}>

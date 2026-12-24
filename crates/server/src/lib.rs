@@ -7,9 +7,9 @@ mod host;
 mod socket;
 
 pub use config::{
-    ConfigError, DreamConfig, HostConfig, SECRETS_FILE, ServerConfig, default_data_dir,
-    load_personality, load_secrets, store_secret,
+    ConfigError, HostConfig, SECRETS_FILE, ServerConfig, default_data_dir, load_personality,
+    load_secrets, store_secret,
 };
 pub use guard::{exam_result, examine_reviewer};
-pub use host::{Host, HostError, HostOptions, open_configured_store};
+pub use host::{Host, HostError, HostOptions, check_dream, open_configured_store};
 pub use loki_stores::StorageConfig;

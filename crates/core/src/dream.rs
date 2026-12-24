@@ -8,6 +8,8 @@ use loki_protocol::Memory;
 use serde::Deserialize;
 use serde_json::json;
 
+mod check;
+
 use crate::{
     memory::day_of,
     now_ms, once,
@@ -18,12 +20,18 @@ use crate::{
 /// A local model may think for a while first. Nobody is waiting.
 const TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const MAX_CHANGES: usize = 12;
-/// How much of one message is read, and of everything, at most.
+/// Whatever is longer is mostly pasted, so it is not read at all.
 const MESSAGE_CHARS: usize = 600;
+/// How much is read at once, however much room there is.
 const SAID_CHARS: usize = 12_000;
 const KNOWN_CHARS: usize = 8_000;
 const FACT_CHARS: std::ops::RangeInclusive<usize> = 3..=200;
 const MAX_WHY_CHARS: usize = 120;
+const MIN_QUOTE_CHARS: usize = 3;
+/// Each message and memory also costs its day and its quotes.
+const EXTRA_CHARS: usize = 30;
+const RULES_TOKENS: u32 = 700;
+const MIN_ROOM: usize = 200;
 
 const RULES: &str = "You look after the memory of a personal assistant while its user is away. \
 You get one JSON object: \"messages\" are things the user wrote, \"memories\" are facts kept so \
@@ -43,36 +51,9 @@ merge: memories that say the same thing. \"fact\" says everything they say and n
 conflict: two memories that cannot both be true now. Do not decide which is right.\n\
 \n\
 Write each fact as one short sentence in the language the user used, in Traditional Chinese as \
-used in Taiwan when that is Chinese. Write dates in full instead of words like \"tomorrow\". At \
+used in Taiwan when that is Chinese. Instead of words like \"tomorrow\" write the date, as 2027-01-31 or 2027年1月31日. Write no other \
+number that the user did not say. At \
 most twelve lines; a few good ones are better. When there is nothing to do, answer NONE.";
-
-/// Words around things that must never be kept.
-const SECRETS: &[&str] = &[
-    "password",
-    "passwd",
-    "passcode",
-    "api key",
-    "api_key",
-    "apikey",
-    "secret",
-    "token",
-    "private key",
-    "密碼",
-    "密码",
-    "金鑰",
-    "密鑰",
-    "驗證碼",
-    "信用卡",
-    "卡號",
-    "身分證",
-    "身份證",
-    "護照號",
-    "sk-",
-];
-/// A run of letters and digits this long is a key, and so many digits a number
-/// on a card.
-const KEY_RUN: usize = 20;
-const CARD_DIGITS: usize = 12;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
@@ -95,38 +76,75 @@ fn clip(text: &str, chars: usize) -> String {
     text.chars().take(chars).collect()
 }
 
-/// As many as fit, from the start.
-fn within<T>(items: Vec<T>, budget: usize, length: impl Fn(&T) -> usize) -> Vec<T> {
-    let mut used = 0;
-    items
-        .into_iter()
-        .take_while(|item| {
-            // Each also costs its day and its quotes.
-            used += length(item) + 30;
-            used <= budget
-        })
-        .collect()
+/// How far the messages were read.
+pub(crate) struct Heard {
+    pub until: i64,
+    pub is_all: bool,
+}
+
+/// How much of messages and of memories there is room for, in characters. One
+/// is about a token in Chinese.
+fn room_of(model: &dyn ModelProvider) -> usize {
+    let about = model.descriptor();
+    let taken = about.max_output_tokens.saturating_add(RULES_TOKENS);
+    (about.context_tokens.saturating_sub(taken) as usize / 3).max(MIN_ROOM)
 }
 
 impl Day {
-    /// Leaves out what the model has no room for. Messages that are left out
-    /// are read next time.
-    pub fn fitting(self, model: &dyn ModelProvider) -> Self {
-        let about = model.descriptor();
-        let room = about.context_tokens.saturating_sub(about.max_output_tokens) as usize / 3;
-        let said = self.said.into_iter().map(|said| Said {
-            text: clip(&said.text, MESSAGE_CHARS),
-            ..said
-        });
-        Self {
-            said: within(said.collect(), room.min(SAID_CHARS), |said| {
-                said.text.chars().count()
-            }),
-            known: within(self.known, room.min(KNOWN_CHARS), |memory| {
-                memory.text.chars().count()
-            }),
-            apart: self.apart,
+    /// Takes in as much as the model has room for. What is left out is said
+    /// again next time, except for what is not the user's own or a secret.
+    pub fn read(
+        said: Vec<Said>,
+        known: Vec<Memory>,
+        apart: HashSet<(String, String)>,
+        since: i64,
+        room: usize,
+    ) -> (Self, Heard) {
+        let budget = room.min(SAID_CHARS);
+        let mut used = 0;
+        let mut own = Vec::new();
+        let mut read: usize = 0;
+        for message in &said {
+            if let Some(text) = check::own_words(&message.text, MESSAGE_CHARS) {
+                let text = clip(&text, budget - EXTRA_CHARS);
+                let cost = text.chars().count() + EXTRA_CHARS;
+                if used + cost > budget {
+                    break;
+                }
+                used += cost;
+                own.push(Said {
+                    text,
+                    ..message.clone()
+                });
+            }
+            read += 1;
         }
+        let last = read.checked_sub(1).map_or(since, |place| said[place].at);
+        // Two at the same moment are read together or not at all, if possible.
+        let is_split = said.get(read).is_some_and(|next| next.at == last);
+        let heard = Heard {
+            until: if is_split {
+                (last - 1).max(since + 1)
+            } else {
+                last
+            },
+            is_all: read == said.len(),
+        };
+        let mut used = 0;
+        let known = known.into_iter().take_while(|memory| {
+            used += memory.text.chars().count() + EXTRA_CHARS;
+            used <= room.min(KNOWN_CHARS)
+        });
+        let day = Self {
+            said: own,
+            known: known.collect(),
+            apart,
+        };
+        (day, heard)
+    }
+
+    pub fn room(model: &dyn ModelProvider) -> usize {
+        room_of(model)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -157,11 +175,13 @@ impl Day {
     fn add(&self, fact: &str, quote: &str) -> Option<NewChange> {
         let quote = quote.trim();
         let is_known = self.known.iter().any(|memory| memory.text == fact);
-        if quote.chars().count() < 2 || is_known || is_secret(fact) || is_secret(quote) {
+        let is_quote = quote.chars().count() >= MIN_QUOTE_CHARS && check::is_about(fact, quote);
+        if is_known || !is_quote || check::is_secret(fact) {
             return None;
         }
         let said = self.said.iter().find(|said| said.text.contains(quote))?;
-        has_no_new_number(fact, &[&said.text]).then(|| NewChange::Add {
+        let year = day_of(said.at).get(..4).and_then(|year| year.parse().ok());
+        check::has_no_new_number(fact, &[&said.text], year).then(|| NewChange::Add {
             text: fact.to_owned(),
             turn_id: said.turn_id.clone(),
             quote: quote.to_owned(),
@@ -177,7 +197,8 @@ impl Day {
         let texts: Vec<&str> = originals.iter().map(|it| it.text.as_str()).collect();
         // Longer than all of them together, it says something they did not.
         let length: usize = texts.iter().map(|text| text.chars().count()).sum();
-        let is_faithful = fact.chars().count() <= length && has_no_new_number(fact, &texts);
+        let is_faithful =
+            fact.chars().count() <= length && check::has_no_new_number(fact, &texts, None);
         (is_faithful && self.may_touch(&originals)).then(|| NewChange::Merge {
             text: fact.to_owned(),
             originals: originals.iter().map(|it| it.id.clone()).collect(),
@@ -210,7 +231,12 @@ impl Day {
             .lines()
             .filter_map(|line| serde_json::from_str(line.trim().trim_end_matches(',')).ok())
             .collect();
-        if ideas.is_empty() && !answer.contains("NONE") {
+        // Thinking that never ended may be full of examples and second thoughts.
+        let is_unfinished = answer.contains("<think>");
+        let says_none = answer
+            .lines()
+            .any(|line| line.trim_matches(|char: char| !char.is_ascii_alphanumeric()) == "NONE");
+        if is_unfinished || ideas.is_empty() && !says_none {
             return None;
         }
         let mut used: HashSet<usize> = HashSet::new();
@@ -254,60 +280,6 @@ impl Day {
     }
 }
 
-fn is_secret(text: &str) -> bool {
-    let text = text.to_lowercase();
-    let has_run = |least: usize, belongs: fn(char) -> bool| {
-        text.split(|char: char| !belongs(char))
-            .any(|run| run.len() >= least && run.contains(|char: char| char.is_ascii_digit()))
-    };
-    let digits: String = text.chars().filter(|char| !" -".contains(*char)).collect();
-    SECRETS.iter().any(|word| text.contains(word))
-        || has_run(KEY_RUN, |char| {
-            char.is_ascii_alphanumeric() || "_-".contains(char)
-        })
-        || digits
-            .split(|char: char| !char.is_ascii_digit())
-            .any(|run| run.len() >= CARD_DIGITS)
-}
-
-/// Numbers in the text, except those that belong to a date: "next month" is
-/// supposed to become one.
-fn numbers(text: &str) -> Vec<&str> {
-    let mut found = Vec::new();
-    let mut rest = text;
-    let mut before = None;
-    while let Some(start) = rest.find(|char: char| char.is_ascii_digit()) {
-        let after = &rest[start..];
-        let end = after
-            .find(|char: char| !char.is_ascii_digit())
-            .unwrap_or(after.len());
-        let run = after[..end].trim_start_matches('0');
-        before = rest[..start].chars().next_back().or(before);
-        let next = after[end..].chars().next();
-        let is_in_date = next.is_some_and(|char| "年月日號-/".contains(char))
-            || before.is_some_and(|char| "-/".contains(char));
-        let is_plausible = run.len() <= 2 || run.len() == 4 && run.starts_with("20");
-        if !(is_in_date && is_plausible) {
-            found.push(run);
-        }
-        rest = &after[end..];
-        before = run.chars().next_back();
-    }
-    found
-}
-
-/// A made-up number is the most harmful thing a model could add.
-fn has_no_new_number(fact: &str, sources: &[&str]) -> bool {
-    let known: HashSet<&str> = sources.iter().flat_map(|text| all_numbers(text)).collect();
-    numbers(fact).iter().all(|run| known.contains(run))
-}
-
-fn all_numbers(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|char: char| !char.is_ascii_digit())
-        .filter(|run| !run.is_empty())
-        .map(|run| run.trim_start_matches('0'))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,7 +305,7 @@ mod tests {
     #[test]
     fn a_fact_needs_the_users_own_words() {
         let day = day(
-            &["幫我看看，我下個月要搬到台中", "預算是 4500 元"],
+            &["幫我看看，我下個月要搬到台中", "預算是 4500 元", "幫我看"],
             &["養了一隻貓"],
         );
         let ideas = |line: &str| day.changes_in(line).unwrap();
@@ -354,45 +326,46 @@ mod tests {
             r#"{"do":"add","fact":"養了一隻貓","quote":"台中"}"#,
             r#"{"do":"add","fact":"預算是 5400 元","quote":"預算是 4500 元"}"#,
             r#"{"do":"add","fact":"貓","quote":"台中"}"#,
+            r#"{"do":"add","fact":"對花生過敏","quote":"幫我看"}"#,
         ] {
             assert_eq!(ideas(bad), [], "{bad}");
         }
         assert_eq!(ideas("NONE"), []);
-        assert_eq!(day.changes_in("I tidied everything up!"), None);
-    }
-
-    #[test]
-    fn a_date_may_be_worked_out_but_no_other_number() {
-        for (fact, said, is_fine) in [
-            ("2027年1月搬家", "下個月搬家", true),
-            ("2027-01-15 搬家", "下個月十五號搬家", true),
-            ("預算 4,500 元", "預算是 4,500 元", true),
-            ("預算 5000 元", "預算是五千", false),
-            ("每月 1200/月", "每個月付一些", false),
-            ("養了 3 隻貓", "養了貓", false),
+        for nonsense in [
+            "I tidied everything up!",
+            "NONE of them fit",
+            &format!("<think>maybe {good} or NONE\n{good}"),
         ] {
-            assert_eq!(has_no_new_number(fact, &[said]), is_fine, "{fact}");
+            assert_eq!(day.changes_in(nonsense), None, "{nonsense}");
         }
     }
 
     #[test]
-    fn secrets_are_never_kept() {
-        for text in [
-            "我的密碼是 hunter2",
-            "the API key is abc",
-            "用這個 ghp_16C7e42F292c6912E7710c838347Ae178B4a",
-            "卡是 4111 1111 1111 1111",
-        ] {
-            assert!(is_secret(text), "{text}");
-        }
-        for text in [
-            "住在台中市",
-            "2026-12-24 要出國",
-            "電話分機 1234",
-            "喜歡早上寫作",
-        ] {
-            assert!(!is_secret(text), "{text}");
-        }
+    fn what_does_not_fit_is_read_next_time() {
+        let said = |text: &str, at| Said {
+            turn_id: String::new(),
+            text: text.to_owned(),
+            at,
+        };
+        let read = |messages: Vec<Said>, room| {
+            let (day, heard) = Day::read(messages, Vec::new(), HashSet::new(), 0, room);
+            (day.said.len(), heard.until, heard.is_all)
+        };
+        let long = "字".repeat(400);
+        let day = || {
+            vec![
+                said(&long, 10),
+                said("短", 20),
+                said(&long, 30),
+                said(&long, 30),
+            ]
+        };
+        assert_eq!(read(day(), 10_000), (4, 30, true));
+        // Even with hardly any room it gets on.
+        assert_eq!(read(day(), 200), (1, 10, false));
+        assert_eq!(read(day(), 920), (3, 29, false), "both or neither");
+        let pasted = vec![said(&"字".repeat(700), 10), said("密碼是 x", 20)];
+        assert_eq!(read(pasted, 200), (0, 20, true));
     }
 
     #[test]

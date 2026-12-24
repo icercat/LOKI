@@ -168,12 +168,26 @@ impl Postgres {
             .collect()
     }
 
+    /// What a merge made of a memory stands apart from the same ones.
     pub(super) async fn kept_apart(&self) -> Result<Vec<(String, String)>, Fail> {
         self.client()
             .await?
             .query(
-                "SELECT one_id, other_id FROM kept_apart
-                 UNION SELECT memory_id, other_id FROM dream_changes WHERE other_id IS NOT NULL",
+                "WITH RECURSIVE
+                     apart(one, other) AS (
+                         SELECT one_id, other_id FROM kept_apart
+                         UNION SELECT memory_id, other_id FROM dream_changes
+                         WHERE other_id IS NOT NULL
+                     ),
+                     became(id, now) AS (
+                         SELECT id, id FROM memories WHERE turn_id IS NULL
+                         UNION ALL SELECT became.id, memories.replaced_by
+                         FROM became JOIN memories ON memories.id = became.now
+                         WHERE memories.replaced_by IS NOT NULL
+                     )
+                 SELECT DISTINCT a.now, b.now FROM apart
+                 JOIN became a ON a.id = apart.one
+                 JOIN became b ON b.id = apart.other",
                 &[],
             )
             .await?
@@ -189,11 +203,19 @@ impl Postgres {
     ) -> Result<DreamReport, Fail> {
         let mut client = self.client().await?;
         let transaction = client.transaction().await?;
-        let dream = new_id();
+        let (dream, now) = (new_id(), now_ms());
+        // After a clock that was ahead, this one is the last all the same.
+        transaction
+            .execute(
+                "UPDATE dreams SET created_at = $1 - 1, heard_until = least(heard_until, $1)
+                 WHERE created_at >= $1",
+                &[&now],
+            )
+            .await?;
         transaction
             .execute(
                 "INSERT INTO dreams (id, created_at, heard_until) VALUES ($1, $2, $3)",
-                &[&dream, &now_ms(), &heard_until],
+                &[&dream, &now, &heard_until],
             )
             .await?;
         let mut report = DreamReport::default();
@@ -233,7 +255,7 @@ impl Postgres {
                  JOIN memories m ON m.id = c.memory_id
                  LEFT JOIN memories o ON o.id = c.other_id
                  WHERE m.replaced_by IS NULL AND o.replaced_by IS NULL
-                 ORDER BY d.created_at DESC, c.id LIMIT $1",
+                 ORDER BY c.kind = 'conflict' DESC, d.created_at DESC, c.id LIMIT $1",
                 &[&i64::from(limit)],
             )
             .await?;
