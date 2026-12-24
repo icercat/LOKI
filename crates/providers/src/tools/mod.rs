@@ -4,6 +4,7 @@ mod avatar;
 mod clock;
 mod command;
 pub(crate) mod files;
+mod found;
 mod memory;
 mod search;
 pub(crate) mod web;
@@ -96,7 +97,7 @@ pub fn build_tools(
         tools.push(Arc::new(memory::Forget(Arc::clone(memories))));
     }
     if config.web {
-        let found = Arc::<search::Found>::default();
+        let found = Arc::<found::Found>::default();
         let searcher = workshop.searcher.clone();
         tools.push(Arc::new(web::ReadWebPage::new(
             Arc::clone(&found),

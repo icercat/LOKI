@@ -87,7 +87,7 @@ impl Brave {
     /// The address is no setting, or a key could be sent anywhere.
     pub(super) fn at(address: &str, key: &str) -> Result<Self, String> {
         Ok(Self {
-            client: client()?,
+            client: client(address)?,
             address: address.to_owned(),
             key: secret_header(key)?,
         })

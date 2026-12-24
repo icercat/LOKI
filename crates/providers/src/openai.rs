@@ -159,7 +159,7 @@ pub(crate) fn checked_base_url(raw: &str) -> Result<String, String> {
     Ok(raw.trim_end_matches('/').to_owned())
 }
 
-fn is_this_computer(base_url: &str) -> bool {
+pub(crate) fn is_this_computer(base_url: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(base_url) else {
         return false;
     };

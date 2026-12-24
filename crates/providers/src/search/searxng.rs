@@ -43,7 +43,7 @@ struct Found {
 impl SearxNg {
     pub fn new(base_url: &str) -> Result<Self, String> {
         Ok(Self {
-            client: client()?,
+            client: client(base_url)?,
             endpoint: format!("{}/search", checked_base_url(base_url.trim())?),
         })
     }

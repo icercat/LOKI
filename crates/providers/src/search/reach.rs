@@ -10,7 +10,7 @@ use reqwest::{
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
-use crate::tools::web::USER_AGENT;
+use crate::{openai::is_this_computer, tools::web::USER_AGENT};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -51,8 +51,15 @@ impl From<Trouble> for SearchError {
 }
 
 /// Follows no redirect, or the question and the key could end up elsewhere.
-pub fn client() -> Result<Client, String> {
-    Client::builder()
+pub fn client(address: &str) -> Result<Client, String> {
+    let builder = Client::builder();
+    // A proxy could not reach it, and would see the question.
+    let builder = if is_this_computer(address) {
+        builder.no_proxy()
+    } else {
+        builder
+    };
+    builder
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(TIMEOUT)
         .redirect(Policy::none())

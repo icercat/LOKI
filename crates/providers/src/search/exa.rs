@@ -66,7 +66,7 @@ impl Exa {
             .map(|key| secret_header(&format!("Bearer {}", key.trim())))
             .transpose()?;
         Ok(Self {
-            client: client()?,
+            client: client(address)?,
             address: address.to_owned(),
             key,
         })
@@ -234,6 +234,11 @@ fn hits_in(text: &str, asked: usize) -> Option<Vec<Hit>> {
 impl Searcher for Exa {
     fn name(&self) -> &str {
         "Exa"
+    }
+
+    /// Without a key they come as one text, with the pages' own words in it.
+    fn keeps_hits_apart(&self) -> bool {
+        self.key.is_some()
     }
 
     async fn search(&self, question: &str, limit: usize) -> Result<Vec<Hit>, SearchError> {

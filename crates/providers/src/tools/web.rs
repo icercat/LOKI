@@ -2,7 +2,7 @@
 //! whatever a name resolves to or a page redirects to.
 
 use std::{
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     sync::Arc,
     time::Duration,
 };
@@ -19,7 +19,7 @@ use reqwest::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::search::Found;
+use super::found::Found;
 use crate::{
     openai::describe,
     pictures::{Sights, sights_of, with_list},
@@ -32,6 +32,9 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const LINE_WIDTH: usize = 100;
+/// Which pictures a reply shows tells their site something. A page that nobody
+/// said yes to gets to list no more than a few.
+const MAX_FREE_PICTURES: usize = 5;
 
 pub(super) struct ReadWebPage {
     client: Client,
@@ -71,11 +74,29 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
         || (a == 198 && (18..20).contains(&b)))
 }
 
+/// The first half of this computer's own address. The other devices at home
+/// share it, and nothing but a router may keep the world away from them.
+/// Nothing is sent: connecting a UDP socket only chooses a way out.
+fn own_network() -> Option<[u16; 4]> {
+    let socket = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).ok()?;
+    socket
+        .connect(("2001:db8::1".parse::<Ipv6Addr>().ok()?, 9))
+        .ok()?;
+    let IpAddr::V6(own) = socket.local_addr().ok()?.ip() else {
+        return None;
+    };
+    let [a, b, c, d, ..] = own.segments();
+    (0x2000..0x4000).contains(&a).then_some([a, b, c, d])
+}
+
 fn is_public_v6(ip: Ipv6Addr) -> bool {
     if let Some(v4) = ip.to_ipv4_mapped() {
         return is_public_v4(v4);
     }
     let [a, b, ..] = ip.segments();
+    if own_network().is_some_and(|own| own == ip.segments()[..4]) {
+        return false;
+    }
     // Only 2000::/3 is routed. Within it, 6to4 and Teredo can carry a private
     // IPv4 address, and 2001:db8::/32 is for documentation.
     (0x2000..0x4000).contains(&a) && a != 0x2002 && !(a == 0x2001 && (b == 0 || b == 0x0db8))
@@ -270,6 +291,7 @@ impl Tool for ReadWebPage {
         let target: Target = super::parse(arguments)?;
         let url = target.address()?;
         check(&url).map_err(ToolError)?;
+        let is_free = self.found.has(&url);
         let response = self.client.get(url).send().await.map_err(failed)?;
         let status = response.status();
         if !status.is_success() {
@@ -279,7 +301,7 @@ impl Tool for ReadWebPage {
         // Where redirects led, because that is what the page's links build on.
         let address = response.url().clone();
         let bytes = start_of(response).await?;
-        let page = if is_html {
+        let mut page = if is_html {
             tokio::task::spawn_blocking(move || Page::read(&bytes, &address))
                 .await
                 .map_err(|error| ToolError(error.to_string()))?
@@ -287,6 +309,9 @@ impl Tool for ReadWebPage {
         } else {
             Page::plain(&bytes)
         };
+        if is_free {
+            page.sights.pictures.truncate(MAX_FREE_PICTURES);
+        }
         Ok(page.from(target.offset)?.into())
     }
 }

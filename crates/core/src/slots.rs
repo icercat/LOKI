@@ -361,6 +361,11 @@ pub trait Searcher: Send + Sync {
     /// The service that gets to see the question.
     fn name(&self) -> &str;
 
+    /// Whether what a page says can never pass for another hit.
+    fn keeps_hits_apart(&self) -> bool {
+        true
+    }
+
     /// Best first, `limit` at most. Nothing found is not an error.
     async fn search(&self, question: &str, limit: usize) -> Result<Vec<Hit>, SearchError>;
 }
