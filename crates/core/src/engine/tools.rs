@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::{Engine, EngineError, Event, permit::Decision};
 use crate::{
-    components::{GUIDE, fits},
+    components::guide_for,
     memory::{MemoryError, Recalled, day_of},
     new_id, now_ms,
     slots::{MemoryNote, Permission, Tool, ToolCall, ToolSpec},
@@ -72,8 +72,8 @@ impl Engine {
             prompt.push(' ');
             prompt.push_str(TOOL_RULES);
         }
-        if self.shared.settings.components && fits(budget) {
-            prompt.push_str(GUIDE);
+        if self.shared.settings.components {
+            prompt.push_str(&guide_for(budget));
         }
         prompt
     }

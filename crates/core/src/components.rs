@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 
-/// The guide may take one part in this many of the context.
+/// The guides may take one part in this many of the context.
 const GUIDE_SHARE: usize = 7;
 
 /// JSON broken over several lines is dropped, not taken for words.
@@ -12,16 +12,18 @@ const LEFTOVER: [char; 4] = ['[', ']', '}', '"'];
 
 /// What a reader sees of a component, in reading order.
 const SHOWN: &[&str] = &[
-    "title", "prompt", "time", "label", "value", "change", "unit", "text", "note", "columns",
-    "rows", "items", "points", "facts", "options", "fields",
+    "title", "place", "to", "subject", "name", "prompt", "date", "end", "time", "mode", "from",
+    "start", "label", "caption", "value", "max", "low", "high", "sky", "change", "unit", "price",
+    "text", "note", "answer", "why", "good", "bad", "hex", "columns", "rows", "items", "points",
+    "facts", "options", "fields", "days", "legs",
 ];
 
 /// One example line each: small models copy examples better than schemas.
-pub(crate) const GUIDE: &str = r#"
+const BASICS: &str = r#"
 
 When something is easier to look at or press than to read, put components in the reply: a fenced code block with the language ui, one complete JSON object per line. These exist, with these fields only:
 ```ui
-{"type":"stats","items":[{"label":"Spent","value":"$320","change":"-12%","trend":"down"}]}
+{"type":"stats","items":[{"label":"Spent","value":"$320","change":"-12%","trend":"down","points":[410,364,320]}]}
 {"type":"table","title":"Plans","columns":["Name","Price"],"rows":[["Basic",5],["Pro",12]]}
 {"type":"chart","kind":"bar","title":"Sleep","unit":"h","points":[{"label":"Mon","value":7.5}]}
 {"type":"card","title":"Flight","text":"On time","facts":[{"label":"Gate","value":"B4"}]}
@@ -31,12 +33,38 @@ When something is easier to look at or press than to read, put components in the
 {"type":"form","title":"Trip","fields":[{"id":"days","label":"Days","kind":"number","min":1,"max":14,"value":3},{"id":"pace","label":"Pace","kind":"select","options":["Slow","Fast"]}],"submit":"Plan it"}
 {"type":"timer","title":"Tea","seconds":180}
 ```
-A chart is "bar" or "line". A form field is "text", "number", "select", "date", "toggle" or "range". What the user picks or fills in arrives as their next message.
+A chart is "bar" or "line", or "share" for the parts of a whole. A form field is "text", "number", "select", "date", "toggle" or "range". What the user picks or fills in arrives as their next message.
 Use components for figures, comparisons, plans, and questions with a few answers; use plain text for everything else. Write component text in the user's language, use only facts you have, and do not repeat in text what a component shows."#;
 
-/// A small context is better spent on the conversation than on this guide.
-pub(crate) fn fits(budget_tokens: u32) -> bool {
-    GUIDE.len().div_ceil(3) * GUIDE_SHARE <= budget_tokens as usize
+/// For models with the room to pick from more.
+const MORE: &str = r##"
+
+These components exist too:
+```ui
+{"type":"photos","title":"Kyoto","items":[{"src":"web:1a2b3c4d","caption":"The bamboo grove"}]}
+{"type":"compare","title":"Hotels","items":[{"name":"Old town house","price":"$140","text":"per night","src":"web:1a2b3c4d","good":["Near the station"],"bad":["Steep stairs"],"pick":true}]}
+{"type":"steps","title":"Soft eggs","items":[{"title":"Boil them","text":"Straight from the fridge.","seconds":390}]}
+{"type":"draft","to":"Ms Lin","subject":"Friday","text":"Hello,\n\nI will be away on Friday.","options":["Shorter","Warmer"]}
+{"type":"weather","place":"Kyoto","now":14,"sky":"partly","text":"Cool after sunset","days":[{"label":"Fri","low":7,"high":16,"sky":"rain","rain":80}]}
+{"type":"progress","title":"Goals","items":[{"label":"Books","value":14,"max":24,"unit":"books"}]}
+{"type":"route","title":"To the temple","legs":[{"mode":"train","name":"Line 2","from":"Station","to":"Old town","start":"07:40","end":"07:56"}]}
+{"type":"calendar","month":"2027-03","days":[{"date":"2027-03-12","end":"2027-03-14","label":"Parents visit"}],"pick":true}
+{"type":"quiz","title":"Capitals","items":[{"prompt":"Capital of Australia?","options":["Sydney","Canberra"],"answer":"Canberra","why":"It was built to be the capital."}]}
+{"type":"colors","title":"Lantern street","items":[{"name":"Lantern","hex":"#f2b84b"}]}
+```
+A src is an id that read_web_page listed, copied exactly, or the full path of a picture file in an open folder; never a web address, and never one you made up. Leave out photos and src when you have none.
+A sky is "sun", "partly", "cloud", "rain", "storm", "snow" or "fog". A mode is "walk", "train", "bus", "flight", "car", "boat" or "bike". In compare, set pick on the one you would take. In calendar, set pick to let the user choose a free day. A draft is what the user will send as their own words; options are changes they may want."##;
+
+/// As much of the guide as is worth its place: a small context is better spent
+/// on the conversation.
+pub(crate) fn guide_for(budget_tokens: u32) -> String {
+    let fits = |guide: &str| guide.len().div_ceil(3) * GUIDE_SHARE <= budget_tokens as usize;
+    let whole = [BASICS, MORE].concat();
+    match () {
+        () if fits(&whole) => whole,
+        () if fits(BASICS) => BASICS.into(),
+        () => String::new(),
+    }
 }
 
 /// Words of one component, in the order they are shown: enough to find the
@@ -136,10 +164,24 @@ mod tests {
 
     #[test]
     fn every_example_line_is_valid_json() {
-        let lines: Vec<_> = GUIDE.lines().filter(|line| line.starts_with('{')).collect();
-        assert_eq!(lines.len(), 9);
+        let whole = guide_for(u32::MAX);
+        let lines: Vec<_> = whole.lines().filter(|line| line.starts_with('{')).collect();
+        assert_eq!(lines.len(), 19);
         for line in lines {
             serde_json::from_str::<serde_json::Value>(line).unwrap();
         }
+    }
+
+    #[test]
+    fn a_small_context_gets_a_shorter_guide_or_none() {
+        // What is left of a context of 4, 8 and 16 thousand tokens.
+        let lengths = [3_000, 7_000, 14_000].map(|budget| guide_for(budget).len());
+        assert_eq!(lengths, [0, BASICS.len(), BASICS.len() + MORE.len()]);
+    }
+
+    #[test]
+    fn a_picture_is_remembered_by_its_caption() {
+        let reply = "```ui\n{\"type\":\"photos\",\"items\":[{\"src\":\"web:1a2b3c4d\",\"caption\":\"The river\"}]}\n```";
+        assert_eq!(prose(reply), "The river");
     }
 }
