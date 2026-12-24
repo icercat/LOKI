@@ -11,6 +11,7 @@ pnpm install
 cd apps/desktop
 pnpm tauri dev                  # 開發
 pnpm tauri build --bundles app  # 建置 macOS App
+pnpm tauri build --bundles nsis # 建置 Windows 安裝檔，需要在 Windows 上執行
 ```
 
 第一次啟動使用模擬模型，不需要任何服務。Ollama 或其他 OpenAI 相容服務在「設定」切換。
