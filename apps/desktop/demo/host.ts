@@ -504,7 +504,7 @@ const status = (): ServerMessage => ({
   data: {
     status: {
       host_name: "這台電腦",
-      version: "0.3.0",
+      version: "0.3.1",
       model_slot: "openai_compatible",
       model: MODEL,
       model_state: "ready",
