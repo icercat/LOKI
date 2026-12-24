@@ -54,6 +54,9 @@ interface ToolWords {
 /** The tool whose card shows a command. A change to a file has one too. */
 export const COMMAND = "run_command";
 
+/** The tool whose card shows a picture of the screen. */
+export const SCREEN = "look_at_screen";
+
 const TOOLS: Record<string, ToolWords> = {
   current_time: { icon: "clock", doing: "查看時間" },
   remember: { icon: "memory", doing: "記住", shows: "text" },
@@ -64,6 +67,8 @@ const TOOLS: Record<string, ToolWords> = {
   list_folder: { icon: "folder", doing: "查看資料夾", shows: "path" },
   read_file: { icon: "file", doing: "讀取檔案", shows: "path" },
   search_files: { icon: "folderSearch", doing: "在資料夾中找", shows: "text", orElse: "name" },
+  look_at_picture: { icon: "file", doing: "看圖片", shows: "path" },
+  [SCREEN]: { icon: "eye", doing: "看螢幕", ask: "看你的螢幕？", shows: "question" },
   web_search: { icon: "search", doing: "搜尋網路", shows: "question" },
   write_file: { icon: "fileAdd", doing: "寫入檔案", ask: "寫入這個檔案？", shows: "path" },
   edit_file: { icon: "fileEdit", doing: "修改檔案", ask: "修改這個檔案？", shows: "path" },

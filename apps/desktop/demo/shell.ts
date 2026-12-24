@@ -19,6 +19,7 @@ import type {
   VoiceSettings,
   WatchSettings,
 } from "../src/lib/platform";
+import { screens } from "./screens";
 import type { PetView } from "../src/state/pet";
 import type { Character, Theme, ThemeDraft } from "../src/lib/theme";
 import loki from "../src-tauri/themes/loki/theme.json";
@@ -193,6 +194,10 @@ export class DemoShell {
         return this.themes;
       case "theme_avatar":
         return { ...loki.avatar, source: sheet } satisfies Character;
+      case "can_show_screen":
+        return true;
+      case "capture_screens":
+        return screens();
       case "look_now":
       case "last_look":
         return this.look(command === "look_now");

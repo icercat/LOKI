@@ -10,7 +10,7 @@ use crate::{Eyes, pictures::for_a_model};
 
 const MAX_BYTES: u64 = 40 * 1024 * 1024;
 /// Enough to read the text on a screenshot.
-const LONGEST: u32 = 1_536;
+const LONGEST: u32 = 1_920;
 const WHOLE: &str = "Describe this picture, and read out the text in it.";
 
 pub(super) struct LookAtPicture {
@@ -56,21 +56,34 @@ impl Tool for LookAtPicture {
     async fn call(&self, arguments: Value) -> Result<ToolOutput, ToolError> {
         let Asked { path, question } = super::super::parse(arguments)?;
         let places = Arc::clone(&self.places);
-        let jpeg = off_thread(move || {
+        let picture = off_thread(move || {
             let (_, bytes) = load(&places.resolve(&path)?, MAX_BYTES)?;
-            for_a_model(&bytes, LONGEST).map_err(|error| ToolError(error.to_string()))
+            Ok(bytes)
         })
         .await?;
         let question = match question.trim() {
             "" => WHOLE,
             question => question,
         };
-        let seen = self.eyes.look(&jpeg, question).await.map_err(explain)?;
-        match seen.is_empty() {
-            true => Err(ToolError(
-                "the model gave no answer about the picture".into(),
-            )),
-            false => Ok(seen.into()),
-        }
+        seen(&*self.eyes, picture, question).await
+    }
+}
+
+/// What the model says about a picture, whatever kind of file it is.
+pub(in super::super) async fn seen(
+    eyes: &dyn Eyes,
+    picture: Vec<u8>,
+    question: &str,
+) -> Result<ToolOutput, ToolError> {
+    let jpeg = off_thread(move || {
+        for_a_model(&picture, LONGEST).map_err(|error| ToolError(error.to_string()))
+    })
+    .await?;
+    let answer = eyes.look(&jpeg, question).await.map_err(explain)?;
+    match answer.is_empty() {
+        true => Err(ToolError(
+            "the model gave no answer about the picture".into(),
+        )),
+        false => Ok(answer.into()),
     }
 }

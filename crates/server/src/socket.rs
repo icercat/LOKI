@@ -194,6 +194,7 @@ impl Connection {
         let mut opened: Option<String> = None;
         // Set for an avatar, which follows every conversation.
         let mut on_stage = None;
+        let mut screen = None;
 
         loop {
             tokio::select! {
@@ -257,6 +258,9 @@ impl Connection {
                             }
                             if let ClientMessage::ActivityWatch { actions } = &envelope.message {
                                 on_stage = Some(self.state.stage.enter(actions.clone()));
+                            }
+                            if envelope.message == ClientMessage::ScreenOffer {
+                                screen.get_or_insert_with(|| self.state.screens.offer());
                             }
                             let answer = handle(&self.state, peer, envelope.message)
                                 .await
@@ -447,14 +451,19 @@ async fn handle(
             call_id,
             allow,
             lasting,
+            picture,
         } => {
             if lasting && peer.origin() != Origin::Host {
                 return Ok(error("forbidden", "only the host's own app may say that"));
             }
+            let Ok(picture) = picture.map(|picture| STANDARD.decode(picture)).transpose() else {
+                return Ok(error("bad_message", "not a picture"));
+            };
             let reply = Reply {
                 allow,
                 lasting,
                 device: peer.name.clone(),
+                picture,
             };
             engine.answer_tool(&turn_id, &call_id, reply).await;
             ServerMessage::Ok
@@ -513,8 +522,8 @@ async fn handle(
             engine.undo_dream_change(&change_id).await?;
             ServerMessage::Ok
         }
-        // The connection itself takes note of this one.
-        ClientMessage::ActivityWatch { .. } => ServerMessage::Ok,
+        // The connection itself takes note of these.
+        ClientMessage::ActivityWatch { .. } | ClientMessage::ScreenOffer => ServerMessage::Ok,
         // Answered separately because it waits for the model service.
         ClientMessage::StatusGet
         | ClientMessage::SpeechGet { .. }

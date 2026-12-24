@@ -602,3 +602,90 @@ async fn a_host_is_found_only_while_it_lets_other_devices_in() {
     host.stop().await;
     assert_eq!(found_at(port).await, None);
 }
+
+/// Asks to look at the screen, sees a kitten there, and repeats what it reads.
+async fn sharp_eyed_model() -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+    use axum::{Json, Router, response::IntoResponse, routing::post};
+    let asked = std::sync::Arc::<std::sync::Mutex<Vec<Value>>>::default();
+    let heard = std::sync::Arc::clone(&asked);
+    let reply = move |Json(body): Json<Value>| async move {
+        heard.lock().unwrap().push(body.clone());
+        if body["stream"] != true {
+            return Json(json!({"choices": [{"message": {"content": "a kitten"}}]}))
+                .into_response();
+        }
+        let last = body["messages"].as_array().unwrap().last().unwrap().clone();
+        let can_look = body["tools"].to_string().contains("look_at_screen");
+        let delta = match last["role"] == "tool" {
+            true => json!({"content": last["content"]}),
+            false if can_look => json!({"tool_calls": [{"index": 0, "id": "a", "function": {
+                "name": "look_at_screen", "arguments": "{\"question\":\"what is it\"}"
+            }}]}),
+            false => json!({"content": "I cannot look"}),
+        };
+        let delta = json!({"choices": [{"delta": delta}]});
+        let end = json!({"choices": [{"delta": {}, "finish_reason": "stop"}]});
+        format!("data: {delta}\n\ndata: {end}\n\ndata: [DONE]\n\n").into_response()
+    };
+    let router = Router::new().route("/v1/chat/completions", post(reply));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    (format!("http://{address}/v1"), asked)
+}
+
+#[tokio::test]
+async fn the_screen_is_seen_only_as_the_user_shows_it() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let folder = TempDir::new().unwrap();
+    let (url, asked) = sharp_eyed_model().await;
+    let table = format!("kind = \"openai_compatible\"\nbase_url = \"{url}\"\nmodel = \"m\"");
+    HostConfig::load(folder.path()).unwrap();
+    HostConfig::replace_table(folder.path(), "model", &table.parse().unwrap()).unwrap();
+    let host = start(folder.path()).await.unwrap();
+    let (mut owner, _) = Client::connect(&host, OWNER).await;
+    let conversation = owner.new_conversation().await;
+
+    owner.say(&conversation, "t0", "看我的螢幕").await;
+    assert_eq!(owner.finished("t0").await["reply_text"], "I cannot look");
+
+    assert_eq!(owner.ask("screen.offer", Value::Null).await["type"], "ok");
+    let mut picture = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(60, 30, image::Rgb([200, 0, 0]))
+        .write_to(&mut picture, image::ImageFormat::Jpeg)
+        .unwrap();
+    let picture = STANDARD.encode(picture.into_inner());
+    for (turn, allow, picture, said) in [
+        ("t1", false, Some(&picture), "did not allow"),
+        ("t2", true, None, "cannot show its screen"),
+        ("t3", true, Some(&"bm8gcGljdHVyZQ==".to_owned()), "error"),
+        ("t4", true, Some(&picture), "a kitten"),
+    ] {
+        owner.say(&conversation, turn, "看我的螢幕").await;
+        let pending = loop {
+            let message = owner.next().await.expect("a question");
+            let pending = &message["data"]["turn"]["pending"];
+            if !pending.is_null() {
+                break pending.clone();
+            }
+        };
+        assert_eq!(pending["name"], "look_at_screen");
+        let looks = || {
+            let asked = asked.lock().unwrap();
+            let is_look = |body: &&Value| body.to_string().contains("data:image/jpeg");
+            asked.iter().filter(is_look).count()
+        };
+        assert_eq!(looks(), 0, "nothing was shown before the last one");
+        let mut answer = json!({"turn_id": turn, "call_id": pending["call_id"], "allow": allow});
+        if let Some(picture) = picture {
+            answer["picture"] = json!(picture);
+        }
+        owner.ask("turn.approve", answer).await;
+        let reply = owner.finished(turn).await["reply_text"].to_string();
+        assert!(reply.contains(said), "{turn}: {reply}");
+        let trace = owner.ask("turn.trace", json!({"turn_id": turn})).await;
+        assert!(!trace.to_string().contains("/9j/"), "the picture was kept");
+    }
+    drop(owner);
+    host.stop().await;
+}

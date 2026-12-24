@@ -242,6 +242,12 @@ export const setAvatar = ({ shown, size, roams }: AvatarSettings) =>
   invoke<AvatarSettings>("set_avatar", { shown, size, roams });
 export const setWatch = (watch: WatchSettings) => invoke<WatchSettings>("set_watch", { watch });
 export const lookNow = () => invoke<Look>("look_now");
+/** Whether this app can take pictures of the screen. */
+export const canShowScreen = () =>
+  isDesktop ? invoke<boolean>("can_show_screen") : Promise.resolve(false);
+/** Every screen as a JPEG in Base64, the one with this window first, without
+ *  Loki's own windows. Rejects with a message to show. */
+export const captureScreens = () => invoke<string[]>("capture_screens");
 export const loadLastLook = () => invoke<Look | null>("last_look");
 export const onLooked = (follow: (look: Look) => void) =>
   listen<Look>("watch-looked", ({ payload }) => follow(payload));

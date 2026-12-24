@@ -25,6 +25,8 @@ pub struct Reply {
     pub lasting: bool,
     /// The device it was given on.
     pub device: String,
+    /// The screen of that device, when that was the question. Never kept.
+    pub picture: Option<Vec<u8>>,
 }
 
 pub(super) struct Waiting {
@@ -34,6 +36,8 @@ pub(super) struct Waiting {
 
 pub(super) enum Decision {
     Run,
+    /// Look at what the user showed. `None` when the yes came without it.
+    Look(Option<Vec<u8>>),
     Declined,
     Blocked(String),
 }
@@ -193,16 +197,8 @@ impl Engine {
     ) -> Result<Decision, EngineError> {
         match permission {
             Permission::Free => Ok(Decision::Run),
-            Permission::User => {
-                let question = Question {
-                    call,
-                    risk: None,
-                    doubt: None,
-                    may_last: false,
-                    change: None,
-                };
-                self.only_ask(turn, question).await
-            }
+            Permission::User => self.only_ask(turn, plain(call)).await,
+            Permission::Screen => self.ask_to_look(turn, call).await,
             Permission::Change(change) => self.change_file(turn, call, change).await,
             Permission::Both(proposal) => {
                 let decision = self.two_locks(turn, call, proposal).await?;
@@ -280,6 +276,24 @@ impl Engine {
             return Ok(Decision::Declined);
         };
         self.answered(turn, &call_id, reply).await
+    }
+
+    /// The only question where a picture that comes with the answer counts.
+    async fn ask_to_look(
+        &self,
+        turn: &TurnView,
+        call: ToolRequest,
+    ) -> Result<Decision, EngineError> {
+        let call_id = call.call_id.clone();
+        let answered = self.open_question(turn, plain(call)).await?;
+        let Ok(mut reply) = answered.await else {
+            return Ok(Decision::Declined);
+        };
+        let picture = reply.picture.take();
+        Ok(match self.answered(turn, &call_id, reply).await? {
+            Decision::Run => Decision::Look(picture),
+            decision => decision,
+        })
     }
 
     /// The reviewer reads while the user does, so a yes rarely waits for it.
@@ -455,6 +469,17 @@ impl Engine {
         if let Some(running) = active.running.get_mut(&turn.id) {
             running.waiting = None;
         }
+    }
+}
+
+/// A question that each time stands for itself.
+fn plain(call: ToolRequest) -> Question {
+    Question {
+        call,
+        risk: None,
+        doubt: None,
+        may_last: false,
+        change: None,
     }
 }
 

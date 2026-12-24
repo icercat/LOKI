@@ -1,10 +1,11 @@
-import { COMMAND, explainTool } from "../../lib/explain";
+import { COMMAND, explainTool, SCREEN } from "../../lib/explain";
 import type { Question } from "../../protocol/Question";
 import type { TurnView } from "../../protocol/TurnView";
 import { Icon } from "../../ui/Icon";
 import { AskActions } from "./AskActions";
 import { ChangeCard } from "./ChangeCard";
 import { CommandCard } from "./CommandCard";
+import { ScreenCard } from "./ScreenCard";
 import { useAnswer } from "./useAnswer";
 
 /** A tool that wants a yes before it runs. */
@@ -13,6 +14,7 @@ export function ToolCard({ turn }: { turn: TurnView }) {
   if (!request) return null;
   if (request.change) return <ChangeCard turn={turn} change={request.change} />;
   if (request.name === COMMAND) return <CommandCard turn={turn} question={request} />;
+  if (request.name === SCREEN) return <ScreenCard turn={turn} question={request} />;
   return <PlainCard turn={turn} question={request} />;
 }
 

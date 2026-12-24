@@ -303,6 +303,9 @@ pub enum Permission {
     Free,
     /// The user says yes, each time.
     User,
+    /// The user says yes, each time, and the app hands over a picture of the
+    /// screen with it. [`Tool::look`] gets it.
+    Screen,
     /// The user says yes, once or to all changes of files for a while.
     Change(Change),
     /// Two locks: the user says yes, once or for a while, and the reviewer
@@ -323,6 +326,12 @@ pub trait Tool: Send + Sync {
 
     /// Dropping the future cancels the call.
     async fn call(&self, arguments: Value) -> Result<ToolOutput, ToolError>;
+
+    /// Instead of [`Tool::call`] after [`Permission::Screen`]. The picture is a
+    /// JPEG as the app sent it, so anything at all.
+    async fn look(&self, _arguments: Value, _picture: Vec<u8>) -> Result<ToolOutput, ToolError> {
+        Err(ToolError("this tool does not look at the screen".into()))
+    }
 }
 
 /// What a reviewer gets to see. Never a web page, a file or a command's output,

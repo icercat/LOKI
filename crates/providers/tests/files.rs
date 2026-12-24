@@ -29,6 +29,7 @@ fn tools(root: &Path, config: &ToolsConfig, eyes: Option<Arc<dyn Eyes>>) -> Vec<
         inbox: &root.join("data/inbox"),
         searcher: None,
         eyes,
+        screens: &Arc::default(),
         key_names: &[],
     };
     build_tools(config, &workshop).unwrap()

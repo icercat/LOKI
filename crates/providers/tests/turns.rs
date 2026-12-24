@@ -580,6 +580,7 @@ async fn a_tool_that_needs_a_yes_waits_for_it() {
             allow,
             lasting: false,
             device: "test".into(),
+            picture: None,
         };
         engine
             .answer_tool(&turn.id, "another call", say(true))

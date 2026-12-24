@@ -43,6 +43,6 @@ pub use scripted::{Scripted, ScriptedConfig};
 pub use search::{build_search, try_search};
 pub use speech::{LlamaCppSpeaker, LlamaCppSpeakerConfig, OpenAiSpeaker, OpenAiSpeakerConfig};
 pub use tools::{
-    AvatarStage, CommandsConfig, GONE, OnStage, ToolsConfig, Workshop, build_tools, is_deceiving,
-    is_public, risk_of,
+    AvatarStage, CommandsConfig, GONE, Offered, OnStage, Screens, ToolsConfig, Workshop,
+    build_tools, is_deceiving, is_public, risk_of,
 };

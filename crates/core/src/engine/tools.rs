@@ -11,7 +11,7 @@ use crate::{
     components::guide_for,
     memory::{MemoryError, Recalled, day_of},
     new_id, now_ms,
-    slots::{MemoryNote, Permission, Tool, ToolCall, ToolSpec},
+    slots::{MemoryNote, Permission, Tool, ToolCall, ToolError, ToolOutput, ToolSpec},
 };
 
 const TOOL_RULES: &str = "Use the tools you are given when they help. \
@@ -27,6 +27,8 @@ in another way. Tell the user, who sees the command and can run it themselves. I
 
 const STUCK: &str = "you did exactly this several times in a row. Do something else, or answer \
 with what you have";
+const NOT_SHOWN: &str = "the user agreed on a device that cannot show its screen. It works in Loki's \
+app on the computer to look at";
 const CUT: &str = "your message was too long and was cut off. Do it in smaller pieces";
 
 pub(super) type Recall = Option<Result<Vec<Recalled>, MemoryError>>;
@@ -239,8 +241,13 @@ impl Engine {
                 match self.decide(turn, request, permission).await? {
                     Decision::Run => {
                         self.advance(turn, TurnStatus::RunningTool).await?;
-                        self.run_tool(tool, arguments).await
+                        self.finish_tool(tool.call(arguments).await)
                     }
+                    Decision::Look(Some(picture)) => {
+                        self.advance(turn, TurnStatus::RunningTool).await?;
+                        self.finish_tool(tool.look(arguments, picture).await)
+                    }
+                    Decision::Look(None) => (ToolOutcome::Failed, NOT_SHOWN.to_owned()),
                     Decision::Declined => (
                         ToolOutcome::Denied,
                         "the user did not allow this".to_owned(),
@@ -266,8 +273,8 @@ impl Engine {
         })
     }
 
-    async fn run_tool(&self, tool: &Arc<dyn Tool>, arguments: Value) -> (ToolOutcome, String) {
-        match tool.call(arguments).await {
+    fn finish_tool(&self, result: Result<ToolOutput, ToolError>) -> (ToolOutcome, String) {
+        match result {
             Ok(output) => {
                 if let Some(action) = output.play {
                     self.emit(Event::AvatarPlay(action));

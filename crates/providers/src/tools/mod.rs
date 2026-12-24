@@ -6,6 +6,7 @@ mod command;
 pub(crate) mod files;
 mod found;
 mod memory;
+mod screen;
 mod search;
 mod signs;
 pub(crate) mod web;
@@ -27,6 +28,7 @@ use crate::Eyes;
 pub use avatar::{AvatarStage, OnStage};
 pub use command::{CommandsConfig, risk_of};
 pub use files::GONE;
+pub use screen::{Offered, Screens};
 pub use signs::is_deceiving;
 pub use web::is_public;
 
@@ -72,6 +74,8 @@ pub struct Workshop<'a> {
     pub searcher: Option<Arc<dyn Searcher>>,
     /// Looks at pictures. `None` without a real model.
     pub eyes: Option<Arc<dyn Eyes>>,
+    /// Whether some app could show the user's screen.
+    pub screens: &'a Arc<Screens>,
     /// Names of the environment variables that hold Loki's keys.
     pub key_names: &'a [String],
 }
@@ -110,6 +114,12 @@ pub fn build_tools(
         }
     }
     tools.extend(files::build(config, workshop)?);
+    if let Some(eyes) = &workshop.eyes {
+        tools.push(Arc::new(screen::LookAtScreen {
+            screens: Arc::clone(workshop.screens),
+            eyes: Arc::clone(eyes),
+        }));
+    }
     // A folder on a disk that is away must not keep Loki from starting.
     let present: Vec<PathBuf> = commands
         .folders

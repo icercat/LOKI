@@ -97,6 +97,7 @@ async fn ask_for(
                 allow: true,
                 lasting: true,
                 device: "test".into(),
+                picture: None,
             };
             let call_id = question.call.call_id.clone();
             engine.answer_tool(&id, &call_id, reply).await;
@@ -121,6 +122,7 @@ fn engine(root: &Path) -> Engine {
         inbox: &data.join("inbox"),
         searcher: None,
         eyes: None,
+        screens: &Arc::default(),
         key_names: &[],
     };
     let config = ToolsConfig {

@@ -86,6 +86,7 @@ fn check_tools(config: &HostConfig, data_dir: &Path, secret: Secret) -> Result<(
         searcher: None,
         // A model that does not work is a problem of its own.
         eyes: build_eyes(&config.model, secret).unwrap_or_default(),
+        screens: &Arc::default(),
         key_names: &[],
     };
     let failed = |message| SlotError {

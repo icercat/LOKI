@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { useAnswer } from "./useAnswer";
 
 interface Props extends ReturnType<typeof useAnswer> {
@@ -5,9 +6,25 @@ interface Props extends ReturnType<typeof useAnswer> {
   once: string;
   /** What a yes for longer covers. */
   lasting?: string;
+  /** Goes with a yes. */
+  picture?: string;
+  /** `false` while there is nothing to agree to yet. */
+  canAllow?: boolean;
+  /** Between no and yes. */
+  children?: ReactNode;
 }
 
-export function AskActions({ answer, isAnswered, mayLast, no = "不允許", once, lasting }: Props) {
+export function AskActions({
+  answer,
+  isAnswered,
+  mayLast,
+  no = "不允許",
+  once,
+  lasting,
+  picture,
+  canAllow = true,
+  children,
+}: Props) {
   return (
     <div className="ask-actions">
       <button
@@ -18,12 +35,13 @@ export function AskActions({ answer, isAnswered, mayLast, no = "不允許", once
       >
         {no}
       </button>
+      {children}
       {lasting && mayLast && (
         <button
           type="button"
           className="button"
           disabled={isAnswered}
-          onClick={() => void answer(true, true)}
+          onClick={() => void answer(true, { isLasting: true })}
         >
           {lasting}
         </button>
@@ -31,8 +49,8 @@ export function AskActions({ answer, isAnswered, mayLast, no = "不允許", once
       <button
         type="button"
         className="button button-key"
-        disabled={isAnswered}
-        onClick={() => void answer(true)}
+        disabled={isAnswered || !canAllow}
+        onClick={() => void answer(true, { picture })}
       >
         {once}
       </button>

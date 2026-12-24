@@ -18,6 +18,7 @@ fn tools() -> Vec<Arc<dyn Tool>> {
         data_dir: std::path::Path::new("."),
         inbox: std::path::Path::new("./inbox"),
         eyes: None,
+        screens: &Arc::default(),
         searcher: build_search(&Table::new(), &|_| None).unwrap(),
         key_names: &[],
     };

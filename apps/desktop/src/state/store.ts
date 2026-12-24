@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { HostLink, type LinkState, RequestError, type Welcome } from "../lib/socket";
-import { loadSession, type Session } from "../lib/platform";
+import { canShowScreen, loadSession, type Session } from "../lib/platform";
 import type { ServerMessage } from "../protocol/ServerMessage";
 import type { TurnView } from "../protocol/TurnView";
 import { EMPTY, NO_TRUST, patchyTurns, reduce, type Timeline } from "./reduce";
@@ -87,6 +87,13 @@ async function attempt<T>(action: () => Promise<T>): Promise<T | null> {
 
 const refreshStatus = () => void ask({ type: "status.get" }).catch(() => undefined);
 
+/** Lets the model ask to look. A host that is older than this says no. */
+async function offerScreen(): Promise<void> {
+  if (await canShowScreen().catch(() => false)) {
+    await ask({ type: "screen.offer" }).catch(() => undefined);
+  }
+}
+
 export function connect(session: Session): void {
   link?.close();
   link = null;
@@ -101,6 +108,7 @@ export function connect(session: Session): void {
     onWelcome: (welcome) => {
       set({ welcome });
       refreshStatus();
+      void offerScreen();
       void home.resume();
     },
     onMessage: receive,
@@ -229,9 +237,25 @@ export async function sendMessage(text: string): Promise<boolean> {
 export const stopTurn = (id: string) =>
   attempt(() => ask({ type: "turn.cancel", data: { turn_id: id } }));
 
-export const answerTool = (turnId: string, callId: string, allow: boolean, lasting = false) =>
+/** What may come with a yes. */
+export interface Given {
+  /** Whether it covers what follows for a while. */
+  isLasting?: boolean;
+  /** The screen, when that was the question: a JPEG in Base64. */
+  picture?: string;
+}
+
+export const answerTool = (
+  turnId: string,
+  callId: string,
+  allow: boolean,
+  { isLasting = false, picture }: Given = {},
+) =>
   attempt(() =>
-    ask({ type: "turn.approve", data: { turn_id: turnId, call_id: callId, allow, lasting } }),
+    ask({
+      type: "turn.approve",
+      data: { turn_id: turnId, call_id: callId, allow, lasting: isLasting, picture },
+    }),
   );
 
 /** Everything in the open conversation asks again from now on. */

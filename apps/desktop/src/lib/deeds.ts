@@ -42,6 +42,7 @@ const TELL: Record<string, (detail: string, change?: FileChange) => Told> = {
   web_search: (detail) => ({ verb: "搜尋", object: detail }),
   read_web_page: (detail) => ({ verb: "讀", object: siteOf(detail) }),
   read_file: (detail) => ({ verb: "讀", object: nameOf(detail) }),
+  look_at_picture: (detail) => ({ verb: "看圖片", object: nameOf(detail) }),
   list_folder: (detail) => ({ verb: "看資料夾", object: nameOf(detail.replace(/[\\/]+$/, "")) }),
   search_files: (detail) => ({ verb: "在資料夾找", object: `「${detail}」` }),
   write_file: (detail, change) => ({

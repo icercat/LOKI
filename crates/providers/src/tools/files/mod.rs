@@ -23,6 +23,7 @@ use self::folders::Places;
 use super::{ToolsConfig, Workshop};
 
 pub(crate) use folders::Folders;
+pub(super) use look::seen;
 
 /// Follows the id of a conversation whose files are about to be deleted. From
 /// then on nobody reads them, even if one cannot be deleted yet.

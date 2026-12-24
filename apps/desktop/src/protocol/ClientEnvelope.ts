@@ -5,7 +5,12 @@ export type ClientEnvelope = { v: number, request_id?: string, } & ({ "type": "h
  * The yes also covers what follows for a while. Only the host's own app
  * may say this, and only where the question offered it.
  */
-lasting: boolean, } } | { "type": "trust.end", "data": { conversation_id: string, } } | { "type": "memory.list" } | { "type": "memory.remove", "data": { id: string, } } | { "type": "dream.start" } | { "type": "dream.undo", "data": { change_id: string, } } | { "type": "activity.watch", "data": { actions: Array<string>, } } | { "type": "speech.get", "data": { text: string, } } | { "type": "transcript.get", "data": { 
+lasting: boolean, 
+/**
+ * What the user agreed to show, when the question was about their
+ * screen: a JPEG in Base64. The host can only wait for it.
+ */
+picture?: string, } } | { "type": "screen.offer" } | { "type": "trust.end", "data": { conversation_id: string, } } | { "type": "memory.list" } | { "type": "memory.remove", "data": { id: string, } } | { "type": "dream.start" } | { "type": "dream.undo", "data": { change_id: string, } } | { "type": "activity.watch", "data": { actions: Array<string>, } } | { "type": "speech.get", "data": { text: string, } } | { "type": "transcript.get", "data": { 
 /**
  * Base64.
  */
