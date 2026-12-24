@@ -12,8 +12,8 @@ use crate::Outcome;
 pub enum ServiceCommand {
     /// Copy Loki to a fixed place, start it now and with every start of Windows.
     Install {
-        /// 0.0.0.0:8765 lets devices on private networks in, 127.0.0.1:8765 nobody.
-        #[arg(long, default_value = "0.0.0.0:8765")]
+        /// 0.0.0.0:25654 lets devices on private networks in, 127.0.0.1:25654 nobody.
+        #[arg(long, default_value = "0.0.0.0:25654")]
         listen: SocketAddr,
     },
     /// Stop it and undo all of that. Conversations and settings stay.
@@ -308,9 +308,9 @@ mod tests {
             r"PC\A&B",
             Path::new(r"C:\a b\loki-server.exe"),
             Path::new("data & more"),
-            "0.0.0.0:8765".parse().unwrap(),
+            "0.0.0.0:25654".parse().unwrap(),
         );
         assert!(task.contains(r"<UserId>PC\A&amp;B</UserId>"));
-        assert!(task.contains("--data-dir &quot;data &amp; more&quot; run --listen 0.0.0.0:8765"));
+        assert!(task.contains("--data-dir &quot;data &amp; more&quot; run --listen 0.0.0.0:25654"));
     }
 }

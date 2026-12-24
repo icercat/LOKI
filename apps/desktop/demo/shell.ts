@@ -3,13 +3,15 @@ import type {
   CodexState,
   CommandSettings,
   Exam,
+  FileSettings,
   HearingSettings,
   HelperJob,
   HelperView,
   Look,
-  MemorySettings,
+  MemoryChange,
   ModelChange,
   Outing,
+  SearchChange,
   Session,
   Settings,
   TelemetryStatus,
@@ -105,11 +107,13 @@ export class DemoShell {
     mode: "embedded",
     remote_url: "",
     model: { kind: "openai_compatible", base_url: "http://127.0.0.1:11434/v1", model: "qwen3.8:27b", key_url: null },
-    memory: { kind: "lexical", base_url: "", model: "" },
+    memory: { kind: "lexical", base_url: "", model: "", has_key: false },
     dream: { enabled: true, idle_minutes: 30 },
     voice: { kind: "off", base_url: "" },
     hearing: { kind: "off", base_url: "" },
     commands: { enabled: true, folders: ["D:\\code\\garden"], reviewer: "" },
+    files: { folders: ["D:\\notes"], write: true },
+    search: { kind: "exa", base_url: "", has_key: false },
     exam: EXAM,
     avatar: { shown: true, size: 150, roams: true },
     watch: { enabled: false, every_minutes: 5, model: "", service: "" },
@@ -132,10 +136,12 @@ export class DemoShell {
   };
 
   private pet: PetView = NO_PET;
+  private picked = 0;
 
   private helpers: Record<HelperJob, HelperView> = {
     voice: helper(4_240_831_579, 4500),
     hearing: helper(514_555_811, 0),
+    memory: helper(662_317_943, 0),
   };
 
   constructor(
@@ -172,7 +178,7 @@ export class DemoShell {
       case "telemetry_status":
         return this.telemetry;
       case "list_models":
-        return ["qwen3.8:27b", "qwen3.6:27b", "gemma4:e2b"];
+        return ["qwen3.8:27b", "qwen3.6:27b", "gemma4:e2b", "snowflake-arctic-embed2:latest"];
       case "theme":
         return this.themes.find(({ id }) => id === this.theme);
       case "themes":
@@ -224,6 +230,11 @@ export class DemoShell {
   }
 
   /** A download that moves on each time somebody looks. */
+  /** Without its helper, memory still compares words. */
+  private without(job: HelperJob) {
+    return job === "memory" ? { ...this.settings.memory, kind: "lexical" } : { kind: "off", base_url: "" };
+  }
+
   private help(command: string, job: HelperJob): HelperView {
     const known = this.helpers[job];
     const installing = command === "helper_install" || (command === "helper_status" && known.installing);
@@ -249,9 +260,11 @@ export class DemoShell {
         this.settings = { ...this.settings, model: { kind, base_url, model, key_url: null } };
         return session();
       }
-      case "apply_memory":
-        this.settings = { ...this.settings, memory: args.change as MemorySettings };
+      case "apply_memory": {
+        const { api_key, ...memory } = args.change as MemoryChange;
+        this.settings = { ...this.settings, memory: { ...memory, has_key: api_key !== null } };
         return session();
+      }
       case "helper_status":
       case "helper_install":
       case "helper_pause":
@@ -260,7 +273,7 @@ export class DemoShell {
         const job = args.job as HelperJob;
         const { bytes, vram_mb } = this.helpers[job];
         this.helpers = { ...this.helpers, [job]: helper(bytes, vram_mb) };
-        this.settings = { ...this.settings, [job]: { kind: "off", base_url: "" } };
+        this.settings = { ...this.settings, [job]: this.without(job) };
         return session();
       }
       case "apply_voice":
@@ -275,14 +288,25 @@ export class DemoShell {
       case "apply_commands":
         this.settings = { ...this.settings, commands: args.change as CommandSettings };
         return session();
+      case "apply_files":
+        this.settings = { ...this.settings, files: args.change as FileSettings };
+        return session();
+      case "apply_search": {
+        const { kind, base_url, api_key } = args.change as SearchChange;
+        const { search } = this.settings;
+        const has_key = api_key !== null || (search.has_key && search.kind === kind);
+        this.settings = { ...this.settings, search: { kind, base_url, has_key } };
+        return session();
+      }
       case "pick_folder":
-        return `D:\\code\\project-${this.settings.commands.folders.length + 1}`;
+        this.picked += 1;
+        return `D:\\code\\project-${this.picked}`;
       case "examine_reviewer":
         this.settings = { ...this.settings, exam: EXAM };
         return { exam: EXAM, session: session() };
       case "set_sharing": {
         const sharing = Boolean(args.sharing);
-        this.settings = { ...this.settings, sharing, addresses: sharing ? ["192.168.1.20:8765"] : [] };
+        this.settings = { ...this.settings, sharing, addresses: sharing ? ["192.168.1.20:25654"] : [] };
         return session();
       }
       case "set_avatar": {

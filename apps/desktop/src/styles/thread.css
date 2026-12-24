@@ -389,6 +389,11 @@ button.rail-stop[aria-pressed="true"] {
   animation: arrive var(--dur) var(--ease-out);
 }
 
+/* Lines of a file need the room. */
+.ask.is-wide {
+  max-width: 600px;
+}
+
 .ask-main {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -461,12 +466,13 @@ button.rail-stop[aria-pressed="true"] {
   color: var(--negative);
 }
 
-/* ── Commands run without asking, for a while ────────────── */
+/* ── What may go on without asking, for a while ──────────── */
 
 .trust {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
   padding: 3px 3px 3px 12px;
   border-radius: 10px;
   font-size: 13px;
@@ -475,6 +481,11 @@ button.rail-stop[aria-pressed="true"] {
   color: var(--ink-2);
   background: var(--well);
   box-shadow: var(--e-well);
+}
+
+.trust-words {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ask-actions {
@@ -519,10 +530,12 @@ button.rail-stop[aria-pressed="true"] {
 }
 
 .composer-card {
+  position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: 6px;
-  padding: 6px 6px 6px 16px;
+  padding: 6px;
   border-radius: 18px;
   background: var(--float);
   box-shadow: var(--e1);

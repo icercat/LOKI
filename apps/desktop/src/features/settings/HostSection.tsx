@@ -44,7 +44,7 @@ export function HostSection({ values, onChanged }: Props) {
     event.preventDefault();
     const url = hostUrl(address);
     if (!url) {
-      setProblem("位址格式不正確，例如 192.168.1.5:8765");
+      setProblem("位址格式不正確，例如 192.168.1.5:25654");
       return;
     }
     try {
@@ -76,7 +76,7 @@ export function HostSection({ values, onChanged }: Props) {
             <input
               className="input data"
               value={address}
-              placeholder="192.168.1.5:8765"
+              placeholder="192.168.1.5:25654"
               spellCheck={false}
               onChange={(event) => setAddress(event.target.value)}
             />

@@ -9,7 +9,15 @@ lasting: boolean, } } | { "type": "trust.end", "data": { conversation_id: string
 /**
  * Base64.
  */
-audio: string, media_type: string, } } | { "type": "picture.get", "data": { turn_id: string, 
+audio: string, media_type: string, } } | { "type": "file.add", "data": { conversation_id: string, name: string, 
+/**
+ * Base64, at most 1 MB of the file at a time.
+ */
+data: string, 
+/**
+ * Where the earlier parts went, to add another one to them.
+ */
+path: string | null, } } | { "type": "picture.get", "data": { turn_id: string, 
 /**
  * `web:` and an id from a page that was read, or the path of a file.
  */

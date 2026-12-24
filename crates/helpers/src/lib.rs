@@ -1,5 +1,5 @@
 //! Programs that Loki fetches and runs by itself, so nobody has to know what
-//! llama.cpp is to hear Loki talk.
+//! llama.cpp is to hear Loki talk or to be remembered.
 
 mod catalog;
 mod run;
@@ -21,6 +21,8 @@ pub enum Job {
     Voice,
     /// Writes down what is said.
     Hearing,
+    /// Finds memories by what they mean.
+    Memory,
 }
 
 #[derive(Debug, Error)]

@@ -5,6 +5,7 @@ import "./styles/controls.css";
 import "./styles/surfaces.css";
 import "./styles/app.css";
 import "./styles/thread.css";
+import "./styles/steps.css";
 import "./styles/genui.css";
 import "./styles/genui-photos.css";
 import "./styles/genui-more.css";

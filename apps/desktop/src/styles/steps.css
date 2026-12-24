@@ -1,0 +1,282 @@
+/* ── What Loki did on the way: an open list above the reply ─ */
+
+.deeds {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 2px;
+  font-size: 13.5px;
+  line-height: 20px;
+}
+
+.deeds ol {
+  width: 100%;
+}
+
+.deed {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 28px;
+  min-width: 0;
+  white-space: nowrap;
+  color: var(--ink-3);
+  animation: arrive var(--dur) var(--ease-out);
+}
+
+.deed > svg {
+  flex: none;
+}
+
+.deed-words {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.deed-object {
+  margin-left: 2px;
+  color: var(--ink);
+}
+
+.deed-object.data {
+  font-size: 12.5px;
+}
+
+.deed-note {
+  flex: none;
+}
+
+.deed-note.is-failed,
+.deed-note.is-blocked {
+  color: var(--negative);
+}
+
+/* As wide as its words, with its first letter on the edge of the text. */
+.deeds-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  margin-left: -8px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  transition:
+    background-color var(--dur-fast) ease-out,
+    color var(--dur-fast) ease-out;
+}
+
+.deeds-toggle:hover {
+  color: var(--ink);
+  background: var(--wash);
+}
+
+.deeds-toggle svg {
+  transition: transform var(--dur) var(--ease-out);
+}
+
+.deeds-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+/* ── How a file changes ──────────────────────────────────── */
+
+.diff {
+  grid-column: 1 / -1;
+  /* Leaves room for the name above and the answers below. */
+  max-height: clamp(120px, 100dvh - 440px, 320px);
+  padding: 5px 0;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
+  background: var(--well);
+  box-shadow: var(--e-well);
+  overflow-y: auto;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.diff-line {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  min-height: 1.6em;
+  padding-right: 11px;
+}
+
+.diff-sign {
+  text-align: center;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.diff-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff-line.is-added {
+  color: var(--ink);
+  background: var(--added-bg);
+}
+
+.diff-line.is-added .diff-sign,
+.extent-added {
+  color: var(--positive);
+}
+
+.diff-line.is-removed {
+  color: var(--ink);
+  background: var(--removed-bg);
+}
+
+.diff-line.is-removed .diff-sign,
+.extent-removed {
+  color: var(--negative);
+}
+
+.diff-line.is-gap {
+  color: var(--ink-3);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.sheet .diff {
+  max-height: 200px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.extent {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.ask-title .extent,
+.phase-facts .extent {
+  margin-left: 9px;
+}
+
+/* ── Files that go with a message ────────────────────────── */
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+  color: var(--ink);
+  background: var(--raised);
+  box-shadow: var(--e1);
+}
+
+.chip > svg {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.chip-name {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chip-note {
+  flex: none;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+.chip.is-bad .chip-note,
+.chip.is-bad > svg {
+  color: var(--negative);
+}
+
+.chip-remove {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-right: -6px;
+  border-radius: 6px;
+  color: var(--ink-3);
+}
+
+.chip-remove:hover {
+  color: var(--ink);
+  background: var(--wash);
+}
+
+.chip .meter {
+  position: absolute;
+  right: 9px;
+  bottom: 2px;
+  left: 9px;
+  height: 2px;
+}
+
+/* In a message they lie in it, not on it. */
+.said .chip {
+  background: var(--well);
+  box-shadow: var(--e-tray);
+}
+
+.said p + .chips {
+  margin: 8px 0 3px;
+}
+
+.composer-files {
+  flex: 0 0 100%;
+  padding: 3px 3px 2px;
+}
+
+/* ── Files held over the conversation ────────────────────── */
+
+.thread-scroll {
+  transition: opacity var(--dur) ease-out;
+}
+
+.is-catching .thread-scroll {
+  opacity: 0.4;
+}
+
+/* Lies over the field, so that nothing moves under the pointer. */
+.composer-catch {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: inherit;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--float);
+  box-shadow: inset 0 0 0 1.5px var(--focus);
+  pointer-events: none;
+  animation: fade-in var(--dur-fast) ease-out;
+}

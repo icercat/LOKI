@@ -1,16 +1,32 @@
+import { splitFiles } from "../src/lib/files";
+import type { FileChange } from "../src/protocol/FileChange";
 import type { StepDetail } from "../src/protocol/StepDetail";
 import type { Risk } from "../src/protocol/Risk";
 import type { TurnError } from "../src/protocol/TurnError";
 import type { Verdict } from "../src/protocol/Verdict";
 import { SCENES } from "./scenes";
+import { TASKS } from "./tasks";
 
 const FOLDER = "D:\\code\\garden";
+
+export interface Tool {
+  name: string;
+  arguments: Record<string, string>;
+  asks: boolean;
+  output: string;
+  /** What it would do to a file. */
+  change?: FileChange;
+  /** Milliseconds. */
+  takes?: number;
+}
 
 export interface Line {
   match: RegExp;
   reply: string;
   reasoning?: string;
-  tool?: { name: string; arguments: Record<string, string>; asks: boolean; output: string };
+  tool?: Tool;
+  /** For work that takes more than one step. */
+  tools?: Tool[];
   /** For a command: what the reviewer thinks of it. */
   review?: { verdict: Verdict; why: string; risk?: Risk };
   /** What to say when the reviewer stopped it. */
@@ -28,6 +44,7 @@ const ui = (...components: object[]): string =>
   ["```ui", ...components.map((component) => JSON.stringify(component)), "```"].join("\n");
 
 export const LINES: Line[] = [
+  ...TASKS,
   ...SCENES,
   {
     match: /斷線/,
@@ -246,7 +263,7 @@ export const LINES: Line[] = [
     reply: `Loki。住在你的電腦裡，不是搶王座的那個。\n\n${ui({
       type: "choices",
       prompt: "可以從這裡開始",
-      options: ["看看京都的照片", "幫我搜尋京都的文章", "幫我選住的地方", "這週花了多少錢", "教我做溏心蛋", "找出最大的檔案"],
+      options: ["看看京都的照片", "把週末的展覽整理進筆記", "幫我選住的地方", "這週花了多少錢", "教我做溏心蛋", "找出最大的檔案"],
     })}`,
   },
   {
@@ -254,6 +271,7 @@ export const LINES: Line[] = [
     reply: `這裡的回覆是預先寫好的。試試下面幾句。\n\n${ui({
       type: "choices",
       options: [
+        "把週末的展覽整理進筆記",
         "看看京都的照片",
         "幫我搜尋京都的文章",
         "幫我選住的地方",
@@ -294,7 +312,13 @@ export const lineFor = (text: string): Line => LINES.find(({ match }) => match.t
 
 export function fill(text: string, message: string): string {
   const now = new Date().toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit" });
-  return text.replaceAll("{now}", now).replaceAll("{message}", message).replaceAll('"{seconds}"', String(minutesIn(message) * 60));
+  const file = splitFiles(message).files.at(-1);
+  return text
+    .replaceAll("{file}", file?.path ?? "")
+    .replaceAll("{name}", file?.name ?? "")
+    .replaceAll("{now}", now)
+    .replaceAll("{message}", message)
+    .replaceAll('"{seconds}"', String(minutesIn(message) * 60));
 }
 
 export type Detail = StepDetail;

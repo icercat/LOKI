@@ -4,25 +4,20 @@ import { useTheme } from "../../lib/theme";
 import type { Question } from "../../protocol/Question";
 import type { TraceStep } from "../../protocol/TraceStep";
 import type { TurnView } from "../../protocol/TurnView";
-import { answerTool, useLoki } from "../../state/store";
+import { useLoki } from "../../state/store";
 import { Icon } from "../../ui/Icon";
+import { AskActions } from "./AskActions";
+import { useAnswer } from "./useAnswer";
 
 const COPIED_MS = 2_000;
 const NO_STEPS: readonly TraceStep[] = [];
 
 /** A command that waits for a yes: first why, then exactly what. */
 export function CommandCard({ turn, question }: { turn: TurnView; question: Question }) {
-  const [isAnswered, setAnswered] = useState(false);
+  const asked = useAnswer(turn);
   const name = useTheme((state) => state.theme.name);
-  const isOwner = useLoki((state) => state.welcome?.owner === true);
   const { reason, folder, detail } = explainTool(question);
   const { risk, doubt } = question;
-
-  const answer = async (allow: boolean, isLasting = false) => {
-    setAnswered(true);
-    const sent = await answerTool(turn.id, question.call_id, allow, isLasting);
-    if (sent === null) setAnswered(false);
-  };
 
   return (
     <div className="ask" role="group" aria-label={`執行指令：${reason}`}>
@@ -54,34 +49,7 @@ export function CommandCard({ turn, question }: { turn: TurnView; question: Ques
           </p>
         )}
       </div>
-      <div className="ask-actions">
-        <button
-          type="button"
-          className="button"
-          disabled={isAnswered}
-          onClick={() => void answer(false)}
-        >
-          不允許
-        </button>
-        {question.may_last && isOwner && (
-          <button
-            type="button"
-            className="button"
-            disabled={isAnswered}
-            onClick={() => void answer(true, true)}
-          >
-            允許 15 分鐘
-          </button>
-        )}
-        <button
-          type="button"
-          className="button button-key"
-          disabled={isAnswered}
-          onClick={() => void answer(true)}
-        >
-          允許一次
-        </button>
-      </div>
+      <AskActions {...asked} once="允許一次" lasting="允許 15 分鐘" />
     </div>
   );
 }

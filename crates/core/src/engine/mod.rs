@@ -2,9 +2,11 @@
 //! database is the queue, so queued turns are never held only in memory.
 
 mod permit;
+mod record;
 mod run;
 mod sleep;
 mod tools;
+mod work;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -29,9 +31,10 @@ use crate::{
     store::{Accepted, NewTurn, Outcome, Store, StoreError, stage_of},
 };
 
-pub use permit::Reply;
+pub use permit::{Reply, Trusts};
 use permit::{Trusted, Waiting};
 pub use sleep::{DreamError, Dreamer};
+use work::Work;
 
 const EVENT_BUFFER: usize = 4096;
 /// How long a worker outlasts a database that stopped answering.
@@ -54,10 +57,10 @@ pub enum Event {
         conversation_id: String,
         step: TraceStep,
     },
-    /// Commands may run without asking for this much longer, or no longer.
+    /// What may go on without asking for how much longer.
     TrustChanged {
         conversation_id: String,
-        trusted_ms: Option<i64>,
+        left: Trusts,
     },
     /// `None` when one that was asked for came to nothing.
     Dreamt(Option<DreamReport>),
@@ -79,8 +82,7 @@ pub enum Origin {
 pub struct Snapshot {
     pub conversation: Conversation,
     pub turns: Vec<TurnView>,
-    /// How much longer its commands run without asking.
-    pub trusted_ms: Option<i64>,
+    pub trusted: Trusts,
 }
 
 #[derive(Debug, Error)]
@@ -124,6 +126,8 @@ struct Active {
     working: HashSet<String>,
     running: HashMap<String, Running>,
     trusted: Trusted,
+    /// What a turn found out, for the next one of its conversation to go on with.
+    handed_over: HashMap<String, (String, Work)>,
     /// Turns the host's own app started. Only these profit from a lasting yes.
     at_host: HashSet<String>,
     /// When somebody last talked or was answered.
@@ -139,6 +143,7 @@ impl Default for Active {
             working: HashSet::new(),
             running: HashMap::new(),
             trusted: Trusted::default(),
+            handed_over: HashMap::new(),
             at_host: HashSet::new(),
             stirred: Instant::now(),
             dreaming: None,
@@ -223,6 +228,7 @@ impl Engine {
                 }
             }
             active.trusted.end(id);
+            active.handed_over.remove(id);
             active.wake_up();
         }
         self.shared.parts.store.delete_conversation(id).await?;
@@ -262,6 +268,12 @@ impl Engine {
             .store
             .accept_retry(turn_id, retry_of, device)
             .await?;
+        // The work that was handed to the first try is for this one now.
+        if let Some((meant_for, _)) = active.handed_over.get_mut(&accepted.turn.conversation_id)
+            && meant_for == retry_of
+        {
+            *meant_for = accepted.turn.id.clone();
+        }
         self.announce(&mut active, accepted, origin).await
     }
 
@@ -348,7 +360,7 @@ impl Engine {
         Ok(Snapshot {
             conversation,
             turns,
-            trusted_ms: active.trusted.left_ms(id),
+            trusted: active.trusted.left(id),
         })
     }
 

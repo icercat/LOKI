@@ -65,7 +65,7 @@ describe("phasesOf", () => {
 });
 
 it("accepts host addresses the way people write them", () => {
-  expect(hostUrl("192.168.1.5")).toBe("ws://192.168.1.5:8765/v1/ws");
+  expect(hostUrl("192.168.1.5")).toBe("ws://192.168.1.5:25654/v1/ws");
   expect(hostUrl(" mac-mini.local:9000 ")).toBe("ws://mac-mini.local:9000/v1/ws");
   expect(hostUrl("http://mac-mini.local:9000/")).toBe("ws://mac-mini.local:9000/v1/ws");
   expect(hostUrl("wss://loki.example/v1/ws")).toBe("wss://loki.example/v1/ws");

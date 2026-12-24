@@ -20,6 +20,8 @@ export interface Settings {
   hearing: HearingSettings;
   dream: DreamSettings;
   commands: CommandSettings;
+  files: FileSettings;
+  search: SearchSettings;
   /** `null` until the reviewer was tested. */
   exam: Exam | null;
   avatar: AvatarSettings;
@@ -48,9 +50,19 @@ export interface DreamSettings {
 }
 
 export interface MemorySettings {
-  kind: "lexical" | "openai_compatible" | "off";
+  kind: "lexical" | "built_in" | "openai_compatible" | "off";
   base_url: string;
   model: string;
+  /** Whether a key for this address is stored. */
+  has_key: boolean;
+}
+
+export interface MemoryChange {
+  kind: MemorySettings["kind"];
+  base_url: string;
+  model: string;
+  /** `null` keeps the stored key. */
+  api_key: string | null;
 }
 
 /** Other kinds can be set up in the config file and are left alone here. */
@@ -70,6 +82,26 @@ export interface CommandSettings {
   folders: string[];
   /** Empty for the model that chats. */
   reviewer: string;
+}
+
+/** What Loki may read without asking, and whether it may ask to change it. */
+export interface FileSettings {
+  folders: string[];
+  write: boolean;
+}
+
+export interface SearchSettings {
+  kind: "off" | "exa" | "searxng" | "brave" | "tavily";
+  base_url: string;
+  /** Whether a key for this kind is stored. */
+  has_key: boolean;
+}
+
+export interface SearchChange {
+  kind: SearchSettings["kind"];
+  base_url: string;
+  /** `null` keeps the stored key. */
+  api_key: string | null;
 }
 
 /** How the reviewer did when asked about commands with a known answer. */
@@ -157,13 +189,13 @@ export type CodexState =
 export const codexStatus = () => invoke<CodexState>("codex_status");
 /** Opens a page in the browser and ends when the user is through with it. */
 export const codexSignIn = () => invoke<CodexState>("codex_sign_in");
-export const applyMemory = (change: MemorySettings) =>
+export const applyMemory = (change: MemoryChange) =>
   invoke<Session>("apply_memory", { change });
 export const applyVoice = (change: VoiceSettings) => invoke<Session>("apply_voice", { change });
 export const applyHearing = (change: HearingSettings) =>
   invoke<Session>("apply_hearing", { change });
 
-export type HelperJob = "voice" | "hearing";
+export type HelperJob = "voice" | "hearing" | "memory";
 
 /** A program and its model that Loki fetches and runs itself. */
 export interface HelperView {
@@ -188,6 +220,8 @@ export const helperRemove = (job: HelperJob) => invoke<Session>("helper_remove",
 export const setDreaming = (enabled: boolean) => invoke<Session>("set_dreaming", { enabled });
 export const applyCommands = (change: CommandSettings) =>
   invoke<Session>("apply_commands", { change });
+export const applyFiles = (change: FileSettings) => invoke<Session>("apply_files", { change });
+export const applySearch = (change: SearchChange) => invoke<Session>("apply_search", { change });
 /** The system's window for choosing a folder; `null` when it was closed. */
 export const pickFolder = () => invoke<string | null>("pick_folder");
 /** Takes minutes. */
@@ -214,7 +248,7 @@ export const onQuickTalk = (follow: (isTalking: boolean) => void) =>
   listen<boolean>("quick-talk", ({ payload }) => follow(payload));
 export const openDataFolder = () => invoke<void>("open_data_folder");
 
-/** Accepts `192.168.1.5`, `host:8765`, `http://…` or a full ws address. */
+/** Accepts `192.168.1.5`, `host:25654`, `http://…` or a full ws address. */
 export function hostUrl(input: string): string | null {
   const text = input.trim();
   if (!text) return null;
@@ -222,7 +256,7 @@ export function hostUrl(input: string): string | null {
   try {
     const url = new URL(schemed.replace(/^http/i, "ws"));
     if (!/^wss?:$/.test(url.protocol) || !url.hostname) return null;
-    if (!url.port && url.protocol === "ws:") url.port = "8765";
+    if (!url.port && url.protocol === "ws:") url.port = "25654";
     return `${url.protocol}//${url.host}/v1/ws`;
   } catch {
     return null;

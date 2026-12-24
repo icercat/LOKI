@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 /** This close to the end counts as being there. */
 const NEAR_PX = 24;
@@ -13,6 +13,8 @@ interface Following {
   /** Whether the reader has gone back to read something. */
   isAway: boolean;
   toEnd(): void;
+  /** Stays where it is, whatever grows. */
+  letGo(): void;
 }
 
 /** Keeps the end in sight until the reader scrolls up. `jumps` changes when the
@@ -81,5 +83,9 @@ export function useFollow(jumps: unknown[], grows: unknown): Following {
     setAway(false);
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" });
   };
-  return { scroller, onScroll, isAway, toEnd };
+  // Nothing changes for the reader until the end is out of sight.
+  const letGo = useCallback(() => {
+    following.current = false;
+  }, []);
+  return { scroller, onScroll, isAway, toEnd, letGo };
 }

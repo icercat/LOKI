@@ -34,7 +34,7 @@ fn failed(error: ModelError) -> SpeakError {
 impl SpeechApi {
     fn new(base_url: &str, api_key: Option<String>) -> Result<Self, String> {
         Ok(Self {
-            client: client(CONNECT_TIMEOUT)?,
+            client: client(base_url, CONNECT_TIMEOUT)?,
             endpoint: format!("{}/audio/speech", checked_base_url(base_url)?),
             api_key: api_key.filter(|key| !key.is_empty()),
         })

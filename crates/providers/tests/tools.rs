@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use loki_core::{
     Memories,
-    slots::{Permission, Tool, ToolError},
+    slots::{Hit, Permission, SearchError, Searcher, Tool, ToolError},
 };
 use loki_providers::{
     AvatarStage, CommandsConfig, Lexical, ToolsConfig, Workshop, build_tools, is_public,
@@ -20,6 +20,10 @@ struct Kit {
 }
 
 fn kit(config: &ToolsConfig) -> Kit {
+    kit_with(config, None)
+}
+
+fn kit_with(config: &ToolsConfig, searcher: Option<Arc<dyn Searcher>>) -> Kit {
     let store = Arc::new(Sqlite::in_memory().unwrap());
     let memories = Arc::new(Memories::new(store, Arc::new(Lexical), 6));
     let stage = Arc::<AvatarStage>::default();
@@ -28,6 +32,9 @@ fn kit(config: &ToolsConfig) -> Kit {
         stage: &stage,
         commands: &CommandsConfig::default(),
         data_dir: std::path::Path::new("."),
+        inbox: std::path::Path::new("./inbox"),
+        eyes: None,
+        searcher,
         key_names: &[],
     };
     Kit {
@@ -186,4 +193,75 @@ fn knows_which_addresses_are_public() {
     ] {
         assert!(!is_public(private.parse().unwrap()), "{private}");
     }
+}
+
+/// Finds one page, whatever is asked.
+struct OnePage(&'static str);
+
+#[async_trait::async_trait]
+impl Searcher for OnePage {
+    fn name(&self) -> &str {
+        "Test"
+    }
+
+    async fn search(&self, _: &str, _: usize) -> Result<Vec<Hit>, SearchError> {
+        Ok(vec![Hit {
+            title: "Cats".into(),
+            url: self.0.into(),
+            text: "All about cats".into(),
+            published: None,
+        }])
+    }
+}
+
+fn searching(config: &ToolsConfig) -> Kit {
+    kit_with(config, Some(Arc::new(OnePage("https://example.com/cats"))))
+}
+
+#[tokio::test]
+async fn only_a_page_that_was_found_is_read_without_asking() {
+    let kit = searching(&ToolsConfig::default());
+    let asks = |url: &str| {
+        let tool = kit.find("read_web_page").unwrap();
+        let arguments = json!({ "url": url, "offset": 5400 });
+        tool.permission(&arguments).unwrap() == Permission::User
+    };
+    let found = "https://example.com/cats";
+    assert!(asks(found), "nobody searched yet");
+    assert!(!kit.asks("web_search"));
+    let list = kit
+        .call("web_search", json!({"question": "a page about cats"}))
+        .await
+        .unwrap();
+    assert!(list.ends_with("\n\n1. Cats\nhttps://example.com/cats\nAll about cats"));
+    assert!(!asks(found));
+    for made_up in [
+        "https://example.com/cats?q=secret",
+        "https://example.com/",
+        "",
+    ] {
+        assert!(asks(made_up), "{made_up}");
+    }
+    assert!(
+        kit.call("web_search", json!({"question": " "}))
+            .await
+            .is_err()
+    );
+}
+
+#[test]
+fn searching_needs_the_web_and_a_service() {
+    let about = |kit: &Kit| {
+        let spec = kit.find("read_web_page").unwrap().spec().unwrap();
+        spec.description
+    };
+    let alone = kit(&ToolsConfig::default());
+    assert!(alone.find("web_search").is_none());
+    assert!(about(&alone).contains("cannot search"));
+    assert!(!about(&searching(&ToolsConfig::default())).contains("cannot search"));
+    let offline = searching(&ToolsConfig {
+        web: false,
+        ..ToolsConfig::default()
+    });
+    assert!(offline.find("web_search").is_none() && offline.find("read_web_page").is_none());
 }

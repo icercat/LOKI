@@ -15,8 +15,8 @@ use loki_core::{
     store::fail_unfinished,
 };
 use loki_providers::{
-    AvatarStage, Pictures, SideJob, SlotError, VoiceSetting, Workshop, build_hearing,
-    build_pictures, build_side_model, build_slots, build_tools, build_voice,
+    AvatarStage, Pictures, SideJob, SlotError, VoiceSetting, Workshop, build_eyes, build_hearing,
+    build_pictures, build_search, build_side_model, build_slots, build_tools, build_voice,
 };
 use loki_stores::open_store;
 use thiserror::Error;
@@ -26,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     config::{ConfigError, HostConfig, load_personality, load_secrets, secret_from},
     guard::build_guard,
+    inbox::Inbox,
     socket,
 };
 
@@ -81,6 +82,7 @@ pub(crate) struct HostState {
     /// One model on one processor: more at a time only makes everyone wait.
     pub transcribing: Semaphore,
     pub pictures: Pictures,
+    pub inbox: Inbox,
     /// Strangers may make the host keep a message each before they are known.
     pub greeting: Semaphore,
     pub host_name: String,
@@ -166,7 +168,11 @@ fn build_dreamer(
 /// So that the first sentence does not wait for a model to load.
 fn warm_up(state: &Arc<HostState>) -> JoinHandle<()> {
     let (speaker, transcriber) = (state.speaker.clone(), state.transcriber.clone());
+    let memories = state.engine.memories().cloned();
     tokio::spawn(async move {
+        if let Some(memories) = memories {
+            memories.warm_up().await;
+        }
         if let Some(transcriber) = transcriber {
             transcriber.warm_up().await;
         }
@@ -204,6 +210,7 @@ impl Host {
             },
         )?;
         let transcriber = build_hearing(&config.hearing, &secret)?;
+        let searcher = build_search(&config.search, &secret)?;
         let slots = build_slots(&config.model, &config.context, &config.memory, &secret)?;
         let settings = EngineSettings {
             system_prompt: load_personality(&data_dir, personality.as_deref())?,
@@ -217,6 +224,11 @@ impl Host {
             tracing::info!(unfinished, "marked replies cut short by the last exit");
         }
 
+        let inbox = Inbox::new(&data_dir).map_err(|source| HostError::Io {
+            path: data_dir.clone(),
+            source,
+        })?;
+        inbox.tidy(&*store).await;
         let stage = Arc::<AvatarStage>::default();
         let memories = slots.memory.map(|memory| {
             Arc::new(Memories::new(
@@ -235,6 +247,9 @@ impl Host {
             stage: &stage,
             commands: &config.commands,
             data_dir: &data_dir,
+            inbox: inbox.folder(),
+            eyes: build_eyes(&config.model, &secret)?,
+            searcher,
             key_names: &key_names,
         };
         let failed = |message| SlotError {
@@ -267,6 +282,7 @@ impl Host {
             transcriber,
             transcribing: Semaphore::new(MAX_TRANSCRIBING),
             pictures,
+            inbox,
             greeting: Semaphore::new(MAX_GREETING),
             host_name: gethostname::gethostname().to_string_lossy().into_owned(),
             owner_token,
@@ -323,6 +339,9 @@ impl Host {
         }
         if let Some(transcriber) = &self.state.transcriber {
             transcriber.rest().await;
+        }
+        if let Some(memories) = self.state.engine.memories() {
+            memories.rest().await;
         }
         self.state.engine.store().release().await;
     }

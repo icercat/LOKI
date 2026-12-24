@@ -78,8 +78,7 @@ pub fn build_pictures(config: &ToolsConfig) -> Result<Pictures, String> {
         .then(web::public_client)
         .transpose()?;
     let folders = (config.enabled && !config.folders.is_empty())
-        .then(|| Folders::open(&config.folders).map(Arc::new))
-        .transpose()?;
+        .then(|| Arc::new(Folders::present(&config.folders)));
     Ok(Pictures {
         web,
         folders,
@@ -97,6 +96,11 @@ async fn off_thread<T: Send + 'static>(
     tokio::task::spawn_blocking(work)
         .await
         .unwrap_or(Err(PictureError::NotAPicture))
+}
+
+/// A JPEG of at most `longest` pixels a side, which every service can read.
+pub(crate) fn for_a_model(picture: &[u8], longest: u32) -> Result<Vec<u8>, PictureError> {
+    shrink::jpeg(picture, longest)
 }
 
 async fn download(client: &Client, address: Url) -> Result<Vec<u8>, PictureError> {

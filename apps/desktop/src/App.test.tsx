@@ -16,11 +16,13 @@ const settings: Settings = {
   mode: "embedded",
   remote_url: "",
   model: { kind: "openai_compatible", base_url: "https://one.example/v1", model: "a", key_url: "https://one.example/v1" },
-  memory: { kind: "lexical", base_url: "", model: "" },
+  memory: { kind: "lexical", base_url: "", model: "", has_key: false },
   voice: { kind: "off", base_url: "" },
   hearing: { kind: "off", base_url: "" },
   dream: { enabled: false, idle_minutes: 30 },
   commands: { enabled: false, folders: [], reviewer: "" },
+  files: { folders: [], write: false },
+  search: { kind: "exa", base_url: "", has_key: false },
   exam: null,
   avatar: { shown: false, size: 150, roams: false },
   watch: { enabled: false, every_minutes: 5, model: "", service: "" },
@@ -183,13 +185,13 @@ it("connects to another host, and stays put when the token cannot be stored", as
   fireEvent.change(screen.getByLabelText("權杖"), { target: { value: " loki_x " } });
   fireEvent.click(screen.getByRole("button", { name: "連線" }));
   expect((await screen.findByText("無法把權杖存進系統的鑰匙圈")).getAttribute("role")).toBe("alert");
-  expect(shell.useRemoteHost).toHaveBeenCalledWith("ws://192.168.1.5:8765/v1/ws", "loki_x");
+  expect(shell.useRemoteHost).toHaveBeenCalledWith("ws://192.168.1.5:25654/v1/ws", "loki_x");
   expect(useLoki.getState().session?.mode).toBe("embedded");
 });
 
 it("lets sharing be turned off when the host could not start", async () => {
   shell.loadSettings.mockResolvedValue({ ...settings, sharing: true });
-  useLoki.setState({ session: { ...session, error: "連接埠 8765 已被其他程式使用" }, settingsOpen: true });
+  useLoki.setState({ session: { ...session, error: "連接埠 25654 已被其他程式使用" }, settingsOpen: true });
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: "主機與裝置" }));
   const toggle = screen.getByRole("switch", { name: "允許區網連線" });
@@ -207,9 +209,9 @@ it("forgets a typed key when the address changes", async () => {
 });
 
 it("explains a host that could not start", () => {
-  useLoki.setState({ session: { ...session, error: "連接埠 8765 已被其他程式使用" } });
+  useLoki.setState({ session: { ...session, error: "連接埠 25654 已被其他程式使用" } });
   render(<App />);
-  expect(screen.getByRole("alert").textContent).toContain("連接埠 8765 已被其他程式使用");
+  expect(screen.getByRole("alert").textContent).toContain("連接埠 25654 已被其他程式使用");
   expect(screen.getByRole("button", { name: "再試一次" })).toBeTruthy();
 });
 
@@ -286,11 +288,11 @@ it("offers 15 minutes only in the host's own app", () => {
 it("shows how long commands still run, and that it can be taken back", () => {
   useLoki.setState({ turns: [turn({})], trustedUntil: Date.now() + 11.5 * 60_000 });
   render(<App />);
-  const trust = screen.getByRole("group", { name: "執行指令的允許" });
+  const trust = screen.getByRole("group", { name: "不必再問的事" });
   expect(trust.textContent).toContain("剩 12 分鐘");
   expect(within(trust).getByRole("button", { name: "收回" })).toBeTruthy();
   act(() => useLoki.setState({ trustedUntil: Date.now() - 1 }));
-  expect(screen.queryByRole("group", { name: "執行指令的允許" })).toBeNull();
+  expect(screen.queryByRole("group", { name: "不必再問的事" })).toBeNull();
 });
 
 it("shows a command the reviewer stopped, to copy", () => {

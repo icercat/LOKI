@@ -8,6 +8,7 @@ const platform = vi.hoisted(() => ({
   helperPause: vi.fn(),
   helperRemove: vi.fn(),
   applyVoice: vi.fn(),
+  loadSettings: vi.fn(),
 }));
 vi.mock("../../lib/platform", async (original) => ({
   ...(await original<typeof import("../../lib/platform")>()),
@@ -40,6 +41,7 @@ const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 beforeEach(() => {
   vi.useFakeTimers();
+  platform.loadSettings.mockResolvedValue({ voice: { kind: "off" }, hearing: { kind: "off" } });
 });
 afterEach(() => {
   cleanup();

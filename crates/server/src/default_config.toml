@@ -1,8 +1,8 @@
 # Loki 的設定。修改後重新啟動 Loki 生效。
 
 [server]
-# 要讓區網內的其他裝置連線，改為 "0.0.0.0:8765"。連線內容沒有加密，只適合可信任的網路。
-listen = "127.0.0.1:8765"
+# 要讓區網內的其他裝置連線，改為 "0.0.0.0:25654"。連線內容沒有加密，只適合可信任的網路。
+listen = "127.0.0.1:25654"
 
 # 對話存在這個資料夾的 loki.db。
 [storage]
@@ -54,7 +54,9 @@ token_counter = "heuristic"
 kind = "lexical"
 recall = 6                             # 每次最多帶入幾則
 
-# 用嵌入模型依意思尋找時，以下列內容取代上面的 [memory]：
+# built_in 依意思尋找，先在設定裡或用 `loki-server install memory` 下載。
+#
+# 用別的嵌入模型時，以下列內容取代上面的 [memory]：
 #
 # [memory]
 # kind = "openai_compatible"
@@ -70,11 +72,41 @@ enabled = false
 idle_minutes = 30                      # 安靜多久才開始
 model = ""                             # 須在同一個服務上；不填時使用聊天模型
 
-# Loki 能用的工具。讀網頁和刪除記憶前，都會先問過你。
+# Loki 能用的工具。讀取搜尋結果以外的網頁、刪除記憶前，都會先問過你。
 [tools]
 enabled = true
 web = true
-folders = []                           # 開放讀取的資料夾，例如 ["/Users/me/notes"]，讀取時不會再問
+folders = []                           # 開放讀取的資料夾，例如 ["D:/notes"]，讀取時不會再問
+write = false                          # 改為 true 後可以修改這些資料夾裡的文字檔，修改前會先問你
+
+# 搜尋網路。exa 不需要金鑰，但有次數限制；搜尋的文字會傳給 Exa。
+# Loki 搜尋和讀取找到的網頁時不會再問你。off 關閉搜尋，[tools] 的 web = false 會連讀網頁一起關閉。
+[search]
+kind = "exa"
+
+# 用自己的 Exa 金鑰時，次數依你的方案計算：
+#
+# [search]
+# kind = "exa"
+# api_key_env = "LOKI_EXA_API_KEY"     # 金鑰寫在同一資料夾的 .env
+#
+# 自己架設的 SearXNG，搜尋的文字會傳到這個網址，再由它傳給它使用的搜尋引擎：
+#
+# [search]
+# kind = "searxng"
+# base_url = "http://127.0.0.1:8080"   # settings.yml 的 search.formats 要有 json
+#
+# Brave，搜尋的文字會傳給 Brave：
+#
+# [search]
+# kind = "brave"
+# api_key_env = "LOKI_BRAVE_API_KEY"   # 金鑰寫在同一資料夾的 .env
+#
+# Tavily，搜尋的文字會傳給 Tavily：
+#
+# [search]
+# kind = "tavily"
+# api_key_env = "LOKI_TAVILY_API_KEY"  # 金鑰寫在同一資料夾的 .env
 
 # 在這台電腦上執行指令。每次都會先說明原因，經你同意，再由另一次獨立的模型審查。
 # 指令擁有你的帳號權限；資料夾只決定從哪裡開始，並不會把它關在裡面。

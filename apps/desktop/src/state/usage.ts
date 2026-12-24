@@ -20,7 +20,7 @@ interface Awaited {
 
 type Window = "main" | "quick";
 /** What the numbers in the statistics stand for; they must not change. */
-const STEPS: Record<Step, number> = { meet: 0, brain: 1, voice: 2, character: 3, ready: 4 };
+const STEPS: Record<Step, number> = { meet: 0, brain: 1, memory: 2, voice: 3, character: 4, ready: 5 };
 const awaited = new Map<string, Awaited>();
 const since = ({ begun }: Awaited) => Math.round(performance.now() - begun);
 const used = (feature: Extract<Parameters<typeof noteUsage>[0], { kind: "used" }>["feature"]) =>

@@ -1,15 +1,17 @@
 import { useState } from "react";
 import type { Session } from "../../lib/platform";
 
-/** Runs a change that restarts the host, and keeps what went wrong. */
+/** Runs a change that restarts the host, and keeps what went wrong. A change
+ *  the user thought better of comes to `null`. */
 export function useApply(onApplied: (session: Session) => void) {
   const [isApplying, setApplying] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const apply = async (change: () => Promise<Session>): Promise<boolean> => {
+  const apply = async (change: () => Promise<Session | null>): Promise<boolean> => {
     setApplying(true);
     setProblem(null);
     try {
-      onApplied(await change());
+      const session = await change();
+      if (session) onApplied(session);
       return true;
     } catch (error) {
       setProblem(String(error));

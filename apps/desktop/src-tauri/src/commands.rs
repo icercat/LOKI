@@ -10,11 +10,13 @@ use tokio::{sync::Mutex, task::AbortHandle};
 
 use crate::{
     avatar,
-    memory::MemorySettings,
+    files::{self, FileSettings},
+    memory::{self, MemoryChange},
     model::ModelChange,
     prefs::AvatarPrefs,
     quick::Quick,
     running::{CommandSettings, Exam},
+    search::{self, SearchChange},
     shell::{Session, Settings, Shell},
     stroll::{self, Outing},
     telemetry,
@@ -138,8 +140,8 @@ pub async fn open_data_folder(app: AppHandle, shell: Shared<'_>) -> Result<(), S
 }
 
 #[tauri::command]
-pub async fn apply_memory(shell: Shared<'_>, change: MemorySettings) -> Result<Session, String> {
-    shell.lock().await.apply_memory(change).await
+pub async fn apply_memory(shell: Shared<'_>, change: MemoryChange) -> Result<Session, String> {
+    memory::apply(&shell, change).await
 }
 
 #[tauri::command]
@@ -150,6 +152,16 @@ pub async fn apply_voice(shell: Shared<'_>, change: VoiceSettings) -> Result<Ses
 #[tauri::command]
 pub async fn apply_hearing(shell: Shared<'_>, change: VoiceSettings) -> Result<Session, String> {
     shell.lock().await.apply_hearing(change).await
+}
+
+#[tauri::command]
+pub async fn apply_search(shell: Shared<'_>, change: SearchChange) -> Result<Session, String> {
+    search::apply(&shell, change).await
+}
+
+#[tauri::command]
+pub async fn apply_files(shell: Shared<'_>, change: FileSettings) -> Result<Session, String> {
+    files::apply(&shell, change).await
 }
 
 #[tauri::command]

@@ -85,6 +85,18 @@ pub enum ClientMessage {
         audio: String,
         media_type: String,
     },
+    /// Hands over a file for the model to read. The answer says where it lies;
+    /// a message names it in a last line of its own, `@` and the path.
+    #[serde(rename = "file.add")]
+    FileAdd {
+        conversation_id: String,
+        name: String,
+        /// Base64, at most 1 MB of the file at a time.
+        data: String,
+        /// Where the earlier parts went, to add another one to them.
+        #[serde(default)]
+        path: Option<String>,
+    },
     /// Asks for a picture that a component in the reply of this turn names.
     #[serde(rename = "picture.get")]
     PictureGet {
@@ -137,12 +149,19 @@ pub enum ServerMessage {
         /// because clocks on two computers need not agree.
         #[ts(type = "number | null")]
         trusted_ms: Option<i64>,
+        /// The same for changes to files.
+        #[serde(default)]
+        #[ts(type = "number | null")]
+        files_ms: Option<i64>,
     },
     #[serde(rename = "trust.changed")]
     TrustChanged {
         conversation_id: String,
         #[ts(type = "number | null")]
         trusted_ms: Option<i64>,
+        #[serde(default)]
+        #[ts(type = "number | null")]
+        files_ms: Option<i64>,
     },
     #[serde(rename = "conversation.changed")]
     ConversationChanged { conversation: Conversation },
@@ -191,6 +210,8 @@ pub enum ServerMessage {
     /// Empty when nothing was said.
     #[serde(rename = "transcript")]
     Transcript { text: String },
+    #[serde(rename = "file.added")]
+    FileAdded { path: String },
     #[serde(rename = "picture")]
     Picture {
         media_type: String,

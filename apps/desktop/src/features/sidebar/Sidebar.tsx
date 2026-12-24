@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { IS_MAC } from "../../lib/accelerator";
 import type { Conversation } from "../../protocol/Conversation";
+import { titleWords } from "../../lib/files";
 import { type DayGroup, dayGroup } from "../../lib/format";
 import { MODEL_STATES } from "../../lib/explain";
 import {
@@ -55,13 +56,13 @@ export function Sidebar() {
                     aria-current={item.id === openId}
                     onClick={() => openConversation(item.id)}
                   >
-                    {item.title || "新對話"}
+                    {titleWords(item.title) || "新對話"}
                   </button>
                   {item.title && (
                     <button
                       type="button"
                       className="icon-button"
-                      aria-label={`刪除「${item.title}」`}
+                      aria-label={`刪除「${titleWords(item.title)}」`}
                       onClick={() => setDeleting(item)}
                     >
                       <Icon name="delete" size={16} />
@@ -80,7 +81,7 @@ export function Sidebar() {
       {deleting && (
         <Dialog className="confirm" label="刪除對話" onClose={() => setDeleting(null)}>
           <h2 className="dialog-title">刪除這個對話？</h2>
-          <p>「{deleting.title}」的訊息與過程會一併刪除，無法復原</p>
+          <p>「{titleWords(deleting.title)}」的訊息與過程會一併刪除，無法復原</p>
           <div className="confirm-actions">
             <button type="button" className="button" autoFocus onClick={() => setDeleting(null)}>
               保留

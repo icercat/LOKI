@@ -27,7 +27,7 @@ pub use login::{CodexProgram, KeptLogin, Login, LoginError, LoginSource};
 use crate::{
     events::decode,
     hearing::{Script, recording_part},
-    onlook::{question, remark_in, rules},
+    onlook::{Ask, Eyes, picture_address, question, remark_in, rules, without_thinking},
     openai::{checked, describe, sending_failed},
 };
 
@@ -313,13 +313,9 @@ impl CodexOnlooker {
             system: rules(personality),
         }
     }
-}
 
-#[async_trait]
-impl Onlooker for CodexOnlooker {
-    async fn remark(&self, glimpse: &Glimpse) -> Result<Option<String>, ModelError> {
-        let (picture, ask) = question(glimpse);
-        let mut body = wire::empty_body(&self.codex.config, &self.system);
+    async fn ask(&self, system: &str, picture: &str, ask: &str) -> Result<String, ModelError> {
+        let mut body = wire::empty_body(&self.codex.config, system);
         body["input"] = json!([{ "type": "message", "role": "user", "content": [
             { "type": "input_image", "image_url": picture },
             { "type": "input_text", "text": ask },
@@ -334,12 +330,31 @@ impl Onlooker for CodexOnlooker {
             }
             Ok(text)
         };
-        let text = tokio::time::timeout(GLANCE_TIMEOUT, asking)
+        tokio::time::timeout(GLANCE_TIMEOUT, asking)
             .await
             .map_err(|_| ModelError::TimedOut {
                 phase: TimeoutPhase::FirstToken,
-            })??;
+            })?
+    }
+}
+
+#[async_trait]
+impl Onlooker for CodexOnlooker {
+    async fn remark(&self, glimpse: &Glimpse) -> Result<Option<String>, ModelError> {
+        let (picture, ask) = question(glimpse);
+        let text = self.ask(&self.system, &picture, &ask).await?;
         Ok(remark_in(&text).filter(|remark| !glimpse.said.contains(remark)))
+    }
+}
+
+#[async_trait]
+impl Eyes for CodexOnlooker {
+    async fn look(&self, jpeg: &[u8], ask: &str) -> Result<String, ModelError> {
+        let ask = Ask::about_a_picture(ask);
+        let answer = self
+            .ask(ask.system, &picture_address(jpeg), ask.text)
+            .await?;
+        Ok(without_thinking(&answer).to_owned())
     }
 }
 

@@ -149,7 +149,7 @@ impl Running {
     fn log(&self) -> std::path::PathBuf {
         self.store
             .folder()
-            .join(format!("{}.log", self.helper.program))
+            .join(format!("{:?}.log", self.helper.job).to_lowercase())
     }
 
     /// The last thing it said.

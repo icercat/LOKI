@@ -122,6 +122,14 @@ impl Memories {
         self.embedder.id()
     }
 
+    pub async fn warm_up(&self) {
+        self.embedder.warm_up().await;
+    }
+
+    pub async fn rest(&self) {
+        self.embedder.rest().await;
+    }
+
     async fn load(&self) -> Result<(), StoreError> {
         self.loaded
             .get_or_try_init(|| async {

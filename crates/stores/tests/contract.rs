@@ -422,6 +422,7 @@ async fn an_answer_found_with_a_tool_is_not_remembered() {
         let step = StepDetail::ToolRequested {
             call,
             needs_approval: false,
+            change: None,
         };
         store.add_step(&turn, step).await.unwrap();
         finish(&*store, &turn, TurnStatus::Completed, "三點").await;

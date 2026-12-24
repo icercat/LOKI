@@ -46,9 +46,11 @@ interface ToolWords {
   ask?: string;
   /** Which argument to show. */
   shows?: string;
+  /** Shown where that one is missing. */
+  orElse?: string;
 }
 
-/** The one tool with a card of its own. */
+/** The tool whose card shows a command. A change to a file has one too. */
 export const COMMAND = "run_command";
 
 const TOOLS: Record<string, ToolWords> = {
@@ -60,13 +62,17 @@ const TOOLS: Record<string, ToolWords> = {
   read_web_page: { icon: "web", doing: "讀取網頁", ask: "讀取這個網頁？", shows: "url" },
   list_folder: { icon: "folder", doing: "查看資料夾", shows: "path" },
   read_file: { icon: "file", doing: "讀取檔案", shows: "path" },
+  search_files: { icon: "folderSearch", doing: "在資料夾中找", shows: "text", orElse: "name" },
+  web_search: { icon: "search", doing: "搜尋網路", shows: "question" },
+  write_file: { icon: "fileAdd", doing: "寫入檔案", ask: "寫入這個檔案？", shows: "path" },
+  edit_file: { icon: "fileEdit", doing: "修改檔案", ask: "修改這個檔案？", shows: "path" },
   [COMMAND]: { icon: "terminal", doing: "執行指令", ask: "執行這個指令？", shows: "command" },
 };
 
 export function explainTool({ name, arguments: values }: ToolRequest) {
   const words = TOOLS[name] ?? { icon: "tool" as const, doing: name };
   const given = values && typeof values === "object" && !Array.isArray(values) ? values : {};
-  const value = words.shows && given[words.shows];
+  const value = (words.shows && given[words.shows]) || (words.orElse && given[words.orElse]);
   const text = (name: string) => {
     const it = given[name];
     return typeof it === "string" ? it.trim() : "";
@@ -128,6 +134,18 @@ const REFUSALS: Record<string, Explanation> = {
 export function explainRefusal(code: string): Explanation {
   return REFUSALS[code] ?? { title: "主機拒絕連線", fix: "在設定中檢查主機位址與權杖" };
 }
+
+/** The host's reasons for not taking a file, and those of the way there. */
+const FILE_PROBLEMS: Record<string, string> = {
+  offline: "連線中斷，請重新加入",
+  timeout: "主機沒有回應，請重新加入",
+  not_found: "這段對話已刪除",
+  unavailable: "主機的版本太舊，不能接收檔案",
+  too_large: "檔案太大，或這段對話的附件已經超過 200 MB",
+  too_many: "這段對話的附件已滿，請開新對話",
+};
+export const explainFileProblem = (code: string): string =>
+  FILE_PROBLEMS[code] ?? "主機沒有收下，請重新加入";
 
 /** What a dream did, in one sentence. `null` when it changed nothing. */
 export function dreamWords({ added, merged, conflicts }: DreamReport): string | null {

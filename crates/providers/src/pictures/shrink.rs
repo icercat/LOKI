@@ -20,6 +20,8 @@ const MAX_LOSSLESS: u32 = 64;
 const PNG_MARK: &[u8] = b"\x89PNG\r\n\x1a\n";
 const ICON_MARK: &[u8] = b"\0\0\x01\0";
 const JPEG_QUALITY: u8 = 85;
+const JPEG: &str = "image/jpeg";
+const WHITE: image::Rgba<u8> = image::Rgba([255; 4]);
 
 impl From<image::ImageError> for PictureError {
     fn from(_: image::ImageError) -> Self {
@@ -120,7 +122,7 @@ fn encode(image: DynamicImage, profile: Option<Vec<u8>>) -> Result<Picture, Pict
             let _ = encoder.set_icc_profile(profile);
         }
         image.into_rgb8().write_with_encoder(encoder)?;
-        "image/jpeg"
+        JPEG
     };
     Ok(Picture {
         media_type,
@@ -128,6 +130,22 @@ fn encode(image: DynamicImage, profile: Option<Vec<u8>>) -> Result<Picture, Pict
         width,
         height,
     })
+}
+
+/// Without colors that shine through: what is behind them becomes white.
+pub(super) fn jpeg(bytes: &[u8], longest: u32) -> Result<Vec<u8>, PictureError> {
+    let picture = shrink(bytes, longest)?;
+    if picture.media_type == JPEG {
+        return Ok(picture.data);
+    }
+    let image = image::load_from_memory(&picture.data)?.into_rgba8();
+    let mut sheet = image::RgbaImage::from_pixel(image.width(), image.height(), WHITE);
+    image::imageops::overlay(&mut sheet, &image, 0, 0);
+    let mut data = Vec::new();
+    DynamicImage::from(sheet)
+        .into_rgb8()
+        .write_with_encoder(JpegEncoder::new_with_quality(&mut data, JPEG_QUALITY))?;
+    Ok(data)
 }
 
 /// The first frame, upright, with at most `longest` pixels on its long side.

@@ -1,9 +1,13 @@
 //! Measures a real embedding service. Run by hand:
 //! `LOKI_TEST_EMBEDDINGS="http://127.0.0.1:11434/v1 snowflake-arctic-embed2" \
 //!  cargo test -p loki-providers --test embed_quality -- --nocapture`
+//! With `--ignored` it fetches the built-in one and measures that.
+
+use std::time::Instant;
 
 use loki_core::slots::{Embedder, Purpose};
-use loki_providers::{Lexical, OpenAiEmbedder};
+use loki_helpers::{Helper, Job, Store, default_folder, running};
+use loki_providers::{BuiltInEmbedder, Lexical, OpenAiEmbedder};
 
 /// Each question belongs to the note at the same place.
 const PAIRS: [(&str, &str); 10] = [
@@ -97,4 +101,34 @@ async fn a_real_service_finds_what_was_meant() {
         toml::from_str(&format!("base_url = \"{base_url}\"\nmodel = \"{model}\"")).unwrap();
     let embedder = OpenAiEmbedder::new(config, None).unwrap();
     assert!(measure(&embedder).await >= 8);
+}
+
+#[tokio::test]
+#[ignore = "downloads a model and runs it"]
+async fn the_built_in_one_finds_what_was_meant() {
+    let helper = Helper::for_this_computer(Job::Memory).expect("offered here");
+    let store = Store::new(default_folder().unwrap());
+    store.install(&helper, |_| ()).await.unwrap();
+    let embedder = BuiltInEmbedder::new(toml::from_str("").unwrap()).unwrap();
+    let begun = Instant::now();
+    embedder.warm_up().await;
+    println!("ready in {:?}", begun.elapsed());
+
+    let url = format!("{}/embeddings", running(Job::Memory).unwrap().base_url());
+    let request = reqwest::Client::new().post(url).bearer_auth("wrong");
+    assert_eq!(request.body("{}").send().await.unwrap().status(), 401);
+
+    let begun = Instant::now();
+    let question = ["晚餐可以吃蝦子嗎".to_owned()];
+    embedder.embed(&question, Purpose::Query).await.unwrap();
+    println!("one question in {:?}", begun.elapsed());
+    let begun = Instant::now();
+    let long = [
+        "今天天氣很好。🙂".repeat(1_000),
+        "let x = {a[0]};\n".repeat(1_000),
+    ];
+    embedder.embed(&long, Purpose::Document).await.unwrap();
+    println!("two of the longest in {:?}", begun.elapsed());
+    assert!(measure(&embedder).await >= 8);
+    embedder.rest().await;
 }

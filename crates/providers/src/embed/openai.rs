@@ -98,7 +98,7 @@ impl OpenAiEmbedder {
             return Err("min_score: must be between 0 and 1".into());
         }
         Ok(Self {
-            client: client(CONNECT_TIMEOUT)?,
+            client: client(&config.base_url, CONNECT_TIMEOUT)?,
             endpoint: format!("{}/embeddings", checked_base_url(&config.base_url)?),
             api_key: api_key.filter(|key| !key.is_empty()),
             habits: habits(&config.model),

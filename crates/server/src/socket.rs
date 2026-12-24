@@ -25,9 +25,14 @@ use tokio::{
     time::{Instant, interval, timeout},
 };
 
-use crate::{host::HostState, picture::picture};
+use crate::{
+    host::HostState,
+    inbox::{self, Part},
+    picture::picture,
+};
 
-/// Room for a minute of talking: 16 kHz, 16 bits, in Base64.
+/// Room for a minute of talking, 16 kHz with 16 bits, or a part of a file, in
+/// Base64.
 const MAX_MESSAGE_BYTES: usize = 3 * 1024 * 1024;
 const MAX_NAME_CHARS: usize = 40;
 const MAX_SPOKEN_CHARS: usize = 600;
@@ -223,6 +228,14 @@ impl Connection {
                                 });
                                 continue;
                             }
+                            if let ClientMessage::FileAdd { conversation_id, name, data, path } = envelope.message {
+                                let (state, slow) = (Arc::clone(&self.state), slow.clone());
+                                let part = Part { conversation_id, name, data, path };
+                                tokio::spawn(async move {
+                                    let _ = slow.send((id, inbox::add(&state, part).await));
+                                });
+                                continue;
+                            }
                             if envelope.message == ClientMessage::StatusGet {
                                 // Asks the model service, so it must not hold up the rest.
                                 let (state, slow) = (Arc::clone(&self.state), slow.clone());
@@ -319,10 +332,11 @@ fn relayed(event: Event, opened: Option<&str>, has_avatar: bool) -> Option<Serve
         Event::ConversationRemoved(id) => ServerMessage::ConversationRemoved { id },
         Event::TrustChanged {
             conversation_id,
-            trusted_ms,
+            left,
         } if is_open(&conversation_id) => ServerMessage::TrustChanged {
             conversation_id,
-            trusted_ms,
+            trusted_ms: left.commands_ms,
+            files_ms: left.files_ms,
         },
         Event::Dreamt(report) => ServerMessage::Dreamt { report },
         Event::AvatarPlay(action) if has_avatar => ServerMessage::AvatarPlay { action },
@@ -379,14 +393,15 @@ async fn handle(
             ServerMessage::ConversationSnapshot {
                 conversation: now.conversation,
                 turns: now.turns,
-                trusted_ms: now.trusted_ms,
+                trusted_ms: now.trusted.commands_ms,
+                files_ms: now.trusted.files_ms,
             }
         }
         ClientMessage::ConversationCreate => ServerMessage::ConversationChanged {
             conversation: engine.create_conversation().await?,
         },
         ClientMessage::ConversationDelete { id } => {
-            engine.delete_conversation(&id).await?;
+            inbox::delete_conversation(state, &id).await?;
             ServerMessage::Ok
         }
         ClientMessage::TurnStart {
@@ -496,6 +511,7 @@ async fn handle(
         ClientMessage::StatusGet
         | ClientMessage::SpeechGet { .. }
         | ClientMessage::PictureGet { .. }
+        | ClientMessage::FileAdd { .. }
         | ClientMessage::TranscriptGet { .. } => ServerMessage::Ok,
         ClientMessage::DeviceAdd { name } => match clean_name(&name) {
             Some(name) => {

@@ -3,7 +3,7 @@ import { HostLink, type LinkState, RequestError, type Welcome } from "../lib/soc
 import { loadSession, type Session } from "../lib/platform";
 import type { ServerMessage } from "../protocol/ServerMessage";
 import type { TurnView } from "../protocol/TurnView";
-import { EMPTY, reduce, type Timeline } from "./reduce";
+import { EMPTY, NO_TRUST, patchyTurns, reduce, type Timeline } from "./reduce";
 
 const LAST_OPEN = "loki.last-open";
 const DRAFT = "loki.draft.";
@@ -53,7 +53,10 @@ function receive(message: ServerMessage): void {
   const after = get();
   if (after.stale && !before.stale && after.openId) void openConversation(after.openId);
   // Steps may have been missed along with whatever made a new copy necessary.
-  if (message.type === "conversation.snapshot" && after.inspecting) void inspect(after.inspecting);
+  if (message.type === "conversation.snapshot") {
+    if (after.inspecting) void inspect(after.inspecting);
+    for (const id of patchyTurns(after)) if (id !== after.inspecting) recallSteps(id);
+  }
   if (message.type === "conversation.removed" && before.openId === message.data.id) {
     void home.lost();
   }
@@ -132,7 +135,7 @@ export function setHome(next: Home): void {
 
 export async function openConversation(id: string): Promise<void> {
   if (get().openId !== id) {
-    set({ openId: id, turns: [], loaded: false, inspecting: null, trustedUntil: null });
+    set({ openId: id, turns: [], loaded: false, inspecting: null, ...NO_TRUST });
     if (home.remembers) localStorage.setItem(LAST_OPEN, id);
   }
   await attempt(() => ask({ type: "conversation.open", data: { id } }));
@@ -231,7 +234,7 @@ export const answerTool = (turnId: string, callId: string, allow: boolean, lasti
     ask({ type: "turn.approve", data: { turn_id: turnId, call_id: callId, allow, lasting } }),
   );
 
-/** Commands in the open conversation ask again from now on. */
+/** Everything in the open conversation asks again from now on. */
 export async function endTrust(): Promise<void> {
   const id = get().openId;
   if (id) await attempt(() => ask({ type: "trust.end", data: { conversation_id: id } }));
@@ -251,6 +254,12 @@ export async function inspect(turnId: string | null): Promise<void> {
   set({ inspecting: turnId });
   if (!turnId) return;
   await attempt(() => ask({ type: "turn.trace", data: { turn_id: turnId } }));
+}
+
+/** Asks for the steps of a turn without opening its trace. Nobody is waiting
+ *  for them, so failing is no news. */
+export function recallSteps(turnId: string): void {
+  void ask({ type: "turn.trace", data: { turn_id: turnId } }).catch(() => undefined);
 }
 
 export const request = ask;

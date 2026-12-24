@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { MODEL_STATES } from "../../lib/explain";
+import { isEmbedding } from "../../lib/models";
 import type { ModelSettings } from "../../lib/platform";
 import { connect, useLoki } from "../../state/store";
 import { ModelFields } from "../settings/ModelFields";
@@ -15,9 +16,6 @@ const SOURCES: readonly { value: Source; name: string; note: string }[] = [
   { value: "scripted", name: "先逛逛", note: "只會簡單的固定回答，之後再接" },
 ];
 
-/** Such a model turns text into numbers and cannot chat. */
-const CANNOT_CHAT = /embed|bge|minilm/i;
-
 export function Brain({ saved }: { saved: ModelSettings }) {
   const first = saved.kind === "scripted" ? "ollama" : undefined;
   const choice = useModelChoice(saved, connect, first);
@@ -29,7 +27,7 @@ export function Brain({ saved }: { saved: ModelSettings }) {
   // The first that can chat is as good a guess as any.
   useEffect(() => {
     if (models.length === 0 || models.includes(model)) return;
-    setModel(models.find((name) => !CANNOT_CHAT.test(name)) ?? "");
+    setModel(models.find((name) => !isEmbedding(name)) ?? "");
   }, [models, model, setModel]);
 
   const use = {
@@ -40,7 +38,7 @@ export function Brain({ saved }: { saved: ModelSettings }) {
   return (
     <Sheet
       title="先幫我接上大腦"
-      lead="選一個模型讓我思考，之後隨時能換"
+      lead="選一個模型讓我思考，記憶和聽寫接下來另外選"
       next={choice.isSaved ? undefined : use}
       canPass={!choice.isSaved}
     >

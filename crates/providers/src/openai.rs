@@ -1,6 +1,6 @@
 //! Any service that speaks the OpenAI chat completions API, Ollama included.
 
-use std::time::Duration;
+use std::{net::IpAddr, time::Duration};
 
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -159,11 +159,24 @@ pub(crate) fn checked_base_url(raw: &str) -> Result<String, String> {
     Ok(raw.trim_end_matches('/').to_owned())
 }
 
-pub(crate) fn client(connect_timeout: Duration) -> Result<Client, String> {
-    Client::builder()
-        .connect_timeout(connect_timeout)
-        .build()
-        .map_err(|error| error.to_string())
+fn is_this_computer(base_url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(base_url) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or_default();
+    let address = host.trim_matches(['[', ']']).parse::<IpAddr>();
+    host == "localhost" || address.is_ok_and(|address| address.is_loopback())
+}
+
+pub(crate) fn client(base_url: &str, connect_timeout: Duration) -> Result<Client, String> {
+    let builder = Client::builder().connect_timeout(connect_timeout);
+    // A proxy could not reach it, and would see what is sent.
+    let builder = if is_this_computer(base_url) {
+        builder.no_proxy()
+    } else {
+        builder
+    };
+    builder.build().map_err(|error| error.to_string())
 }
 
 /// The whole error chain: reqwest hides "connection refused" in its source.
@@ -244,7 +257,7 @@ pub(crate) fn authorized(request: RequestBuilder, key: Option<&str>) -> RequestB
 pub async fn list_models(base_url: &str, key: Option<&str>) -> Result<Vec<String>, ModelError> {
     let invalid = |detail| ModelError::Unreachable { detail };
     let base_url = checked_base_url(base_url).map_err(invalid)?;
-    let client = client(HEALTH_TIMEOUT).map_err(invalid)?;
+    let client = client(&base_url, HEALTH_TIMEOUT).map_err(invalid)?;
     fetch_models(&client, &base_url, key).await
 }
 
@@ -307,7 +320,10 @@ impl OpenAiCompatible {
             return Err("max_output_tokens: must be smaller than context_tokens".into());
         }
         Ok(Self {
-            client: client(Duration::from_secs(config.connect_timeout_seconds))?,
+            client: client(
+                &config.base_url,
+                Duration::from_secs(config.connect_timeout_seconds),
+            )?,
             base_url: checked_base_url(&config.base_url)?,
             api_key: api_key.filter(|key| !key.is_empty()),
             config,

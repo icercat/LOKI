@@ -9,20 +9,27 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Engine, EngineError, Event,
-    tools::{clip, notes_for, tools_cost},
+    record::since,
+    tools::{notes_for, tools_cost},
+    work::Work,
 };
 use crate::{
     slots::{
-        ContextError, ContextInput, FinishReason, MAX_RESULT_CHARS, ModelError, ModelEvent,
-        ModelMessage, ModelRequest, Role, ToolCall,
+        BuiltContext, ContextError, ContextInput, FinishReason, ModelError, ModelEvent,
+        ModelRequest, Role, StoredMessage, ToolCall, ToolSpec,
     },
     store::Outcome,
 };
 
 const SAVE_EVERY: Duration = Duration::from_secs(1);
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
-/// Enough for real work, few enough to stop a model that goes in circles.
-const MAX_TOOL_ROUNDS: u32 = 8;
+/// How a turn ends when the user has written again: the next one goes on.
+const HANDED_OVER: &str = "handed_over";
+/// Stopped, failed, or taken up together with the next message. Some models
+/// want an answer to every message.
+const UNANSWERED: &str = "(I did not answer this on its own.)";
+/// Of what the model reads, this many tenths are kept free for what tools find.
+const WORK_TENTHS: u32 = 4;
 
 #[derive(Default)]
 struct Progress {
@@ -31,6 +38,8 @@ struct Progress {
     reasoning: String,
     /// Added up over every request of the turn.
     usage: Option<Usage>,
+    /// The latest request, as it was sent.
+    sent: Option<serde_json::Value>,
 }
 
 impl Progress {
@@ -49,7 +58,11 @@ impl Progress {
 
 /// How one request to the model ended.
 enum Round {
-    Calls(Vec<ToolCall>),
+    Calls {
+        calls: Vec<ToolCall>,
+        /// Ran into the length limit, so the last call may miss its end.
+        is_cut: bool,
+    },
     Ended(Ending),
 }
 
@@ -119,6 +132,24 @@ fn truncate(mut body: String) -> String {
     body
 }
 
+fn with_an_answer_to_each(history: Vec<StoredMessage>) -> Vec<StoredMessage> {
+    let mut whole: Vec<StoredMessage> = Vec::with_capacity(history.len());
+    let roles: Vec<_> = history.iter().map(|message| message.role).collect();
+    for (index, message) in history.into_iter().enumerate() {
+        let is_open = message.role == Role::User
+            && roles.get(index + 1).is_none_or(|next| *next == Role::User);
+        let answer = is_open.then(|| StoredMessage {
+            id: format!("{}-unanswered", message.id),
+            role: Role::Assistant,
+            content: UNANSWERED.into(),
+            ..message
+        });
+        whole.push(message);
+        whole.extend(answer);
+    }
+    whole
+}
+
 impl Engine {
     pub(super) async fn run(
         &self,
@@ -136,67 +167,23 @@ impl Engine {
         cancel: &CancellationToken,
         progress: &mut Progress,
     ) -> Result<Ending, EngineError> {
-        let parts = &self.shared.parts;
         self.emit_status(turn, TurnStatus::BuildingContext);
-
-        let descriptor = parts.model.descriptor();
         let mut tools = self.offered_tools();
-        let budget_tokens = descriptor
-            .context_tokens
-            .saturating_sub(descriptor.max_output_tokens)
-            .saturating_sub(tools_cost(&tools));
-        let recalled = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Ok(Ending::Cancelled(Stage::Context)),
-            recalled = self.recall(turn) => recalled,
+        let mut work = match self.begin(turn, cancel, &tools).await? {
+            Ok(work) => work,
+            Err(ending) => return Ok(ending),
         };
-        let input = ContextInput {
-            system_prompt: self.system_prompt(!tools.is_empty(), budget_tokens),
-            history: parts
-                .store
-                .history_before(&turn.conversation_id, turn.position)
-                .await?,
-            user_message: turn.user_text.clone(),
-            memories: notes_for(&turn.conversation_id, &recalled),
-            budget_tokens,
-        };
-        let built = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Ok(Ending::Cancelled(Stage::Context)),
-            built = parts.context.build(input) => match built {
-                Ok(built) => built,
-                Err(error) => return Ok(Ending::context_failed(&error)),
-            },
-        };
-        if let Some(step) = self.recall_step(recalled, &built.remembered) {
-            self.step(turn, step).await?;
-        }
-        self.step(
-            turn,
-            StepDetail::ContextBuilt {
-                included: built.included.len() as u32,
-                omitted: built.omitted,
-                estimated_tokens: built.estimated_tokens,
-                budget_tokens,
-            },
-        )
-        .await?;
-
-        let mut messages = built.messages;
-        // CJK takes about two tokens a character, so this many always fit.
-        let mut room = (budget_tokens.saturating_sub(built.estimated_tokens) / 2) as usize;
-        let mut rounds = 0;
         loop {
-            if rounds == MAX_TOOL_ROUNDS {
+            if work.is_over() {
                 // Time to answer with what it has.
                 tools.clear();
             }
             let request = ModelRequest {
-                messages: messages.clone(),
+                messages: work.messages().to_vec(),
                 tools: tools.clone(),
             };
             let said_before = progress.reply.len();
-            let calls = match self.ask_model(turn, cancel, progress, request).await? {
+            let (calls, is_cut) = match self.ask_model(turn, cancel, progress, request).await? {
                 Round::Ended(Ending::Failed(error, response))
                     if error.kind == ErrorKind::ToolsUnsupported && !tools.is_empty() =>
                 {
@@ -208,29 +195,146 @@ impl Engine {
                     continue;
                 }
                 Round::Ended(ending) => return Ok(ending),
-                Round::Calls(calls) => calls,
+                Round::Calls { calls, is_cut } => (calls, is_cut),
             };
-            rounds += 1;
-            let said = progress.reply[said_before..].trim().to_owned();
-            room = room.saturating_sub(said.chars().count());
-            messages.push(ModelMessage {
-                tool_calls: calls.clone(),
-                ..ModelMessage::new(Role::Assistant, said)
-            });
-            for call in calls {
-                let result = tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => return Ok(Ending::Cancelled(Stage::Tool)),
-                    result = self.use_tool(turn, &call) => result?,
-                };
-                let result = clip(&result, room.min(MAX_RESULT_CHARS));
-                room = room.saturating_sub(result.chars().count());
-                messages.push(ModelMessage {
-                    tool_call_id: Some(call.id),
-                    ..ModelMessage::new(Role::Tool, result)
-                });
+            work.asked(progress.reply[said_before..].trim(), &calls);
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Ok(Ending::Cancelled(Stage::Tool)),
+                done = self.use_tools(turn, &mut work, calls, is_cut) => done?,
+            }
+            if let Some(next) = self.next_message(turn).await?
+                && self.may_go_on(turn, &next).await
+            {
+                self.hand_over(&next, work).await;
+                let finish = FinishReason::Other(HANDED_OVER.into());
+                return Ok(Ending::Completed(finish, progress.usage));
             }
         }
+    }
+
+    /// Everything the model gets to read before it starts.
+    async fn begin(
+        &self,
+        turn: &TurnView,
+        cancel: &CancellationToken,
+        tools: &[ToolSpec],
+    ) -> Result<Result<Work, Ending>, EngineError> {
+        let parts = &self.shared.parts;
+        let descriptor = parts.model.descriptor();
+        let budget_tokens = descriptor
+            .context_tokens
+            .saturating_sub(descriptor.max_output_tokens)
+            .saturating_sub(tools_cost(tools));
+        if let Some(mut work) = self.take_over(turn).await
+            && work.hear(&turn.user_text)
+        {
+            let included = work.messages().len() as u32 - 2;
+            let step = StepDetail::ContextBuilt {
+                included,
+                omitted: 0,
+                estimated_tokens: budget_tokens.saturating_sub(work.room_tokens()),
+                budget_tokens,
+            };
+            self.step(turn, step).await?;
+            return Ok(Ok(work));
+        }
+        let recalled = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Ok(Err(Ending::Cancelled(Stage::Context))),
+            recalled = self.recall(turn) => recalled,
+        };
+        let for_work = if tools.is_empty() {
+            0
+        } else {
+            budget_tokens / 10 * WORK_TENTHS
+        };
+        let input = ContextInput {
+            system_prompt: self.system_prompt(!tools.is_empty(), budget_tokens),
+            history: self.history(turn).await?,
+            user_message: turn.user_text.clone(),
+            memories: notes_for(&turn.conversation_id, &recalled),
+            budget_tokens: budget_tokens - for_work,
+        };
+        let built = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Ok(Err(Ending::Cancelled(Stage::Context))),
+            built = self.build_context(input, budget_tokens) => match built {
+                Ok(built) => built,
+                Err(error) => return Ok(Err(Ending::context_failed(&error))),
+            },
+        };
+        if let Some(step) = self.recall_step(recalled, &built.remembered) {
+            self.step(turn, step).await?;
+        }
+        let step = StepDetail::ContextBuilt {
+            included: built.included.len() as u32,
+            omitted: built.omitted,
+            estimated_tokens: built.estimated_tokens,
+            budget_tokens,
+        };
+        self.step(turn, step).await?;
+        let room = budget_tokens.saturating_sub(built.estimated_tokens);
+        Ok(Ok(Work::new(built.messages, room)))
+    }
+
+    async fn history(&self, turn: &TurnView) -> Result<Vec<StoredMessage>, EngineError> {
+        let store = &self.shared.parts.store;
+        let history = store
+            .history_before(&turn.conversation_id, turn.position)
+            .await?;
+        Ok(with_an_answer_to_each(history))
+    }
+
+    /// A long message may take the room that was meant for the work.
+    async fn build_context(
+        &self,
+        input: ContextInput,
+        whole_budget: u32,
+    ) -> Result<BuiltContext, ContextError> {
+        let context = &self.shared.parts.context;
+        match context.build(input.clone()).await {
+            Err(ContextError::MessageTooLong { .. }) if input.budget_tokens < whole_budget => {
+                let input = ContextInput {
+                    budget_tokens: whole_budget,
+                    ..input
+                };
+                context.build(input).await
+            }
+            built => built,
+        }
+    }
+
+    /// What another device asked for must not go on in a turn that may run on
+    /// a standing yes given here.
+    async fn may_go_on(&self, turn: &TurnView, next: &TurnView) -> bool {
+        let at_host = &self.active().await.at_host;
+        at_host.contains(&turn.id) || !at_host.contains(&next.id)
+    }
+
+    /// A message that came in while this turn was working.
+    async fn next_message(&self, turn: &TurnView) -> Result<Option<TurnView>, EngineError> {
+        let store = &self.shared.parts.store;
+        Ok(store.next_queued(&turn.conversation_id).await?)
+    }
+
+    /// The next turn goes on with what this one has found out.
+    async fn hand_over(&self, next: &TurnView, work: Work) {
+        let mut active = self.active().await;
+        let key = next.conversation_id.clone();
+        active.handed_over.insert(key, (next.id.clone(), work));
+    }
+
+    /// The work stays until this turn completes, in case it is tried again.
+    async fn take_over(&self, turn: &TurnView) -> Option<Work> {
+        let mut active = self.active().await;
+        let (turn_id, work) = active.handed_over.get(&turn.conversation_id)?;
+        if *turn_id == turn.id {
+            return Some(work.clone());
+        }
+        // The message it was meant for was given up.
+        active.handed_over.remove(&turn.conversation_id);
+        None
     }
 
     /// One request to the model, read to its end.
@@ -245,13 +349,15 @@ impl Engine {
         let descriptor = parts.model.descriptor();
         let may_call = !request.tools.is_empty();
         let wire = parts.model.wire_request(&request);
+        let body = since(progress.sent.as_ref(), &wire.body);
+        progress.sent = Some(wire.body);
         self.step(
             turn,
             StepDetail::ModelCalled {
                 slot: descriptor.kind,
                 model: descriptor.model,
                 endpoint: wire.endpoint,
-                body: wire.body,
+                body,
             },
         )
         .await?;
@@ -315,7 +421,8 @@ impl Engine {
                 ModelEvent::Completed { finish, usage } => {
                     progress.add_usage(usage);
                     if may_call && !calls.is_empty() {
-                        return Ok(Round::Calls(calls));
+                        let is_cut = finish == FinishReason::Length;
+                        return Ok(Round::Calls { calls, is_cut });
                     }
                     if progress.reply.trim().is_empty() {
                         let error = ModelError::InvalidResponse {
@@ -396,6 +503,15 @@ impl Engine {
             .finish_turn(&turn.id, &outcome, step)
             .await?;
         self.emit_step(&turn, step);
+        if turn.status == TurnStatus::Completed {
+            let handed_over = &mut self.active().await.handed_over;
+            if handed_over
+                .get(&turn.conversation_id)
+                .is_some_and(|(turn_id, _)| *turn_id == turn.id)
+            {
+                handed_over.remove(&turn.conversation_id);
+            }
+        }
         if turn.status == TurnStatus::Completed
             && let Some(memories) = self.memories()
         {

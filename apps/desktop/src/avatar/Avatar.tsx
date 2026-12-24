@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type PointerEvent, useEffect, useRef, useState } from "react";
 import { COMMAND, dreamWords, explainTool, TURN_ERRORS } from "../lib/explain";
+import { nameOf } from "../lib/files";
 import { type Look, openMain, showAvatarBubble, showAvatarMenu } from "../lib/platform";
 import { useTheme } from "../lib/theme";
 import { isFinished } from "../state/reduce";
@@ -163,15 +164,16 @@ function Words({
     const { ask, detail, reason } = explainTool(turn.pending);
     // Too much to judge in a bubble: a yes belongs where all of it is shown.
     const isCommand = turn.pending.name === COMMAND;
+    const { change } = turn.pending;
     const answer = (allow: boolean) => {
       setAnswered(true);
       onAnswer(allow).catch(() => setAnswered(false));
     };
     return (
       <>
-        <p className="bubble-title">{isCommand ? reason : ask}</p>
-        <p className="bubble-detail data" title={detail}>
-          {detail}
+        <p className="bubble-title">{isCommand ? reason : change?.is_new ? "新增這個檔案？" : ask}</p>
+        <p className="bubble-detail data" title={change?.path ?? detail}>
+          {change ? nameOf(change.path) : detail}
         </p>
         <div className="bubble-actions">
           <button
@@ -186,9 +188,9 @@ function Words({
             type="button"
             className="button button-small button-key"
             disabled={isAnswered}
-            onClick={() => (isCommand ? onOpen() : answer(true))}
+            onClick={() => (isCommand || change ? onOpen() : answer(true))}
           >
-            {isCommand ? "查看指令" : "允許"}
+            {isCommand ? "查看指令" : change ? "查看內容" : "允許"}
           </button>
         </div>
       </>

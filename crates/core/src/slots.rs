@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
-use loki_protocol::{Risk, Usage, Verdict};
+use loki_protocol::{FileChange, Risk, Usage, Verdict};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -278,12 +278,23 @@ impl Proposal {
     }
 }
 
+/// A change to a file as it will be made, for the user to decide about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub shown: FileChange,
+    /// What [`Tool::call`] gets instead of the model's own arguments, so that a
+    /// tool can tell whether the file is still the one that was shown.
+    pub arguments: Value,
+}
+
 /// What has to happen before a call may run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Permission {
     Free,
     /// The user says yes, each time.
     User,
+    /// The user says yes, once or to all changes of files for a while.
+    Change(Change),
     /// Two locks: the user says yes, once or for a while, and the reviewer
     /// does not say no.
     Both(Proposal),
@@ -329,6 +340,31 @@ pub trait Reviewer: Send + Sync {
     async fn review(&self, case: &Case) -> Result<Opinion, ModelError>;
 }
 
+/// Something a search found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    pub title: String,
+    pub url: String,
+    /// What the page says about it, as plain text.
+    pub text: String,
+    /// The day it was published, as far as that is known.
+    pub published: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{0}")]
+pub struct SearchError(pub String);
+
+/// Searches the web.
+#[async_trait]
+pub trait Searcher: Send + Sync {
+    /// The service that gets to see the question.
+    fn name(&self) -> &str;
+
+    /// Best first, `limit` at most. Nothing found is not an error.
+    async fn search(&self, question: &str, limit: usize) -> Result<Vec<Hit>, SearchError>;
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Purpose {
     /// A question to search with.
@@ -352,6 +388,12 @@ pub trait Embedder: Send + Sync {
 
     /// One vector per text, in order, all of the same length.
     async fn embed(&self, texts: &[String], purpose: Purpose) -> Result<Vec<Vec<f32>>, EmbedError>;
+
+    /// Gets ready ahead of the first question.
+    async fn warm_up(&self) {}
+
+    /// Lets go of whatever it runs.
+    async fn rest(&self) {}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -70,11 +70,16 @@ impl Store {
 
     /// Written once a source is complete and in its place.
     fn receipt(&self, source: &Source) -> PathBuf {
+        self.folder.join(format!("{}.done", name_of(source)))
+    }
+
+    /// As it was named before two helpers could share an archive.
+    fn old_receipt(&self, source: &Source) -> PathBuf {
         self.folder.join(format!("{}.done", &source.sha256[..16]))
     }
 
     fn part(&self, source: &Source) -> PathBuf {
-        let name = format!("{}.part", &source.sha256[..16]);
+        let name = format!("{}.part", name_of(source));
         self.folder.join(DOWNLOADS).join(name)
     }
 
@@ -82,7 +87,7 @@ impl Store {
         let place = match &source.place {
             Place::Folder(name) | Place::File(name) => self.folder.join(name),
         };
-        self.receipt(source).is_file() && place.exists()
+        (self.receipt(source).is_file() || self.old_receipt(source).is_file()) && place.exists()
     }
 
     pub fn is_installed(&self, helper: &Helper) -> bool {
@@ -130,6 +135,7 @@ impl Store {
         let name = match job {
             Job::Voice => "voice.lock",
             Job::Hearing => "hearing.lock",
+            Job::Memory => "memory.lock",
         };
         let file = File::create(self.folder.join(name))?;
         let begun = Instant::now();
@@ -203,6 +209,7 @@ impl Store {
             // half of its files.
             move_away(&self.folder.join(name), &leaving.join(name)).await?;
             gone(fs::remove_file(self.receipt(source)).await)?;
+            gone(fs::remove_file(self.old_receipt(source)).await)?;
             gone(fs::remove_file(self.part(source)).await)?;
             let old = leaving.join(name);
             gone(match &source.place {
@@ -227,6 +234,12 @@ impl Store {
             .map(|folder| folder.join(&name))
             .find(|path| path.is_file())
     }
+}
+
+/// Two helpers may use the same archive, each in a place of its own.
+fn name_of(source: &Source) -> String {
+    let (Place::Folder(place) | Place::File(place)) = &source.place;
+    format!("{}-{place}", &source.sha256[..16])
 }
 
 fn gone(result: std::io::Result<()>) -> std::io::Result<()> {

@@ -1,23 +1,24 @@
-import { useState } from "react";
 import { COMMAND, explainTool } from "../../lib/explain";
+import type { Question } from "../../protocol/Question";
 import type { TurnView } from "../../protocol/TurnView";
-import { answerTool } from "../../state/store";
 import { Icon } from "../../ui/Icon";
+import { AskActions } from "./AskActions";
+import { ChangeCard } from "./ChangeCard";
 import { CommandCard } from "./CommandCard";
+import { useAnswer } from "./useAnswer";
 
 /** A tool that wants a yes before it runs. */
 export function ToolCard({ turn }: { turn: TurnView }) {
-  const [isAnswered, setAnswered] = useState(false);
   const request = turn.pending;
   if (!request) return null;
+  if (request.change) return <ChangeCard turn={turn} change={request.change} />;
   if (request.name === COMMAND) return <CommandCard turn={turn} question={request} />;
-  const { icon, ask, detail } = explainTool(request);
+  return <PlainCard turn={turn} question={request} />;
+}
 
-  const answer = async (allow: boolean) => {
-    setAnswered(true);
-    if ((await answerTool(turn.id, request.call_id, allow)) === null) setAnswered(false);
-  };
-
+function PlainCard({ turn, question }: { turn: TurnView; question: Question }) {
+  const asked = useAnswer(turn);
+  const { icon, ask, detail } = explainTool(question);
   return (
     <div className="ask" role="group" aria-label={ask}>
       <div className="ask-main">
@@ -27,24 +28,7 @@ export function ToolCard({ turn }: { turn: TurnView }) {
         <p className="ask-title">{ask}</p>
         {detail && <p className="ask-detail data">{detail}</p>}
       </div>
-      <div className="ask-actions">
-        <button
-          type="button"
-          className="button"
-          disabled={isAnswered}
-          onClick={() => void answer(false)}
-        >
-          不允許
-        </button>
-        <button
-          type="button"
-          className="button button-key"
-          disabled={isAnswered}
-          onClick={() => void answer(true)}
-        >
-          允許
-        </button>
-      </div>
+      <AskActions {...asked} once="允許" />
     </div>
   );
 }

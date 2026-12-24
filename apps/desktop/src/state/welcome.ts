@@ -5,10 +5,10 @@ import { newConversation, openSettings, useLoki } from "./store";
 
 const DONE = "loki.welcomed";
 
-export type Step = "meet" | "brain" | "voice" | "character" | "ready";
+export type Step = "meet" | "brain" | "memory" | "voice" | "character" | "ready";
 
-const STEPS: readonly Step[] = ["meet", "brain", "voice", "character", "ready"];
-/** Another host has its own model and its own voice. */
+const STEPS: readonly Step[] = ["meet", "brain", "memory", "voice", "character", "ready"];
+/** Another host has its own model, memory and voice. */
 const STEPS_ELSEWHERE: readonly Step[] = ["meet", "character", "ready"];
 
 export const stepsFor = (mode: Session["mode"]): readonly Step[] =>

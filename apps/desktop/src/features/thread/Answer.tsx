@@ -5,8 +5,10 @@ import type { TurnView } from "../../protocol/TurnView";
 import { isFinished } from "../../state/reduce";
 import { Icon } from "../../ui/Icon";
 import { BlockedCommands } from "./CommandCard";
+import { Deeds } from "./Deeds";
 import { Reply } from "./Reply";
 import { ToolCard } from "./ToolCard";
+import { useDeeds } from "./useDeeds";
 
 const PROGRESS: Partial<Record<TurnStatus, string>> = {
   queued: "排隊中",
@@ -22,6 +24,7 @@ export function Answer({ turn, isLive }: { turn: TurnView; isLive: boolean }) {
   const name = useTheme((state) => state.theme.name);
   return (
     <>
+      <Deeds turn={turn} />
       <Reply
         turnId={turn.id}
         text={turn.reply_text}
@@ -50,7 +53,10 @@ export function Answer({ turn, isLive }: { turn: TurnView; isLive: boolean }) {
 /** What is going on until the first words arrive. */
 export function Waiting({ turn }: { turn: TurnView }) {
   const isTalking = turn.reply_text.trim() !== "" && turn.status === "streaming";
-  const words = !isTalking && PROGRESS[turn.status];
+  const isTold = useDeeds(turn).some(({ state }) => state === "running");
+  // The step that is going on says it better.
+  const isKnown = isTold && turn.status === "running_tool";
+  const words = !isTalking && !isKnown && PROGRESS[turn.status];
   if (!words) return null;
   return (
     <p className="waiting shimmer" role="status">

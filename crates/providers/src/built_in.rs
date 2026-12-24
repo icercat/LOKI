@@ -1,13 +1,24 @@
-//! Voice and hearing from the helpers that Loki fetches and runs itself.
+//! Voice, hearing and memory from the helpers that Loki fetches and runs itself.
 
 use std::{path::Path, sync::Arc};
 
 use async_trait::async_trait;
-use loki_core::slots::{HearError, Recording, SpeakError, Speaker, Speech, Transcriber};
+use loki_core::slots::{
+    EmbedError, Embedder, HearError, Purpose, Recording, SpeakError, Speaker, Speech, Transcriber,
+};
 use loki_helpers::{Job, Running, running};
 use serde::Deserialize;
 
-use crate::{LlamaCppSpeaker, LlamaCppSpeakerConfig, OpenAiTranscriber, OpenAiTranscriberConfig};
+use crate::{
+    LlamaCppSpeaker, LlamaCppSpeakerConfig, OpenAiEmbedder, OpenAiEmbedderConfig,
+    OpenAiTranscriber, OpenAiTranscriberConfig,
+};
+
+/// Its name says what it expects before a question.
+const EMBEDDING_MODEL: &str = "snowflake-arctic-embed-l-v2.0";
+/// Characters it reads of a text at most: each takes a token or less, and it
+/// has room for 2048.
+const MOST_READ: usize = 1_900;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -108,5 +119,80 @@ impl Transcriber for BuiltInTranscriber {
 
     async fn rest(&self) {
         self.helper.stop().await;
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuiltInEmbedderConfig {
+    /// From 0 to 1; memories less similar than this are left out.
+    #[serde(default)]
+    pub min_score: Option<f32>,
+}
+
+pub struct BuiltInEmbedder {
+    helper: Arc<Running>,
+    embedder: OpenAiEmbedder,
+}
+
+impl BuiltInEmbedder {
+    pub fn new(config: BuiltInEmbedderConfig) -> Result<Self, String> {
+        let helper = running(Job::Memory).map_err(|error| error.to_string())?;
+        let service = OpenAiEmbedderConfig {
+            base_url: helper.base_url(),
+            model: EMBEDDING_MODEL.into(),
+            api_key_env: None,
+            query_prefix: None,
+            document_prefix: None,
+            min_score: config.min_score,
+        };
+        let embedder = OpenAiEmbedder::new(service, Some(helper.key().to_owned()))?;
+        Ok(Self { helper, embedder })
+    }
+}
+
+/// The start of a text says what it is about; more than fits is refused.
+fn readable(text: &str) -> &str {
+    let end = text.char_indices().nth(MOST_READ);
+    end.map_or(text, |(end, _)| &text[..end])
+}
+
+#[async_trait]
+impl Embedder for BuiltInEmbedder {
+    fn id(&self) -> String {
+        self.embedder.id()
+    }
+
+    fn min_score(&self) -> f32 {
+        self.embedder.min_score()
+    }
+
+    async fn embed(&self, texts: &[String], purpose: Purpose) -> Result<Vec<Vec<f32>>, EmbedError> {
+        let ready = self.helper.ready().await;
+        ready.map_err(|error| EmbedError(error.to_string()))?;
+        let texts: Vec<_> = texts.iter().map(|text| readable(text).to_owned()).collect();
+        self.embedder.embed(&texts, purpose).await
+    }
+
+    async fn warm_up(&self) {
+        if let Err(problem) = self.helper.ready().await {
+            tracing::warn!(%problem, "the memory did not start");
+        }
+    }
+
+    async fn rest(&self) {
+        self.helper.stop().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_text_is_read_from_its_start() {
+        assert_eq!(readable("短"), "短");
+        assert_eq!(readable(&"字".repeat(5_000)).chars().count(), 1_900);
+        assert_eq!(readable(&"a".repeat(1_900)).len(), 1_900);
     }
 }

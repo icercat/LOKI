@@ -4,7 +4,7 @@ import { CopyButton } from "../../ui/CopyButton";
 import { useHelpers } from "../../state/helpers";
 import { Segments } from "../../ui/Segments";
 import { ApplyRow } from "./ApplyRow";
-import { CodexLogin } from "./CodexLogin";
+import { CodexHearing } from "./CodexHearing";
 import { HelperInstall } from "./HelperInstall";
 import { useApply } from "./useApply";
 import { useCodex } from "./useCodex";
@@ -59,12 +59,7 @@ export function HearingSection({ saved, onApplied }: Props) {
             錄音由 Cohere Transcribe 在這台電腦上聽寫，不會傳到網路上，也不占顯示記憶體
           </HelperInstall>
         )}
-        {kind === "codex" && (
-          <>
-            <p className="setting-note">錄音會傳給 OpenAI，用 Codex 的 ChatGPT 登入聽寫</p>
-            <CodexLogin link={codex} />
-          </>
-        )}
+        {kind === "codex" && <CodexHearing link={codex} />}
         {kind === "openai_compatible" && (
           <>
             <div className="token">

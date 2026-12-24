@@ -49,6 +49,8 @@ pub struct HostConfig {
     #[serde(default)]
     pub hearing: Table,
     #[serde(default)]
+    pub search: Table,
+    #[serde(default)]
     pub tools: ToolsConfig,
     #[serde(default)]
     pub commands: CommandsConfig,
@@ -129,11 +131,17 @@ impl HostConfig {
             StorageConfig::Postgres { url_env, .. } => Some(url_env.clone()),
             StorageConfig::Sqlite {} => None,
         };
-        [&self.model, &self.memory, &self.voice, &self.hearing]
-            .into_iter()
-            .filter_map(|table| table.get("api_key_env")?.as_str().map(str::to_owned))
-            .chain(storage)
-            .collect()
+        [
+            &self.model,
+            &self.memory,
+            &self.voice,
+            &self.hearing,
+            &self.search,
+        ]
+        .into_iter()
+        .filter_map(|table| table.get("api_key_env")?.as_str().map(str::to_owned))
+        .chain(storage)
+        .collect()
     }
 
     pub fn path(data_dir: &Path) -> PathBuf {

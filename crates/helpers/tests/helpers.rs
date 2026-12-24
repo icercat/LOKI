@@ -89,6 +89,19 @@ async fn fetches_unpacks_and_takes_away_again() {
     store.install(&helper, |_| ()).await.unwrap();
     assert_eq!(server.received_requests().await.unwrap().len(), 2);
 
+    // Nor what an earlier version fetched, which named its receipts otherwise.
+    for source in &helper.sources {
+        let (Place::File(place) | Place::Folder(place)) = &source.place;
+        let hash = &source.sha256[..16];
+        let receipt = |name: String| store.folder().join(name);
+        std::fs::rename(
+            receipt(format!("{hash}-{place}.done")),
+            receipt(format!("{hash}.done")),
+        )
+        .unwrap();
+    }
+    assert!(store.is_installed(&helper));
+
     store.remove(&helper).await.unwrap();
     assert!(!store.is_installed(&helper));
     assert_eq!(store.bytes_here(&helper), 0);
@@ -118,7 +131,7 @@ async fn goes_on_where_it_stopped_and_refuses_what_was_changed() {
     let part = folder
         .path()
         .join("downloads")
-        .join(format!("{}.part", &hash(MODEL)[..16]));
+        .join(format!("{}-model.gguf.part", &hash(MODEL)[..16]));
     std::fs::create_dir_all(part.parent().unwrap()).unwrap();
     std::fs::write(&part, &MODEL[..8]).unwrap();
     store.install(&good, |_| ()).await.unwrap();

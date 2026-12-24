@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { findLastStep, findStep } from "../../lib/phases";
+import { findStep } from "../../lib/phases";
+import { lastRequest } from "../../lib/requests";
 import { useTheme } from "../../lib/theme";
 import type { TraceStep } from "../../protocol/TraceStep";
 import { CopyButton } from "../../ui/CopyButton";
@@ -24,9 +25,9 @@ interface WireMessage {
 /** What went to the model and what came back, word for word. */
 export function Record({ steps }: { steps: readonly TraceStep[] }) {
   const [tab, setTab] = useState<Tab>("prompt");
-  // The last request holds every earlier one.
-  const call = findLastStep(steps, "model_called")?.detail;
-  if (!call) return null;
+  // The last request holds what the earlier ones led to.
+  const request = lastRequest(steps);
+  if (!request) return null;
 
   const done = findStep(steps, "completed")?.detail;
   const failed = findStep(steps, "failed")?.detail;
@@ -38,7 +39,7 @@ export function Record({ steps }: { steps: readonly TraceStep[] }) {
     <>
       <Segments role="tabs" label="紀錄" options={tabs} value={tab} onChange={(next: Tab) => setTab(next)} />
       <div className="record">
-        {tab === "prompt" && <Prompt body={call.body} />}
+        {tab === "prompt" && <Prompt body={request} />}
         {tab === "response" && (
           <p className="record-text data">
             {done

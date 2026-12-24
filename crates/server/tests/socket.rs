@@ -409,6 +409,41 @@ async fn a_yes_for_a_while_is_the_owners_to_give() {
     host.stop().await;
 }
 
+#[tokio::test]
+async fn another_device_hands_over_a_file_that_goes_with_the_conversation() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let folder = TempDir::new().unwrap();
+    let host = start(folder.path()).await.unwrap();
+    let (mut owner, _) = Client::connect(&host, OWNER).await;
+    let conversation = owner.new_conversation().await;
+    let added = owner.ask("device.add", json!({"name": "手機"})).await;
+    let token = added["data"]["token"].as_str().unwrap().to_owned();
+    let (mut phone, _) = Client::connect(&host, &token).await;
+
+    let part = STANDARD.encode(vec![b'a'; 1024 * 1024]);
+    let mut file = json!({"conversation_id": conversation, "name": "筆記.txt", "data": part});
+    let answer = phone.ask("file.add", file.clone()).await;
+    assert_eq!(answer["type"], "file.added");
+    file["path"] = answer["data"]["path"].clone();
+    file["data"] = json!(STANDARD.encode("b"));
+    let again = phone.ask("file.add", file.clone()).await;
+    assert_eq!(again["data"]["path"], file["path"]);
+    let path = Path::new(again["data"]["path"].as_str().unwrap());
+    assert_eq!(path.metadata().unwrap().len(), 1024 * 1024 + 1);
+
+    file["path"] = json!(folder.path().join("config.toml"));
+    let refused = phone.ask("file.add", file.clone()).await;
+    assert_eq!(refused["data"]["code"], "bad_message");
+
+    let gone = json!({"id": conversation});
+    assert_eq!(owner.ask("conversation.delete", gone).await["type"], "ok");
+    assert!(!path.exists());
+    file["path"] = Value::Null;
+    let late = phone.ask("file.add", file).await;
+    assert_eq!(late["data"]["code"], "not_found");
+    host.stop().await;
+}
+
 /// A model service that says the same to everyone.
 async fn service(answer: Value) -> String {
     use axum::{Router, http::header, routing::post};

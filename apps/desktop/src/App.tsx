@@ -20,7 +20,7 @@ import { useNotice } from "./state/notice";
 import { useWelcoming } from "./state/welcome";
 import { Icon } from "./ui/Icon";
 import { Sprite } from "./ui/Sprite";
-
+import { useNoStrayDrops } from "./ui/useDrop";
 
 export function App() {
   const session = useLoki((state) => state.session);
@@ -31,6 +31,7 @@ export function App() {
   const settingsOpen = useLoki((state) => state.settingsOpen);
   useShortcuts();
   useAvatarRequests();
+  useNoStrayDrops();
   const isWelcoming = useWelcoming();
 
   if (!session) return null;

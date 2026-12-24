@@ -4,6 +4,7 @@
 
 mod avatar;
 mod commands;
+mod files;
 mod helpers;
 mod memory;
 mod model;
@@ -13,6 +14,7 @@ mod prefs;
 mod quick;
 mod running;
 mod screen;
+mod search;
 mod shell;
 mod stroll;
 mod telemetry;
@@ -157,6 +159,8 @@ fn main() {
             commands::apply_memory,
             commands::apply_voice,
             commands::apply_hearing,
+            commands::apply_search,
+            commands::apply_files,
             helpers::helper_status,
             helpers::helper_install,
             helpers::helper_pause,

@@ -9,11 +9,12 @@ use thiserror::Error;
 use toml::Table;
 
 use crate::{
-    Backend, BuiltInSpeaker, BuiltInSpeakerConfig, BuiltInTranscriber, BuiltInTranscriberConfig,
-    Codex, CodexConfig, CodexHearingConfig, CodexOnlooker, CodexTranscriber, HeuristicCounter,
-    Lexical, LlamaCppSpeaker, LlamaCppSpeakerConfig, OpenAiCompatible, OpenAiConfig,
-    OpenAiEmbedder, OpenAiEmbedderConfig, OpenAiOnlooker, OpenAiSpeaker, OpenAiSpeakerConfig,
-    OpenAiTranscriber, OpenAiTranscriberConfig, RecentMessages, Scripted, ScriptedConfig,
+    Backend, BuiltInEmbedder, BuiltInSpeaker, BuiltInSpeakerConfig, BuiltInTranscriber,
+    BuiltInTranscriberConfig, Codex, CodexConfig, CodexHearingConfig, CodexOnlooker,
+    CodexTranscriber, Eyes, HeuristicCounter, Lexical, LlamaCppSpeaker, LlamaCppSpeakerConfig,
+    OpenAiCompatible, OpenAiConfig, OpenAiEmbedder, OpenAiEmbedderConfig, OpenAiOnlooker,
+    OpenAiSpeaker, OpenAiSpeakerConfig, OpenAiTranscriber, OpenAiTranscriberConfig, RecentMessages,
+    Scripted, ScriptedConfig,
 };
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -94,6 +95,32 @@ pub fn build_onlooker(
     })
 }
 
+/// The same service, for questions about single pictures.
+pub fn build_eyes(
+    model: &Table,
+    secret: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<Arc<dyn Eyes>>, SlotError> {
+    let build = || {
+        let (kind, rest) = split_kind(model)?;
+        match kind.as_str() {
+            "scripted" => Ok(None),
+            "codex" => {
+                let eyes = CodexOnlooker::new(build_codex(rest)?, "");
+                Ok(Some(Arc::new(eyes) as Arc<dyn Eyes>))
+            }
+            _ => {
+                let config: OpenAiConfig = parse(rest)?;
+                let key = key_of(config.api_key_env.as_deref(), secret)?;
+                Ok(Some(Arc::new(OpenAiOnlooker::new(config, key, "")?) as _))
+            }
+        }
+    };
+    build().map_err(|message| SlotError {
+        slot: "model",
+        message,
+    })
+}
+
 /// Something the model does apart from conversations.
 #[derive(Debug, Clone, Copy)]
 pub struct SideJob<'a> {
@@ -167,7 +194,7 @@ fn build_codex(table: Table) -> Result<Codex, String> {
     Codex::new(config, backend)
 }
 
-fn key_of(
+pub(crate) fn key_of(
     name: Option<&str>,
     secret: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<String>, String> {
@@ -198,6 +225,7 @@ fn build_memory(
             let key = key_of(config.api_key_env.as_deref(), secret)?;
             Arc::new(OpenAiEmbedder::new(config, key)?)
         }
+        "built_in" => Arc::new(BuiltInEmbedder::new(parse(rest)?)?),
         "lexical" | "off" => {
             if let Some(field) = rest.keys().next() {
                 return Err(format!("{field}: unknown field"));
@@ -209,7 +237,7 @@ fn build_memory(
         }
         other => {
             return Err(format!(
-                "kind: unknown \"{other}\", expected lexical, openai_compatible or off"
+                "kind: unknown \"{other}\", expected built_in, lexical, openai_compatible or off"
             ));
         }
     };
@@ -333,14 +361,14 @@ fn build_counter(kind: &str) -> Result<Box<dyn TokenCounter>, String> {
     }
 }
 
-fn split_kind(table: &Table) -> Result<(String, Table), String> {
+pub(crate) fn split_kind(table: &Table) -> Result<(String, Table), String> {
     let mut rest = table.clone();
     let kind = rest.remove("kind").ok_or("kind: missing")?;
     let kind = kind.as_str().ok_or("kind: must be text")?.to_owned();
     Ok((kind, rest))
 }
 
-fn parse<T: DeserializeOwned>(table: Table) -> Result<T, String> {
+pub(crate) fn parse<T: DeserializeOwned>(table: Table) -> Result<T, String> {
     table
         .try_into()
         .map_err(|error: toml::de::Error| error.message().to_owned())

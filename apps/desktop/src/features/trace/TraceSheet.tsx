@@ -1,11 +1,13 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { ANSWERS, explainTool, OUTCOMES, STAGES, TURN_ERRORS, VERDICTS } from "../../lib/explain";
+import { splitFiles } from "../../lib/files";
 import { number, seconds } from "../../lib/format";
 import { findStep, type Phase, type PhaseKind, phasesOf } from "../../lib/phases";
 import type { StepDetail } from "../../protocol/StepDetail";
 import type { TraceStep } from "../../protocol/TraceStep";
 import type { TurnView } from "../../protocol/TurnView";
 import { inspect, useLoki } from "../../state/store";
+import { Diff, Extent } from "../../ui/Diff";
 import { Icon } from "../../ui/Icon";
 import { Segments } from "../../ui/Segments";
 import { Record } from "./Record";
@@ -24,6 +26,12 @@ const PHASE_NAMES: { [K in PhaseKind]: string } = {
 const nameOf = ({ kind, begun }: Phase) =>
   begun?.kind === "tool_requested" ? explainTool(begun.call).doing : PHASE_NAMES[kind];
 
+/** What was asked, or the files where that is all there was. */
+function aboutOf(text: string): string {
+  const { words, files } = splitFiles(text);
+  return words || files.map(({ name }) => name).join("、");
+}
+
 export function TraceSheet() {
   const id = useLoki((state) => state.inspecting);
   const turn = useLoki((state) => state.turns.find((item) => item.id === id));
@@ -37,7 +45,7 @@ export function TraceSheet() {
     <aside className="sheet" aria-label="過程">
       <header className="sheet-bar">
         <h2 className="dialog-title">過程</h2>
-        <p className="sheet-about">{turn.user_text}</p>
+        <p className="sheet-about">{aboutOf(turn.user_text)}</p>
         <button
           type="button"
           className="icon-button"
@@ -226,12 +234,19 @@ function Prepared({ steps }: { steps: readonly TraceStep[] }) {
 function ToolFacts({ phase }: { phase: Phase }) {
   if (phase.begun?.kind !== "tool_requested") return null;
   const { detail, reason, folder } = explainTool(phase.begun.call);
+  const { change } = phase.begun;
   const result = phase.finished?.kind === "tool_finished" ? phase.finished : null;
   return (
     <>
       {reason && <p className="phase-facts">{reason}</p>}
-      {detail && <p className="phase-facts data">{detail}</p>}
+      {(change || detail) && (
+        <p className="phase-facts">
+          <span className="data">{change?.path ?? detail}</span>
+          {change && <Extent added={change.added} removed={change.removed} />}
+        </p>
+      )}
       {folder && <p className="phase-facts data">{folder}</p>}
+      {change && <Diff text={change.diff} />}
       <Decisions steps={phase.decided ?? []} />
       {result && <p className="phase-facts">{OUTCOMES[result.outcome]}</p>}
       {result?.output && <p className="tool-output data">{result.output}</p>}

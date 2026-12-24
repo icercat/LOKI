@@ -12,7 +12,7 @@ pub mod store;
 
 pub use engine::{
     DreamError, Dreamer, Engine, EngineError, EngineSettings, Event, Guard, Origin, Parts, Reply,
-    Snapshot,
+    Snapshot, Trusts,
 };
 pub use memory::Memories;
 pub use review::{ModelReviewer, REVIEW_RULES};

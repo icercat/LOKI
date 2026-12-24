@@ -250,6 +250,8 @@
 }
 
 .option-more {
+  display: grid;
+  gap: 12px;
   padding: 4px 0 20px 30px;
   animation: arrive var(--dur) var(--ease-out);
 }

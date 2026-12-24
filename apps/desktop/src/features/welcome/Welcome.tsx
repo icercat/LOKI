@@ -7,6 +7,7 @@ import { Brain } from "./Brain";
 import { Looks } from "./Looks";
 import { Meet } from "./Meet";
 import { Ready } from "./Ready";
+import { Recall } from "./Recall";
 import { Stage } from "./Stage";
 import { Voice } from "./Voice";
 
@@ -38,6 +39,7 @@ export function Welcome() {
 function StepSheet({ step, values }: { step: Step; values: Settings }) {
   if (step === "meet") return <Meet />;
   if (step === "brain") return <Brain saved={values.model} />;
+  if (step === "memory") return <Recall saved={values.memory} />;
   if (step === "voice") return <Voice values={values} />;
   if (step === "character") return <Looks />;
   return <Ready values={values} />;

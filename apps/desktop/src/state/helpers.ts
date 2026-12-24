@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import {
   applyHearing,
+  applyMemory,
   applyVoice,
   type HelperJob,
   type HelperView,
@@ -8,6 +9,7 @@ import {
   helperPause,
   helperRemove,
   helperStatus,
+  loadSettings,
   type Session,
 } from "../lib/platform";
 import { isFinished } from "./reduce";
@@ -18,10 +20,11 @@ const LOOK_EVERY_MS = 500;
 /** What Loki can fetch for itself. Lives on while the settings are closed. */
 export const useHelpers = create<Partial<Record<HelperJob, HelperView>>>(() => ({}));
 
-const NAMES: Record<HelperJob, string> = { voice: "朗讀", hearing: "聽寫" };
+const NAMES: Record<HelperJob, string> = { voice: "朗讀", hearing: "聽寫", memory: "記憶模型" };
 const APPLY: Record<HelperJob, () => Promise<Session>> = {
   voice: () => applyVoice({ kind: "built_in", base_url: "" }),
   hearing: () => applyHearing({ kind: "built_in", base_url: "" }),
+  memory: () => applyMemory({ kind: "built_in", base_url: "", model: "", api_key: null }),
 };
 
 const keep = (job: HelperJob, view: HelperView): HelperView => {
@@ -45,6 +48,8 @@ function quiet(): Promise<void> {
   });
 }
 
+const kindOf = async (job: HelperJob): Promise<string> => (await loadSettings())[job].kind;
+
 const following = new Set<HelperJob>();
 
 /** Watches a download to its end, then takes what came into use. */
@@ -52,13 +57,19 @@ async function follow(job: HelperJob): Promise<void> {
   if (following.has(job)) return;
   following.add(job);
   try {
-    let view = await lookAtHelper(job);
+    const [before, first] = await Promise.all([kindOf(job), lookAtHelper(job)]);
+    let view = first;
     while (view.installing) {
       await new Promise((resolve) => setTimeout(resolve, LOOK_EVERY_MS));
       view = await lookAtHelper(job);
     }
     if (!view.installed) return;
     await quiet();
+    // Something else was chosen in the meantime, and that choice stands.
+    if ((await kindOf(job)) !== before) {
+      notify(`${NAMES[job]}已下載，可以在設定裡改用`);
+      return;
+    }
     connect(await APPLY[job]());
     notify(`${NAMES[job]}已裝好`);
   } catch (error) {

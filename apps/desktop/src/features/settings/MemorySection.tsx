@@ -1,17 +1,17 @@
-import { useState } from "react";
-import { applyMemory, type MemorySettings, type Session, type Settings } from "../../lib/platform";
+import type { Session, Settings } from "../../lib/platform";
 import { Segments } from "../../ui/Segments";
 import { ApplyRow } from "./ApplyRow";
 import { Memories } from "./Memories";
-import { useApply } from "./useApply";
-import { OLLAMA_URL, useModels } from "./useModels";
+import { MemoryFields } from "./MemoryFields";
+import { type Finder, useMemoryChoice } from "./useMemoryChoice";
 
-const KINDS: readonly { value: MemorySettings["kind"]; label: string }[] = [
-  { value: "lexical", label: "比對字詞" },
-  { value: "openai_compatible", label: "比對語意" },
+const FINDERS: readonly { value: Finder; label: string }[] = [
   { value: "off", label: "關閉" },
+  { value: "lexical", label: "比對字詞" },
+  { value: "built_in", label: "內建" },
+  { value: "ollama", label: "Ollama" },
+  { value: "other", label: "其他服務" },
 ];
-const SUGGESTED = "snowflake-arctic-embed2";
 
 interface Props {
   values: Settings;
@@ -21,70 +21,27 @@ interface Props {
 }
 
 export function MemorySection({ values, canManage, onApplied }: Props) {
-  const saved = values.memory;
-  const [kind, setKind] = useState(saved.kind);
-  const [url, setUrl] = useState(saved.base_url || OLLAMA_URL);
-  const [model, setModel] = useState(saved.model || SUGGESTED);
-  const { apply, isApplying, problem } = useApply(onApplied);
-  const lookup = useModels(kind === "openai_compatible" ? url.trim() : null, null);
-  const isService = kind === "openai_compatible";
+  const choice = useMemoryChoice(values.memory, onApplied);
+  const { finder, isReady, isSaved, isApplying, problem } = choice;
+  // The download takes itself into use when it is done.
+  const hasApply = finder !== "built_in" || (isReady && !isSaved);
 
   return (
     <>
       <section className="settings-section" aria-labelledby="recall-heading">
         <h3 className="settings-heading" id="recall-heading">
-          搜尋方式
+          想起以前的事
         </h3>
-        <Segments role="radio" label="搜尋方式" options={KINDS} value={kind} onChange={(next: MemorySettings["kind"]) => setKind(next)} />
+        <Segments role="radio" label="想起以前的事" options={FINDERS} value={finder} onChange={choice.choose} />
         <form
           className="settings-form"
           onSubmit={(event) => {
             event.preventDefault();
-            const service = isService
-              ? { base_url: url.trim(), model: model.trim() }
-              : { base_url: "", model: "" };
-            void apply(() => applyMemory({ kind, ...service }));
+            void choice.apply();
           }}
         >
-          {isService && (
-            <>
-              <label className="field">
-                <span className="field-label">向量模型網址</span>
-                <input
-                  className="input data"
-                  value={url}
-                  spellCheck={false}
-                  onChange={(event) => setUrl(event.target.value)}
-                />
-              </label>
-              <label className="field">
-                <span className="field-label">向量模型</span>
-                <input
-                  className="input data"
-                  value={model}
-                  list="embedding-models"
-                  spellCheck={false}
-                  onChange={(event) => setModel(event.target.value)}
-                />
-                <datalist id="embedding-models">
-                  {lookup.state === "found" &&
-                    lookup.models.map((name) => <option key={name} value={name} />)}
-                </datalist>
-                <span className="field-note">
-                  {lookup.state === "failed"
-                    ? "連不到這個服務"
-                    : /nomic/.test(model)
-                      ? `中文效果不佳，建議使用 ${SUGGESTED}`
-                      : null}
-                </span>
-              </label>
-            </>
-          )}
-          <ApplyRow
-            isReady={!isService || (url.trim() !== "" && model.trim() !== "")}
-            isApplying={isApplying}
-            problem={problem}
-          />
+          <MemoryFields choice={choice} />
+          {hasApply && <ApplyRow isReady={isReady} isApplying={isApplying} problem={problem} />}
         </form>
       </section>
       {canManage && <Memories dream={values.dream} onApplied={onApplied} />}

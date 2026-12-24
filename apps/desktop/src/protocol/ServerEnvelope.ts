@@ -17,7 +17,11 @@ owner: boolean, } } | { "type": "conversation.list", "data": { items: Array<Conv
  * How much longer commands run here without asking. Counted from now,
  * because clocks on two computers need not agree.
  */
-trusted_ms: number | null, } } | { "type": "trust.changed", "data": { conversation_id: string, trusted_ms: number | null, } } | { "type": "conversation.changed", "data": { conversation: Conversation, } } | { "type": "conversation.removed", "data": { id: string, } } | { "type": "turn.status", "data": { turn: TurnView, } } | { "type": "turn.delta", "data": { turn_id: string, conversation_id: string, offset: number, text: string, } } | { "type": "turn.step", "data": { conversation_id: string, step: TraceStep, } } | { "type": "turn.trace", "data": { turn_id: string, steps: Array<TraceStep>, } } | { "type": "memory.list", "data": { items: Array<Memory>, 
+trusted_ms: number | null, 
+/**
+ * The same for changes to files.
+ */
+files_ms: number | null, } } | { "type": "trust.changed", "data": { conversation_id: string, trusted_ms: number | null, files_ms: number | null, } } | { "type": "conversation.changed", "data": { conversation: Conversation, } } | { "type": "conversation.removed", "data": { id: string, } } | { "type": "turn.status", "data": { turn: TurnView, } } | { "type": "turn.delta", "data": { turn_id: string, conversation_id: string, offset: number, text: string, } } | { "type": "turn.step", "data": { conversation_id: string, step: TraceStep, } } | { "type": "turn.trace", "data": { turn_id: string, steps: Array<TraceStep>, } } | { "type": "memory.list", "data": { items: Array<Memory>, 
 /**
  * How many past exchanges can be recalled.
  */
@@ -29,7 +33,7 @@ changes: Array<DreamChange>, can_dream: boolean, } } | { "type": "dreamt", "data
 /**
  * Base64.
  */
-audio: string, media_type: string, } } | { "type": "transcript", "data": { text: string, } } | { "type": "picture", "data": { media_type: string, 
+audio: string, media_type: string, } } | { "type": "transcript", "data": { text: string, } } | { "type": "file.added", "data": { path: string, } } | { "type": "picture", "data": { media_type: string, 
 /**
  * Base64.
  */

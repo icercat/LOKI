@@ -4,6 +4,7 @@
 mod config;
 mod guard;
 mod host;
+mod inbox;
 mod network;
 mod picture;
 mod socket;

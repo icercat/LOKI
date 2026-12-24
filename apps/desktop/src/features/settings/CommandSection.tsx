@@ -4,11 +4,12 @@ import {
   type CommandSettings,
   type Exam,
   examineReviewer,
-  pickFolder,
   type Session,
   type Settings,
 } from "../../lib/platform";
-import { Icon } from "../../ui/Icon";
+import { FolderList } from "./FolderList";
+import { SwitchRow } from "./SwitchRow";
+import { useApply } from "./useApply";
 
 interface Props {
   values: Settings;
@@ -18,27 +19,10 @@ interface Props {
 export function CommandSection({ values, onApplied }: Props) {
   const saved = values.commands;
   const [reviewer, setReviewer] = useState(saved.reviewer);
-  const [isBusy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const { apply, isApplying: isBusy, problem } = useApply(onApplied);
 
-  const attempt = async (action: () => Promise<Session | null>) => {
-    setProblem(null);
-    setBusy(true);
-    try {
-      const session = await action();
-      if (session) onApplied(session);
-    } catch (error) {
-      setProblem(String(error));
-    }
-    setBusy(false);
-  };
   const change = (next: Partial<CommandSettings>) =>
-    attempt(() => applyCommands({ ...saved, reviewer: reviewer.trim(), ...next }));
-  const addFolder = () =>
-    attempt(async () => {
-      const folder = await pickFolder();
-      return folder ? applyCommands({ ...saved, folders: [...saved.folders, folder] }) : null;
-    });
+    apply(() => applyCommands({ ...saved, reviewer: reviewer.trim(), ...next }));
 
   return (
     <>
@@ -47,23 +31,13 @@ export function CommandSection({ values, onApplied }: Props) {
           執行指令
         </h3>
         <div className="rows">
-          <div className="setting-row">
-            <div>
-              <p className="setting-name" id="commands-enabled">
-                在這台電腦上執行指令
-              </p>
-              <p className="setting-note">每次都說明原因，經你同意並通過審查才執行</p>
-            </div>
-            <button
-              type="button"
-              className="switch"
-              role="switch"
-              aria-checked={saved.enabled}
-              aria-labelledby="commands-enabled"
-              disabled={isBusy}
-              onClick={() => void change({ enabled: !saved.enabled })}
-            />
-          </div>
+          <SwitchRow
+            name="在這台電腦上執行指令"
+            note="每次都說明原因，經你同意並通過審查才執行"
+            isOn={saved.enabled}
+            isDisabled={isBusy}
+            onToggle={() => void change({ enabled: !saved.enabled })}
+          />
         </div>
         {problem && (
           <p className="settings-error" role="alert">
@@ -71,47 +45,17 @@ export function CommandSection({ values, onApplied }: Props) {
           </p>
         )}
       </section>
-      <section className="settings-section" aria-labelledby="folders-heading">
-        <div className="settings-headline">
-          <h3 className="settings-heading" id="folders-heading">
-            從這些資料夾開始
-          </h3>
-          <button
-            type="button"
-            className="button button-small"
-            disabled={isBusy}
-            onClick={() => void addFolder()}
-          >
-            <Icon name="add" size={16} />
-            加入資料夾
-          </button>
-        </div>
-        <p className="setting-note">指令仍有你的帳號權限，可以存取資料夾以外的檔案</p>
-        {saved.enabled && saved.folders.length === 0 && (
-          <p className="settings-error">還沒有資料夾，加入後才能執行指令</p>
-        )}
-        {saved.folders.length > 0 && (
-          <ul className="rows">
-            {saved.folders.map((folder) => (
-              <li key={folder} className="setting-row">
-                <p className="setting-path data">{folder}</p>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label={`移除資料夾：${folder}`}
-                  title="移除"
-                  disabled={isBusy}
-                  onClick={() =>
-                    void change({ folders: saved.folders.filter((item) => item !== folder) })
-                  }
-                >
-                  <Icon name="close" size={16} />
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      <FolderList
+        name="從這些資料夾開始"
+        note="指令仍有你的帳號權限，可以存取資料夾以外的檔案"
+        missing={saved.enabled ? "還沒有資料夾，加入後才能執行指令" : null}
+        folders={saved.folders}
+        isBusy={isBusy}
+        apply={apply}
+        onChange={(folders) =>
+          applyCommands({ ...saved, reviewer: reviewer.trim(), folders })
+        }
+      />
       <Reviewer
         values={values}
         reviewer={reviewer}

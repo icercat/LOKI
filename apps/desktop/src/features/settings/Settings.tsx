@@ -12,17 +12,29 @@ import { Dialog } from "../../ui/Dialog";
 import { Icon, type IconName } from "../../ui/Icon";
 import { CommandSection } from "./CommandSection";
 import { DeviceSection } from "./DeviceSection";
+import { FileSection } from "./FileSection";
 import { HearingSection } from "./HearingSection";
 import { HostSection } from "./HostSection";
 import { MemorySection } from "./MemorySection";
 import { ModelSection } from "./ModelSection";
 import { QuickSection } from "./QuickSection";
+import { SearchSection } from "./SearchSection";
 import { ThemeSection } from "./ThemeSection";
 import { UsageChoice } from "./UsageChoice";
 import { VoiceSection } from "./VoiceSection";
 import { WatchSection } from "./WatchSection";
 
-type Page = "model" | "theme" | "memory" | "voice" | "commands" | "watch" | "quick" | "host";
+type Page =
+  | "model"
+  | "theme"
+  | "memory"
+  | "voice"
+  | "search"
+  | "files"
+  | "commands"
+  | "watch"
+  | "quick"
+  | "host";
 
 /** Pages that change the host work only for the one inside this app. */
 const PAGES: readonly { id: Page; name: string; icon: IconName; needsOwnHost?: boolean }[] = [
@@ -30,6 +42,8 @@ const PAGES: readonly { id: Page; name: string; icon: IconName; needsOwnHost?: b
   { id: "theme", name: "主題", icon: "theme" },
   { id: "memory", name: "記憶", icon: "memory", needsOwnHost: true },
   { id: "voice", name: "語音", icon: "voice", needsOwnHost: true },
+  { id: "search", name: "搜尋", icon: "search", needsOwnHost: true },
+  { id: "files", name: "檔案", icon: "file", needsOwnHost: true },
   { id: "commands", name: "執行指令", icon: "terminal", needsOwnHost: true },
   { id: "watch", name: "看螢幕", icon: "eye", needsOwnHost: true },
   { id: "quick", name: "快速對話", icon: "keys" },
@@ -115,6 +129,8 @@ function PageBody({
       </>
     );
   }
+  if (values && page === "search") return <SearchSection saved={values.search} onApplied={adopt} />;
+  if (values && page === "files") return <FileSection saved={values.files} onApplied={adopt} />;
   if (values && page === "commands") return <CommandSection values={values} onApplied={adopt} />;
   if (values && page === "watch") return <WatchSection values={values} />;
   if (values && page === "memory") {

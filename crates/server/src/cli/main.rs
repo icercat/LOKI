@@ -37,7 +37,7 @@ enum Command {
     Run(RunOptions),
     /// Choose the chat model, or list what a service offers.
     Model(model::ModelOptions),
-    /// Download the voice or the hearing and turn it on.
+    /// Download the voice, the hearing or the memory and turn it on.
     Install { what: Part },
     /// Turn it off again and delete its files.
     Remove { what: Part },
@@ -53,7 +53,7 @@ enum Command {
 
 #[derive(clap::Args, Default)]
 struct RunOptions {
-    /// For example 0.0.0.0:8765 to let other devices in. The config file
+    /// For example 0.0.0.0:25654 to let other devices in. The config file
     /// decides when it is missing.
     #[arg(long, env = "LOKI_LISTEN")]
     listen: Option<SocketAddr>,
@@ -66,6 +66,7 @@ struct RunOptions {
 enum Part {
     Voice,
     Hearing,
+    Memory,
 }
 
 impl Part {
@@ -73,6 +74,15 @@ impl Part {
         match self {
             Self::Voice => Job::Voice,
             Self::Hearing => Job::Hearing,
+            Self::Memory => Job::Memory,
+        }
+    }
+
+    /// What does without it. Memory still compares words.
+    fn without(self) -> &'static str {
+        match self {
+            Self::Voice | Self::Hearing => "off",
+            Self::Memory => "lexical",
         }
     }
 
@@ -81,6 +91,7 @@ impl Part {
         match self {
             Self::Voice => "voice",
             Self::Hearing => "hearing",
+            Self::Memory => "memory",
         }
     }
 }
@@ -187,7 +198,7 @@ async fn serve(data_dir: PathBuf, listen: Option<SocketAddr>) -> Outcome {
         tracing::info!("no device may connect yet; add one with: loki-server device add <name>");
     }
     if host.address().ip().is_loopback() {
-        tracing::info!("only this computer can connect; use --listen 0.0.0.0:8765 for others");
+        tracing::info!("only this computer can connect; use --listen 0.0.0.0:25654 for others");
     }
     until_told_to_stop().await?;
     host.stop().await;
@@ -241,10 +252,11 @@ async fn remove(data_dir: &Path, what: Part) -> Outcome {
     let table = match what {
         Part::Voice => &config.voice,
         Part::Hearing => &config.hearing,
+        Part::Memory => &config.memory,
     };
     // Another service that took its place stays.
     if table.get("kind").and_then(toml::Value::as_str) == Some("built_in") {
-        turn(data_dir, what, "off")?;
+        turn(data_dir, what, what.without())?;
     }
     store
         .remove(&helper)

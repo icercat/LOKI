@@ -41,6 +41,10 @@
   --focus: light-dark(#0b5cad, #8cc4ff);
   --negative: light-dark(#b3232b, #ff9ea3);
   --negative-bg: light-dark(#fbe9ea, #43201f);
+  --positive: light-dark(#17692f, #8fdca6);
+  /* Behind the lines of a file that come and go. */
+  --added-bg: color-mix(in srgb, var(--positive) 13%, transparent);
+  --removed-bg: color-mix(in srgb, var(--negative) 11%, transparent);
   --danger: light-dark(#c4282f, #b3262d);
   --danger-hover: light-dark(#a81f26, #c93139);
   --scrim: light-dark(

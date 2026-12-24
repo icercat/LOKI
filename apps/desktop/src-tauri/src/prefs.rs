@@ -130,7 +130,7 @@ mod tests {
         assert_eq!(Prefs::default().shortcut(), DEFAULT_SHORTCUT);
         let prefs = Prefs {
             mode: Mode::Remote,
-            remote_url: "ws://192.168.1.5:8765/v1/ws".into(),
+            remote_url: "ws://192.168.1.5:25654/v1/ws".into(),
             sharing: true,
             key_url: None,
             theme: "bolt".into(),

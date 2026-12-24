@@ -13,11 +13,13 @@ mod pictures;
 mod recent;
 mod registry;
 mod scripted;
+mod search;
 mod speech;
 mod tools;
 
 pub use built_in::{
-    BuiltInSpeaker, BuiltInSpeakerConfig, BuiltInTranscriber, BuiltInTranscriberConfig,
+    BuiltInEmbedder, BuiltInEmbedderConfig, BuiltInSpeaker, BuiltInSpeakerConfig,
+    BuiltInTranscriber, BuiltInTranscriberConfig,
 };
 pub use codex::{
     Backend, Codex, CodexConfig, CodexHearingConfig, CodexOnlooker, CodexProgram, CodexState,
@@ -27,16 +29,18 @@ pub use counter::HeuristicCounter;
 pub use embed::{Lexical, OpenAiEmbedder, OpenAiEmbedderConfig};
 pub use exam::{ExamReport, exam_edition, hold_exam};
 pub use hearing::{OpenAiTranscriber, OpenAiTranscriberConfig};
-pub use onlook::OpenAiOnlooker;
+pub use onlook::{Eyes, OpenAiOnlooker};
 pub use openai::{OpenAiCompatible, OpenAiConfig, list_models};
 pub use pictures::{Picture, PictureError, Pictures, build_pictures, is_missing_from};
 pub use recent::RecentMessages;
 pub use registry::{
-    MemorySettings, SideJob, SlotError, Slots, VoiceSetting, build_hearing, build_onlooker,
-    build_side_model, build_slots, build_voice,
+    MemorySettings, SideJob, SlotError, Slots, VoiceSetting, build_eyes, build_hearing,
+    build_onlooker, build_side_model, build_slots, build_voice,
 };
 pub use scripted::{Scripted, ScriptedConfig};
+pub use search::{build_search, try_search};
 pub use speech::{LlamaCppSpeaker, LlamaCppSpeakerConfig, OpenAiSpeaker, OpenAiSpeakerConfig};
 pub use tools::{
-    AvatarStage, CommandsConfig, OnStage, ToolsConfig, Workshop, build_tools, is_public, risk_of,
+    AvatarStage, CommandsConfig, GONE, OnStage, ToolsConfig, Workshop, build_tools, is_public,
+    risk_of,
 };

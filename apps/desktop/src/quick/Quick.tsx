@@ -1,5 +1,7 @@
 import { type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Answer, Waiting } from "../features/thread/Answer";
+import { LetGo } from "../features/thread/following";
+import { Said } from "../features/thread/Said";
 import { hideQuick, onQuickShown, onQuickTalk, openMain, sizeQuick } from "../lib/platform";
 import { useTheme } from "../lib/theme";
 import { moodOf } from "../lib/mood";
@@ -8,6 +10,7 @@ import { isFinished } from "../state/reduce";
 import { useNotice } from "../state/notice";
 import { retryTurn, stopTurn, useLoki } from "../state/store";
 import { Icon } from "../ui/Icon";
+import { SendKeys } from "../ui/SendKeys";
 import { Sprite } from "../ui/Sprite";
 import { TalkButton } from "../ui/TalkButton";
 import { useHeard } from "../ui/useHeard";
@@ -58,11 +61,12 @@ function useHeldShortcut(onText: (heard: string) => void) {
 }
 
 /** Says what the microphone is doing, where the words will appear. */
-function usePlaceholder(name: string, isOnline: boolean): string {
+function usePlaceholder(name: string, isOnline: boolean, isRunning: boolean): string {
   const phase = useHearing((state) => state.phase);
   if (phase === "listening") return "正在聽";
   if (phase === "writing") return "正在聽寫";
-  return isOnline ? `問 ${name}` : "等待連線";
+  if (!isOnline) return "等待連線";
+  return isRunning ? "補充或改方向" : `問 ${name}`;
 }
 
 export function Quick() {
@@ -78,7 +82,7 @@ export function Quick() {
   const startError = useLoki((state) => state.session?.error ?? null);
   const last = turns.at(-1);
   const running = last && !isFinished(last.status) ? last.id : null;
-  const placeholder = usePlaceholder(name, isOnline);
+  const placeholder = usePlaceholder(name, isOnline, running !== null);
 
   // The window is built hidden, so nothing takes focus until it is shown.
   useEffect(() => {
@@ -174,27 +178,10 @@ export function Quick() {
             </button>
           )}
           <TalkButton onText={onText} />
-          {running && !text.trim() ? (
-            <button
-              type="button"
-              className="send"
-              aria-label="停止"
-              onClick={() => void stopTurn(running)}
-            >
-              <svg width="12" height="12" aria-hidden="true">
-                <rect width="12" height="12" rx="2.5" fill="currentColor" />
-              </svg>
-            </button>
-          ) : (
-            <button
-              type="submit"
-              className="send"
-              aria-label="送出"
-              disabled={!text.trim() || !isOnline}
-            >
-              <Icon name="up" />
-            </button>
-          )}
+          <SendKeys
+            canSend={text.trim() !== "" && isOnline}
+            onStop={running ? () => void stopTurn(running) : undefined}
+          />
         </div>
       </form>
     </div>
@@ -204,16 +191,20 @@ export function Quick() {
 /** The conversation so far, above the input, newest at the bottom. */
 function Unfolded() {
   const turns = useLoki((state) => state.turns);
+  const traces = useLoki((state) => state.traces);
   const scroller = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const letGo = useCallback(() => {
+    following.current = false;
+  }, []);
   // The newest attempt at each message.
   const shown = turns.filter((turn, place) => turns[place + 1]?.position !== turn.position);
 
-  // Runs on purpose when this changes: every update may grow the list
+  // Runs on purpose when these change: every update may grow the list
   useLayoutEffect(() => {
     const element = scroller.current;
     if (element && following.current) element.scrollTop = element.scrollHeight;
-  }, [turns]);
+  }, [turns, traces]);
 
   if (!shown.length) return null;
   return (
@@ -224,27 +215,26 @@ function Unfolded() {
         following.current = box.scrollHeight - box.scrollTop - box.clientHeight < 32;
       }}
     >
-      <ol>
-        {shown.map((turn, place) => {
-          const isLast = place === shown.length - 1;
-          return (
-            <li className="quick-moment" key={turn.position}>
-              <p className="said">
-                <span className="visually-hidden">你：</span>
-                {turn.user_text}
-              </p>
-              <Answer turn={turn} isLive={isLast && turn.status === "completed"} />
-              <Waiting turn={turn} />
-              {isLast && (turn.status === "failed" || turn.status === "cancelled") && (
-                <button type="button" className="button" onClick={() => void retryTurn(turn)}>
-                  <Icon name="retry" size={15} />
-                  重試
-                </button>
-              )}
-            </li>
-          );
-        })}
-      </ol>
+      <LetGo value={letGo}>
+        <ol>
+          {shown.map((turn, place) => {
+            const isLast = place === shown.length - 1;
+            return (
+              <li className="quick-moment" key={turn.position}>
+                <Said text={turn.user_text} />
+                <Answer turn={turn} isLive={isLast && turn.status === "completed"} />
+                <Waiting turn={turn} />
+                {isLast && (turn.status === "failed" || turn.status === "cancelled") && (
+                  <button type="button" className="button" onClick={() => void retryTurn(turn)}>
+                    <Icon name="retry" size={15} />
+                    重試
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      </LetGo>
     </div>
   );
 }

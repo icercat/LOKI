@@ -222,7 +222,7 @@ impl Room {
 
     async fn left_ms(&self) -> Option<i64> {
         let now = self.engine.snapshot(&self.conversation).await.unwrap();
-        now.trusted_ms
+        now.trusted.commands_ms
     }
 }
 

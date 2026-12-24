@@ -67,5 +67,5 @@ it("counts the last step again when the welcome closes, by when somebody may hav
   useWelcome.setState({ isOpen: true, step: "meet" });
   useWelcome.setState({ step: "ready" });
   useWelcome.setState({ isOpen: false });
-  expect(noteUsage.mock.calls.map(([event]) => event.step)).toEqual([0, 4, 4]);
+  expect(noteUsage.mock.calls.map(([event]) => event.step)).toEqual([0, 5, 5]);
 });

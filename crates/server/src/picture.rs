@@ -100,6 +100,7 @@ mod tests {
         let asked = StepDetail::ToolRequested {
             call,
             needs_approval: true,
+            change: None,
         };
         let answered = StepDetail::ToolFinished {
             call_id: "c".into(),

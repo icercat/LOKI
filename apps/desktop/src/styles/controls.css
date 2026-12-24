@@ -24,6 +24,7 @@
 }
 
 .button:active,
+.stop-key:active,
 .choice:active:not(:disabled),
 .send:active:not(:disabled) {
   transform: scale(0.97);
@@ -133,6 +134,26 @@
   box-shadow: none;
 }
 
+/* Beside the key for sending, which stays the one to press next. */
+.stop-key {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 12px;
+  color: var(--ink);
+  background: var(--raised);
+  box-shadow: var(--e1);
+  transition:
+    background-color var(--dur-fast) ease-out,
+    transform var(--dur-fast) ease-out;
+}
+
+.stop-key:hover {
+  background: color-mix(in oklab, var(--ink) 4%, var(--raised));
+}
+
 /* Hold to talk. While it listens the bars stand as high as the voice is loud. */
 .talk[aria-pressed="true"] {
   background: var(--accent);
@@ -162,7 +183,8 @@
   transform-origin: center;
 }
 
-.composer-keys .icon-button {
+.composer-keys .icon-button,
+.icon-button.attach {
   width: 34px;
   height: 34px;
   border-radius: 12px;

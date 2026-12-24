@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { ServerMessage } from "../protocol/ServerMessage";
+import type { TraceStep } from "../protocol/TraceStep";
 import type { TurnView } from "../protocol/TurnView";
-import { EMPTY, momentsOf, reduce, type Timeline } from "./reduce";
+import { EMPTY, momentsOf, patchyTurns, reduce, type Timeline } from "./reduce";
 
 const turn = (over: Partial<TurnView> = {}): TurnView => ({
   id: "t1",
@@ -66,6 +67,7 @@ it("ignores news from conversations that are not open", () => {
       conversation: { id: "c2", title: "", created_at: 0, updated_at: 0 },
       turns: [other],
       trusted_ms: null,
+      files_ms: null,
     },
   };
   expect(play(open, late).turns).toEqual(open.turns);
@@ -104,12 +106,35 @@ it("keeps live steps that overtook the stored trace", () => {
 });
 
 it("counts a lasting yes from this computer's clock, for the open conversation only", () => {
-  const trust = (conversation_id: string, trusted_ms: number | null): ServerMessage => ({
+  const trust = (
+    conversation_id: string,
+    trusted_ms: number | null,
+    files_ms: number | null = null,
+  ): ServerMessage => ({
     type: "trust.changed",
-    data: { conversation_id, trusted_ms },
+    data: { conversation_id, trusted_ms, files_ms },
   });
   expect(play(open, trust("c2", 500)).trustedUntil).toBeNull();
   const trusted = play(open, trust("c1", 500));
   expect(trusted.trustedUntil).toBe(1_500);
-  expect(play(trusted, trust("c1", null)).trustedUntil).toBeNull();
+  expect(trusted.filesTrustedUntil).toBeNull();
+  const both = play(trusted, trust("c1", 400, 900));
+  expect([both.trustedUntil, both.filesTrustedUntil]).toEqual([1_400, 1_900]);
+  expect(play(both, trust("c1", null))).toMatchObject({ trustedUntil: null, filesTrustedUntil: null });
+});
+
+it("asks again only for steps that were missed in part", () => {
+  const step = (turn_id: string, detail: object) =>
+    ({ turn_id, seq: 0, elapsed_ms: 0, detail }) as TraceStep;
+  const turns = [
+    turn({ id: "old", status: "completed" }),
+    turn({ id: "cut", status: "completed" }),
+    turn({ id: "whole", status: "completed" }),
+    turn({ id: "now", status: "running_tool" }),
+  ];
+  const traces = {
+    cut: [step("cut", { kind: "received", device: "mac" })],
+    whole: [step("whole", { kind: "completed" })],
+  };
+  expect(patchyTurns({ turns, traces })).toEqual(["cut", "now"]);
 });

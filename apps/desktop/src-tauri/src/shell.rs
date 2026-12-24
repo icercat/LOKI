@@ -20,10 +20,12 @@ use toml::Table;
 use uuid::Uuid;
 
 use crate::{
+    files::{self, FileSettings},
     memory::{self, MemorySettings},
     model::{self, ModelChange, ModelSettings, StoredKey},
     prefs::{self, AvatarPrefs, Mode, Prefs, WatchPrefs},
     running::{self, CommandSettings, Exam},
+    search::{self, SearchSettings},
     theme::{self, Theme, Themes},
     voice::{self, VoiceSettings},
 };
@@ -47,8 +49,10 @@ pub struct Settings {
     memory: MemorySettings,
     voice: VoiceSettings,
     hearing: VoiceSettings,
+    search: SearchSettings,
     dream: DreamSettings,
     commands: CommandSettings,
+    files: FileSettings,
     /// How the reviewer did, if it was examined.
     exam: Option<Exam>,
     avatar: AvatarPrefs,
@@ -376,6 +380,14 @@ impl Shell {
             .as_ref()
             .map(|config| running::describe(&config.commands))
             .unwrap_or_default();
+        let files = config
+            .as_ref()
+            .map(|config| files::describe(&config.tools))
+            .unwrap_or_default();
+        let search = config
+            .as_ref()
+            .map(|config| config.search.clone())
+            .unwrap_or_default();
         let dream = config
             .as_ref()
             .map(|config| config.dream.clone())
@@ -392,14 +404,16 @@ impl Shell {
             mode: self.prefs.mode,
             remote_url: self.prefs.remote_url.clone(),
             model: model::describe(&table, self.stored_key(&table, &secrets).as_ref()),
-            memory: memory::describe(&memory),
+            memory: memory::describe(&memory, &secrets),
             voice: voice::describe(&voice),
             hearing: voice::describe(&hearing),
+            search: search::describe(&search, &secrets),
             dream: DreamSettings {
                 enabled: dream.enabled,
                 idle_minutes: dream.idle_minutes,
             },
             commands,
+            files,
             exam: exam_result(&self.data_dir).ok().flatten().map(Exam::from),
             avatar: self.prefs.avatar,
             watch: self.prefs.watch.clone(),
@@ -445,24 +459,6 @@ impl Shell {
         })?;
         HostConfig::replace_table(&self.data_dir, "model", &table).map_err(describe)?;
         self.stop_watching_elsewhere()?;
-        self.stop_host().await;
-        Ok(self.session().await)
-    }
-
-    /// Memory search uses a service on this computer, or none; one with a key
-    /// is set up in the config file.
-    pub async fn apply_memory(&mut self, change: MemorySettings) -> Result<Session, String> {
-        let config = HostConfig::load(&self.data_dir).map_err(|error| error.to_string())?;
-        let secrets = load_secrets(&self.data_dir).map_err(|error| error.to_string())?;
-        let table = memory::changed(&config.memory, &change);
-        let secret = |name: &str| {
-            std::env::var(name)
-                .ok()
-                .or_else(|| secrets.get(name).cloned())
-        };
-        build_slots(&config.model, &config.context, &table, &secret)
-            .map_err(|error| format!("設定不正確：{}", error.message))?;
-        HostConfig::replace_table(&self.data_dir, "memory", &table).map_err(describe)?;
         self.stop_host().await;
         Ok(self.session().await)
     }
@@ -528,6 +524,14 @@ impl Shell {
                 Some(change) => self.apply_hearing(change).await,
                 None => Ok(self.session().await),
             },
+            Job::Memory => {
+                if let Some(table) = memory::without_helper(&config.memory) {
+                    HostConfig::replace_table(&self.data_dir, "memory", &table)
+                        .map_err(describe)?;
+                    self.stop_host().await;
+                }
+                Ok(self.session().await)
+            }
         }
     }
 
@@ -763,7 +767,7 @@ mod tests {
         let port = taken.local_addr().unwrap().port().to_string();
         std::fs::write(
             &path,
-            text.replace("127.0.0.1:8765", &format!("127.0.0.1:{port}")),
+            text.replace("127.0.0.1:25654", &format!("127.0.0.1:{port}")),
         )
         .unwrap();
 

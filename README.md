@@ -27,9 +27,31 @@ pnpm tauri build --bundles nsis # 建置 Windows 安裝檔，需要在 Windows �
 
 ### 工具與記憶
 
-Loki 能查時間、讀網頁、讀指定資料夾的檔案、記住你交代的事。讀網頁前會先問你。可讀取的資料夾寫在 `config.toml` 的 `[tools]`。
+Loki 能查時間、讀網頁、讀指定資料夾的檔案、記住你交代的事。搜尋找到的網頁直接讀，其他網頁會先問你。
 
-記憶預設用字詞比對。要用意思比對，到「設定 → 記憶」連接 embedding 模型，例如 Ollama 的 `snowflake-arctic-embed2`。
+記憶預設用字詞比對。想讓 Loki 依意思回想，到「設定 → 記憶」選「內建」，按一下就會下載 Snowflake Arctic Embed 2（約 660 MB），在處理器上執行，不占顯示記憶體。也可以改用 Ollama 的 `snowflake-arctic-embed2` 或其他 embedding 服務。
+
+### 檔案
+
+把檔案附在訊息裡，或到「設定 → 檔案」加入資料夾，Loki 就能讀文字檔、PDF、Word、Excel 和 PowerPoint，也能依名稱或內容尋找。圖片要用看得懂圖片的模型。
+
+- 讀資料夾裡的檔案不會再問你；其他地方的檔案讀不到
+- 開啟「可以修改檔案」後，每次修改前會先列出哪幾行不同，你同意才寫入，也可以在這段對話裡允許 15 分鐘。只能改文字檔，隱藏的檔案和資料夾不能改
+- 修改前的檔案會留一份在資料位置的 `before/`，最多留最近的 200 份
+- 附加的檔案每個最多 20 MB，刪除對話時一起刪除
+- 掃描的 PDF 只有圖片，讀不到文字
+
+### 搜尋
+
+Loki 會自己搜尋網路，再讀找到的網頁。到「設定 → 搜尋」更換服務或關閉。搜尋的文字會傳給你選的服務：
+
+- **內建**：使用 [Exa](https://exa.ai)，免費，不填金鑰也能用。短時間內搜尋太多次會暫停，填自己的金鑰可以提高上限
+- **SearXNG**：自己架設的服務，要在 `settings.yml` 的 `search.formats` 加上 `json`
+- **Brave**、**Tavily**：需要自己的 API 金鑰
+
+### 多步驟的工作
+
+需要好幾步的事，Loki 會一直做到完成，每一步都列在回覆裡。做到一半可以直接傳訊息補充或改方向，已經查到的內容會留著用。按「停止」就停下來。
 
 ### 做夢
 
@@ -98,7 +120,7 @@ Loki 能查時間、讀網頁、讀指定資料夾的檔案、記住你交代的
 
 多張照片會疊成一疊，往左滑就換下一張，也可以攤開或放大。
 
-照片只有兩個來源：你允許 Loki 讀的網頁，以及 `[tools]` 的 `folders` 裡的資料夾。網頁的照片由執行 Loki 的電腦下載，該網站會看到這台電腦的 IP 位址。支援 JPEG、PNG、WebP 和 GIF。
+照片只有兩個來源：你允許 Loki 讀的網頁，以及「設定 → 檔案」裡的資料夾。網頁的照片由執行 Loki 的電腦下載，該網站會看到這台電腦的 IP 位址。支援 JPEG、PNG、WebP 和 GIF。
 
 元件說明每次約占 1,300 tokens，模型的容量較小時只給基本的幾種。可在 `config.toml` 的 `[reply]` 關閉。
 
@@ -122,6 +144,7 @@ Loki 能查時間、讀網頁、讀指定資料夾的檔案、記住你交代的
 ```powershell
 .\loki-server.exe model                      # 列出 Ollama 的模型
 .\loki-server.exe model qwen3.8:27b          # 選一個；其他服務加 --url，ChatGPT 加 --codex
+.\loki-server.exe install memory             # 依意思回想
 .\loki-server.exe install voice              # 需要朗讀時
 .\loki-server.exe service install            # 立即啟動，之後隨 Windows 啟動
 .\loki-server.exe device add 筆電            # 顯示位址和權杖
@@ -132,7 +155,7 @@ Loki 能查時間、讀網頁、讀指定資料夾的檔案、記住你交代的
 ### Docker
 
 ```bash
-LOKI_PUBLISH=8765 docker compose up -d        # 不加 LOKI_PUBLISH 時只有這台電腦能連
+LOKI_PUBLISH=25654 docker compose up -d        # 不加 LOKI_PUBLISH 時只有這台電腦能連
 docker compose exec loki loki-server model qwen3.8:27b --url http://host.docker.internal:11434/v1
 docker compose restart
 docker compose exec loki loki-server device add 筆電
@@ -159,6 +182,8 @@ macOS 在 `~/Library/Application Support/Loki`，Windows 在 `%APPDATA%\Loki`。
 | `personality.md` | 內建主題的個性，修改後重新啟動生效 |
 | `themes/` | 自己新增的主題 |
 | `voices/` | 依描述產生的聲音樣本 |
+| `inbox/` | 附加在對話裡的檔案 |
+| `before/` | Loki 修改前的檔案 |
 | `usage.json` | 還沒送出的使用統計，只有同意時才有 |
 | `.env` | 模型的 API 金鑰、PostgreSQL 網址 |
 
@@ -209,4 +234,3 @@ pnpm demo
 舊版 Python 保留在 git 歷史：`git show e1ebde5`。
 
 設計文件：`docs/superpowers/specs/2026-12-24-loki-rewrite-design.md`
-

@@ -98,7 +98,7 @@ impl OpenAiTranscriber {
     pub fn new(config: OpenAiTranscriberConfig, api_key: Option<String>) -> Result<Self, String> {
         let script = Script::new(config.traditional)?;
         Ok(Self {
-            client: client(CONNECT_TIMEOUT)?,
+            client: client(&config.base_url, CONNECT_TIMEOUT)?,
             endpoint: format!(
                 "{}/audio/transcriptions",
                 checked_base_url(&config.base_url)?

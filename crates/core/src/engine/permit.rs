@@ -3,7 +3,9 @@
 
 use std::{collections::HashMap, time::Duration};
 
-use loki_protocol::{Answer, Question, StepDetail, ToolRequest, TurnStatus, TurnView, Verdict};
+use loki_protocol::{
+    Answer, FileChange, Question, StepDetail, ToolRequest, TurnStatus, TurnView, Verdict,
+};
 use tokio::{sync::oneshot, time::Instant};
 
 use super::{Engine, EngineError, Event};
@@ -62,22 +64,42 @@ impl Trust {
     }
 }
 
-/// Conversations where commands may run for a while without asking. Only ever
-/// in memory, so a restart ends them all.
+/// What a yes for a while is good for. One never covers the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Scope {
+    Commands,
+    Files,
+}
+
+/// How much longer each may go on without asking.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Trusts {
+    pub commands_ms: Option<i64>,
+    pub files_ms: Option<i64>,
+}
+
+/// Conversations where something may happen for a while without asking. Only
+/// ever in memory, so a restart ends them all.
 #[derive(Default)]
-pub(super) struct Trusted(HashMap<String, Trust>);
+pub(super) struct Trusted(HashMap<(String, Scope), Trust>);
 
 impl Trusted {
-    pub fn left_ms(&mut self, conversation_id: &str) -> Option<i64> {
-        let left = self.0.get(conversation_id)?.left_ms();
-        if left.is_none() {
-            self.0.remove(conversation_id);
+    fn left_ms(&self, conversation_id: &str, scope: Scope) -> Option<i64> {
+        self.0.get(&(conversation_id.to_owned(), scope))?.left_ms()
+    }
+
+    pub fn left(&mut self, conversation_id: &str) -> Trusts {
+        self.0.retain(|_, trust| trust.left_ms().is_some());
+        Trusts {
+            commands_ms: self.left_ms(conversation_id, Scope::Commands),
+            files_ms: self.left_ms(conversation_id, Scope::Files),
         }
-        left
     }
 
     pub fn end(&mut self, conversation_id: &str) -> bool {
-        self.0.remove(conversation_id).is_some()
+        let before = self.0.len();
+        self.0.retain(|(id, _), _| id != conversation_id);
+        self.0.len() < before
     }
 }
 
@@ -102,22 +124,26 @@ impl Engine {
         // Only where it was offered, whatever the app asked for.
         let lasting = reply.allow && reply.lasting && waiting.question.may_last;
         if lasting {
-            let trust = Trust::begin();
-            active.trusted.0.insert(conversation_id.clone(), trust);
+            let scope = match waiting.question.change {
+                Some(_) => Scope::Files,
+                None => Scope::Commands,
+            };
+            let key = (conversation_id.clone(), scope);
+            active.trusted.0.insert(key, Trust::begin());
             self.emit(Event::TrustChanged {
-                trusted_ms: trust.left_ms(),
+                left: active.trusted.left(&conversation_id),
                 conversation_id,
             });
         }
         let _ = waiting.answer.send(Reply { lasting, ..reply });
     }
 
-    /// Commands ask again from now on.
+    /// Everything asks again from now on.
     pub async fn end_trust(&self, conversation_id: &str) {
         if self.active().await.trusted.end(conversation_id) {
             self.emit(Event::TrustChanged {
                 conversation_id: conversation_id.to_owned(),
-                trusted_ms: None,
+                left: Trusts::default(),
             });
         }
     }
@@ -127,9 +153,38 @@ impl Engine {
         self.active().await.at_host.contains(&turn.id)
     }
 
-    async fn is_trusted(&self, turn: &TurnView) -> bool {
-        let mut active = self.active().await;
-        active.trusted.left_ms(&turn.conversation_id).is_some()
+    async fn is_trusted(&self, turn: &TurnView, scope: Scope) -> bool {
+        let active = self.active().await;
+        let left = active.trusted.left_ms(&turn.conversation_id, scope);
+        left.is_some()
+    }
+
+    /// Shown as it will be, and undone from the copy the tool keeps, so the
+    /// user is all it takes.
+    async fn change_file(
+        &self,
+        turn: &TurnView,
+        call: ToolRequest,
+        change: FileChange,
+    ) -> Result<Decision, EngineError> {
+        let may_last = self.is_at_host(turn).await;
+        if may_last && self.is_trusted(turn, Scope::Files).await {
+            let step = StepDetail::ToolAnswered {
+                call_id: call.call_id,
+                answer: Answer::Standing,
+                device: String::new(),
+            };
+            self.step(turn, step).await?;
+            return Ok(Decision::Run);
+        }
+        let question = Question {
+            call,
+            risk: None,
+            doubt: None,
+            may_last,
+            change: Some(change),
+        };
+        self.only_ask(turn, question).await
     }
 
     pub(super) async fn decide(
@@ -146,9 +201,11 @@ impl Engine {
                     risk: None,
                     doubt: None,
                     may_last: false,
+                    change: None,
                 };
                 self.only_ask(turn, question).await
             }
+            Permission::Change(change) => self.change_file(turn, call, change.shown).await,
             Permission::Both(proposal) => {
                 let decision = self.two_locks(turn, call, proposal).await?;
                 if matches!(decision, Decision::Blocked(_)) {
@@ -177,8 +234,9 @@ impl Engine {
             risk: proposal.risk,
             doubt: None,
             may_last: is_proven && proposal.risk.is_none() && self.is_at_host(turn).await,
+            change: None,
         };
-        if question.may_last && self.is_trusted(turn).await {
+        if question.may_last && self.is_trusted(turn, Scope::Commands).await {
             self.review_first(turn, question, proposal).await
         } else {
             self.ask_and_review(turn, question, proposal).await
@@ -199,7 +257,7 @@ impl Engine {
             Some(Ok(Opinion { verdict, why })) => match verdict {
                 Verdict::Deny => return Ok(Decision::Blocked(why)),
                 // Taken back or run out while the reviewer was thinking.
-                Verdict::Allow if !self.is_trusted(turn).await => None,
+                Verdict::Allow if !self.is_trusted(turn, Scope::Commands).await => None,
                 Verdict::Allow => {
                     let step = StepDetail::ToolAnswered {
                         call_id: question.call.call_id,

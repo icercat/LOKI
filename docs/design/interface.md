@@ -33,13 +33,13 @@ Nested corners share a centre: inner radius = outer radius − padding (card 12,
 
 ## Type
 
-Geist with Noto Sans TC. Geist Mono only for addresses, commands and identifiers. Hierarchy comes from weight (500 and 600), size and colour. Figures are tabular. Fonts are bundled, so Windows and macOS draw the same letters.
+Geist with Noto Sans TC. Geist Mono only for addresses, commands, lines of a file and identifiers. Hierarchy comes from weight (500 and 600), size and colour. Figures are tabular. Fonts are bundled, so Windows and macOS draw the same letters.
 
 ## Colour
 
 A theme supplies `--accent`, `--ground` and `--ink`; `--on-accent` is whichever of ink or white reads on the accent. Everything else is mixed from these.
 
-The accent is for send, what is switched on, the highlighted value of a chart and the small mark on the open conversation. It is never a text colour. Status colours are only for status.
+The accent is for send, what is switched on, the highlighted value of a chart and the small mark on the open conversation. It is never a text colour. Status colours are only for status, and for lines of a file that come (`--added-bg`) or go (`--removed-bg`).
 
 Two more places carry colour because it is the content: photos, and temperature, where the same degrees have the same colour in every reply.
 
@@ -49,6 +49,11 @@ Two more places carry colour because it is the content: photos, and temperature,
 - When a message was tried more than once, its attempts stand on a hairline above the reply. Each opens its trace.
 - The character stands by the newest answer and says what it is doing.
 - A command is shown in full, with its reason first and the folder it runs in. What the app finds risky is red; what the reviewer doubts is a line of its own.
+- What Loki does on the way is an open list above the reply, a line for each step: a small icon, what it does, and to what. Light passes over the one that is going on. When the reply is there the list folds to 「做了 6 步」 and opens again in the same place; what lies below glides. One step alone stays as it is. Things nobody would look for, such as the clock, are left out.
+- A change to a file is shown before it happens: the name of the file, then every line that comes or goes with its sign and a soft green or red behind it. The sign carries the meaning; the colour helps to find it. The trace keeps the same lines.
+- What may go on without asking is one quiet pill in the header that says what and for how long. Taking it back ends all of it.
+- While Loki works, a new message joins in. The stop key stands beside the send key, never in its place.
+- Files wait above the words in the composer, each as a chip with its name, its size and a thin line for how far it has come. In a message they lie in the bubble. While files are held over the conversation, the page steps back and the composer says that they can be let go.
 - Photos are the only things that lie askew. A pile is a small deck of prints at the left edge, never as wide as the page: a white margin, a shadow on whatever lies below, and the next ones looking out at the right, each a little smaller and more askew. In a pile, and wherever a picture is only a preview, it is a square with wide round corners. It is read from right to left: the top one goes off to the left and slips under the others. Spread out, all outer edges meet the edges of the text and each photo keeps its proportions; only a very long or tall one is cropped until it is opened.
 - Of things compared side by side, the one Loki would take has the mark and the solid button.
 - Of steps to follow, the one at hand is told in full beside a large number; the others are one line each.

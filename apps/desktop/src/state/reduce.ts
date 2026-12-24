@@ -16,6 +16,8 @@ export interface Timeline {
   status: HostStatus | null;
   /** Until when commands run in the open conversation without asking. */
   trustedUntil: number | null;
+  /** The same for changes to files. */
+  filesTrustedUntil: number | null;
   /** Counts up, with what came of the last one. */
   dreams: { count: number; report: DreamReport | null };
   /** Set when updates were missed and the conversation must be opened again. */
@@ -30,6 +32,7 @@ export const EMPTY: Timeline = {
   traces: {},
   status: null,
   trustedUntil: null,
+  filesTrustedUntil: null,
   dreams: { count: 0, report: null },
   stale: false,
 };
@@ -100,7 +103,15 @@ function mergeSteps(
   return [...steps, ...newer];
 }
 
-const endsAt = (left: number | null, now: number) => (left === null ? null : now + left);
+/** An older host says nothing about files. */
+const endsAt = (left: number | null | undefined, now: number) => (left == null ? null : now + left);
+
+/** What may go on without asking. The host sends both, whichever changed. */
+const trustOf = (left: { trusted_ms: number | null; files_ms: number | null }, now: number) => ({
+  trustedUntil: endsAt(left.trusted_ms, now),
+  filesTrustedUntil: endsAt(left.files_ms, now),
+});
+export const NO_TRUST = { trustedUntil: null, filesTrustedUntil: null };
 
 /** Applies one message from the host. Pure, so it is easy to test. */
 export function reduce(state: Timeline, message: ServerMessage, now = Date.now()): Timeline {
@@ -115,7 +126,7 @@ export function reduce(state: Timeline, message: ServerMessage, now = Date.now()
     case "conversation.removed": {
       const conversations = state.conversations.filter((item) => item.id !== message.data.id);
       if (state.openId !== message.data.id) return { ...state, conversations };
-      return { ...state, conversations, openId: null, turns: [], loaded: false, trustedUntil: null };
+      return { ...state, conversations, openId: null, turns: [], loaded: false, ...NO_TRUST };
     }
     case "conversation.snapshot":
       // The answer to a conversation the user has already left.
@@ -123,13 +134,13 @@ export function reduce(state: Timeline, message: ServerMessage, now = Date.now()
       return {
         ...state,
         turns: message.data.turns,
-        trustedUntil: endsAt(message.data.trusted_ms, now),
+        ...trustOf(message.data, now),
         loaded: true,
         stale: false,
       };
     case "trust.changed":
       if (message.data.conversation_id !== state.openId) return state;
-      return { ...state, trustedUntil: endsAt(message.data.trusted_ms, now) };
+      return { ...state, ...trustOf(message.data, now) };
     case "turn.status":
       if (message.data.turn.conversation_id !== state.openId) return state;
       return { ...state, turns: mergeTurn(state.turns, message.data.turn) };
@@ -153,6 +164,16 @@ export function reduce(state: Timeline, message: ServerMessage, now = Date.now()
     default:
       return state;
   }
+}
+
+const ENDS = new Set(["completed", "failed", "cancelled"]);
+
+/** Turns whose steps were missed in part. Those of an old conversation are not
+ *  known at all, and stay with the host until somebody opens its trace. */
+export function patchyTurns({ turns, traces }: Pick<Timeline, "turns" | "traces">): string[] {
+  const isPatchy = ({ id, status }: TurnView) =>
+    !isFinished(status) || (traces[id] && !traces[id].some(({ detail }) => ENDS.has(detail.kind)));
+  return turns.filter(isPatchy).map(({ id }) => id);
 }
 
 export interface Moment {

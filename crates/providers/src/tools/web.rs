@@ -11,20 +11,23 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use loki_core::slots::{Permission, Tool, ToolError, ToolOutput, ToolSpec};
 use reqwest::{
-    Client, Url,
+    Client, Response, Url,
     dns::{Addrs, Name, Resolve, Resolving},
     header::CONTENT_TYPE,
     redirect::Policy,
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use super::search::Found;
 use crate::{
     openai::describe,
     pictures::{Sights, sights_of, with_list},
 };
 
 pub(crate) const READ_WEB_PAGE: &str = "read_web_page";
+/// Tells a site neither who asks nor with which program.
+pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (compatible; personal assistant)";
 const TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
@@ -32,11 +35,23 @@ const LINE_WIDTH: usize = 100;
 
 pub(super) struct ReadWebPage {
     client: Client,
+    /// Addresses that a search of ours returned.
+    found: Arc<Found>,
+    can_search: bool,
 }
 
 #[derive(Deserialize)]
 struct Target {
     url: String,
+    /// Where to read on, in characters.
+    #[serde(default)]
+    offset: usize,
+}
+
+impl Target {
+    fn address(&self) -> Result<Url, ToolError> {
+        Url::parse(self.url.trim()).map_err(|error| ToolError(error.to_string()))
+    }
 }
 
 struct PublicOnly;
@@ -123,97 +138,166 @@ pub(crate) fn public_client() -> Result<Client, String> {
         .dns_resolver(Arc::new(PublicOnly))
         // A proxy would look names up itself, past the check above.
         .no_proxy()
-        .user_agent("Mozilla/5.0 (compatible; personal assistant)")
+        .user_agent(USER_AGENT)
         .build()
         .map_err(|error| error.to_string())
 }
 
-/// The text of a page, with its pictures listed below.
-fn render(html: &[u8], address: &Url) -> Result<String, html2text::Error> {
-    let reader = html2text::config::plain();
-    let document = reader.parse_html(html)?;
-    let text = reader.render_to_string(reader.dom_to_render_tree(&document)?, LINE_WIDTH)?;
-    Ok(with_list(text, &sights_of(&document, address)))
+/// What a page says, and what it shows.
+struct Page {
+    text: String,
+    sights: Sights,
+}
+
+impl Page {
+    fn read(html: &[u8], address: &Url) -> Result<Self, html2text::Error> {
+        let reader = html2text::config::plain();
+        let document = reader.parse_html(html)?;
+        Ok(Self {
+            text: reader.render_to_string(reader.dom_to_render_tree(&document)?, LINE_WIDTH)?,
+            sights: sights_of(&document, address),
+        })
+    }
+
+    fn plain(bytes: &[u8]) -> Self {
+        Self {
+            text: String::from_utf8_lossy(bytes).into_owned(),
+            sights: Sights {
+                pictures: Vec::new(),
+                icon: None,
+            },
+        }
+    }
+
+    /// The piece that starts at `offset`, with the pictures listed below.
+    fn from(&self, offset: usize) -> Result<String, ToolError> {
+        let length = self.text.trim_end().chars().count();
+        if offset > 0 && offset >= length {
+            return Err(ToolError(format!("the page ends at offset {length}")));
+        }
+        Ok(with_list(&self.text, offset, &self.sights))
+    }
+}
+
+/// Fails unless it is some kind of text.
+fn is_html(response: &Response) -> Result<bool, ToolError> {
+    let kind = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("text/html")
+        .to_lowercase();
+    let is_text = ["html", "text/", "json", "xml"]
+        .iter()
+        .any(|known| kind.contains(known));
+    if !is_text {
+        return Err(ToolError(format!("this is not text but {kind}")));
+    }
+    Ok(kind.contains("html"))
+}
+
+fn failed(error: reqwest::Error) -> ToolError {
+    ToolError(describe(&error))
+}
+
+/// As much of it as is read at all.
+async fn start_of(response: Response) -> Result<Vec<u8>, ToolError> {
+    let mut bytes = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(piece) = stream.next().await {
+        bytes.extend_from_slice(&piece.map_err(failed)?);
+        if bytes.len() >= MAX_BYTES {
+            bytes.truncate(MAX_BYTES);
+            break;
+        }
+    }
+    Ok(bytes)
 }
 
 impl ReadWebPage {
-    pub fn new() -> Result<Self, String> {
-        public_client().map(|client| Self { client })
+    pub fn new(found: Arc<Found>, can_search: bool) -> Result<Self, String> {
+        Ok(Self {
+            client: public_client()?,
+            found,
+            can_search,
+        })
     }
 }
 
 #[async_trait]
 impl Tool for ReadWebPage {
     fn spec(&self) -> Option<ToolSpec> {
-        super::spec(
-            READ_WEB_PAGE,
-            "Reads the text of one public web page and lists its pictures. The user is asked first. \
-             It cannot search; you need the address.",
-            &[(
-                "url",
-                "The full address, starting with https:// or http://.",
-            )],
-        )
+        let how = if self.can_search {
+            "Pages that web_search found are read at once, if you copy the address exactly; for \
+             any other the user is asked first."
+        } else {
+            "The user is asked first. It cannot search; you need the address."
+        };
+        Some(ToolSpec {
+            name: READ_WEB_PAGE.into(),
+            description: format!(
+                "Reads the text of one public web page and lists its pictures. {how} A long page \
+                 comes in pieces."
+            ),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "description": "The full address, starting with https:// or http://.",
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Only to read on: the number after \"more: offset=\".",
+                    },
+                },
+                "required": ["url"],
+            }),
+        })
     }
 
-    fn permission(&self, _: &Value) -> Result<Permission, ToolError> {
-        Ok(Permission::User)
+    /// What cannot be read as an address is no page that was found.
+    fn permission(&self, arguments: &Value) -> Result<Permission, ToolError> {
+        let address = super::parse::<Target>(arguments.clone()).and_then(|target| target.address());
+        Ok(match address {
+            Ok(address) if self.found.has(&address) => Permission::Free,
+            _ => Permission::User,
+        })
     }
 
     async fn call(&self, arguments: Value) -> Result<ToolOutput, ToolError> {
-        let Target { url } = super::parse(arguments)?;
-        let url = Url::parse(url.trim()).map_err(|error| ToolError(error.to_string()))?;
+        let target: Target = super::parse(arguments)?;
+        let url = target.address()?;
         check(&url).map_err(ToolError)?;
-        let failed = |error: reqwest::Error| ToolError(describe(&error));
         let response = self.client.get(url).send().await.map_err(failed)?;
         let status = response.status();
         if !status.is_success() {
             return Err(ToolError(format!("the site answered HTTP {status}")));
         }
-        let kind = response
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("text/html")
-            .to_lowercase();
+        let is_html = is_html(&response)?;
         // Where redirects led, because that is what the page's links build on.
         let address = response.url().clone();
-        let is_html = kind.contains("html");
-        if !is_html
-            && !["text/", "json", "xml"]
-                .iter()
-                .any(|known| kind.contains(known))
-        {
-            return Err(ToolError(format!("this is not text but {kind}")));
-        }
-
-        let mut bytes = Vec::new();
-        let mut stream = response.bytes_stream();
-        while let Some(piece) = stream.next().await {
-            bytes.extend_from_slice(&piece.map_err(failed)?);
-            if bytes.len() >= MAX_BYTES {
-                bytes.truncate(MAX_BYTES);
-                break;
-            }
-        }
-        if !is_html {
-            let nothing = Sights {
-                pictures: Vec::new(),
-                icon: None,
-            };
-            return Ok(with_list(String::from_utf8_lossy(&bytes).into_owned(), &nothing).into());
-        }
-        let text = tokio::task::spawn_blocking(move || render(&bytes, &address))
-            .await
-            .map_err(|error| ToolError(error.to_string()))?
-            .map_err(|error| ToolError(error.to_string()))?;
-        Ok(text.into())
+        let bytes = start_of(response).await?;
+        let page = if is_html {
+            tokio::task::spawn_blocking(move || Page::read(&bytes, &address))
+                .await
+                .map_err(|error| ToolError(error.to_string()))?
+                .map_err(|error| ToolError(error.to_string()))?
+        } else {
+            Page::plain(&bytes)
+        };
+        Ok(page.from(target.offset)?.into())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn render(html: &[u8], address: &Url) -> Result<String, ToolError> {
+        Page::read(html, address).unwrap().from(0)
+    }
 
     #[test]
     fn a_page_is_its_text_and_then_its_pictures() {
@@ -236,5 +320,32 @@ mod tests {
             text.contains("for the photos component:\n(none)\nIcon"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_long_page_can_be_read_to_its_end() {
+        let address = Url::parse("https://example.com/post").unwrap();
+        let words: Vec<_> = (0..3_000).map(|n| format!("w{n}")).collect();
+        let html = format!("<img src='cat.jpg' alt='A cat'><p>{}</p>", words.join(" "));
+        let page = Page::read(html.as_bytes(), &address).unwrap();
+        let (mut read, mut offset, mut pieces) = (String::new(), 0, 0);
+        loop {
+            let piece = page.from(offset).unwrap();
+            assert!(piece.chars().count() <= crate::tools::PIECE_CHARS);
+            assert_eq!(piece.contains("cat.jpg"), offset == 0, "listed once");
+            pieces += 1;
+            let (text, _) = piece.split_once("\n\nPictures on this page").unwrap();
+            let Some((text, more)) = text.rsplit_once("\n[more: offset=") else {
+                read.push_str(text);
+                break;
+            };
+            read.push_str(text);
+            offset = more.trim_end_matches(']').parse().unwrap();
+        }
+        assert!(pieces > 2);
+        let read: Vec<_> = read.split_whitespace().collect();
+        assert!(words.iter().all(|word| read.contains(&word.as_str())));
+        let error = page.from(1_000_000).unwrap_err().to_string();
+        assert!(error.contains("ends at offset"), "{error}");
     }
 }

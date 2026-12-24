@@ -124,6 +124,19 @@ pub struct ToolRequest {
     pub arguments: serde_json::Value,
 }
 
+/// What a tool wants to do to a file, before it does it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FileChange {
+    pub path: String,
+    pub is_new: bool,
+    /// The changed lines with a few around them. Each line starts with `+`,
+    /// `-` or a space; a line `@` parts places that lie apart.
+    pub diff: String,
+    pub added: u32,
+    pub removed: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(rename_all = "snake_case")]
@@ -169,6 +182,10 @@ pub struct Question {
     pub doubt: Option<String>,
     /// Whether a yes may cover what follows for a while.
     pub may_last: bool,
+    /// Only when a file would be changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub change: Option<FileChange>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -307,6 +324,8 @@ pub enum StepDetail {
         slot: String,
         model: String,
         endpoint: String,
+        /// After the first request of a turn, `{"as_before": n}` in a list stands
+        /// for n entries that are where and what they were in the one before.
         body: serde_json::Value,
     },
     FirstToken {
@@ -315,6 +334,9 @@ pub enum StepDetail {
     ToolRequested {
         call: ToolRequest,
         needs_approval: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        change: Option<FileChange>,
     },
     ToolAnswered {
         call_id: String,

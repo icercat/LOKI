@@ -10,6 +10,7 @@ import { CopyButton } from "../../ui/CopyButton";
 import { Icon } from "../../ui/Icon";
 import { Answer, Waiting } from "./Answer";
 import { Now, Rail } from "./Rail";
+import { Said } from "./Said";
 
 interface Props {
   moment: Moment;
@@ -23,10 +24,7 @@ export const MomentRow = memo(function MomentRow({ moment, isLast }: Props) {
   return (
     <li className={isLast ? "moment is-now" : "moment"} data-turn={current.id}>
       <div className="mine">
-        <p className="said">
-          <span className="visually-hidden">你：</span>
-          {current.user_text}
-        </p>
+        <Said text={current.user_text} />
         <time className="said-at">{clock(current.created_at)}</time>
       </div>
       <Rail moment={moment} />

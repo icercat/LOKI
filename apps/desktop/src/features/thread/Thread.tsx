@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
+import { titleWords } from "../../lib/files";
 import { isDesktop, loadSettings } from "../../lib/platform";
+import { attach } from "../../state/attachments";
 import { momentsOf } from "../../state/reduce";
 import { setAutomatic, useSpeech } from "../../state/speech";
 import { inspect, sendMessage, useLoki } from "../../state/store";
@@ -8,7 +10,9 @@ import { useTheme } from "../../lib/theme";
 import { Icon } from "../../ui/Icon";
 import { Keys } from "../../ui/Keys";
 import { Sprite } from "../../ui/Sprite";
+import { useDrop } from "../../ui/useDrop";
 import { Composer } from "./Composer";
+import { LetGo } from "./following";
 import { MomentRow } from "./MomentRow";
 import { Trust } from "./Trust";
 import { useFollow } from "./useFollow";
@@ -26,28 +30,33 @@ export function Thread() {
   const moments = useMemo(() => momentsOf(turns), [turns]);
 
   const newest = moments.at(-1)?.position;
-  const { scroller, onScroll, isAway, toEnd } = useFollow([openId, loaded, newest], turns);
+  const { scroller, onScroll, isAway, toEnd, letGo } = useFollow([openId, loaded, newest], turns);
+  const drop = useDrop((files) => {
+    if (openId) void attach(openId, files);
+  });
 
   if (!openId) return <main className="thread" />;
 
   const isEmpty = loaded && moments.length === 0;
 
   return (
-    <main className="thread">
+    <main className={drop.isOver ? "thread is-catching" : "thread"} {...drop.target}>
       <Header newest={moments.at(-1)?.current.id ?? null} />
       <div className="thread-scroll" ref={scroller} onScroll={onScroll}>
         {isEmpty ? (
           <Start isScripted={isScripted} openId={openId} />
         ) : (
-          <ol className="thread-column">
-            {moments.map((moment) => (
-              <MomentRow
-                key={moment.position}
-                moment={moment}
-                isLast={moment.position === newest}
-              />
-            ))}
-          </ol>
+          <LetGo value={letGo}>
+            <ol className="thread-column">
+              {moments.map((moment) => (
+                <MomentRow
+                  key={moment.position}
+                  moment={moment}
+                  isLast={moment.position === newest}
+                />
+              ))}
+            </ol>
+          </LetGo>
         )}
       </div>
       <div className="composer-wrap">
@@ -61,7 +70,7 @@ export function Thread() {
             最新訊息
           </button>
         )}
-        <Composer key={openId} conversationId={openId} />
+        <Composer key={openId} conversationId={openId} isCatching={drop.isOver} />
       </div>
     </main>
   );
@@ -117,7 +126,7 @@ function Header({ newest }: { newest: string | null }) {
   return (
     <header className="thread-bar" data-tauri-drag-region>
       <h1 className="thread-title" data-tauri-drag-region>
-        {title || "新對話"}
+        {titleWords(title ?? "") || "新對話"}
       </h1>
       <Trust />
       {canSpeak && (

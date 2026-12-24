@@ -9,10 +9,13 @@ const VOX: &str =
     "https://huggingface.co/ggml-org/VoxCPM2-GGUF/resolve/7ea3060b0878d56dc14325b24daadd18de7a943c";
 const COHERE: &str = "https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/e6ea048e799a67d0d41085ccb48d72f34a6aaecb";
 
+const ARCTIC: &str = "https://huggingface.co/Casual-Autopsy/snowflake-arctic-embed-l-v2.0-gguf/resolve/0995861dc0b106ddd5152bc753718d4e34d1e68b";
+
 const CUDA: &str = "llama-b13665-cuda";
 const VOX_MODEL: &str = "VoxCPM2-Q8_0.gguf";
 const VOX_SOUND: &str = "mmproj-VoxCPM2-BF16.gguf";
 const COHERE_MODEL: &str = "cohere-transcribe-2-nano-q8_0.gguf";
+const ARCTIC_MODEL: &str = "snowflake-arctic-embed-l-v2.0-q8_0.gguf";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Place {
@@ -174,6 +177,61 @@ fn hearing(system: &str, processor: &str) -> Option<Helper> {
     })
 }
 
+/// On the processor, which is quick enough for a few sentences and leaves the
+/// graphics card to the models that talk.
+fn memory(system: &str, processor: &str) -> Option<Helper> {
+    let (folder, name, sha256, bytes) = match (system, processor) {
+        ("windows", "x86_64") => (
+            "llama-b13665-cpu",
+            "llama-b13665-bin-win-cpu-x64.zip",
+            "9a0ff002897762f7b34addbd3db21062c21d794197024d5fc8156325374348be",
+            27_763_191,
+        ),
+        ("macos", "aarch64") => (
+            "llama-b13665-macos-memory",
+            "llama-b13665-bin-macos-arm64.tar.gz",
+            "14bbc8c4fb70ce519b6c3b6483284b8b55bf2faafe376ef278155960573b4fb7",
+            17_904_872,
+        ),
+        _ => return None,
+    };
+    Some(Helper {
+        job: Job::Memory,
+        sources: vec![
+            source(LLAMA, name, sha256, bytes, Place::Folder(folder)),
+            source(
+                ARCTIC,
+                ARCTIC_MODEL,
+                "0be8320ecb0fb6e205f0a1419ce3d468834bc44d02cbfda5fd171b3681b12597",
+                634_554_752,
+                Place::File(ARCTIC_MODEL),
+            ),
+        ],
+        folder,
+        program: "llama-server",
+        // A text has to fit into one batch as a whole.
+        arguments: &[
+            "-m",
+            "{snowflake-arctic-embed-l-v2.0-q8_0.gguf}",
+            "--embeddings",
+            "--pooling",
+            "cls",
+            "-ngl",
+            "0",
+            "-np",
+            "1",
+            "-c",
+            "2048",
+            "-b",
+            "2048",
+            "-ub",
+            "2048",
+        ],
+        key_name: "LLAMA_API_KEY",
+        vram_mb: 0,
+    })
+}
+
 impl Helper {
     /// `None` where there is none to offer.
     pub fn for_this_computer(job: Job) -> Option<Self> {
@@ -185,6 +243,7 @@ impl Helper {
                 voice(system, processor, vram().is_some() || has_cuda())
             }
             Job::Hearing => hearing(system, processor),
+            Job::Memory => memory(system, processor),
         }
     }
 
@@ -205,6 +264,8 @@ mod tests {
             voice("macos", "aarch64", false),
             hearing("windows", "x86_64"),
             hearing("macos", "aarch64"),
+            memory("windows", "x86_64"),
+            memory("macos", "aarch64"),
         ];
         for helper in offered.map(Option::unwrap) {
             for source in &helper.sources {
