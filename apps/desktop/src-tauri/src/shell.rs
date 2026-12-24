@@ -11,8 +11,8 @@ use std::{
 use loki_core::{StoreError, slots::Onlooker};
 use loki_providers::{VoiceSetting, build_hearing, build_onlooker, build_slots, build_voice};
 use loki_server::{
-    Host, HostConfig, HostError, HostOptions, exam_result, load_personality, load_secrets,
-    store_secret,
+    DreamConfig, Host, HostConfig, HostError, HostOptions, exam_result, load_personality,
+    load_secrets, store_secret,
 };
 use serde::Serialize;
 use toml::Table;
@@ -46,6 +46,7 @@ pub struct Settings {
     memory: MemorySettings,
     voice: VoiceSettings,
     hearing: VoiceSettings,
+    dream: DreamSettings,
     commands: CommandSettings,
     /// How the reviewer did, if it was examined.
     exam: Option<Exam>,
@@ -56,6 +57,12 @@ pub struct Settings {
     sharing: bool,
     addresses: Vec<String>,
     data_dir: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DreamSettings {
+    enabled: bool,
+    idle_minutes: u32,
 }
 
 pub struct Shell {
@@ -363,6 +370,10 @@ impl Shell {
             .as_ref()
             .map(|config| running::describe(&config.commands))
             .unwrap_or_default();
+        let dream = config
+            .as_ref()
+            .map(|config| config.dream.clone())
+            .unwrap_or_default();
         let (table, memory, voice, hearing) = config
             .map(|config| (config.model, config.memory, config.voice, config.hearing))
             .unwrap_or_default();
@@ -378,6 +389,10 @@ impl Shell {
             memory: memory::describe(&memory),
             voice: voice::describe(&voice),
             hearing: voice::describe(&hearing),
+            dream: DreamSettings {
+                enabled: dream.enabled,
+                idle_minutes: dream.idle_minutes,
+            },
             commands,
             exam: exam_result(&self.data_dir).ok().flatten().map(Exam::from),
             avatar: self.prefs.avatar,
@@ -484,6 +499,18 @@ impl Shell {
         };
         build_hearing(&table, &secret).map_err(|error| format!("設定不正確：{}", error.message))?;
         HostConfig::replace_table(&self.data_dir, "hearing", &table).map_err(describe)?;
+        self.stop_host().await;
+        Ok(self.session().await)
+    }
+
+    pub async fn set_dreaming(&mut self, enabled: bool) -> Result<Session, String> {
+        let config = HostConfig::load(&self.data_dir).map_err(describe)?;
+        let dream = DreamConfig {
+            enabled,
+            ..config.dream
+        };
+        let table = Table::try_from(dream).map_err(describe)?;
+        HostConfig::replace_table(&self.data_dir, "dream", &table).map_err(describe)?;
         self.stop_host().await;
         Ok(self.session().await)
     }
@@ -646,6 +673,30 @@ mod tests {
         let session = shell.apply_commands(change.clone()).await.unwrap();
         assert_eq!(session.error, None);
         assert_eq!(shell.settings(None).commands, change);
+        shell.stop_host().await;
+    }
+
+    #[tokio::test]
+    async fn dreaming_is_turned_on_and_keeps_its_other_settings() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut shell = Shell::new(folder.path().to_owned());
+        shell.session().await;
+        assert!(!shell.settings(None).dream.enabled);
+        let path = HostConfig::path(folder.path());
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            text.replace("idle_minutes = 30", "idle_minutes = 45"),
+        )
+        .unwrap();
+
+        let session = shell.set_dreaming(true).await.unwrap();
+        assert_eq!(session.error, None);
+        let expected = DreamSettings {
+            enabled: true,
+            idle_minutes: 45,
+        };
+        assert_eq!(shell.settings(None).dream, expected);
         shell.stop_host().await;
     }
 

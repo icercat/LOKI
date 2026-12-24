@@ -474,3 +474,29 @@
 .settings-form + .settings-error {
   margin-top: 10px;
 }
+
+/* ── What does not fit together ──────────────────────────── */
+
+.conflict {
+  padding: 4px;
+  border-radius: calc(var(--r-card) + 4px);
+  background: var(--well);
+  box-shadow: var(--e-well);
+}
+
+.conflict + .conflict {
+  margin-top: 12px;
+}
+
+.conflict-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0;
+  padding: 8px 8px 6px 14px;
+}
+
+.conflict .rows + .conflict-foot {
+  margin-top: 0;
+}

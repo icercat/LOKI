@@ -1,4 +1,5 @@
 import type { Conversation } from "../protocol/Conversation";
+import type { DreamReport } from "../protocol/DreamReport";
 import type { HostStatus } from "../protocol/HostStatus";
 import type { ServerMessage } from "../protocol/ServerMessage";
 import type { TraceStep } from "../protocol/TraceStep";
@@ -15,6 +16,8 @@ export interface Timeline {
   status: HostStatus | null;
   /** Until when commands run in the open conversation without asking. */
   trustedUntil: number | null;
+  /** Counts up, with what came of the last one. */
+  dreams: { count: number; report: DreamReport | null };
   /** Set when updates were missed and the conversation must be opened again. */
   stale: boolean;
 }
@@ -27,6 +30,7 @@ export const EMPTY: Timeline = {
   traces: {},
   status: null,
   trustedUntil: null,
+  dreams: { count: 0, report: null },
   stale: false,
 };
 
@@ -142,6 +146,8 @@ export function reduce(state: Timeline, message: ServerMessage, now = Date.now()
       };
     case "status":
       return { ...state, status: message.data.status };
+    case "dreamt":
+      return { ...state, dreams: { count: state.dreams.count + 1, report: message.data.report } };
     case "resync":
       return { ...state, stale: true };
     default:

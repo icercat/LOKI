@@ -257,7 +257,7 @@ export const PAST: Past[] = [
   { title: "睡眠趨勢", ago: 50, said: ["我最近的睡眠趨勢"] },
 ];
 
-export const MEMORIES = ["每週預算是 4,500 元", "對花生過敏", "喜歡早上寫作，下午開會"];
+export const MEMORIES = ["每週預算是 4,500 元", "對花生過敏", "喜歡早上寫作，下午開會", "花生醬不能吃"];
 
 export const lineFor = (text: string): Line => LINES.find(({ match }) => match.test(text)) as Line;
 

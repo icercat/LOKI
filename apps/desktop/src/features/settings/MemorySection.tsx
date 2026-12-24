@@ -1,11 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
-import { clock } from "../../lib/format";
-import { applyMemory, type MemorySettings, type Session } from "../../lib/platform";
-import type { Memory } from "../../protocol/Memory";
-import { notify, request } from "../../state/store";
-import { Icon } from "../../ui/Icon";
+import { useState } from "react";
+import { applyMemory, type MemorySettings, type Session, type Settings } from "../../lib/platform";
 import { Segments } from "../../ui/Segments";
 import { ApplyRow } from "./ApplyRow";
+import { Memories } from "./Memories";
 import { useApply } from "./useApply";
 import { OLLAMA_URL, useModels } from "./useModels";
 
@@ -17,13 +14,14 @@ const KINDS: readonly { value: MemorySettings["kind"]; label: string }[] = [
 const SUGGESTED = "snowflake-arctic-embed2";
 
 interface Props {
-  saved: MemorySettings;
+  values: Settings;
   /** Needs a running host. */
   canManage: boolean;
   onApplied(session: Session): void;
 }
 
-export function MemorySection({ saved, canManage, onApplied }: Props) {
+export function MemorySection({ values, canManage, onApplied }: Props) {
+  const saved = values.memory;
   const [kind, setKind] = useState(saved.kind);
   const [url, setUrl] = useState(saved.base_url || OLLAMA_URL);
   const [model, setModel] = useState(saved.model || SUGGESTED);
@@ -89,56 +87,7 @@ export function MemorySection({ saved, canManage, onApplied }: Props) {
           />
         </form>
       </section>
-      {canManage && <Memories />}
+      {canManage && <Memories dream={values.dream} onApplied={onApplied} />}
     </>
-  );
-}
-
-function Memories() {
-  const [items, setItems] = useState<readonly Memory[] | null>(null);
-  const refresh = useCallback(async () => {
-    const answer = await request({ type: "memory.list" });
-    if (answer.type === "memory.list") setItems(answer.data.items);
-  }, []);
-  useEffect(() => void refresh().catch(() => undefined), [refresh]);
-
-  const remove = async (id: string) => {
-    try {
-      await request({ type: "memory.remove", data: { id } });
-      await refresh();
-    } catch {
-      notify("無法刪除這則記憶");
-    }
-  };
-
-  if (!items) return null;
-  return (
-    <section className="settings-section" aria-labelledby="memories-heading">
-      <h3 className="settings-heading" id="memories-heading">
-        記住的事
-      </h3>
-      {items.length === 0 && <p className="setting-note">目前沒有記憶</p>}
-      {items.length > 0 && (
-        <ul className="rows">
-          {items.map((item) => (
-            <li key={item.id} className="setting-row">
-              <div>
-                <p className="memory-text">{item.text}</p>
-                <p className="setting-note">{clock(item.created_at)}</p>
-              </div>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label={`刪除記憶：${item.text}`}
-                title="刪除"
-                onClick={() => void remove(item.id)}
-              >
-                <Icon name="delete" size={16} />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
   );
 }

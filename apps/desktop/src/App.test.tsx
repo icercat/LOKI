@@ -19,6 +19,7 @@ const settings: Settings = {
   memory: { kind: "lexical", base_url: "", model: "" },
   voice: { kind: "off", base_url: "" },
   hearing: { kind: "off", base_url: "" },
+  dream: { enabled: false, idle_minutes: 30 },
   commands: { enabled: false, folders: [], reviewer: "" },
   exam: null,
   avatar: { shown: false, size: 150 },
@@ -42,6 +43,7 @@ const shell = vi.hoisted(() => ({
   setWatch: vi.fn(async (watch: Settings["watch"]) => watch),
   lookNow: vi.fn(),
   applyCommands: vi.fn(),
+  setDreaming: vi.fn(),
   pickFolder: vi.fn(),
 }));
 vi.mock("./lib/platform", async (original) => ({

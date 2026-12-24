@@ -58,6 +58,7 @@ export class DemoShell {
     remote_url: "",
     model: { kind: "openai_compatible", base_url: "http://127.0.0.1:11434/v1", model: "qwen3.8:27b", key_url: null },
     memory: { kind: "lexical", base_url: "", model: "" },
+    dream: { enabled: true, idle_minutes: 30 },
     voice: { kind: "off", base_url: "" },
     hearing: { kind: "off", base_url: "" },
     commands: { enabled: true, folders: ["D:\\code\\garden"], reviewer: "" },
@@ -125,6 +126,9 @@ export class DemoShell {
         return SESSION;
       case "apply_voice":
         this.settings = { ...this.settings, voice: args.change as VoiceSettings };
+        return SESSION;
+      case "set_dreaming":
+        this.settings = { ...this.settings, dream: { ...this.settings.dream, enabled: Boolean(args.enabled) } };
         return SESSION;
       case "apply_commands":
         this.settings = { ...this.settings, commands: args.change as CommandSettings };

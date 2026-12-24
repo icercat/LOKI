@@ -1,7 +1,6 @@
 import type { ClientEnvelope } from "../src/protocol/ClientEnvelope";
 import type { Conversation } from "../src/protocol/Conversation";
 import type { Device } from "../src/protocol/Device";
-import type { Memory } from "../src/protocol/Memory";
 import type { Question } from "../src/protocol/Question";
 import type { ServerMessage } from "../src/protocol/ServerMessage";
 import type { StepDetail } from "../src/protocol/StepDetail";
@@ -10,11 +9,13 @@ import type { ToolOutcome } from "../src/protocol/ToolOutcome";
 import type { ToolRequest } from "../src/protocol/ToolRequest";
 import type { TurnStatus } from "../src/protocol/TurnStatus";
 import type { TurnView } from "../src/protocol/TurnView";
+import { dream, forget, type Kept, undo } from "./dreams";
 import { fill, type Line, lineFor, MEMORIES, PAST } from "./script";
 
 const HOUR = 3_600_000;
 const FIRST_WORD_MS = 420;
 const REVIEW_MS = 1_100;
+const DREAM_MS = 2_600;
 const TRUST_MS = 15 * 60_000;
 const MODEL = "qwen3.8:27b";
 const newId = () => crypto.randomUUID();
@@ -42,15 +43,16 @@ export class DemoHost {
   private readonly running = new Map<string, Running>();
   /** Until when commands run without asking, by conversation. */
   private readonly trusted = new Map<string, number>();
-  private memories: Memory[];
+  private kept: Kept;
   private devices: Device[] = [];
 
   constructor() {
-    this.memories = MEMORIES.map((text, index) => ({
+    const memories = MEMORIES.map((text, index) => ({
       id: newId(),
       text,
       created_at: Date.now() - (index * 40 + 1) * HOUR,
     }));
+    this.kept = { memories, changes: [] };
     for (const past of PAST) this.recount(past.title, Date.now() - past.ago * HOUR, past.said);
   }
 
@@ -100,11 +102,18 @@ export class DemoHost {
         return { type: "turn.trace", data: { turn_id, steps: this.traces.get(turn_id) ?? [] } };
       }
       case "memory.list": {
-        const data = { items: this.memories, exchanges: this.turns.length, source: "lexical", changes: [], can_dream: false };
+        const { memories, changes } = this.kept;
+        const data = { items: [...memories], exchanges: this.turns.length, source: "lexical", changes: [...changes], can_dream: true };
         return { type: "memory.list", data };
       }
       case "memory.remove":
-        this.memories = this.memories.filter(({ id }) => id !== message.data.id);
+        this.kept = forget(this.kept, message.data.id);
+        return { type: "ok" };
+      case "dream.start":
+        void this.dream();
+        return { type: "ok" };
+      case "dream.undo":
+        this.kept = undo(this.kept, message.data.change_id);
         return { type: "ok" };
       case "activity.watch":
         peer.isAvatar = true;
@@ -124,6 +133,13 @@ export class DemoHost {
       default:
         return { type: "error", data: { code: "unavailable", message: "not in the demo" } };
     }
+  }
+
+  private async dream(): Promise<void> {
+    await rest(DREAM_MS);
+    const { report, ...kept } = dream(this.kept);
+    this.kept = kept;
+    this.tell({ type: "dreamt", data: { report } });
   }
 
   private turnsOf(id: string): TurnView[] {
@@ -222,7 +238,7 @@ export class DemoHost {
 
   private prepare(id: string, at?: number): void {
     const { user_text } = this.turn(id);
-    const items = this.memories.slice(0, 2).map(({ text, created_at }) => ({ text, score: 0.62, created_at }));
+    const items = this.kept.memories.slice(0, 2).map(({ text, created_at }) => ({ text, score: 0.62, created_at }));
     if (items.length) this.step(id, { kind: "memory_recalled", source: "lexical", items, error: null }, at);
     this.step(id, { kind: "context_built", included: 2, omitted: 0, estimated_tokens: 1_240, budget_tokens: 30_720 }, at);
     const body = { model: MODEL, messages: [{ role: "system", content: "You are Loki." }, { role: "user", content: user_text }] };
@@ -333,7 +349,8 @@ export class DemoHost {
 
   private remember(text: string): void {
     const fact = text.replace(/^.*?記住/, "").trim() || text;
-    this.memories = [{ id: newId(), text: fact, created_at: Date.now() }, ...this.memories];
+    const memory = { id: newId(), text: fact, created_at: Date.now() };
+    this.kept = { ...this.kept, memories: [memory, ...this.kept.memories] };
   }
 
   /** A conversation from before the page was opened. */

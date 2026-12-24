@@ -1,5 +1,6 @@
 import { plainText } from "../genui/parse";
 import { type Mood, moodOf } from "../lib/mood";
+import type { DreamReport } from "../protocol/DreamReport";
 import type { ServerMessage } from "../protocol/ServerMessage";
 import type { TurnView } from "../protocol/TurnView";
 import { isFinished } from "../state/reduce";
@@ -9,9 +10,14 @@ export interface Activity {
   turn: TurnView | null;
   /** Counts up, so the same gesture twice in a row plays twice. */
   gesture: { action: string; count: number } | null;
+  /** What it did while nobody talked, until somebody does or has read it. */
+  dream: DreamReport | null;
 }
 
-export const QUIET: Activity = { turn: null, gesture: null };
+export const QUIET: Activity = { turn: null, gesture: null, dream: null };
+
+const hasChanged = (report: DreamReport | null) =>
+  report !== null && report.added + report.merged + report.conflicts > 0;
 
 export function follow(state: Activity, message: ServerMessage): Activity {
   switch (message.type) {
@@ -23,7 +29,7 @@ export function follow(state: Activity, message: ServerMessage): Activity {
       if (isOther && !isFinished(known.status) && turn.status === "queued") return state;
       if (isOther && isFinished(turn.status)) return state;
       const text = isFinished(turn.status) || isOther ? turn.reply_text : known?.reply_text;
-      return { ...state, turn: { ...turn, reply_text: text ?? turn.reply_text } };
+      return { ...state, dream: null, turn: { ...turn, reply_text: text ?? turn.reply_text } };
     }
     case "turn.delta": {
       const { turn } = state;
@@ -37,6 +43,8 @@ export function follow(state: Activity, message: ServerMessage): Activity {
         ...state,
         gesture: { action: message.data.action, count: (state.gesture?.count ?? 0) + 1 },
       };
+    case "dreamt":
+      return { ...state, dream: hasChanged(message.data.report) ? message.data.report : state.dream };
     case "conversation.removed":
       return state.turn?.conversation_id === message.data.id ? { ...state, turn: null } : state;
     default:

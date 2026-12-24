@@ -1,3 +1,4 @@
+import type { DreamReport } from "../protocol/DreamReport";
 import type { Answer } from "../protocol/Answer";
 import type { ErrorKind } from "../protocol/ErrorKind";
 import type { ModelState } from "../protocol/ModelState";
@@ -126,4 +127,14 @@ const REFUSALS: Record<string, Explanation> = {
 
 export function explainRefusal(code: string): Explanation {
   return REFUSALS[code] ?? { title: "主機拒絕連線", fix: "在設定中檢查主機位址與權杖" };
+}
+
+/** What a dream did, in one sentence. `null` when it changed nothing. */
+export function dreamWords({ added, merged, conflicts }: DreamReport): string | null {
+  const parts = [
+    added > 0 && `記下 ${added} 件事`,
+    merged > 0 && `合併了 ${merged} 組重複的記憶`,
+    conflicts > 0 && `發現 ${conflicts} 處互相矛盾`,
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join("，") : null;
 }

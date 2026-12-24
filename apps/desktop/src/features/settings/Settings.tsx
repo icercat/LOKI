@@ -118,7 +118,7 @@ function PageBody({
   if (values && page === "commands") return <CommandSection values={values} onApplied={adopt} />;
   if (values && page === "watch") return <WatchSection values={values} />;
   if (values && page === "memory") {
-    return <MemorySection saved={values.memory} canManage={isOwner} onApplied={adopt} />;
+    return <MemorySection values={values} canManage={isOwner} onApplied={adopt} />;
   }
   return (
     <>

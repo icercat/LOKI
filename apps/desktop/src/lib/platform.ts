@@ -17,6 +17,7 @@ export interface Settings {
   memory: MemorySettings;
   voice: VoiceSettings;
   hearing: HearingSettings;
+  dream: DreamSettings;
   commands: CommandSettings;
   /** `null` until the reviewer was tested. */
   exam: Exam | null;
@@ -38,6 +39,11 @@ export interface ModelSettings {
   model: string;
   /** The only address the stored key is for. */
   key_url: string | null;
+}
+
+export interface DreamSettings {
+  enabled: boolean;
+  idle_minutes: number;
 }
 
 export interface MemorySettings {
@@ -143,6 +149,7 @@ export const applyMemory = (change: MemorySettings) =>
 export const applyVoice = (change: VoiceSettings) => invoke<Session>("apply_voice", { change });
 export const applyHearing = (change: HearingSettings) =>
   invoke<Session>("apply_hearing", { change });
+export const setDreaming = (enabled: boolean) => invoke<Session>("set_dreaming", { enabled });
 export const applyCommands = (change: CommandSettings) =>
   invoke<Session>("apply_commands", { change });
 /** The system's window for choosing a folder; `null` when it was closed. */

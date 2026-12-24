@@ -134,6 +134,7 @@ fn main() {
             commands::apply_voice,
             commands::apply_hearing,
             commands::apply_commands,
+            commands::set_dreaming,
             commands::pick_folder,
             commands::examine_reviewer,
             commands::theme,

@@ -103,6 +103,11 @@ pub async fn apply_hearing(shell: Shared<'_>, change: VoiceSettings) -> Result<S
 }
 
 #[tauri::command]
+pub async fn set_dreaming(shell: Shared<'_>, enabled: bool) -> Result<Session, String> {
+    shell.lock().await.set_dreaming(enabled).await
+}
+
+#[tauri::command]
 pub async fn apply_commands(shell: Shared<'_>, change: CommandSettings) -> Result<Session, String> {
     shell.lock().await.apply_commands(change).await
 }

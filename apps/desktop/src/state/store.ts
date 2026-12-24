@@ -88,7 +88,9 @@ export function connect(session: Session): void {
   link?.close();
   link = null;
   if (polling) clearInterval(polling);
-  set({ ...EMPTY, session, welcome: null, refusal: null, inspecting: null, link: "connecting" });
+  // A new link is no news of a dream.
+  const { dreams } = get();
+  set({ ...EMPTY, dreams, session, welcome: null, refusal: null, inspecting: null, link: "connecting" });
   if (session.error) return;
 
   link = new HostLink(session, session.device_name, {

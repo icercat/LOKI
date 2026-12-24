@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type PointerEvent, useEffect, useRef, useState } from "react";
-import { COMMAND, explainTool, TURN_ERRORS } from "../lib/explain";
+import { COMMAND, dreamWords, explainTool, TURN_ERRORS } from "../lib/explain";
 import { type Look, openMain, showAvatarBubble, showAvatarMenu } from "../lib/platform";
 import { useTheme } from "../lib/theme";
 import { isFinished } from "../state/reduce";
@@ -23,10 +23,10 @@ interface Props {
 
 export function Avatar({ activity, height, isWatching, look, onAnswer }: Props) {
   const { theme, character } = useTheme();
-  const { turn, gesture } = activity;
+  const { turn, gesture, dream } = activity;
   const [played, setPlayed] = useState<Activity["gesture"]>(null);
   const [dismissed, setDismissed] = useState<string | null>(null);
-  const isGesturing = 
+  const isGesturing =
     gesture !== null && gesture !== played && character.actions[gesture.action]?.loop === false;
 
   // One bubble per turn and question; closing it closes only that one.
@@ -48,7 +48,10 @@ export function Avatar({ activity, height, isWatching, look, onAnswer }: Props) 
     const timer = setTimeout(() => setHeard(look.at), LINGER_MS);
     return () => clearTimeout(timer);
   }, [look]);
-  const hasBubble = isShown || isRemarking;
+  // Stays until it is read: whoever it is for was away.
+  const [read, setRead] = useState<Activity["dream"]>(null);
+  const tidied = !isShown && !isRemarking && dream && dream !== read ? dreamWords(dream) : null;
+  const hasBubble = isShown || isRemarking || tidied !== null;
   useEffect(() => void showAvatarBubble(hasBubble).catch(console.error), [hasBubble]);
 
   const press = useRef<{ x: number; y: number } | null>(null);
@@ -84,6 +87,13 @@ export function Avatar({ activity, height, isWatching, look, onAnswer }: Props) 
         <div className="bubble" role="status">
           <button type="button" className="bubble-words" onClick={() => setHeard(remark.at)}>
             {remark.outcome.text}
+          </button>
+        </div>
+      )}
+      {tidied && (
+        <div className="bubble" role="status">
+          <button type="button" className="bubble-words" onClick={() => setRead(dream)}>
+            我整理過記憶了，{tidied}
           </button>
         </div>
       )}
