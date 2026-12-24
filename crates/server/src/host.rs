@@ -5,17 +5,18 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use axum::{Router, routing::get};
 use loki_core::{
-    Engine, EngineSettings, Memories, Parts, Store, StoreError,
+    Dreamer, Engine, EngineSettings, Memories, Parts, Store, StoreError,
     slots::{Speaker, Transcriber},
     store::fail_unfinished,
 };
 use loki_providers::{
-    AvatarStage, SlotError, VoiceSetting, Workshop, build_hearing, build_slots, build_tools,
-    build_voice,
+    AvatarStage, SideJob, SlotError, VoiceSetting, Workshop, build_hearing, build_side_model,
+    build_slots, build_tools, build_voice,
 };
 use loki_stores::open_store;
 use thiserror::Error;
@@ -67,6 +68,8 @@ pub struct HostOptions {
     pub voice: Option<String>,
 }
 
+/// Room for a model that thinks first.
+const DREAM_OUTPUT_TOKENS: u32 = 4_096;
 const MAX_TRANSCRIBING: usize = 2;
 const MAX_GREETING: usize = 16;
 
@@ -121,6 +124,28 @@ pub async fn open_configured_store(data_dir: &Path) -> Result<Arc<dyn Store>, Ho
     let secrets = load_secrets(data_dir)?;
     let secret = |name: &str| secret_from(&secrets, name);
     Ok(open_store(&config.storage, data_dir, &secret).await?)
+}
+
+/// `None` when dreaming is off, or when there is no real model to do it.
+fn build_dreamer(
+    config: &HostConfig,
+    secret: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<Dreamer>, SlotError> {
+    if !config.dream.enabled {
+        return Ok(None);
+    }
+    let job = SideJob {
+        slot: "dream",
+        model: &config.dream.model,
+        max_output_tokens: DREAM_OUTPUT_TOKENS,
+    };
+    let minutes = u64::from(config.dream.idle_minutes.max(1));
+    Ok(
+        build_side_model(&config.model, job, secret)?.map(|model| Dreamer {
+            model,
+            after: Duration::from_secs(minutes * 60),
+        }),
+    )
 }
 
 impl Host {
@@ -189,6 +214,7 @@ impl Host {
             message,
         })?;
         let guard = build_guard(&config, &data_dir, &secret)?;
+        let dreamer = build_dreamer(&config, &secret)?;
         let parts = Parts {
             store,
             model: slots.model,
@@ -196,6 +222,7 @@ impl Host {
             tools,
             memories,
             guard,
+            dreamer,
         };
 
         let address = listen.unwrap_or(config.server.listen);
@@ -250,7 +277,7 @@ impl Host {
         self.state.engine.shut_down().await;
         self.state.stopping.cancel();
         let abort = self.task.abort_handle();
-        if tokio::time::timeout(std::time::Duration::from_secs(3), self.task)
+        if tokio::time::timeout(Duration::from_secs(3), self.task)
             .await
             .is_err()
         {

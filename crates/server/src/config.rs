@@ -53,7 +53,30 @@ pub struct HostConfig {
     #[serde(default)]
     pub commands: CommandsConfig,
     #[serde(default)]
+    pub dream: DreamConfig,
+    #[serde(default)]
     pub reply: ReplyConfig,
+}
+
+/// Going through the day's conversations while nobody talks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DreamConfig {
+    pub enabled: bool,
+    /// How long it has to be quiet first.
+    pub idle_minutes: u32,
+    /// Another model of the chat model's service. Empty for the same one.
+    pub model: String,
+}
+
+impl Default for DreamConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            idle_minutes: 30,
+            model: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

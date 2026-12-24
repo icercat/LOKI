@@ -53,6 +53,13 @@ recall = 6                             # 每次最多帶入幾則
 # api_key_env = "LOKI_MEMORY_API_KEY"  # 需要金鑰時才加，金鑰寫在同一資料夾的 .env
 # min_score = 0.3                      # 相似度低於這個值就不帶入
 
+# 做夢：一段時間沒人說話後，重讀當天的對話，把值得記住的事整理成記憶。
+# 一天最多一次，你一開口就停；做了哪些更改，都列在設定的「記憶」裡，可以復原。
+[dream]
+enabled = false
+idle_minutes = 30                      # 安靜多久才開始
+model = ""                             # 須在同一個服務上；不填時使用聊天模型
+
 # Loki 能用的工具。讀網頁和刪除記憶前，都會先問過你。
 [tools]
 enabled = true

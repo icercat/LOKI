@@ -3,6 +3,7 @@
 
 mod permit;
 mod run;
+mod sleep;
 mod tools;
 
 use std::{
@@ -12,10 +13,14 @@ use std::{
 };
 
 use loki_protocol::{
-    Conversation, ErrorKind, Stage, StepDetail, TraceStep, TurnError, TurnStatus, TurnView,
+    Conversation, DreamReport, ErrorKind, Stage, StepDetail, TraceStep, TurnError, TurnStatus,
+    TurnView,
 };
 use thiserror::Error;
-use tokio::sync::{Mutex, MutexGuard, broadcast};
+use tokio::{
+    sync::{Mutex, MutexGuard, broadcast},
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -26,6 +31,7 @@ use crate::{
 
 pub use permit::Reply;
 use permit::{Trusted, Waiting};
+pub use sleep::{DreamError, Dreamer};
 
 const EVENT_BUFFER: usize = 4096;
 /// How long a worker outlasts a database that stopped answering.
@@ -53,6 +59,8 @@ pub enum Event {
         conversation_id: String,
         trusted_ms: Option<i64>,
     },
+    /// `None` when one that was asked for came to nothing.
+    Dreamt(Option<DreamReport>),
     /// The model wants the avatar to do something.
     AvatarPlay(String),
 }
@@ -98,6 +106,8 @@ pub struct Parts {
     pub memories: Option<Arc<Memories>>,
     /// Without one the user is asked about every command.
     pub guard: Option<Guard>,
+    /// Without one nothing is gone through while nobody talks.
+    pub dreamer: Option<Dreamer>,
 }
 
 /// Whoever holds the second lock.
@@ -107,7 +117,6 @@ pub struct Guard {
     pub is_proven: bool,
 }
 
-#[derive(Default)]
 struct Active {
     /// Set once by `shut_down`; nothing new is claimed after it.
     stopping: bool,
@@ -117,6 +126,24 @@ struct Active {
     trusted: Trusted,
     /// Turns the host's own app started. Only these profit from a lasting yes.
     at_host: HashSet<String>,
+    /// When somebody last talked or was answered.
+    stirred: Instant,
+    /// Ends the dream that is going on.
+    dreaming: Option<CancellationToken>,
+}
+
+impl Default for Active {
+    fn default() -> Self {
+        Self {
+            stopping: false,
+            working: HashSet::new(),
+            running: HashMap::new(),
+            trusted: Trusted::default(),
+            at_host: HashSet::new(),
+            stirred: Instant::now(),
+            dreaming: None,
+        }
+    }
 }
 
 struct Running {
@@ -151,7 +178,7 @@ impl Engine {
             let stop = stop.clone();
             tokio::spawn(async move { memories.keep_up(stop).await });
         }
-        Self {
+        let engine = Self {
             shared: Arc::new(Shared {
                 parts,
                 settings,
@@ -160,7 +187,9 @@ impl Engine {
                 model_refuses_tools: AtomicBool::new(false),
                 stop,
             }),
-        }
+        };
+        tokio::spawn(engine.clone().rest());
+        engine
     }
 
     pub fn store(&self) -> &dyn Store {
@@ -194,6 +223,7 @@ impl Engine {
                 }
             }
             active.trusted.end(id);
+            active.wake_up();
         }
         self.shared.parts.store.delete_conversation(id).await?;
         if let Some(memories) = self.memories() {
@@ -212,6 +242,7 @@ impl Engine {
             return Err(EngineError::EmptyMessage);
         }
         let mut active = self.active().await;
+        active.wake_up();
         let accepted = self.shared.parts.store.accept_turn(new).await?;
         self.announce(&mut active, accepted, origin).await
     }
@@ -224,6 +255,7 @@ impl Engine {
         origin: Origin,
     ) -> Result<TurnView, EngineError> {
         let mut active = self.active().await;
+        active.wake_up();
         let accepted = self
             .shared
             .parts
@@ -357,6 +389,7 @@ impl Engine {
             let mut active = self.active().await;
             active.running.remove(&turn.id);
             active.at_host.remove(&turn.id);
+            active.stirred = Instant::now();
         }
     }
 

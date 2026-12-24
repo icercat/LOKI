@@ -31,6 +31,8 @@ use crate::host::HostState;
 const MAX_MESSAGE_BYTES: usize = 3 * 1024 * 1024;
 const MAX_NAME_CHARS: usize = 40;
 const MAX_SPOKEN_CHARS: usize = 600;
+/// How many changes a dream made are listed.
+const MAX_CHANGES: u32 = 50;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Also how long a revoked device can stay connected at most.
 const CHECK_EVERY: Duration = Duration::from_secs(15);
@@ -315,6 +317,7 @@ fn relayed(event: Event, opened: Option<&str>, has_avatar: bool) -> Option<Serve
             conversation_id,
             trusted_ms,
         },
+        Event::Dreamt(report) => ServerMessage::Dreamt { report },
         Event::AvatarPlay(action) if has_avatar => ServerMessage::AvatarPlay { action },
         Event::TurnStatus(turn) if has_avatar || is_open(&turn.conversation_id) => {
             ServerMessage::TurnStatus { turn }
@@ -437,8 +440,8 @@ async fn handle(
                     items,
                     exchanges: u32::try_from(exchanges).unwrap_or(u32::MAX),
                     source: memories.source(),
-                    changes: Vec::new(),
-                    can_dream: false,
+                    changes: engine.store().dream_changes(MAX_CHANGES).await?,
+                    can_dream: engine.can_dream(),
                 }
             }
             None => ServerMessage::MemoryList {
@@ -455,8 +458,26 @@ async fn handle(
             }
             ServerMessage::Ok
         }
-        ClientMessage::DreamStart | ClientMessage::DreamUndo { .. } => {
+        ClientMessage::DreamStart if peer.origin() != Origin::Host => {
+            error("forbidden", "only the host's own app may ask for that")
+        }
+        ClientMessage::DreamStart if !engine.can_dream() => {
             error("no_dreams", "this host does not dream")
+        }
+        // Takes minutes, so the answer is an event that everybody gets.
+        ClientMessage::DreamStart => {
+            let engine = engine.clone();
+            tokio::spawn(async move {
+                if let Err(problem) = engine.dream().await {
+                    tracing::warn!(%problem, "could not dream when asked to");
+                    engine.dream_failed();
+                }
+            });
+            ServerMessage::Ok
+        }
+        ClientMessage::DreamUndo { change_id } => {
+            engine.undo_dream_change(&change_id).await?;
+            ServerMessage::Ok
         }
         // The connection itself takes note of this one.
         ClientMessage::ActivityWatch { .. } => ServerMessage::Ok,

@@ -134,6 +134,7 @@ async fn room(verdict: Option<Verdict>, after: Duration, is_proven: bool) -> Roo
                 reviewer: Arc::clone(&judge) as _,
                 is_proven,
             }),
+            dreamer: None,
         },
         EngineSettings {
             system_prompt: String::new(),

@@ -2,6 +2,7 @@
 //! Knows nothing about model vendors, databases or network frameworks.
 
 mod components;
+mod dream;
 pub mod engine;
 pub mod memory;
 mod once;
@@ -10,7 +11,8 @@ pub mod slots;
 pub mod store;
 
 pub use engine::{
-    Engine, EngineError, EngineSettings, Event, Guard, Origin, Parts, Reply, Snapshot,
+    DreamError, Dreamer, Engine, EngineError, EngineSettings, Event, Guard, Origin, Parts, Reply,
+    Snapshot,
 };
 pub use memory::Memories;
 pub use review::{ModelReviewer, REVIEW_RULES};

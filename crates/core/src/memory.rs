@@ -193,6 +193,22 @@ impl Memories {
         Ok(())
     }
 
+    /// Starts over from the database, after something changed there.
+    pub async fn refresh(&self) -> Result<(), StoreError> {
+        self.load().await?;
+        {
+            // Held while reading, so nothing saved meanwhile is lost.
+            let mut known = self.known.lock().await;
+            let stored = self.store.memories().await?;
+            *known = stored
+                .into_iter()
+                .map(|memory| (memory.id.clone(), memory))
+                .collect();
+        }
+        self.more.notify_one();
+        Ok(())
+    }
+
     /// The database already dropped them together with the conversation.
     pub async fn conversation_deleted(&self, conversation_id: &str) {
         self.known.lock().await.retain(|_, memory| {

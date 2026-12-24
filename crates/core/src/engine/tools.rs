@@ -51,7 +51,7 @@ pub(super) fn notes_for(conversation_id: &str, recalled: &Recall) -> Vec<MemoryN
             id: memory.id.clone(),
             text: match memory.place {
                 Some(_) => memory.text.clone(),
-                None => format!("The user asked you to remember: {}", memory.text),
+                None => format!("The user told you: {}", memory.text),
             },
             day: day_of(memory.created_at),
             position: memory

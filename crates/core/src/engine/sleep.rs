@@ -1,0 +1,205 @@
+//! When Loki dreams: long after the last word, at most once a day, and never
+//! while anybody talks to it.
+
+use std::{collections::HashSet, sync::Arc, time::Duration};
+
+use loki_protocol::DreamReport;
+use thiserror::Error;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+use super::{Engine, Event};
+use crate::{
+    dream::Day,
+    now_ms,
+    slots::{ModelError, ModelProvider},
+    store::StoreError,
+};
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// A little less than a day, so a dream does not come later every night.
+const BETWEEN_DREAMS: Duration = Duration::from_secs(20 * 60 * 60);
+const LOOK_EVERY: Duration = Duration::from_secs(60);
+const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
+const MAX_RETRIES: u32 = 3;
+const MAX_MESSAGES: u32 = 200;
+
+/// Goes through what was said. Another model may do it than the one that chats.
+pub struct Dreamer {
+    pub model: Arc<dyn ModelProvider>,
+    /// How long it has to be quiet first.
+    pub after: Duration,
+}
+
+#[derive(Debug, Error)]
+pub enum DreamError {
+    #[error("this host does not dream")]
+    Off,
+    #[error("somebody is talking")]
+    Busy,
+    #[error("somebody started to talk")]
+    Interrupted,
+    #[error(transparent)]
+    Model(#[from] ModelError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+impl Engine {
+    pub fn can_dream(&self) -> bool {
+        self.shared.parts.dreamer.is_some() && self.memories().is_some()
+    }
+
+    /// Goes to sleep whenever it has been quiet for long enough.
+    pub(super) async fn rest(self) {
+        let Some(after) = self.shared.parts.dreamer.as_ref().map(|it| it.after) else {
+            return;
+        };
+        let mut failures = 0;
+        let mut not_before = Instant::now();
+        loop {
+            tokio::select! {
+                () = self.shared.stop.cancelled() => return,
+                () = tokio::time::sleep(after.min(LOOK_EVERY)) => {}
+            }
+            if Instant::now() < not_before || !self.is_quiet_for(after).await {
+                continue;
+            }
+            let dreamt = match self.has_something_to_dream_about().await {
+                Ok(false) => continue,
+                Ok(true) => self.dream().await,
+                Err(error) => Err(error.into()),
+            };
+            match dreamt {
+                Ok(_) => failures = 0,
+                Err(DreamError::Interrupted | DreamError::Busy) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "could not dream");
+                    failures += 1;
+                    let pause = if failures % MAX_RETRIES == 0 {
+                        DAY
+                    } else {
+                        RETRY_AFTER
+                    };
+                    not_before = Instant::now() + pause;
+                }
+            }
+        }
+    }
+
+    async fn is_quiet_for(&self, length: Duration) -> bool {
+        let active = self.active().await;
+        active.working.is_empty() && active.stirred.elapsed() >= length
+    }
+
+    async fn heard_until(&self) -> Result<i64, StoreError> {
+        let last = self.shared.parts.store.last_dream().await?;
+        // The first dream is about today, not about years of conversations.
+        Ok(last.map_or_else(
+            || now_ms() - DAY.as_millis() as i64,
+            |last| last.heard_until,
+        ))
+    }
+
+    async fn has_something_to_dream_about(&self) -> Result<bool, StoreError> {
+        let store = &self.shared.parts.store;
+        if let Some(last) = store.last_dream().await?
+            && (now_ms() - last.at).abs() < BETWEEN_DREAMS.as_millis() as i64
+        {
+            return Ok(false);
+        }
+        let since = self.heard_until().await?;
+        Ok(!store.said_since(since, 1).await?.is_empty())
+    }
+
+    /// Goes through what was said since the last time. Whoever starts to talk
+    /// ends it, and then nothing is changed.
+    pub async fn dream(&self) -> Result<DreamReport, DreamError> {
+        let (Some(dreamer), Some(memories)) = (&self.shared.parts.dreamer, self.memories()) else {
+            return Err(DreamError::Off);
+        };
+        let woken = {
+            let mut active = self.active().await;
+            if active.stopping || !active.working.is_empty() || active.dreaming.is_some() {
+                return Err(DreamError::Busy);
+            }
+            let woken = self.shared.stop.child_token();
+            active.dreaming = Some(woken.clone());
+            woken
+        };
+        let thought = tokio::select! {
+            () = woken.cancelled() => Err(DreamError::Interrupted),
+            thought = self.think(&*dreamer.model) => thought,
+        };
+        // Held while saving: a message comes either before all of it or after.
+        let mut active = self.active().await;
+        active.dreaming = None;
+        if woken.is_cancelled() {
+            return Err(DreamError::Interrupted);
+        }
+        let report = match thought? {
+            Some((heard_until, changes)) => {
+                let store = &self.shared.parts.store;
+                let report = store.save_dream(heard_until, &changes).await?;
+                memories.refresh().await?;
+                report
+            }
+            None => DreamReport::default(),
+        };
+        drop(active);
+        tracing::info!(?report, "dreamt");
+        self.emit(Event::Dreamt(Some(report)));
+        Ok(report)
+    }
+
+    /// `None` when there is nothing to go through.
+    async fn think(
+        &self,
+        model: &dyn ModelProvider,
+    ) -> Result<Option<(i64, Vec<crate::store::NewChange>)>, DreamError> {
+        let store = &self.shared.parts.store;
+        let since = self.heard_until().await?;
+        let known = match self.memories() {
+            Some(memories) => memories.list().await?.0,
+            None => Vec::new(),
+        };
+        let day = Day {
+            said: store.said_since(since, MAX_MESSAGES).await?,
+            known,
+            apart: store
+                .kept_apart()
+                .await?
+                .into_iter()
+                .collect::<HashSet<_>>(),
+        }
+        .fitting(model);
+        if day.is_empty() {
+            return Ok(None);
+        }
+        let heard_until = day.said.last().map_or(since, |said| said.at);
+        Ok(Some((heard_until, day.think(model).await?)))
+    }
+
+    /// Tells whoever asked for it that a dream came to nothing.
+    pub fn dream_failed(&self) {
+        self.emit(Event::Dreamt(None));
+    }
+
+    pub async fn undo_dream_change(&self, id: &str) -> Result<(), StoreError> {
+        self.shared.parts.store.undo_change(id).await?;
+        match self.memories() {
+            Some(memories) => memories.refresh().await,
+            None => Ok(()),
+        }
+    }
+}
+
+impl super::Active {
+    /// Somebody talks, so whatever was dreamt of is gone.
+    pub(super) fn wake_up(&mut self) {
+        self.stirred = Instant::now();
+        if let Some(dreaming) = &self.dreaming {
+            CancellationToken::cancel(dreaming);
+        }
+    }
+}

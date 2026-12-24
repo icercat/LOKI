@@ -408,3 +408,71 @@ async fn a_yes_for_a_while_is_the_owners_to_give() {
     assert_eq!(phone.ask("trust.end", end).await["type"], "ok");
     host.stop().await;
 }
+
+/// A model service that says the same to everyone.
+async fn service(answer: Value) -> String {
+    use axum::{Router, http::header, routing::post};
+    let delta = json!({"choices": [{"delta": {"content": answer.to_string()}}]});
+    let end = json!({"choices": [{"delta": {}, "finish_reason": "stop"}]});
+    let body = format!("data: {delta}\n\ndata: {end}\n\ndata: [DONE]\n\n");
+    let reply = move || async move { ([(header::CONTENT_TYPE, "text/event-stream")], body) };
+    let router = Router::new().route("/v1/chat/completions", post(reply));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    format!("http://{address}/v1")
+}
+
+#[tokio::test]
+async fn a_dream_is_told_to_everybody_and_can_be_undone() {
+    let folder = TempDir::new().unwrap();
+    let idea = json!({"do": "add", "fact": "養了一隻貓", "quote": "我家的貓"});
+    let model = format!(
+        "kind = \"openai_compatible\"\nbase_url = \"{}\"\nmodel = \"m\"",
+        service(idea).await
+    );
+    HostConfig::load(folder.path()).unwrap();
+    for (name, table) in [("model", &*model), ("dream", "enabled = true")] {
+        let table = table.parse().unwrap();
+        HostConfig::replace_table(folder.path(), name, &table).unwrap();
+    }
+    let host = start(folder.path()).await.unwrap();
+    let (mut owner, _) = Client::connect(&host, OWNER).await;
+    let added = owner.ask("device.add", json!({"name": "手機"})).await;
+    let token = added["data"]["token"].as_str().unwrap().to_owned();
+    let (mut phone, _) = Client::connect(&host, &token).await;
+    let refused = phone.ask("dream.start", Value::Null).await;
+    assert_eq!(refused["data"]["code"], "forbidden");
+
+    let conversation = owner.new_conversation().await;
+    owner.say(&conversation, "t1", "我家的貓叫豆豆").await;
+    owner.finished("t1").await;
+    // Refused for a moment, until the conversation has come to rest.
+    let report = loop {
+        assert_eq!(owner.ask("dream.start", Value::Null).await["type"], "ok");
+        let dreamt = loop {
+            let message = phone.next().await.expect("news of the dream");
+            if message["type"] == "dreamt" {
+                break message;
+            }
+        };
+        if !dreamt["data"]["report"].is_null() {
+            break dreamt["data"]["report"].clone();
+        }
+    };
+    assert_eq!(report, json!({"added": 1, "merged": 0, "conflicts": 0}));
+
+    let list = owner.ask("memory.list", Value::Null).await["data"].take();
+    assert_eq!(list["can_dream"], true);
+    assert_eq!(list["items"][0]["text"], "養了一隻貓");
+    assert_eq!(list["changes"][0]["because"], "我家的貓");
+    let undo = json!({"change_id": list["changes"][0]["id"]});
+    assert_eq!(owner.ask("dream.undo", undo.clone()).await["type"], "ok");
+    assert_eq!(
+        owner.ask("dream.undo", undo).await["data"]["code"],
+        "not_found"
+    );
+    let list = owner.ask("memory.list", Value::Null).await["data"].take();
+    assert_eq!((&list["items"], &list["changes"]), (&json!([]), &json!([])));
+    host.stop().await;
+}

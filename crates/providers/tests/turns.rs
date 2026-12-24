@@ -109,6 +109,7 @@ fn engine_with(store: Sqlite, context: &str, embedder: Option<Arc<dyn Embedder>>
                 Arc::new(Echo { asks: true }),
             ],
             guard: None,
+            dreamer: None,
         },
         EngineSettings {
             system_prompt: "You are Loki.".into(),
@@ -136,6 +137,7 @@ async fn the_model_hears_about_components_only_when_the_app_can_draw_them() {
                 tools: Vec::new(),
                 memories: None,
                 guard: None,
+                dreamer: None,
             },
             EngineSettings {
                 system_prompt: "You are Loki.".into(),
