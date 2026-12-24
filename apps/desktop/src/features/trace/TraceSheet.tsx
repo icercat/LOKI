@@ -1,7 +1,8 @@
 import { type ReactNode, useEffect, useState } from "react";
-import { explainTool, OUTCOMES, STAGES, TURN_ERRORS } from "../../lib/explain";
+import { ANSWERS, explainTool, OUTCOMES, STAGES, TURN_ERRORS, VERDICTS } from "../../lib/explain";
 import { number, seconds } from "../../lib/format";
 import { findStep, type Phase, type PhaseKind, phasesOf } from "../../lib/phases";
+import type { StepDetail } from "../../protocol/StepDetail";
 import type { TraceStep } from "../../protocol/TraceStep";
 import type { TurnView } from "../../protocol/TurnView";
 import { inspect, useLoki } from "../../state/store";
@@ -224,10 +225,13 @@ function Prepared({ steps }: { steps: readonly TraceStep[] }) {
 
 function ToolFacts({ phase }: { phase: Phase }) {
   if (phase.begun?.kind !== "tool_requested") return null;
-  const { detail } = explainTool(phase.begun.call);
+  const { detail, reason, folder } = explainTool(phase.begun.call);
   const result = phase.finished?.kind === "tool_finished" ? phase.finished : null;
   return (
     <>
+      {reason && <p className="phase-facts">{reason}</p>}
+      {folder && <p className="phase-facts data">{folder}</p>}
+      <Decisions steps={phase.decided ?? []} />
       <p className="phase-facts">
         {detail && <span className="data">{detail}</span>}
         {detail && result && <br />}
@@ -236,6 +240,29 @@ function ToolFacts({ phase }: { phase: Phase }) {
       {result?.output && <p className="tool-output data">{result.output}</p>}
     </>
   );
+}
+
+/** Who had a say before a command ran, in the order they said it. */
+function Decisions({ steps }: { steps: readonly StepDetail[] }) {
+  return steps.map((step, place) => {
+    if (step.kind === "tool_reviewed") {
+      return (
+        <p key={place} className="phase-facts">
+          審查：{VERDICTS[step.verdict]}
+          {step.why && `，${step.why}`}
+          <br />
+          <span className="data">{step.reviewer}</span>
+        </p>
+      );
+    }
+    if (step.kind !== "tool_answered") return null;
+    return (
+      <p key={place} className="phase-facts">
+        {step.device && `${step.device}：`}
+        {ANSWERS[step.answer]}
+      </p>
+    );
+  });
 }
 
 function Stopped({ steps }: { steps: readonly TraceStep[] }) {

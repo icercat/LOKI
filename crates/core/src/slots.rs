@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
-use loki_protocol::Usage;
+use loki_protocol::{Risk, Usage, Verdict};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -246,18 +246,68 @@ impl From<String> for ToolOutput {
 #[error("{0}")]
 pub struct ToolError(pub String);
 
+/// A command as it will run, for whoever decides about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proposal {
+    pub command: String,
+    pub folder: String,
+    /// The model's own words.
+    pub reason: String,
+    /// Which shell reads it, on which system.
+    pub shell: String,
+    /// Set when the user must be asked every time.
+    pub risk: Option<Risk>,
+}
+
+/// What has to happen before a call may run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Permission {
+    Free,
+    /// The user says yes, each time.
+    User,
+    /// Two locks: the user says yes, once or for a while, and the reviewer
+    /// does not say no.
+    Both(Proposal),
+}
+
 #[async_trait]
 pub trait Tool: Send + Sync {
     /// `None` while the tool is of no use, for example without an avatar.
     fn spec(&self) -> Option<ToolSpec>;
 
-    /// True for anything that changes or reaches beyond Loki's own data.
-    fn needs_approval(&self) -> bool {
-        false
+    /// Anything that changes or reaches beyond Loki's own data asks. An error
+    /// goes back to the model, and nobody is asked.
+    fn permission(&self, _arguments: &Value) -> Result<Permission, ToolError> {
+        Ok(Permission::Free)
     }
 
     /// Dropping the future cancels the call.
     async fn call(&self, arguments: Value) -> Result<ToolOutput, ToolError>;
+}
+
+/// What a reviewer gets to see. Never a web page, a file or a command's output,
+/// where someone else's words could talk it into something.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Case {
+    /// The user's latest messages in this conversation, oldest first.
+    pub said: Vec<String>,
+    pub proposal: Proposal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opinion {
+    pub verdict: Verdict,
+    /// One sentence for the user.
+    pub why: String,
+}
+
+/// The second lock: judges a command on its own, apart from the conversation.
+#[async_trait]
+pub trait Reviewer: Send + Sync {
+    /// The model that judges.
+    fn name(&self) -> String;
+
+    async fn review(&self, case: &Case) -> Result<Opinion, ModelError>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

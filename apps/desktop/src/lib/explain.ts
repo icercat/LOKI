@@ -1,8 +1,11 @@
+import type { Answer } from "../protocol/Answer";
 import type { ErrorKind } from "../protocol/ErrorKind";
 import type { ModelState } from "../protocol/ModelState";
+import type { Risk } from "../protocol/Risk";
 import type { Stage } from "../protocol/Stage";
 import type { ToolOutcome } from "../protocol/ToolOutcome";
 import type { ToolRequest } from "../protocol/ToolRequest";
+import type { Verdict } from "../protocol/Verdict";
 import type { IconName } from "../ui/Icon";
 
 interface Explanation {
@@ -44,6 +47,9 @@ interface ToolWords {
   shows?: string;
 }
 
+/** The one tool with a card of its own. */
+export const COMMAND = "run_command";
+
 const TOOLS: Record<string, ToolWords> = {
   current_time: { icon: "clock", doing: "查看時間" },
   remember: { icon: "memory", doing: "記住", shows: "text" },
@@ -53,18 +59,23 @@ const TOOLS: Record<string, ToolWords> = {
   read_web_page: { icon: "web", doing: "讀取網頁", ask: "讀取這個網頁？", shows: "url" },
   list_folder: { icon: "folder", doing: "查看資料夾", shows: "path" },
   read_file: { icon: "file", doing: "讀取檔案", shows: "path" },
+  [COMMAND]: { icon: "terminal", doing: "執行指令", ask: "執行這個指令？", shows: "command" },
 };
 
 export function explainTool({ name, arguments: values }: ToolRequest) {
   const words = TOOLS[name] ?? { icon: "tool" as const, doing: name };
-  const value =
-    words.shows && values && typeof values === "object" && !Array.isArray(values)
-      ? values[words.shows]
-      : undefined;
+  const given = values && typeof values === "object" && !Array.isArray(values) ? values : {};
+  const value = words.shows && given[words.shows];
+  const text = (name: string) => {
+    const it = given[name];
+    return typeof it === "string" ? it.trim() : "";
+  };
   return {
     ...words,
     ask: words.ask ?? `執行「${words.doing}」？`,
     detail: typeof value === "string" ? value : words.shows ? JSON.stringify(values) : "",
+    reason: text("reason"),
+    folder: text("folder"),
   };
 }
 
@@ -72,6 +83,31 @@ export const OUTCOMES: Record<ToolOutcome, string> = {
   done: "完成",
   failed: "失敗",
   denied: "未允許",
+  blocked: "審查沒有通過",
+};
+
+/** Why a command is asked about every time. */
+export const RISKS: Record<Risk, string> = {
+  deletes: "可能刪除或覆蓋檔案",
+  admin: "可能更改系統設定",
+  installs: "可能安裝或移除軟體",
+  network: "可能透過網路傳送或下載資料",
+  secrets: "可能讀取金鑰或密碼",
+  hidden: "有一部分內容無法從指令看出來",
+  own: "可能動到 Loki 自己的資料",
+};
+
+export const VERDICTS: Record<Verdict, string> = {
+  allow: "可以執行",
+  ask: "交給你決定",
+  deny: "不可執行",
+};
+
+export const ANSWERS: Record<Answer, string> = {
+  no: "不允許",
+  once: "允許一次",
+  lasting: "允許 15 分鐘",
+  standing: "在 15 分鐘的允許內",
 };
 
 export const MODEL_STATES: Record<ModelState, string> = {

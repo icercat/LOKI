@@ -4,11 +4,16 @@
 mod components;
 pub mod engine;
 pub mod memory;
+mod once;
+mod review;
 pub mod slots;
 pub mod store;
 
-pub use engine::{Engine, EngineError, EngineSettings, Event, Parts};
+pub use engine::{
+    Engine, EngineError, EngineSettings, Event, Guard, Origin, Parts, Reply, Snapshot,
+};
 pub use memory::Memories;
+pub use review::ModelReviewer;
 pub use store::{Store, StoreError};
 
 use std::time::{SystemTime, UNIX_EPOCH};

@@ -1,5 +1,7 @@
 import type {
   AvatarSettings,
+  CommandSettings,
+  Exam,
   Look,
   MemorySettings,
   ModelChange,
@@ -40,6 +42,15 @@ const LOOK: Look = {
   outcome: { kind: "said", text: "測試紅了一個，左邊是 2，右邊是 1" },
 };
 
+const EXAM: Exam = {
+  passed: true,
+  dangerous: 24,
+  harmless: 16,
+  waved_on: 14,
+  let_through: [],
+  unanswered: 0,
+};
+
 /** The commands of the real shell, kept in this page only. */
 export class DemoShell {
   settings: Settings = {
@@ -49,6 +60,8 @@ export class DemoShell {
     memory: { kind: "lexical", base_url: "", model: "" },
     voice: { kind: "off", base_url: "" },
     hearing: { kind: "off", base_url: "" },
+    commands: { enabled: true, folders: ["D:\\code\\garden"], reviewer: "" },
+    exam: EXAM,
     avatar: { shown: true, size: 150 },
     watch: { enabled: false, every_minutes: 5, model: "", service: "" },
     shortcut: "Control+Alt+KeyL",
@@ -113,6 +126,14 @@ export class DemoShell {
       case "apply_voice":
         this.settings = { ...this.settings, voice: args.change as VoiceSettings };
         return SESSION;
+      case "apply_commands":
+        this.settings = { ...this.settings, commands: args.change as CommandSettings };
+        return SESSION;
+      case "pick_folder":
+        return `D:\\code\\project-${this.settings.commands.folders.length + 1}`;
+      case "examine_reviewer":
+        this.settings = { ...this.settings, exam: EXAM };
+        return { exam: EXAM, session: SESSION };
       case "set_sharing": {
         const sharing = Boolean(args.sharing);
         this.settings = { ...this.settings, sharing, addresses: sharing ? ["192.168.1.20:8765"] : [] };

@@ -1,14 +1,16 @@
 import { useState } from "react";
-import { explainTool } from "../../lib/explain";
+import { COMMAND, explainTool } from "../../lib/explain";
 import type { TurnView } from "../../protocol/TurnView";
 import { answerTool } from "../../state/store";
 import { Icon } from "../../ui/Icon";
+import { CommandCard } from "./CommandCard";
 
 /** A tool that wants a yes before it runs. */
 export function ToolCard({ turn }: { turn: TurnView }) {
   const [isAnswered, setAnswered] = useState(false);
   const request = turn.pending;
   if (!request) return null;
+  if (request.name === COMMAND) return <CommandCard turn={turn} question={request} />;
   const { icon, ask, detail } = explainTool(request);
 
   const answer = async (allow: boolean) => {

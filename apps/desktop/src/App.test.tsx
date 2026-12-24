@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Session, Settings } from "./lib/platform";
+import type { CommandSettings, Session, Settings } from "./lib/platform";
 import type { TraceStep } from "./protocol/TraceStep";
 import type { TurnView } from "./protocol/TurnView";
 import { useLoki } from "./state/store";
@@ -19,6 +19,8 @@ const settings: Settings = {
   memory: { kind: "lexical", base_url: "", model: "" },
   voice: { kind: "off", base_url: "" },
   hearing: { kind: "off", base_url: "" },
+  commands: { enabled: false, folders: [], reviewer: "" },
+  exam: null,
   avatar: { shown: false, size: 150 },
   watch: { enabled: false, every_minutes: 5, model: "", service: "" },
   sharing: false,
@@ -39,6 +41,8 @@ const shell = vi.hoisted(() => ({
   onWatchChanged: vi.fn(async () => () => undefined),
   setWatch: vi.fn(async (watch: Settings["watch"]) => watch),
   lookNow: vi.fn(),
+  applyCommands: vi.fn(),
+  pickFolder: vi.fn(),
 }));
 vi.mock("./lib/platform", async (original) => ({
   ...(await original<typeof import("./lib/platform")>()),
@@ -208,7 +212,14 @@ it("explains a host that could not start", () => {
 });
 
 it("asks before a tool runs and sends the answer once", async () => {
-  const pending = { call_id: "k", name: "read_web_page", arguments: { url: "https://a.example" } };
+  const pending = {
+    call_id: "k",
+    name: "read_web_page",
+    arguments: { url: "https://a.example" },
+    risk: null,
+    doubt: null,
+    may_last: false,
+  };
   useLoki.setState({ turns: [turn({ status: "awaiting_approval", reply_text: "", pending })] });
   render(<App />);
   const card = screen.getByRole("group", { name: "讀取這個網頁？" });
@@ -237,4 +248,81 @@ it("shows what a glance at the screen sent and what came of it", async () => {
   fireEvent.click(screen.getByRole("button", { name: "現在看一次" }));
   await screen.findByText("測試沒過喔");
   expect(screen.getByAltText("傳給模型的截圖")).toBeTruthy();
+});
+
+const command = {
+  call_id: "k",
+  name: "run_command",
+  arguments: { reason: "找出最大的檔案", command: "ls -laS\n| head", folder: "/code" },
+  risk: null,
+  doubt: null,
+  may_last: true,
+};
+const owner = { host_name: "mac", device_name: "mac", owner: true };
+
+it("shows why and exactly what before a command runs", () => {
+  const pending = { ...command, risk: "deletes" as const, doubt: "會刪除檔案", may_last: false };
+  useLoki.setState({ welcome: owner, turns: [turn({ status: "awaiting_approval", pending })] });
+  const { container } = render(<App />);
+  const card = screen.getByRole("group", { name: "執行指令：找出最大的檔案" });
+  expect(container.querySelector(".ask-command")?.textContent).toBe("ls -laS\n| head");
+  for (const text of ["/code", "可能刪除或覆蓋檔案", "會刪除檔案"]) {
+    expect(within(card).getByText(text)).toBeTruthy();
+  }
+  expect(within(card).queryByRole("button", { name: "允許 15 分鐘" })).toBeNull();
+});
+
+it("offers 15 minutes only in the host's own app", () => {
+  useLoki.setState({ turns: [turn({ status: "awaiting_approval", pending: command })] });
+  render(<App />);
+  expect(screen.getByRole("button", { name: "允許一次" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "允許 15 分鐘" })).toBeNull();
+  act(() => useLoki.setState({ welcome: owner }));
+  expect(screen.getByRole("button", { name: "允許 15 分鐘" })).toBeTruthy();
+});
+
+it("shows how long commands still run, and that it can be taken back", () => {
+  useLoki.setState({ turns: [turn({})], trustedUntil: Date.now() + 11.5 * 60_000 });
+  render(<App />);
+  const trust = screen.getByRole("group", { name: "執行指令的允許" });
+  expect(trust.textContent).toContain("剩 12 分鐘");
+  expect(within(trust).getByRole("button", { name: "收回" })).toBeTruthy();
+  act(() => useLoki.setState({ trustedUntil: Date.now() - 1 }));
+  expect(screen.queryByRole("group", { name: "執行指令的允許" })).toBeNull();
+});
+
+it("shows a command the reviewer stopped, to copy", () => {
+  const { risk, doubt, may_last, ...call } = command;
+  const step = (seq: number, detail: object) =>
+    ({ turn_id: "t1", seq, elapsed_ms: seq, detail }) as TraceStep;
+  useLoki.setState({
+    turns: [turn({})],
+    traces: {
+      t1: [
+        step(0, { kind: "tool_requested", call, needs_approval: true }),
+        step(1, { kind: "tool_finished", call_id: "k", outcome: "blocked", output: "會洩漏金鑰" }),
+      ],
+    },
+  });
+  render(<App />);
+  const card = screen.getByRole("group", { name: "審查沒有通過" });
+  expect(within(card).getByText("會洩漏金鑰")).toBeTruthy();
+  expect(within(card).getByRole("button", { name: "複製指令" })).toBeTruthy();
+});
+
+it("adds a folder for commands, and says when there is none", async () => {
+  let saved: CommandSettings = { enabled: true, folders: [], reviewer: "" };
+  shell.loadSettings.mockImplementation(async () => ({ ...settings, commands: saved }));
+  shell.pickFolder.mockResolvedValue("/code");
+  shell.applyCommands.mockImplementation(async (change: CommandSettings) => {
+    saved = change;
+    return { ...session, error: "stopped by the test" };
+  });
+  useLoki.setState({ settingsOpen: true });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "執行指令" }));
+  expect(screen.getByText("還沒有資料夾，加入後才能執行指令")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "加入資料夾" }));
+  await screen.findByText("/code");
+  expect(shell.applyCommands).toHaveBeenCalledWith({ enabled: true, folders: ["/code"], reviewer: "" });
 });

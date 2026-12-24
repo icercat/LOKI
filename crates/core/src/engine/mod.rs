@@ -1,6 +1,7 @@
 //! Runs turns. One conversation handles one turn at a time, in order; the
 //! database is the queue, so queued turns are never held only in memory.
 
+mod permit;
 mod run;
 mod tools;
 
@@ -11,18 +12,20 @@ use std::{
 };
 
 use loki_protocol::{
-    Conversation, ErrorKind, Stage, StepDetail, ToolRequest, TraceStep, TurnError, TurnStatus,
-    TurnView,
+    Conversation, ErrorKind, Stage, StepDetail, TraceStep, TurnError, TurnStatus, TurnView,
 };
 use thiserror::Error;
-use tokio::sync::{Mutex, MutexGuard, broadcast, oneshot};
+use tokio::sync::{Mutex, MutexGuard, broadcast};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     Memories,
-    slots::{ContextBuilder, ModelProvider, Tool},
+    slots::{ContextBuilder, ModelProvider, Reviewer, Tool},
     store::{Accepted, NewTurn, Outcome, Store, StoreError, stage_of},
 };
+
+pub use permit::Reply;
+use permit::{Trusted, Waiting};
 
 const EVENT_BUFFER: usize = 4096;
 /// How long a worker outlasts a database that stopped answering.
@@ -45,8 +48,31 @@ pub enum Event {
         conversation_id: String,
         step: TraceStep,
     },
+    /// Commands may run without asking for this much longer, or no longer.
+    TrustChanged {
+        conversation_id: String,
+        trusted_ms: Option<i64>,
+    },
     /// The model wants the avatar to do something.
     AvatarPlay(String),
+}
+
+/// Where a message was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// In the host's own app.
+    Host,
+    /// On another device.
+    Device,
+}
+
+/// A conversation as it is right now.
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    pub conversation: Conversation,
+    pub turns: Vec<TurnView>,
+    /// How much longer its commands run without asking.
+    pub trusted_ms: Option<i64>,
 }
 
 #[derive(Debug, Error)]
@@ -70,6 +96,15 @@ pub struct Parts {
     pub context: Arc<dyn ContextBuilder>,
     pub tools: Vec<Arc<dyn Tool>>,
     pub memories: Option<Arc<Memories>>,
+    /// Without one the user is asked about every command.
+    pub guard: Option<Guard>,
+}
+
+/// Whoever holds the second lock.
+pub struct Guard {
+    pub reviewer: Arc<dyn Reviewer>,
+    /// Passed the exam. Only then may a yes last for a while.
+    pub is_proven: bool,
 }
 
 #[derive(Default)]
@@ -79,6 +114,9 @@ struct Active {
     /// Conversations that currently have a worker.
     working: HashSet<String>,
     running: HashMap<String, Running>,
+    trusted: Trusted,
+    /// Turns the host's own app started. Only these profit from a lasting yes.
+    at_host: HashSet<String>,
 }
 
 struct Running {
@@ -86,12 +124,7 @@ struct Running {
     cancel: CancellationToken,
     reply: String,
     /// The tool request the user has not answered yet.
-    question: Option<Question>,
-}
-
-struct Question {
-    request: ToolRequest,
-    answer: oneshot::Sender<bool>,
+    waiting: Option<Waiting>,
 }
 
 struct Shared {
@@ -153,10 +186,14 @@ impl Engine {
     }
 
     pub async fn delete_conversation(&self, id: &str) -> Result<(), EngineError> {
-        for running in self.active().await.running.values() {
-            if running.conversation_id == id {
-                running.cancel.cancel();
+        {
+            let mut active = self.active().await;
+            for running in active.running.values() {
+                if running.conversation_id == id {
+                    running.cancel.cancel();
+                }
             }
+            active.trusted.end(id);
         }
         self.shared.parts.store.delete_conversation(id).await?;
         if let Some(memories) = self.memories() {
@@ -166,13 +203,17 @@ impl Engine {
         Ok(())
     }
 
-    pub async fn start_turn(&self, new: &NewTurn<'_>) -> Result<TurnView, EngineError> {
+    pub async fn start_turn(
+        &self,
+        new: &NewTurn<'_>,
+        origin: Origin,
+    ) -> Result<TurnView, EngineError> {
         if new.text.trim().is_empty() {
             return Err(EngineError::EmptyMessage);
         }
         let mut active = self.active().await;
         let accepted = self.shared.parts.store.accept_turn(new).await?;
-        self.announce(&mut active, accepted).await
+        self.announce(&mut active, accepted, origin).await
     }
 
     pub async fn retry_turn(
@@ -180,6 +221,7 @@ impl Engine {
         turn_id: &str,
         retry_of: &str,
         device: &str,
+        origin: Origin,
     ) -> Result<TurnView, EngineError> {
         let mut active = self.active().await;
         let accepted = self
@@ -188,7 +230,7 @@ impl Engine {
             .store
             .accept_retry(turn_id, retry_of, device)
             .await?;
-        self.announce(&mut active, accepted).await
+        self.announce(&mut active, accepted, origin).await
     }
 
     /// Workers claim turns while holding `active`, so holding it since before
@@ -197,9 +239,13 @@ impl Engine {
         &self,
         active: &mut Active,
         accepted: Accepted,
+        origin: Origin,
     ) -> Result<TurnView, EngineError> {
         let Accepted { turn, is_new } = accepted;
         if is_new {
+            if origin == Origin::Host {
+                active.at_host.insert(turn.id.clone());
+            }
             // Saved, so it must run even if the database fails from here on.
             self.wake(active, &turn.conversation_id);
             let conversation = self
@@ -219,11 +265,12 @@ impl Engine {
 
     /// Stopping a finished turn does nothing.
     pub async fn cancel_turn(&self, turn_id: &str) -> Result<(), EngineError> {
-        let active = self.active().await;
+        let mut active = self.active().await;
         if let Some(running) = active.running.get(turn_id) {
             running.cancel.cancel();
             return Ok(());
         }
+        active.at_host.remove(turn_id);
         // Workers claim turns while holding `active`, so this one cannot start now.
         let turn = self.shared.parts.store.turn(turn_id).await?;
         // Queued, or left behind when its result could not be saved.
@@ -250,23 +297,9 @@ impl Engine {
         Ok(())
     }
 
-    /// The user's answer to a tool request. Does nothing when nobody waits for it.
-    pub async fn answer_tool(&self, turn_id: &str, call_id: &str, allow: bool) {
-        let mut active = self.active().await;
-        let Some(running) = active.running.get_mut(turn_id) else {
-            return;
-        };
-        if let Some(question) = running
-            .question
-            .take_if(|question| question.request.call_id == call_id)
-        {
-            let _ = question.answer.send(allow);
-        }
-    }
-
     /// Turns of a conversation, including text that is still streaming.
-    pub async fn snapshot(&self, id: &str) -> Result<(Conversation, Vec<TurnView>), EngineError> {
-        let active = self.active().await;
+    pub async fn snapshot(&self, id: &str) -> Result<Snapshot, EngineError> {
+        let mut active = self.active().await;
         let conversation = self.shared.parts.store.conversation(id).await?;
         let turns = self.shared.parts.store.turns(id).await?;
         let turns = turns
@@ -274,13 +307,17 @@ impl Engine {
             .map(|turn| match active.running.get(&turn.id) {
                 Some(running) => TurnView {
                     reply_text: running.reply.clone(),
-                    pending: running.question.as_ref().map(|q| q.request.clone()),
+                    pending: running.waiting.as_ref().map(|it| it.question.clone()),
                     ..turn
                 },
                 None => turn,
             })
             .collect();
-        Ok((conversation, turns))
+        Ok(Snapshot {
+            conversation,
+            turns,
+            trusted_ms: active.trusted.left_ms(id),
+        })
     }
 
     /// Stops running turns so their partial replies are saved. Queued turns
@@ -317,7 +354,9 @@ impl Engine {
                 tracing::warn!(turn = turn.id, %error, "turn could not be saved");
                 self.abandon(&turn, &error).await;
             }
-            self.active().await.running.remove(&turn.id);
+            let mut active = self.active().await;
+            active.running.remove(&turn.id);
+            active.at_host.remove(&turn.id);
         }
     }
 
@@ -377,7 +416,7 @@ impl Engine {
                             conversation_id: conversation_id.to_owned(),
                             cancel: cancel.clone(),
                             reply: String::new(),
-                            question: None,
+                            waiting: None,
                         },
                     );
                     return Some((turn, cancel));

@@ -89,6 +89,46 @@ pub fn build_onlooker(
     })
 }
 
+/// Something the model does apart from conversations.
+#[derive(Debug, Clone, Copy)]
+pub struct SideJob<'a> {
+    /// The table it is set up in.
+    pub slot: &'static str,
+    /// Another model of the same service, or empty.
+    pub model: &'a str,
+    pub max_output_tokens: u32,
+}
+
+/// The chat model's service, answering as evenly as it can. `None` when the
+/// chat model is not a real one.
+pub fn build_side_model(
+    model: &Table,
+    job: SideJob,
+    secret: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<Arc<dyn ModelProvider>>, SlotError> {
+    let build = || {
+        let (kind, mut rest) = split_kind(model)?;
+        if kind != "openai_compatible" {
+            return Ok(None);
+        }
+        if !job.model.trim().is_empty() {
+            rest.insert("model".into(), job.model.trim().into());
+        }
+        rest.insert("temperature".into(), 0.0.into());
+        rest.insert(
+            "max_output_tokens".into(),
+            i64::from(job.max_output_tokens).into(),
+        );
+        let config: OpenAiConfig = parse(rest)?;
+        let key = key_of(config.api_key_env.as_deref(), secret)?;
+        Ok(Some(Arc::new(OpenAiCompatible::new(config, key)?) as _))
+    };
+    build().map_err(|message| SlotError {
+        slot: job.slot,
+        message,
+    })
+}
+
 fn build_model(
     table: &Table,
     secret: &dyn Fn(&str) -> Option<String>,

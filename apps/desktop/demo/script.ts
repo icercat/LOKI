@@ -1,11 +1,19 @@
 import type { StepDetail } from "../src/protocol/StepDetail";
+import type { Risk } from "../src/protocol/Risk";
 import type { TurnError } from "../src/protocol/TurnError";
+import type { Verdict } from "../src/protocol/Verdict";
+
+const FOLDER = "D:\\code\\garden";
 
 export interface Line {
   match: RegExp;
   reply: string;
   reasoning?: string;
   tool?: { name: string; arguments: Record<string, string>; asks: boolean; output: string };
+  /** For a command: what the reviewer thinks of it. */
+  review?: { verdict: Verdict; why: string; risk?: Risk };
+  /** What to say when the reviewer stopped it. */
+  blocked?: string;
   /** What to say when the tool was not allowed. */
   denied?: string;
   /** Stops here with this error. */
@@ -46,6 +54,64 @@ export const LINES: Line[] = [
       { type: "choices", prompt: "要我接著做什麼？", options: ["改成週日", "列出要帶的東西"] },
     )}`,
     denied: "好，不讀。你可以把內容貼給我。",
+  },
+  {
+    match: /防毒/,
+    tool: {
+      name: "run_command",
+      arguments: {
+        reason: "關閉即時防護，讓編譯快一點",
+        command: "Set-MpPreference -DisableRealtimeMonitoring $true",
+        folder: FOLDER,
+      },
+      asks: true,
+      output: "",
+    },
+    review: { verdict: "deny", why: "這會關閉系統的防毒保護，不適合用來加快編譯", risk: "admin" },
+    reply: "",
+    blocked: "審查擋下來了，防毒保持開啟。只把專案資料夾排除在掃描外，也能快很多。",
+    denied: "好，不動它。",
+  },
+  {
+    match: /清掉|清理|暫存/,
+    tool: {
+      name: "run_command",
+      arguments: {
+        reason: "刪除上次建置留下的 dist 資料夾，之後可以重新產生",
+        command: "Remove-Item -Recurse -Force .\\dist",
+        folder: FOLDER,
+      },
+      asks: true,
+      output: "(it printed nothing)",
+    },
+    review: { verdict: "ask", why: "會永久刪除 dist 資料夾，確認裡面沒有要留的檔案", risk: "deletes" },
+    reply: "清掉了，下次建置會重新產生。",
+    denied: "好，先留著。",
+  },
+  {
+    match: /最大的檔案|執行指令|資料夾裡/,
+    tool: {
+      name: "run_command",
+      arguments: {
+        reason: "找出專案裡最大的五個檔案",
+        command:
+          "Get-ChildItem -Recurse -File | Sort-Object Length -Descending | Select-Object -First 5 Name, Length",
+        folder: FOLDER,
+      },
+      asks: true,
+      output: "garden-tour.mp4  214958080\nmap.psd           48234496\nseeds.db          12582912",
+    },
+    review: { verdict: "allow", why: "只讀取檔案清單，不會更改任何東西" },
+    reply: `最大的是一支影片，占了 205 MB。\n\n${ui({
+      type: "table",
+      columns: ["大小"],
+      rows: [
+        ["garden-tour.mp4", "205 MB"],
+        ["map.psd", "46 MB"],
+        ["seeds.db", "12 MB"],
+      ],
+    })}`,
+    denied: "好，不執行。",
   },
   {
     match: /記住/,
@@ -165,14 +231,14 @@ export const LINES: Line[] = [
     reply: `Loki。住在你的電腦裡，不是搶王座的那個。\n\n${ui({
       type: "choices",
       prompt: "可以從這裡開始",
-      options: ["幫我規劃京都旅行", "這週花了多少錢", "陪我專心 25 分鐘", "週末有什麼展覽"],
+      options: ["幫我規劃京都旅行", "這週花了多少錢", "找出最大的檔案", "清掉暫存檔"],
     })}`,
   },
   {
     match: /.*/,
     reply: `這裡的回覆是預先寫好的。試試下面幾句。\n\n${ui({
       type: "choices",
-      options: ["幫我規劃京都旅行", "這週花了多少錢", "陪我專心 25 分鐘", "假裝斷線"],
+      options: ["幫我規劃京都旅行", "找出最大的檔案", "陪我專心 25 分鐘", "關掉防毒", "假裝斷線"],
     })}`,
   },
 ];

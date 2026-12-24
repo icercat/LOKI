@@ -2,15 +2,20 @@ import type { ClientEnvelope } from "../src/protocol/ClientEnvelope";
 import type { Conversation } from "../src/protocol/Conversation";
 import type { Device } from "../src/protocol/Device";
 import type { Memory } from "../src/protocol/Memory";
+import type { Question } from "../src/protocol/Question";
 import type { ServerMessage } from "../src/protocol/ServerMessage";
 import type { StepDetail } from "../src/protocol/StepDetail";
 import type { TraceStep } from "../src/protocol/TraceStep";
+import type { ToolOutcome } from "../src/protocol/ToolOutcome";
+import type { ToolRequest } from "../src/protocol/ToolRequest";
 import type { TurnStatus } from "../src/protocol/TurnStatus";
 import type { TurnView } from "../src/protocol/TurnView";
 import { fill, type Line, lineFor, MEMORIES, PAST } from "./script";
 
 const HOUR = 3_600_000;
 const FIRST_WORD_MS = 420;
+const REVIEW_MS = 1_100;
+const TRUST_MS = 15 * 60_000;
 const MODEL = "qwen3.8:27b";
 const newId = () => crypto.randomUUID();
 const rest = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -21,9 +26,11 @@ export interface Peer {
   isAvatar: boolean;
 }
 
+type Reply = "no" | "once" | "lasting";
+
 interface Running {
   isStopped: boolean;
-  answer: ((allow: boolean) => void) | null;
+  answer: ((reply: Reply) => void) | null;
 }
 
 /** Answers from a script, but speaks the host's protocol like the real one. */
@@ -33,6 +40,8 @@ export class DemoHost {
   private turns: TurnView[] = [];
   private readonly traces = new Map<string, TraceStep[]>();
   private readonly running = new Map<string, Running>();
+  /** Until when commands run without asking, by conversation. */
+  private readonly trusted = new Map<string, number>();
   private memories: Memory[];
   private devices: Device[] = [];
 
@@ -61,7 +70,9 @@ export class DemoHost {
         const conversation = this.conversations.find(({ id }) => id === message.data.id);
         if (!conversation) return missing();
         peer.opened = conversation.id;
-        return { type: "conversation.snapshot", data: { conversation, turns: this.turnsOf(conversation.id) } };
+        const { id } = conversation;
+        const data = { conversation, turns: this.turnsOf(id), trusted_ms: this.trustLeft(id) };
+        return { type: "conversation.snapshot", data };
       }
       case "conversation.create":
         return this.create();
@@ -76,15 +87,20 @@ export class DemoHost {
       case "turn.cancel":
         this.stop(message.data.turn_id);
         return { type: "ok" };
-      case "turn.approve":
-        this.running.get(message.data.turn_id)?.answer?.(message.data.allow);
+      case "turn.approve": {
+        const { turn_id, allow, lasting } = message.data;
+        this.running.get(turn_id)?.answer?.(allow ? (lasting ? "lasting" : "once") : "no");
+        return { type: "ok" };
+      }
+      case "trust.end":
+        this.trust(message.data.conversation_id, null);
         return { type: "ok" };
       case "turn.trace": {
         const { turn_id } = message.data;
         return { type: "turn.trace", data: { turn_id, steps: this.traces.get(turn_id) ?? [] } };
       }
       case "memory.list": {
-        const data = { items: this.memories, exchanges: this.turns.length, source: "lexical" };
+        const data = { items: this.memories, exchanges: this.turns.length, source: "lexical", changes: [], can_dream: false };
         return { type: "memory.list", data };
       }
       case "memory.remove":
@@ -181,7 +197,7 @@ export class DemoHost {
     const running = this.running.get(id);
     if (!running || running.isStopped) return;
     running.isStopped = true;
-    running.answer?.(false);
+    running.answer?.("no");
     this.running.delete(id);
     this.step(id, { kind: "cancelled", stage: "stream", reasoning: "" });
     this.change(id, { status: "cancelled", pending: null, finished_at: Date.now() });
@@ -197,10 +213,11 @@ export class DemoHost {
     this.change(id, { status: "calling_model" });
     await rest(FIRST_WORD_MS);
     if (running.isStopped) return;
-    const isAllowed = await this.useTool(id, line, running);
+    const outcome = await this.useTool(id, line, running);
     if (running.isStopped) return;
-    if (line.remembers && isAllowed) this.remember(this.turn(id).user_text);
-    await this.speak(id, line, isAllowed ? line.reply : (line.denied ?? line.reply), running);
+    if (line.remembers && outcome === "done") this.remember(this.turn(id).user_text);
+    const refused = outcome === "blocked" ? line.blocked : line.denied;
+    await this.speak(id, line, outcome === "done" ? line.reply : (refused ?? line.reply), running);
   }
 
   private prepare(id: string, at?: number): void {
@@ -212,29 +229,80 @@ export class DemoHost {
     this.step(id, { kind: "model_called", slot: "openai_compatible", model: MODEL, endpoint: "http://127.0.0.1:11434/v1/chat/completions", body }, at);
   }
 
-  private async useTool(id: string, line: Line, running: Running): Promise<boolean> {
+  private trustLeft(conversation: string): number | null {
+    const left = (this.trusted.get(conversation) ?? 0) - Date.now();
+    return left > 0 ? left : null;
+  }
+
+  private trust(conversation_id: string, until: number | null): void {
+    if (until === null) this.trusted.delete(conversation_id);
+    else this.trusted.set(conversation_id, until);
+    const data = { conversation_id, trusted_ms: this.trustLeft(conversation_id) };
+    this.tell({ type: "trust.changed", data }, conversation_id);
+  }
+
+  private async useTool(id: string, line: Line, running: Running): Promise<ToolOutcome> {
     const { tool } = line;
-    if (!tool) return true;
+    if (!tool) return "done";
     const message = this.turn(id).user_text;
     const values = Object.entries(tool.arguments).map(([key, value]) => [key, fill(value, message)]);
     const call = { call_id: newId(), name: tool.name, arguments: Object.fromEntries(values) as Record<string, string> };
     this.step(id, { kind: "tool_requested", call, needs_approval: tool.asks });
-    let isAllowed = true;
-    if (tool.asks) {
-      const answered = new Promise<boolean>((resolve) => {
-        running.answer = resolve;
-      });
-      this.change(id, { status: "awaiting_approval", pending: call });
-      isAllowed = await answered;
-      running.answer = null;
-      if (running.isStopped) return false;
-    }
+    const outcome = tool.asks ? await this.permit(id, line, call, running) : "done";
+    if (running.isStopped) return "denied";
     this.change(id, { status: "running_tool", pending: null });
-    await rest(isAllowed ? 500 : 60);
-    if (running.isStopped) return false;
-    const output = isAllowed ? fill(tool.output, message) : "the user did not allow this";
-    this.step(id, { kind: "tool_finished", call_id: call.call_id, outcome: isAllowed ? "done" : "denied", output });
-    return isAllowed;
+    await rest(outcome === "done" ? 500 : 60);
+    if (running.isStopped) return "denied";
+    const output = {
+      done: fill(tool.output, message),
+      denied: "the user did not allow this",
+      blocked: line.review?.why ?? "",
+      failed: "",
+    }[outcome];
+    this.step(id, { kind: "tool_finished", call_id: call.call_id, outcome, output });
+    return outcome;
+  }
+
+  /** The user and the reviewer look at the same time; a refusal by either ends it. */
+  private async permit(id: string, line: Line, call: ToolRequest, running: Running): Promise<ToolOutcome> {
+    const { review } = line;
+    const { call_id } = call;
+    const { conversation_id } = this.turn(id);
+    const mayLast = review !== undefined && !review.risk;
+    const judge = async () => {
+      await rest(REVIEW_MS);
+      if (!review || running.isStopped) return;
+      this.step(id, { kind: "tool_reviewed", call_id, verdict: review.verdict, why: review.why, reviewer: MODEL });
+    };
+    if (mayLast && this.trustLeft(conversation_id) !== null) {
+      this.change(id, { status: "reviewing" });
+      await judge();
+      if (!running.isStopped) this.step(id, { kind: "tool_answered", call_id, answer: "standing", device: "" });
+      return "done";
+    }
+    const question: Question = { ...call, risk: review?.risk ?? null, doubt: null, may_last: mayLast };
+    const answered = new Promise<Reply>((resolve) => {
+      running.answer = resolve;
+    });
+    this.change(id, { status: "awaiting_approval", pending: question });
+    const judged = review && judge();
+    const isBlocked = review?.verdict === "deny";
+    const first = await Promise.race([answered, ...(judged ? [judged.then(() => "judged" as const)] : [])]);
+    if (first === "judged" && review?.verdict === "ask" && running.answer) {
+      this.change(id, { pending: { ...question, doubt: review.why } });
+    }
+    const reply = first === "judged" ? (isBlocked ? null : await answered) : first;
+    running.answer = null;
+    if (reply === null) return "blocked";
+    if (running.isStopped) return "denied";
+    this.step(id, { kind: "tool_answered", call_id, answer: reply, device: "這台電腦" });
+    if (reply === "no") return "denied";
+    if (reply === "lasting") this.trust(conversation_id, Date.now() + TRUST_MS);
+    if (judged && first !== "judged") {
+      this.change(id, { status: "reviewing", pending: null });
+      await judged;
+    }
+    return isBlocked ? "blocked" : "done";
   }
 
   private async speak(id: string, line: Line, text: string, running: Running): Promise<void> {

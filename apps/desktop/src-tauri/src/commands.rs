@@ -13,6 +13,7 @@ use crate::{
     model::ModelChange,
     prefs::AvatarPrefs,
     quick::Quick,
+    running::{CommandSettings, Exam},
     shell::{Session, Settings, Shell},
     theme::{Avatar, Draft, Theme, Themes},
     voice::VoiceSettings,
@@ -99,6 +100,46 @@ pub async fn apply_voice(shell: Shared<'_>, change: VoiceSettings) -> Result<Ses
 #[tauri::command]
 pub async fn apply_hearing(shell: Shared<'_>, change: VoiceSettings) -> Result<Session, String> {
     shell.lock().await.apply_hearing(change).await
+}
+
+#[tauri::command]
+pub async fn apply_commands(shell: Shared<'_>, change: CommandSettings) -> Result<Session, String> {
+    shell.lock().await.apply_commands(change).await
+}
+
+/// The system's own window for choosing a folder. `None` when it was closed.
+#[tauri::command]
+pub async fn pick_folder(app: AppHandle, window: tauri::WebviewWindow) -> Option<String> {
+    let (send, asked) = tokio::sync::oneshot::channel();
+    // Windows belong to the main thread; waiting for an answer does not.
+    app.run_on_main_thread(move || {
+        let dialog = rfd::AsyncFileDialog::new().set_parent(&window);
+        let _ = send.send(dialog.pick_folder());
+    })
+    .ok()?;
+    let folder = asked.await.ok()?.await?;
+    Some(folder.path().display().to_string())
+}
+
+#[derive(Serialize)]
+pub struct Examined {
+    exam: Exam,
+    session: Session,
+}
+
+/// Takes minutes, so nothing else waits for it.
+#[tauri::command]
+pub async fn examine_reviewer(shell: Shared<'_>) -> Result<Examined, String> {
+    let data_dir = shell.lock().await.data_dir.clone();
+    let report = loki_server::examine_reviewer(&data_dir)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or("模擬模型無法審查指令，請先連接真正的模型")?;
+    let session = shell.lock().await.adopt_exam().await;
+    Ok(Examined {
+        exam: report.into(),
+        session,
+    })
 }
 
 /// Windows other than the caller learn about a new look through this.

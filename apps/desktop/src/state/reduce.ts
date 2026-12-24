@@ -13,6 +13,8 @@ export interface Timeline {
   loaded: boolean;
   traces: Readonly<Record<string, readonly TraceStep[]>>;
   status: HostStatus | null;
+  /** Until when commands run in the open conversation without asking. */
+  trustedUntil: number | null;
   /** Set when updates were missed and the conversation must be opened again. */
   stale: boolean;
 }
@@ -24,6 +26,7 @@ export const EMPTY: Timeline = {
   loaded: false,
   traces: {},
   status: null,
+  trustedUntil: null,
   stale: false,
 };
 
@@ -34,6 +37,7 @@ const RANK: Record<TurnStatus, number> = {
   calling_model: 1,
   streaming: 1,
   awaiting_approval: 1,
+  reviewing: 1,
   running_tool: 1,
   completed: 2,
   failed: 2,
@@ -83,7 +87,6 @@ function addDelta(
   return { ...state, turns: state.turns.map((item) => (item === turn ? grown : item)) };
 }
 
-/** Applies one message from the host. Pure, so it is easy to test. */
 /** A live step can overtake the stored copy that was asked for before it. */
 function mergeSteps(
   state: Timeline,
@@ -93,7 +96,10 @@ function mergeSteps(
   return [...steps, ...newer];
 }
 
-export function reduce(state: Timeline, message: ServerMessage): Timeline {
+const endsAt = (left: number | null, now: number) => (left === null ? null : now + left);
+
+/** Applies one message from the host. Pure, so it is easy to test. */
+export function reduce(state: Timeline, message: ServerMessage, now = Date.now()): Timeline {
   switch (message.type) {
     case "conversation.list":
       return { ...state, conversations: message.data.items };
@@ -105,12 +111,21 @@ export function reduce(state: Timeline, message: ServerMessage): Timeline {
     case "conversation.removed": {
       const conversations = state.conversations.filter((item) => item.id !== message.data.id);
       if (state.openId !== message.data.id) return { ...state, conversations };
-      return { ...state, conversations, openId: null, turns: [], loaded: false };
+      return { ...state, conversations, openId: null, turns: [], loaded: false, trustedUntil: null };
     }
     case "conversation.snapshot":
       // The answer to a conversation the user has already left.
       if (message.data.conversation.id !== state.openId) return state;
-      return { ...state, turns: message.data.turns, loaded: true, stale: false };
+      return {
+        ...state,
+        turns: message.data.turns,
+        trustedUntil: endsAt(message.data.trusted_ms, now),
+        loaded: true,
+        stale: false,
+      };
+    case "trust.changed":
+      if (message.data.conversation_id !== state.openId) return state;
+      return { ...state, trustedUntil: endsAt(message.data.trusted_ms, now) };
     case "turn.status":
       if (message.data.turn.conversation_id !== state.openId) return state;
       return { ...state, turns: mergeTurn(state.turns, message.data.turn) };

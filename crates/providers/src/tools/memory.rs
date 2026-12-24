@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use loki_core::{
     Memories,
     memory::{MemoryError, day_of},
-    slots::{Tool, ToolError, ToolOutput, ToolSpec},
+    slots::{Permission, Tool, ToolError, ToolOutput, ToolSpec},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -97,8 +97,8 @@ impl Tool for Forget {
         )
     }
 
-    fn needs_approval(&self) -> bool {
-        true
+    fn permission(&self, _: &Value) -> Result<Permission, ToolError> {
+        Ok(Permission::User)
     }
 
     async fn call(&self, arguments: Value) -> Result<ToolOutput, ToolError> {

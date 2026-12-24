@@ -4,6 +4,7 @@ import type { TurnStatus } from "../../protocol/TurnStatus";
 import type { TurnView } from "../../protocol/TurnView";
 import { isFinished } from "../../state/reduce";
 import { Icon } from "../../ui/Icon";
+import { BlockedCommands } from "./CommandCard";
 import { Reply } from "./Reply";
 import { ToolCard } from "./ToolCard";
 
@@ -12,6 +13,7 @@ const PROGRESS: Partial<Record<TurnStatus, string>> = {
   building_context: "讀取對話",
   calling_model: "等待模型",
   streaming: "思考中",
+  reviewing: "審查指令",
   running_tool: "使用工具",
 };
 
@@ -27,6 +29,7 @@ export function Answer({ turn, isLive }: { turn: TurnView; isLive: boolean }) {
         isLive={isLive}
         isDone={isFinished(turn.status)}
       />
+      <BlockedCommands turnId={turn.id} />
       <ToolCard key={turn.pending?.call_id} turn={turn} />
       {turn.error && (
         <div className="failure" role="alert">

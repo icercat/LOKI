@@ -12,7 +12,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use loki_core::{
-    EngineError, Event, StoreError,
+    EngineError, Event, Origin, Reply, StoreError,
     slots::{ModelError, Recording},
     store::NewTurn,
 };
@@ -40,6 +40,15 @@ struct Peer {
     name: String,
     /// `None` for the owner app, which is not a registered device.
     device_id: Option<String>,
+}
+
+impl Peer {
+    fn origin(&self) -> Origin {
+        match self.device_id {
+            None => Origin::Host,
+            Some(_) => Origin::Device,
+        }
+    }
 }
 
 struct Closed;
@@ -299,6 +308,13 @@ fn relayed(event: Event, opened: Option<&str>, has_avatar: bool) -> Option<Serve
             ServerMessage::ConversationChanged { conversation }
         }
         Event::ConversationRemoved(id) => ServerMessage::ConversationRemoved { id },
+        Event::TrustChanged {
+            conversation_id,
+            trusted_ms,
+        } if is_open(&conversation_id) => ServerMessage::TrustChanged {
+            conversation_id,
+            trusted_ms,
+        },
         Event::AvatarPlay(action) if has_avatar => ServerMessage::AvatarPlay { action },
         Event::TurnStatus(turn) if has_avatar || is_open(&turn.conversation_id) => {
             ServerMessage::TurnStatus { turn }
@@ -349,10 +365,11 @@ async fn handle(
             items: engine.store().conversations().await?,
         },
         ClientMessage::ConversationOpen { id } => {
-            let (conversation, turns) = engine.snapshot(&id).await?;
+            let now = engine.snapshot(&id).await?;
             ServerMessage::ConversationSnapshot {
-                conversation,
-                turns,
+                conversation: now.conversation,
+                turns: now.turns,
+                trusted_ms: now.trusted_ms,
             }
         }
         ClientMessage::ConversationCreate => ServerMessage::ConversationChanged {
@@ -368,12 +385,15 @@ async fn handle(
             text,
         } => ServerMessage::TurnStatus {
             turn: engine
-                .start_turn(&NewTurn {
-                    turn_id: &turn_id,
-                    conversation_id: &conversation_id,
-                    text: text.trim(),
-                    device: &peer.name,
-                })
+                .start_turn(
+                    &NewTurn {
+                        turn_id: &turn_id,
+                        conversation_id: &conversation_id,
+                        text: text.trim(),
+                        device: &peer.name,
+                    },
+                    peer.origin(),
+                )
                 .await?,
         },
         ClientMessage::TurnCancel { turn_id } => {
@@ -381,7 +401,9 @@ async fn handle(
             ServerMessage::Ok
         }
         ClientMessage::TurnRetry { turn_id, retry_of } => ServerMessage::TurnStatus {
-            turn: engine.retry_turn(&turn_id, &retry_of, &peer.name).await?,
+            turn: engine
+                .retry_turn(&turn_id, &retry_of, &peer.name, peer.origin())
+                .await?,
         },
         ClientMessage::TurnTrace { turn_id } => ServerMessage::TurnTrace {
             steps: engine.store().trace(&turn_id).await?,
@@ -391,8 +413,21 @@ async fn handle(
             turn_id,
             call_id,
             allow,
+            lasting,
         } => {
-            engine.answer_tool(&turn_id, &call_id, allow).await;
+            if lasting && peer.origin() != Origin::Host {
+                return Ok(error("forbidden", "only the host's own app may say that"));
+            }
+            let reply = Reply {
+                allow,
+                lasting,
+                device: peer.name.clone(),
+            };
+            engine.answer_tool(&turn_id, &call_id, reply).await;
+            ServerMessage::Ok
+        }
+        ClientMessage::TrustEnd { conversation_id } => {
+            engine.end_trust(&conversation_id).await;
             ServerMessage::Ok
         }
         ClientMessage::MemoryList => match engine.memories() {
@@ -402,12 +437,16 @@ async fn handle(
                     items,
                     exchanges: u32::try_from(exchanges).unwrap_or(u32::MAX),
                     source: memories.source(),
+                    changes: Vec::new(),
+                    can_dream: false,
                 }
             }
             None => ServerMessage::MemoryList {
                 items: Vec::new(),
                 exchanges: 0,
                 source: String::new(),
+                changes: Vec::new(),
+                can_dream: false,
             },
         },
         ClientMessage::MemoryRemove { id } => {
@@ -415,6 +454,9 @@ async fn handle(
                 memories.forget(&id).await?;
             }
             ServerMessage::Ok
+        }
+        ClientMessage::DreamStart | ClientMessage::DreamUndo { .. } => {
+            error("no_dreams", "this host does not dream")
         }
         // The connection itself takes note of this one.
         ClientMessage::ActivityWatch { .. } => ServerMessage::Ok,

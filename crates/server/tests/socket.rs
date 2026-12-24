@@ -387,3 +387,24 @@ async fn a_page_is_only_read_after_a_yes_and_facts_can_be_managed() {
     assert_eq!(list["data"]["items"], json!([]));
     host.stop().await;
 }
+
+#[tokio::test]
+async fn a_yes_for_a_while_is_the_owners_to_give() {
+    let folder = TempDir::new().unwrap();
+    let host = start(folder.path()).await.unwrap();
+    let (mut owner, _) = Client::connect(&host, OWNER).await;
+    let added = owner.ask("device.add", json!({"name": "手機"})).await;
+    let token = added["data"]["token"].as_str().unwrap().to_owned();
+    let (mut phone, _) = Client::connect(&host, &token).await;
+
+    let yes = json!({"turn_id": "t", "call_id": "c", "allow": true, "lasting": true});
+    let refused = phone.ask("turn.approve", yes.clone()).await;
+    assert_eq!(refused["data"]["code"], "forbidden");
+    assert_eq!(owner.ask("turn.approve", yes).await["type"], "ok");
+    // A single yes, and taking a yes back, are fine from anywhere.
+    let once = json!({"turn_id": "t", "call_id": "c", "allow": true});
+    assert_eq!(phone.ask("turn.approve", once).await["type"], "ok");
+    let end = json!({"conversation_id": "x"});
+    assert_eq!(phone.ask("trust.end", end).await["type"], "ok");
+    host.stop().await;
+}

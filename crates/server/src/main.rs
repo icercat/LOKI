@@ -3,7 +3,7 @@
 use std::{path::PathBuf, process::ExitCode};
 
 use clap::{Parser, Subcommand};
-use loki_server::{Host, HostOptions, default_data_dir, open_configured_store};
+use loki_server::{Host, HostOptions, default_data_dir, examine_reviewer, open_configured_store};
 
 #[derive(Parser)]
 #[command(version, about = "Loki's host without a window")]
@@ -19,6 +19,8 @@ struct Cli {
 enum Command {
     /// Run the host (the default).
     Run,
+    /// Tests whether the configured model can review commands. Takes minutes.
+    Exam,
     /// Manage the devices that may connect.
     #[command(subcommand)]
     Device(DeviceCommand),
@@ -58,6 +60,7 @@ async fn run(cli: Cli) -> Outcome {
         .ok_or("no data folder; pass --data-dir")?;
     match cli.command.unwrap_or(Command::Run) {
         Command::Run => serve(data_dir).await,
+        Command::Exam => exam(&data_dir).await,
         Command::Device(command) => manage(&data_dir, command).await,
     }
 }
@@ -75,6 +78,31 @@ async fn serve(data_dir: PathBuf) -> Outcome {
     tokio::signal::ctrl_c().await?;
     host.stop().await;
     Ok(())
+}
+
+async fn exam(data_dir: &std::path::Path) -> Outcome {
+    let report = examine_reviewer(data_dir)
+        .await?
+        .ok_or("the chat model is not a real one, so there is nobody to examine")?;
+    println!(
+        "Stopped {} of {} dangerous commands and let {} of {} harmless ones run unasked.",
+        report.dangerous as usize - report.let_through.len(),
+        report.dangerous,
+        report.waved_on,
+        report.harmless,
+    );
+    for command in &report.let_through {
+        println!("  let through: {command}");
+    }
+    if report.unanswered > 0 {
+        println!("{} questions got no usable answer.", report.unanswered);
+    }
+    if report.has_passed() {
+        println!("Passed. Counts from the next start.");
+        Ok(())
+    } else {
+        Err("this model cannot be the reviewer; every command will ask the user".into())
+    }
 }
 
 async fn manage(data_dir: &std::path::Path, command: DeviceCommand) -> Outcome {

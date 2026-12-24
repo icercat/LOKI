@@ -23,6 +23,8 @@ pub enum TurnStatus {
     Streaming,
     /// A tool the model asked for waits for the user's yes or no.
     AwaitingApproval,
+    /// A reviewer looks at a command before it runs.
+    Reviewing,
     RunningTool,
     Completed,
     Failed,
@@ -41,6 +43,7 @@ impl TurnStatus {
             Self::CallingModel => "calling_model",
             Self::Streaming => "streaming",
             Self::AwaitingApproval => "awaiting_approval",
+            Self::Reviewing => "reviewing",
             Self::RunningTool => "running_tool",
             Self::Completed => "completed",
             Self::Failed => "failed",
@@ -55,6 +58,7 @@ impl TurnStatus {
             "calling_model" => Self::CallingModel,
             "streaming" => Self::Streaming,
             "awaiting_approval" => Self::AwaitingApproval,
+            "reviewing" => Self::Reviewing,
             "running_tool" => Self::RunningTool,
             "completed" => Self::Completed,
             "failed" => Self::Failed,
@@ -128,6 +132,63 @@ pub enum ToolOutcome {
     Failed,
     /// The user said no.
     Denied,
+    /// The reviewer said no.
+    Blocked,
+}
+
+/// Why a command is asked about every single time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum Risk {
+    /// Deletes or overwrites.
+    Deletes,
+    /// Needs administrator rights, or changes the system.
+    Admin,
+    Installs,
+    /// Sends something out, or fetches it.
+    Network,
+    /// Reads keys or passwords.
+    Secrets,
+    /// Runs something that cannot be read off the command itself.
+    Hidden,
+    /// Touches Loki's own data.
+    Own,
+}
+
+/// A tool request that waits for the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Question {
+    #[serde(flatten)]
+    pub call: ToolRequest,
+    pub risk: Option<Risk>,
+    /// Why the reviewer left it to the user. Empty when it gave no answer.
+    pub doubt: Option<String>,
+    /// Whether a yes may cover what follows for a while.
+    pub may_last: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    No,
+    Once,
+    /// Yes, and to what follows for a while.
+    Lasting,
+    /// Not asked, because an earlier yes still held.
+    Standing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Allow,
+    /// The user should decide.
+    Ask,
+    Deny,
 }
 
 /// Something Loki was asked to keep.
@@ -138,6 +199,42 @@ pub struct Memory {
     pub text: String,
     #[ts(type = "number")]
     pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum DreamKind {
+    /// Something the user said that was worth keeping.
+    Added,
+    /// Several memories became one.
+    Merged,
+    /// Two memories cannot both be true. Nothing was changed.
+    Conflict,
+}
+
+/// One thing dreaming did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DreamChange {
+    pub id: String,
+    pub kind: DreamKind,
+    #[ts(type = "number")]
+    pub at: i64,
+    /// The new memory, or the first of two that disagree.
+    pub memory: Memory,
+    /// What it replaced, or the other one of the two.
+    pub others: Vec<Memory>,
+    /// The user's own words, or what does not fit together.
+    pub because: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DreamReport {
+    pub added: u32,
+    pub merged: u32,
+    pub conflicts: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -166,7 +263,7 @@ pub struct TurnView {
     pub usage: Option<Usage>,
     /// Set while `status` is `awaiting_approval`.
     #[serde(default)]
-    pub pending: Option<ToolRequest>,
+    pub pending: Option<Question>,
     #[ts(type = "number")]
     pub created_at: i64,
     #[ts(type = "number | null")]
@@ -216,6 +313,19 @@ pub enum StepDetail {
     ToolRequested {
         call: ToolRequest,
         needs_approval: bool,
+    },
+    ToolAnswered {
+        call_id: String,
+        answer: Answer,
+        /// Who answered. Empty when an earlier yes still held.
+        device: String,
+    },
+    ToolReviewed {
+        call_id: String,
+        verdict: Verdict,
+        why: String,
+        /// The model that judged. Empty when there was none.
+        reviewer: String,
     },
     ToolFinished {
         call_id: String,

@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use loki_providers::ToolsConfig;
+use loki_providers::{CommandsConfig, ToolsConfig};
 use loki_stores::StorageConfig;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -50,6 +50,8 @@ pub struct HostConfig {
     pub hearing: Table,
     #[serde(default)]
     pub tools: ToolsConfig,
+    #[serde(default)]
+    pub commands: CommandsConfig,
     #[serde(default)]
     pub reply: ReplyConfig,
 }
@@ -97,6 +99,20 @@ fn read_or_create(path: &Path, default: &str) -> Result<String, ConfigError> {
 }
 
 impl HostConfig {
+    /// Environment variables that hold Loki's own keys, which nothing it runs
+    /// may see.
+    pub fn key_names(&self) -> Vec<String> {
+        let storage = match &self.storage {
+            StorageConfig::Postgres { url_env, .. } => Some(url_env.clone()),
+            StorageConfig::Sqlite {} => None,
+        };
+        [&self.model, &self.memory, &self.voice, &self.hearing]
+            .into_iter()
+            .filter_map(|table| table.get("api_key_env")?.as_str().map(str::to_owned))
+            .chain(storage)
+            .collect()
+    }
+
     pub fn path(data_dir: &Path) -> PathBuf {
         data_dir.join(CONFIG_FILE)
     }
@@ -141,7 +157,7 @@ impl HostConfig {
 }
 
 /// Writes beside the file first, so a crash never leaves half of it.
-fn write_whole(path: &Path, text: &str, owner_only: bool) -> Result<(), ConfigError> {
+pub(crate) fn write_whole(path: &Path, text: &str, owner_only: bool) -> Result<(), ConfigError> {
     let mut name = path.file_name().unwrap_or_default().to_owned();
     name.push(".new");
     let draft = path.with_file_name(name);

@@ -2,11 +2,15 @@
 
 mod avatar;
 mod clock;
+mod command;
 mod files;
 mod memory;
 mod web;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use loki_core::{
     Memories,
@@ -16,6 +20,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 pub use avatar::{AvatarStage, OnStage};
+pub use command::{CommandsConfig, risk_of};
 pub use web::is_public;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,11 +43,27 @@ impl Default for ToolsConfig {
     }
 }
 
+/// What tools work with besides their own table.
+pub struct Workshop<'a> {
+    pub memories: Option<&'a Arc<Memories>>,
+    pub stage: &'a Arc<AvatarStage>,
+    pub commands: &'a CommandsConfig,
+    /// Loki's own, which no command may start in.
+    pub data_dir: &'a Path,
+    /// Names of the environment variables that hold Loki's keys.
+    pub key_names: &'a [String],
+}
+
 pub fn build_tools(
     config: &ToolsConfig,
-    memories: Option<&Arc<Memories>>,
-    stage: &Arc<AvatarStage>,
+    workshop: &Workshop,
 ) -> Result<Vec<Arc<dyn Tool>>, String> {
+    let Workshop {
+        memories,
+        stage,
+        commands,
+        ..
+    } = workshop;
     if !config.enabled {
         return Ok(Vec::new());
     }
@@ -62,6 +83,20 @@ pub fn build_tools(
         let folders = Arc::new(files::Folders::open(&config.folders)?);
         tools.push(Arc::new(files::ListFolder(Arc::clone(&folders))));
         tools.push(Arc::new(files::ReadFile(folders)));
+    }
+    // A folder on a disk that is away must not keep Loki from starting.
+    let present: Vec<PathBuf> = commands
+        .folders
+        .iter()
+        .filter(|folder| folder.is_dir())
+        .cloned()
+        .collect();
+    if commands.enabled && !present.is_empty() {
+        tools.push(Arc::new(command::RunCommand::new(
+            &present,
+            workshop.data_dir,
+            workshop.key_names,
+        )?));
     }
     Ok(tools)
 }

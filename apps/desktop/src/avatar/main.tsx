@@ -71,7 +71,7 @@ function useActivity() {
   const answer = async (allow: boolean) => {
     const { turn } = activity;
     if (!turn?.pending) return;
-    const data = { turn_id: turn.id, call_id: turn.pending.call_id, allow };
+    const data = { turn_id: turn.id, call_id: turn.pending.call_id, allow, lasting: false };
     await link.current?.request({ type: "turn.approve", data });
   };
   return { activity, answer };

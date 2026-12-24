@@ -462,3 +462,9 @@
     padding: 24px 18px;
   }
 }
+
+.setting-path {
+  min-width: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}

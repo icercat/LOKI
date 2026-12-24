@@ -33,7 +33,7 @@ impl Folders {
     pub fn open(folders: &[PathBuf]) -> Result<Self, String> {
         folders
             .iter()
-            .map(|folder| match folder.canonicalize() {
+            .map(|folder| match dunce::canonicalize(folder) {
                 Ok(real) if real.is_dir() => Ok(real),
                 Ok(_) => Err(format!("folders: {} is not a folder", folder.display())),
                 Err(error) => Err(format!("folders: {}: {error}", folder.display())),
@@ -43,13 +43,13 @@ impl Folders {
     }
 
     /// Links are followed first, so none can lead outside.
-    fn resolve(&self, path: &Path) -> Result<PathBuf, ToolError> {
+    pub fn resolve(&self, path: &Path) -> Result<PathBuf, ToolError> {
         let outside = || ToolError(format!("only these folders are open: {}", self.names()));
         if !path.is_absolute() {
             return Err(outside());
         }
         // The same answer for missing and forbidden, which gives nothing away.
-        let real = path.canonicalize().map_err(|_| outside())?;
+        let real = dunce::canonicalize(path).map_err(|_| outside())?;
         if self.0.iter().any(|folder| real.starts_with(folder)) {
             Ok(real)
         } else {
@@ -57,7 +57,11 @@ impl Folders {
         }
     }
 
-    fn names(&self) -> String {
+    pub fn all(&self) -> &[PathBuf] {
+        &self.0
+    }
+
+    pub fn names(&self) -> String {
         let names: Vec<_> = self
             .0
             .iter()

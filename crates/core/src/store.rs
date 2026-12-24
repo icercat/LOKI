@@ -195,7 +195,9 @@ pub(crate) fn stage_of(status: TurnStatus) -> Stage {
         TurnStatus::Queued => Stage::Queue,
         TurnStatus::BuildingContext => Stage::Context,
         TurnStatus::CallingModel => Stage::Model,
-        TurnStatus::AwaitingApproval | TurnStatus::RunningTool => Stage::Tool,
+        TurnStatus::AwaitingApproval | TurnStatus::Reviewing | TurnStatus::RunningTool => {
+            Stage::Tool
+        }
         _ => Stage::Stream,
     }
 }

@@ -6,9 +6,11 @@ use std::sync::Arc;
 
 use loki_core::{
     Memories,
-    slots::{Tool, ToolError},
+    slots::{Permission, Tool, ToolError},
 };
-use loki_providers::{AvatarStage, Lexical, ToolsConfig, build_tools, is_public};
+use loki_providers::{
+    AvatarStage, CommandsConfig, Lexical, ToolsConfig, Workshop, build_tools, is_public,
+};
 use loki_stores::Sqlite;
 use serde_json::{Value, json};
 
@@ -21,8 +23,15 @@ fn kit(config: &ToolsConfig) -> Kit {
     let store = Arc::new(Sqlite::in_memory().unwrap());
     let memories = Arc::new(Memories::new(store, Arc::new(Lexical), 6));
     let stage = Arc::<AvatarStage>::default();
+    let workshop = Workshop {
+        memories: Some(&memories),
+        stage: &stage,
+        commands: &CommandsConfig::default(),
+        data_dir: std::path::Path::new("."),
+        key_names: &[],
+    };
     Kit {
-        tools: build_tools(config, Some(&memories), &stage).unwrap(),
+        tools: build_tools(config, &workshop).unwrap(),
         stage,
     }
 }
@@ -32,6 +41,11 @@ impl Kit {
         self.tools
             .iter()
             .find(|tool| tool.spec().is_some_and(|spec| spec.name == name))
+    }
+
+    fn asks(&self, name: &str) -> bool {
+        let tool = self.find(name).expect("offered");
+        tool.permission(&Value::Null).unwrap() == Permission::User
     }
 
     async fn call(&self, name: &str, arguments: Value) -> Result<String, ToolError> {
@@ -57,7 +71,7 @@ async fn remembers_finds_and_forgets() {
             .contains("過敏")
     );
 
-    assert!(kit.find("forget").unwrap().needs_approval());
+    assert!(kit.asks("forget"));
     assert!(
         kit.call("forget", json!({"text": "花生"})).await.is_err(),
         "exact only"
@@ -124,7 +138,7 @@ async fn files_outside_the_open_folders_stay_closed() {
 #[tokio::test]
 async fn web_pages_on_this_computer_or_network_are_refused() {
     let kit = kit(&ToolsConfig::default());
-    assert!(kit.find("read_web_page").unwrap().needs_approval());
+    assert!(kit.asks("read_web_page") && !kit.asks("recall"));
     let server = wiremock::MockServer::start().await;
     let port = server.address().port();
     for url in [

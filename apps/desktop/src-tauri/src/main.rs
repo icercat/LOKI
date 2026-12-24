@@ -9,6 +9,7 @@ mod model;
 mod place;
 mod prefs;
 mod quick;
+mod running;
 mod screen;
 mod shell;
 mod theme;
@@ -132,6 +133,9 @@ fn main() {
             commands::apply_memory,
             commands::apply_voice,
             commands::apply_hearing,
+            commands::apply_commands,
+            commands::pick_folder,
+            commands::examine_reviewer,
             commands::theme,
             commands::themes,
             commands::theme_avatar,

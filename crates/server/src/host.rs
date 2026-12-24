@@ -14,7 +14,8 @@ use loki_core::{
     store::fail_unfinished,
 };
 use loki_providers::{
-    AvatarStage, SlotError, VoiceSetting, build_hearing, build_slots, build_tools, build_voice,
+    AvatarStage, SlotError, VoiceSetting, Workshop, build_hearing, build_slots, build_tools,
+    build_voice,
 };
 use loki_stores::open_store;
 use thiserror::Error;
@@ -23,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     config::{ConfigError, HostConfig, load_personality, load_secrets, secret_from},
+    guard::build_guard,
     socket,
 };
 
@@ -170,17 +172,30 @@ impl Host {
                 memory.limit,
             ))
         });
-        let tools =
-            build_tools(&config.tools, memories.as_ref(), &stage).map_err(|message| SlotError {
-                slot: "tools",
-                message,
-            })?;
+        let key_names: Vec<_> = config
+            .key_names()
+            .into_iter()
+            .chain(secrets.keys().cloned())
+            .collect();
+        let workshop = Workshop {
+            memories: memories.as_ref(),
+            stage: &stage,
+            commands: &config.commands,
+            data_dir: &data_dir,
+            key_names: &key_names,
+        };
+        let tools = build_tools(&config.tools, &workshop).map_err(|message| SlotError {
+            slot: "tools",
+            message,
+        })?;
+        let guard = build_guard(&config, &data_dir, &secret)?;
         let parts = Parts {
             store,
             model: slots.model,
             context: slots.context,
             tools,
             memories,
+            guard,
         };
 
         let address = listen.unwrap_or(config.server.listen);

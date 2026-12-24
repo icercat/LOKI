@@ -46,6 +46,11 @@ text = "讀網頁的工具已關閉。"
 tool = { name = "read_web_page", arguments = { url = "https://example.com/" }, then = "結果如下：\n\n{result}" }
 
 [[reply]]
+match = "指令"
+text = "執行指令還沒開啟，在設定的「執行指令」加入資料夾後再試。"
+tool = { name = "run_command", arguments = { reason = "示範如何執行指令，只會印出一個字", command = "echo hello" }, then = "結果如下：\n\n{result}" }
+
+[[reply]]
 match = "開心"
 text = "桌面上沒有角色，只好用文字開心：耶。"
 tool = { name = "play_action", arguments = { action = "happy" }, then = "你看，跳起來了。" }

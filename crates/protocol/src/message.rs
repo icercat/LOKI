@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{Conversation, Device, HostStatus, Memory, TraceStep, TurnView};
+use crate::{
+    Conversation, Device, DreamChange, DreamReport, HostStatus, Memory, TraceStep, TurnView,
+};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -49,11 +51,25 @@ pub enum ClientMessage {
         turn_id: String,
         call_id: String,
         allow: bool,
+        /// The yes also covers what follows for a while. Only the host's own app
+        /// may say this, and only where the question offered it.
+        #[serde(default)]
+        lasting: bool,
     },
+    /// Takes back a yes that covers a while.
+    #[serde(rename = "trust.end")]
+    TrustEnd { conversation_id: String },
     #[serde(rename = "memory.list")]
     MemoryList,
     #[serde(rename = "memory.remove")]
     MemoryRemove { id: String },
+    /// Goes through the latest conversations now instead of waiting for a quiet
+    /// moment. Only for the host's own app.
+    #[serde(rename = "dream.start")]
+    DreamStart,
+    /// Puts things back as they were before one change.
+    #[serde(rename = "dream.undo")]
+    DreamUndo { change_id: String },
     /// Sent by an avatar: follow every conversation, and offer the model these
     /// extra actions while this connection lasts.
     #[serde(rename = "activity.watch")]
@@ -107,6 +123,16 @@ pub enum ServerMessage {
     ConversationSnapshot {
         conversation: Conversation,
         turns: Vec<TurnView>,
+        /// How much longer commands run here without asking. Counted from now,
+        /// because clocks on two computers need not agree.
+        #[ts(type = "number | null")]
+        trusted_ms: Option<i64>,
+    },
+    #[serde(rename = "trust.changed")]
+    TrustChanged {
+        conversation_id: String,
+        #[ts(type = "number | null")]
+        trusted_ms: Option<i64>,
     },
     #[serde(rename = "conversation.changed")]
     ConversationChanged { conversation: Conversation },
@@ -138,7 +164,13 @@ pub enum ServerMessage {
         /// How many past exchanges can be recalled.
         exchanges: u32,
         source: String,
+        /// What dreaming did, newest first, as far as it can still be undone.
+        changes: Vec<DreamChange>,
+        can_dream: bool,
     },
+    /// Loki went through the latest conversations while nobody was talking.
+    #[serde(rename = "dreamt")]
+    Dreamt { report: DreamReport },
     #[serde(rename = "speech")]
     Speech {
         /// Base64.

@@ -9,7 +9,7 @@ use std::{
 
 use async_trait::async_trait;
 use futures::StreamExt;
-use loki_core::slots::{Tool, ToolError, ToolOutput, ToolSpec};
+use loki_core::slots::{Permission, Tool, ToolError, ToolOutput, ToolSpec};
 use reqwest::{
     Client, Url,
     dns::{Addrs, Name, Resolve, Resolving},
@@ -138,8 +138,8 @@ impl Tool for ReadWebPage {
         )
     }
 
-    fn needs_approval(&self) -> bool {
-        true
+    fn permission(&self, _: &Value) -> Result<Permission, ToolError> {
+        Ok(Permission::User)
     }
 
     async fn call(&self, arguments: Value) -> Result<ToolOutput, ToolError> {

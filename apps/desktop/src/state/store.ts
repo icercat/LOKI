@@ -130,7 +130,7 @@ export function setHome(next: Home): void {
 
 export async function openConversation(id: string): Promise<void> {
   if (get().openId !== id) {
-    set({ openId: id, turns: [], loaded: false, inspecting: null });
+    set({ openId: id, turns: [], loaded: false, inspecting: null, trustedUntil: null });
     if (home.remembers) localStorage.setItem(LAST_OPEN, id);
   }
   await attempt(() => ask({ type: "conversation.open", data: { id } }));
@@ -224,10 +224,16 @@ export async function sendMessage(text: string): Promise<boolean> {
 export const stopTurn = (id: string) =>
   attempt(() => ask({ type: "turn.cancel", data: { turn_id: id } }));
 
-export const answerTool = (turnId: string, callId: string, allow: boolean) =>
+export const answerTool = (turnId: string, callId: string, allow: boolean, lasting = false) =>
   attempt(() =>
-    ask({ type: "turn.approve", data: { turn_id: turnId, call_id: callId, allow } }),
+    ask({ type: "turn.approve", data: { turn_id: turnId, call_id: callId, allow, lasting } }),
   );
+
+/** Commands in the open conversation ask again from now on. */
+export async function endTrust(): Promise<void> {
+  const id = get().openId;
+  if (id) await attempt(() => ask({ type: "trust.end", data: { conversation_id: id } }));
+}
 
 const retries = new Map<string, string>();
 

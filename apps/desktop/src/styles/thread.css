@@ -419,8 +419,57 @@ button.rail-stop[aria-pressed="true"] {
   -webkit-user-select: text;
 }
 
+.ask-who {
+  font-size: 13px;
+  color: var(--ink-3);
+}
+
+.ask-command {
+  max-height: 220px;
+  margin: 0;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.ask-note {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.ask-note > svg {
+  flex: none;
+  margin-top: 3px;
+}
+
+.ask-note.is-caution {
+  color: var(--negative);
+}
+
+/* ── Commands run without asking, for a while ────────────── */
+
+.trust {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 3px 3px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--ink-2);
+  background: var(--well);
+  box-shadow: var(--e-well);
+}
+
 .ask-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
 }

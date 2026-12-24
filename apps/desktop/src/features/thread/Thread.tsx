@@ -9,6 +9,7 @@ import { Keys } from "../../ui/Keys";
 import { Sprite } from "../../ui/Sprite";
 import { Composer } from "./Composer";
 import { MomentRow } from "./MomentRow";
+import { Trust } from "./Trust";
 
 /** Leaving the end takes more than returning to it, so it never flickers. */
 const LEAVE_PX = 80;
@@ -154,6 +155,7 @@ function Header({ newest }: { newest: string | null }) {
       <h1 className="thread-title" data-tauri-drag-region>
         {title || "新對話"}
       </h1>
+      <Trust />
       {canSpeak && (
         <button
           type="button"

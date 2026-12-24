@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type PointerEvent, useEffect, useRef, useState } from "react";
-import { explainTool, TURN_ERRORS } from "../lib/explain";
+import { COMMAND, explainTool, TURN_ERRORS } from "../lib/explain";
 import { type Look, openMain, showAvatarBubble, showAvatarMenu } from "../lib/platform";
 import { useTheme } from "../lib/theme";
 import { isFinished } from "../state/reduce";
@@ -137,14 +137,16 @@ function Words({
 }) {
   const [isAnswered, setAnswered] = useState(false);
   if (turn.pending) {
-    const { ask, detail } = explainTool(turn.pending);
+    const { ask, detail, reason } = explainTool(turn.pending);
+    // Too much to judge in a bubble: a yes belongs where all of it is shown.
+    const isCommand = turn.pending.name === COMMAND;
     const answer = (allow: boolean) => {
       setAnswered(true);
       onAnswer(allow).catch(() => setAnswered(false));
     };
     return (
       <>
-        <p className="bubble-title">{ask}</p>
+        <p className="bubble-title">{isCommand ? reason : ask}</p>
         <p className="bubble-detail data" title={detail}>
           {detail}
         </p>
@@ -161,9 +163,9 @@ function Words({
             type="button"
             className="button button-small button-key"
             disabled={isAnswered}
-            onClick={() => answer(true)}
+            onClick={() => (isCommand ? onOpen() : answer(true))}
           >
-            允許
+            {isCommand ? "查看指令" : "允許"}
           </button>
         </div>
       </>

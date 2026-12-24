@@ -19,13 +19,16 @@ futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process", "io-util"] }
 toml.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 eventsource-stream = "0.2"
 html2text = "0.16"
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "stream"] }
 ferrous-opencc = { version = "0.4", default-features = false, features = ["s2t-conversion"] }
+process-wrap = { version = "11", default-features = false, features = ["tokio1", "creation-flags", "job-object", "kill-on-drop", "process-group"] }
+dunce = "1"
+hex = "0.4"
 
 [dev-dependencies]
 loki-stores.workspace = true

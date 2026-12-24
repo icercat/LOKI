@@ -14,6 +14,8 @@ export interface Phase {
   /** The step that began it, when there is more to tell. */
   begun?: StepDetail;
   finished?: StepDetail;
+  /** What was decided about a tool before it ran. */
+  decided?: readonly StepDetail[];
 }
 
 type Kind = StepDetail["kind"];
@@ -70,6 +72,9 @@ export function phasesOf(steps: readonly TraceStep[]): Phase[] {
     } else if (detail.kind === "tool_requested") {
       close(at, { kind: "choose" });
       open("tool", detail);
+    } else if (current && (detail.kind === "tool_reviewed" || detail.kind === "tool_answered")) {
+      const { decided = [] }: Phase = current;
+      current = { ...(current as Phase), decided: [...decided, detail] };
     } else if (detail.kind === "tool_finished") {
       close(at, { finished: detail, end: detail.outcome === "failed" ? "failed" : "done" });
     }

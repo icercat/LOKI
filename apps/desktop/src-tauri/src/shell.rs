@@ -11,7 +11,8 @@ use std::{
 use loki_core::{StoreError, slots::Onlooker};
 use loki_providers::{VoiceSetting, build_hearing, build_onlooker, build_slots, build_voice};
 use loki_server::{
-    Host, HostConfig, HostError, HostOptions, load_personality, load_secrets, store_secret,
+    Host, HostConfig, HostError, HostOptions, exam_result, load_personality, load_secrets,
+    store_secret,
 };
 use serde::Serialize;
 use toml::Table;
@@ -21,6 +22,7 @@ use crate::{
     memory::{self, MemorySettings},
     model::{self, ModelChange, ModelSettings, StoredKey},
     prefs::{self, AvatarPrefs, Mode, Prefs, WatchPrefs},
+    running::{self, CommandSettings, Exam},
     theme::{self, Theme, Themes},
     voice::{self, VoiceSettings},
 };
@@ -44,6 +46,9 @@ pub struct Settings {
     memory: MemorySettings,
     voice: VoiceSettings,
     hearing: VoiceSettings,
+    commands: CommandSettings,
+    /// How the reviewer did, if it was examined.
+    exam: Option<Exam>,
     avatar: AvatarPrefs,
     watch: WatchPrefs,
     shortcut: String,
@@ -354,6 +359,10 @@ impl Shell {
         // A broken config is reported by the session; here it reads as empty.
         let config = HostConfig::load(&self.data_dir).ok();
         let secrets = load_secrets(&self.data_dir).unwrap_or_default();
+        let commands = config
+            .as_ref()
+            .map(|config| running::describe(&config.commands))
+            .unwrap_or_default();
         let (table, memory, voice, hearing) = config
             .map(|config| (config.model, config.memory, config.voice, config.hearing))
             .unwrap_or_default();
@@ -369,6 +378,8 @@ impl Shell {
             memory: memory::describe(&memory),
             voice: voice::describe(&voice),
             hearing: voice::describe(&hearing),
+            commands,
+            exam: exam_result(&self.data_dir).ok().flatten().map(Exam::from),
             avatar: self.prefs.avatar,
             watch: self.prefs.watch.clone(),
             shortcut: self.prefs.shortcut().to_owned(),
@@ -475,6 +486,20 @@ impl Shell {
         HostConfig::replace_table(&self.data_dir, "hearing", &table).map_err(describe)?;
         self.stop_host().await;
         Ok(self.session().await)
+    }
+
+    pub async fn apply_commands(&mut self, change: CommandSettings) -> Result<Session, String> {
+        let config = running::changed(&change, &self.data_dir)?;
+        let table = Table::try_from(config).map_err(describe)?;
+        HostConfig::replace_table(&self.data_dir, "commands", &table).map_err(describe)?;
+        self.stop_host().await;
+        Ok(self.session().await)
+    }
+
+    /// The host learns how its reviewer did when it starts.
+    pub async fn adopt_exam(&mut self) -> Session {
+        self.stop_host().await;
+        self.session().await
     }
 
     /// The stored key, when `base_url` is the address it belongs to.
@@ -603,6 +628,24 @@ mod tests {
         let text = std::fs::read_to_string(&config).unwrap();
         std::fs::write(&config, text.replace("one.example", "two.example")).unwrap();
         assert_eq!(shell.watching(), None);
+        shell.stop_host().await;
+    }
+
+    #[tokio::test]
+    async fn commands_are_off_until_turned_on_and_a_lost_folder_stops_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut shell = Shell::new(folder.path().to_owned());
+        shell.session().await;
+        assert_eq!(shell.settings(None).commands, CommandSettings::default());
+
+        let change = CommandSettings {
+            enabled: true,
+            folders: vec!["/away/disk".into()],
+            reviewer: String::new(),
+        };
+        let session = shell.apply_commands(change.clone()).await.unwrap();
+        assert_eq!(session.error, None);
+        assert_eq!(shell.settings(None).commands, change);
         shell.stop_host().await;
     }
 

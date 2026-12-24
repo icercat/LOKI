@@ -9,6 +9,7 @@ import {
 import { connect, openSettings, useLoki } from "../../state/store";
 import { Dialog } from "../../ui/Dialog";
 import { Icon, type IconName } from "../../ui/Icon";
+import { CommandSection } from "./CommandSection";
 import { DeviceSection } from "./DeviceSection";
 import { HearingSection } from "./HearingSection";
 import { HostSection } from "./HostSection";
@@ -19,7 +20,7 @@ import { ThemeSection } from "./ThemeSection";
 import { VoiceSection } from "./VoiceSection";
 import { WatchSection } from "./WatchSection";
 
-type Page = "model" | "theme" | "memory" | "voice" | "watch" | "quick" | "host";
+type Page = "model" | "theme" | "memory" | "voice" | "commands" | "watch" | "quick" | "host";
 
 /** Pages that change the host work only for the one inside this app. */
 const PAGES: readonly { id: Page; name: string; icon: IconName; needsOwnHost?: boolean }[] = [
@@ -27,6 +28,7 @@ const PAGES: readonly { id: Page; name: string; icon: IconName; needsOwnHost?: b
   { id: "theme", name: "主題", icon: "theme" },
   { id: "memory", name: "記憶", icon: "memory", needsOwnHost: true },
   { id: "voice", name: "語音", icon: "voice", needsOwnHost: true },
+  { id: "commands", name: "執行指令", icon: "terminal", needsOwnHost: true },
   { id: "watch", name: "看螢幕", icon: "eye", needsOwnHost: true },
   { id: "quick", name: "快速對話", icon: "keys" },
   { id: "host", name: "主機與裝置", icon: "devices" },
@@ -113,6 +115,7 @@ function PageBody({
       </>
     );
   }
+  if (values && page === "commands") return <CommandSection values={values} onApplied={adopt} />;
   if (values && page === "watch") return <WatchSection values={values} />;
   if (values && page === "memory") {
     return <MemorySection saved={values.memory} canManage={isOwner} onApplied={adopt} />;

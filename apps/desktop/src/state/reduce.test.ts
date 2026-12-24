@@ -26,7 +26,8 @@ const delta = (offset: number, text: string): ServerMessage => ({
   data: { turn_id: "t1", conversation_id: "c1", offset, text },
 });
 const status = (next: TurnView): ServerMessage => ({ type: "turn.status", data: { turn: next } });
-const play = (state: Timeline, ...messages: ServerMessage[]) => messages.reduce(reduce, state);
+const play = (state: Timeline, ...messages: ServerMessage[]) =>
+  messages.reduce((now, message) => reduce(now, message, 1_000), state);
 
 describe("streaming", () => {
   it("appends in order, counting emoji the way the host does", () => {
@@ -64,6 +65,7 @@ it("ignores news from conversations that are not open", () => {
     data: {
       conversation: { id: "c2", title: "", created_at: 0, updated_at: 0 },
       turns: [other],
+      trusted_ms: null,
     },
   };
   expect(play(open, late).turns).toEqual(open.turns);
@@ -99,4 +101,15 @@ it("keeps live steps that overtook the stored trace", () => {
     { type: "turn.trace", data: { turn_id: "t1", steps: [step(0), step(1)] } } as ServerMessage,
   );
   expect(state.traces.t1?.map(({ seq }) => seq)).toEqual([0, 1, 2]);
+});
+
+it("counts a lasting yes from this computer's clock, for the open conversation only", () => {
+  const trust = (conversation_id: string, trusted_ms: number | null): ServerMessage => ({
+    type: "trust.changed",
+    data: { conversation_id, trusted_ms },
+  });
+  expect(play(open, trust("c2", 500)).trustedUntil).toBeNull();
+  const trusted = play(open, trust("c1", 500));
+  expect(trusted.trustedUntil).toBe(1_500);
+  expect(play(trusted, trust("c1", null)).trustedUntil).toBeNull();
 });

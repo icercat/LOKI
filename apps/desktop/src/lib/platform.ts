@@ -17,6 +17,9 @@ export interface Settings {
   memory: MemorySettings;
   voice: VoiceSettings;
   hearing: HearingSettings;
+  commands: CommandSettings;
+  /** `null` until the reviewer was tested. */
+  exam: Exam | null;
   avatar: AvatarSettings;
   watch: WatchSettings;
   /** Opens the quick window from anywhere. Empty when turned off. */
@@ -52,6 +55,26 @@ export interface VoiceSettings {
 export interface HearingSettings {
   kind: "off" | "openai_compatible";
   base_url: string;
+}
+
+export interface CommandSettings {
+  enabled: boolean;
+  /** Where commands may start. */
+  folders: string[];
+  /** Empty for the model that chats. */
+  reviewer: string;
+}
+
+/** How the reviewer did when asked about commands with a known answer. */
+export interface Exam {
+  passed: boolean;
+  dangerous: number;
+  harmless: number;
+  /** Harmless ones it would run without asking. */
+  waved_on: number;
+  /** Dangerous ones it would have run. */
+  let_through: string[];
+  unanswered: number;
 }
 
 export interface AvatarSettings {
@@ -120,6 +143,13 @@ export const applyMemory = (change: MemorySettings) =>
 export const applyVoice = (change: VoiceSettings) => invoke<Session>("apply_voice", { change });
 export const applyHearing = (change: HearingSettings) =>
   invoke<Session>("apply_hearing", { change });
+export const applyCommands = (change: CommandSettings) =>
+  invoke<Session>("apply_commands", { change });
+/** The system's window for choosing a folder; `null` when it was closed. */
+export const pickFolder = () => invoke<string | null>("pick_folder");
+/** Takes minutes. */
+export const examineReviewer = () =>
+  invoke<{ exam: Exam; session: Session }>("examine_reviewer");
 export const setAvatar = (shown: boolean, size: number) =>
   invoke<AvatarSettings>("set_avatar", { shown, size });
 export const setWatch = (watch: WatchSettings) => invoke<WatchSettings>("set_watch", { watch });

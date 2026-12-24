@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use loki_core::{
-    Engine, EngineError, EngineSettings, Event, Memories, Parts, StoreError, new_id,
-    slots::{Embedder, Tool, ToolError, ToolOutput, ToolSpec},
+    Engine, EngineError, EngineSettings, Event, Memories, Origin, Parts, Reply, StoreError, new_id,
+    slots::{Embedder, Permission, Tool, ToolError, ToolOutput, ToolSpec},
     store::{NewTurn, fail_unfinished},
 };
 use loki_protocol::{ErrorKind, Stage, StepDetail, ToolOutcome, TurnStatus, TurnView};
@@ -71,8 +71,12 @@ impl Tool for Echo {
         })
     }
 
-    fn needs_approval(&self) -> bool {
-        self.asks
+    fn permission(&self, _: &serde_json::Value) -> Result<Permission, ToolError> {
+        Ok(if self.asks {
+            Permission::User
+        } else {
+            Permission::Free
+        })
     }
 
     async fn call(&self, arguments: serde_json::Value) -> Result<ToolOutput, ToolError> {
@@ -104,6 +108,7 @@ fn engine_with(store: Sqlite, context: &str, embedder: Option<Arc<dyn Embedder>>
                 Arc::new(Echo { asks: false }),
                 Arc::new(Echo { asks: true }),
             ],
+            guard: None,
         },
         EngineSettings {
             system_prompt: "You are Loki.".into(),
@@ -130,6 +135,7 @@ async fn the_model_hears_about_components_only_when_the_app_can_draw_them() {
                 context: Arc::new(RecentMessages::new(Box::new(HeuristicCounter))),
                 tools: Vec::new(),
                 memories: None,
+                guard: None,
             },
             EngineSettings {
                 system_prompt: "You are Loki.".into(),
@@ -151,12 +157,15 @@ async fn the_model_hears_about_components_only_when_the_app_can_draw_them() {
 
 async fn say(engine: &Engine, conversation: &str, text: &str) -> TurnView {
     engine
-        .start_turn(&NewTurn {
-            turn_id: &new_id(),
-            conversation_id: conversation,
-            text,
-            device: "test",
-        })
+        .start_turn(
+            &NewTurn {
+                turn_id: &new_id(),
+                conversation_id: conversation,
+                text,
+                device: "test",
+            },
+            Origin::Host,
+        )
         .await
         .unwrap()
 }
@@ -279,7 +288,7 @@ async fn stopping_keeps_the_partial_reply_out_of_later_prompts() {
     let turn = say(&engine, &conversation, "slow").await;
     while !matches!(events.recv().await.unwrap(), Event::Delta { offset: 6, .. }) {}
     // The live text is visible to whoever opens the conversation now.
-    let (_, turns) = engine.snapshot(&conversation).await.unwrap();
+    let turns = engine.snapshot(&conversation).await.unwrap().turns;
     assert_eq!(turns[0].reply_text, "01234567");
 
     engine.cancel_turn(&turn.id).await.unwrap();
@@ -370,7 +379,7 @@ async fn retry_is_a_second_attempt_at_the_same_message() {
     let failed = ask(&engine, &conversation, "cut").await;
     let mut events = engine.subscribe();
     let retry = engine
-        .retry_turn(&new_id(), &failed.id, "test")
+        .retry_turn(&new_id(), &failed.id, "test", Origin::Host)
         .await
         .unwrap();
     assert_eq!((retry.position, retry.attempt), (failed.position, 2));
@@ -379,13 +388,17 @@ async fn retry_is_a_second_attempt_at_the_same_message() {
 
     // The older attempt can no longer be retried, and neither can anything
     // once the conversation has moved on.
-    let refused = engine.retry_turn(&new_id(), &failed.id, "test").await;
+    let refused = engine
+        .retry_turn(&new_id(), &failed.id, "test", Origin::Host)
+        .await;
     assert!(matches!(
         refused,
         Err(EngineError::Store(StoreError::NotRetryable))
     ));
     ask(&engine, &conversation, "fine").await;
-    let refused = engine.retry_turn(&new_id(), &retry.id, "test").await;
+    let refused = engine
+        .retry_turn(&new_id(), &retry.id, "test", Origin::Host)
+        .await;
     assert!(matches!(
         refused,
         Err(EngineError::Store(StoreError::NotRetryable))
@@ -397,12 +410,15 @@ async fn sending_the_same_turn_twice_is_harmless() {
     let (engine, conversation) = engine().await;
     let turn = ask(&engine, &conversation, "once").await;
     let again = engine
-        .start_turn(&NewTurn {
-            turn_id: &turn.id,
-            conversation_id: &conversation,
-            text: "once",
-            device: "test",
-        })
+        .start_turn(
+            &NewTurn {
+                turn_id: &turn.id,
+                conversation_id: &conversation,
+                text: "once",
+                device: "test",
+            },
+            Origin::Host,
+        )
         .await
         .unwrap();
     assert_eq!(again, turn);
@@ -551,14 +567,24 @@ async fn a_tool_that_needs_a_yes_waits_for_it() {
         let turn = say(&engine, &conversation, "ask me").await;
         let waiting = until(&mut events, &turn.id, |s| s == TurnStatus::AwaitingApproval).await;
         let pending = waiting.pending.unwrap();
-        assert_eq!(pending.arguments["say"], "yes");
+        assert_eq!(pending.call.arguments["say"], "yes");
+        assert!(!pending.may_last);
 
         // Someone who opens the conversation now is asked too.
-        let (_, turns) = engine.snapshot(&conversation).await.unwrap();
+        let turns = engine.snapshot(&conversation).await.unwrap().turns;
         assert_eq!(turns[0].pending.as_ref(), Some(&pending));
 
-        engine.answer_tool(&turn.id, "another call", true).await;
-        engine.answer_tool(&turn.id, &pending.call_id, allow).await;
+        let say = |allow| Reply {
+            allow,
+            lasting: false,
+            device: "test".into(),
+        };
+        engine
+            .answer_tool(&turn.id, "another call", say(true))
+            .await;
+        engine
+            .answer_tool(&turn.id, &pending.call.call_id, say(allow))
+            .await;
         let done = until(&mut events, &turn.id, TurnStatus::is_terminal).await;
         assert_eq!(done.reply_text, reply);
         assert_eq!(done.pending, None);

@@ -59,6 +59,13 @@ enabled = true
 web = true
 folders = []                           # 開放讀取的資料夾，例如 ["/Users/me/notes"]，讀取時不會再問
 
+# 在這台電腦上執行指令。每次都會先說明原因，經你同意，再由另一次獨立的模型審查。
+# 指令擁有你的帳號權限；資料夾只決定從哪裡開始，並不會把它關在裡面。
+[commands]
+enabled = false
+folders = []                           # 指令可以從哪些資料夾開始，例如 ["D:/code"]
+reviewer = ""                          # 負責審查的模型，須在同一個服務上；不填時使用聊天模型
+
 # 回覆裡的圖表、表單與按鈕。說明這些元件約占 700 tokens，模型的長度上限很小時可以關閉。
 [reply]
 components = true
