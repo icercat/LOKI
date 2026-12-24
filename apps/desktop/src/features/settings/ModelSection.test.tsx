@@ -5,6 +5,7 @@ const platform = vi.hoisted(() => ({
   codexStatus: vi.fn(),
   codexSignIn: vi.fn(),
   applyModel: vi.fn(),
+  listModels: vi.fn(),
 }));
 vi.mock("../../lib/platform", async (original) => ({
   ...(await original<typeof import("../../lib/platform")>()),
@@ -63,4 +64,26 @@ it("keeps the way to sign in after a failure", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "用 ChatGPT 登入" }));
   await screen.findByRole("alert");
   await screen.findByRole("button", { name: "用 ChatGPT 登入" });
+});
+
+it("asks an Anthropic compatible service in its own way", async () => {
+  platform.listModels.mockResolvedValue(["claude"]);
+  platform.applyModel.mockResolvedValue({});
+  show();
+  fireEvent.click(screen.getByRole("radio", { name: "其他服務" }));
+  fireEvent.click(screen.getByRole("radio", { name: "Anthropic 相容" }));
+  const url = "https://api.anthropic.com";
+  fireEvent.change(screen.getByPlaceholderText(url), { target: { value: url } });
+  fireEvent.change(screen.getByPlaceholderText("不需要時留空"), { target: { value: "k" } });
+  fireEvent.change(await screen.findByRole("combobox"), { target: { value: "claude" } });
+  expect(platform.listModels).toHaveBeenLastCalledWith("anthropic_compatible", url, "k");
+  fireEvent.click(apply());
+  await waitFor(() =>
+    expect(platform.applyModel).toHaveBeenCalledWith({
+      kind: "anthropic_compatible",
+      base_url: url,
+      model: "claude",
+      api_key: "k",
+    }),
+  );
 });

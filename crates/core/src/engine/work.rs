@@ -39,7 +39,11 @@ fn size_of_message(message: &ModelMessage) -> usize {
         .iter()
         .map(|call| AROUND + size(&call.name) + size(&call.arguments))
         .sum();
-    AROUND + size(&message.content) + calls
+    let original = message
+        .original
+        .as_ref()
+        .map_or(0, |original| size(&original.to_string()));
+    AROUND + size(&message.content) + calls + original
 }
 
 /// As much of a text as fits.
@@ -133,10 +137,11 @@ impl Work {
         self.rounds >= MAX_ROUNDS || self.same >= MAX_STUCK || self.room() < LEAST_ROOM
     }
 
-    pub fn asked(&mut self, said: &str, calls: &[ToolCall]) {
+    pub fn asked(&mut self, said: &str, calls: &[ToolCall], original: Option<Value>) {
         self.rounds += 1;
         self.push(ModelMessage {
             tool_calls: calls.to_vec(),
+            original,
             ..ModelMessage::new(Role::Assistant, said)
         });
         self.make_room(LEAST_ROOM);
@@ -191,9 +196,23 @@ impl Work {
         self.messages.push(message);
     }
 
+    /// They cannot be shortened, and once anything before them is, their service
+    /// takes none of them.
+    fn drop_originals(&mut self) {
+        for message in &mut self.messages {
+            let before = size_of_message(message);
+            if message.original.take().is_some() {
+                self.used -= before.saturating_sub(size_of_message(message));
+            }
+        }
+    }
+
     /// Shortens older results, the oldest first, until there is room. The
     /// latest ones are touched only when all of it would be too much to send.
     fn make_room(&mut self, needed: usize) {
+        if self.used + needed > self.limit {
+            self.drop_originals();
+        }
         let fresh = self
             .messages
             .iter()
@@ -240,8 +259,29 @@ mod tests {
     }
 
     fn round(work: &mut Work, arguments: &str, result: &str) {
-        work.asked("", &[call(arguments)]);
+        work.asked("", &[call(arguments)], None);
         work.answered(vec![(call(arguments), result.into())]);
+    }
+
+    #[test]
+    fn a_message_goes_back_as_it_was_until_something_has_to_be_shortened() {
+        let mut work = work(4_000);
+        let original = || Some(Value::from("s".repeat(600)));
+        let kept = |work: &Work| {
+            let messages = work.messages().iter();
+            messages
+                .filter(|message| message.original.is_some())
+                .count()
+        };
+        for round in 1..=2 {
+            work.asked("", &[call("{}")], original());
+            work.answered(vec![(call("{}"), "fine".into())]);
+            assert_eq!(kept(&work), round);
+        }
+        let before = work.used;
+        round(&mut work, "{}", &"x".repeat(12_000));
+        assert_eq!(kept(&work), 0);
+        assert!(work.used <= work.limit && work.used > before - 1_300);
     }
 
     #[test]
@@ -288,7 +328,7 @@ mod tests {
     fn results_of_one_message_share_the_room() {
         let mut work = work(2_000);
         let calls = [call("1"), call("2"), call("3")];
-        work.asked("", &calls);
+        work.asked("", &calls, None);
         let long = "z".repeat(20_000);
         let results = [long.clone(), "short".into(), long];
         work.answered(calls.into_iter().zip(results).collect());

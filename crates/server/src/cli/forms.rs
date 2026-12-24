@@ -44,14 +44,16 @@ pub fn same_address(one: &str, other: &str) -> bool {
 /// Fine tuning written by hand stays as long as the service does. Fields in
 /// `own` have nothing to do with the service and always stay.
 pub fn changed(table: &Table, service: &Service, own: &[&str]) -> Table {
-    let is_same = text(table, "kind") == service.kind
-        && same_address(
-            text(table, "base_url"),
-            service.base_url.unwrap_or_default(),
-        );
+    let stays_there = same_address(
+        text(table, "base_url"),
+        service.base_url.unwrap_or_default(),
+    );
+    let is_same = stays_there && text(table, "kind") == service.kind;
+    // It belongs to the address, whatever is spoken there.
+    let keeps_key = stays_there && service.base_url.is_some();
     let mut next: Table = table
         .iter()
-        .filter(|(name, _)| is_same || own.contains(&name.as_str()))
+        .filter(|(name, _)| is_same || own.contains(&name.as_str()) || (keeps_key && *name == KEY))
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
     let fields = [
@@ -121,6 +123,12 @@ mod tests {
         let key = |service: &Service| text(&changed(&table(), service, &[]), KEY).to_owned();
         assert_eq!(key(&at("http://x/v1", Key::AsBefore)), "MINE");
         assert_eq!(key(&at("http://x/v1", Key::Without)), "");
+        let other_dialect = Service {
+            kind: "anthropic_compatible",
+            ..at("http://x/v1", Key::AsBefore)
+        };
+        assert_eq!(key(&other_dialect), "MINE");
+        assert!(!changed(&table(), &other_dialect, &[]).contains_key("min_score"));
         assert_eq!(key(&at("http://y/v1", Key::AsBefore)), "");
         assert_eq!(key(&at("http://y/v1", Key::In("NEW"))), "NEW");
     }

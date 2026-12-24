@@ -1,24 +1,22 @@
 import { useState } from "react";
-import { applyModel, type ModelSettings, type Session } from "../../lib/platform";
+import { applyModel, type Dialect, type ModelSettings, type Session } from "../../lib/platform";
 import { useApply } from "./useApply";
 import { type CodexLink, useCodex } from "./useCodex";
 import { type Lookup, OLLAMA_URL, useModels } from "./useModels";
 
 export type Source = "scripted" | "codex" | "ollama" | "other";
 
-export const sourceOf = ({ kind, base_url }: ModelSettings): Source =>
-  kind !== "openai_compatible" ? kind : base_url === OLLAMA_URL ? "ollama" : "other";
-
-const KINDS: Record<Source, ModelSettings["kind"]> = {
-  scripted: "scripted",
-  codex: "codex",
-  ollama: "openai_compatible",
-  other: "openai_compatible",
+export const sourceOf = ({ kind, base_url }: ModelSettings): Source => {
+  if (kind === "scripted" || kind === "codex") return kind;
+  return kind === "openai_compatible" && base_url === OLLAMA_URL ? "ollama" : "other";
 };
 
 export interface ModelChoice {
   source: Source;
   choose(next: Source): void;
+  /** What the other service speaks. */
+  dialect: Dialect;
+  setDialect(dialect: Dialect): void;
   otherUrl: string;
   setOtherUrl(url: string): void;
   model: string;
@@ -53,13 +51,18 @@ export function useModelChoice(
 ): ModelChoice {
   const [source, setSource] = useState(first);
   const [otherUrl, setUrl] = useState(first === "other" ? saved.base_url : (saved.key_url ?? ""));
+  const [dialect, setDialect] = useState<Dialect>(
+    saved.kind === "anthropic_compatible" ? saved.kind : "openai_compatible",
+  );
   const [model, setModel] = useState(first === sourceOf(saved) ? saved.model : "");
   const [apiKey, setApiKey] = useState<string | null>(null);
   const [tries, setTries] = useState(0);
   const { apply, isApplying, problem, forget } = useApply(onApplied);
 
   const baseUrl = source === "ollama" ? OLLAMA_URL : source === "other" ? otherUrl.trim() : "";
-  const lookup = useModels(baseUrl || null, apiKey, tries);
+  const spoken = source === "other" ? dialect : "openai_compatible";
+  const kind = source === "scripted" || source === "codex" ? source : spoken;
+  const lookup = useModels(baseUrl || null, apiKey, tries, spoken);
   const codex = useCodex(source === "codex");
   const models = offeredBy(source, codex, lookup);
   const name = source === "scripted" ? "" : model.trim();
@@ -70,6 +73,12 @@ export function useModelChoice(
       setSource(next);
       setApiKey(null);
       setModel(next === sourceOf(saved) ? saved.model : "");
+      forget();
+    },
+    dialect,
+    setDialect: (next) => {
+      setDialect(next);
+      setModel(source === sourceOf(saved) && next === saved.kind ? saved.model : "");
       forget();
     },
     otherUrl,
@@ -92,12 +101,13 @@ export function useModelChoice(
       (source === "codex" ? models.includes(model) : baseUrl !== "" && name !== ""),
     isSaved:
       source === sourceOf(saved) &&
+      kind === saved.kind &&
       apiKey === null &&
       (source === "scripted" || (name === saved.model && baseUrl === saved.base_url)),
     isApplying,
     problem,
     apply: async () => {
-      const change = { kind: KINDS[source], base_url: baseUrl, model: name, api_key: apiKey };
+      const change = { kind, base_url: baseUrl, model: name, api_key: apiKey };
       const isDone = await apply(() => applyModel(change));
       if (isDone) setApiKey(null);
       return isDone;

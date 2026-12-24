@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { listModels } from "../../lib/platform";
+import { type Dialect, listModels } from "../../lib/platform";
 
 export const OLLAMA_URL = "http://127.0.0.1:11434/v1";
 const LOOKUP_DELAY_MS = 500;
@@ -8,7 +8,12 @@ export type Lookup = { state: "idle" | "looking" | "failed" } | { state: "found"
 
 /** Asks a service for its models; only the latest question's answer counts.
  *  Another number of `tries` asks again. */
-export function useModels(baseUrl: string | null, apiKey: string | null, tries = 0): Lookup {
+export function useModels(
+  baseUrl: string | null,
+  apiKey: string | null,
+  tries = 0,
+  dialect: Dialect = "openai_compatible",
+): Lookup {
   const [lookup, setLookup] = useState<Lookup>({ state: "idle" });
   const latest = useRef(0);
   useEffect(() => {
@@ -23,12 +28,12 @@ export function useModels(baseUrl: string | null, apiKey: string | null, tries =
       if (latest.current === mine) setLookup(next);
     };
     const timer = setTimeout(() => {
-      listModels(baseUrl, apiKey).then(
+      listModels(dialect, baseUrl, apiKey).then(
         (models) => finish({ state: "found", models }),
         () => finish({ state: "failed" }),
       );
     }, LOOKUP_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [baseUrl, apiKey, tries]);
+  }, [baseUrl, apiKey, tries, dialect]);
   return lookup;
 }

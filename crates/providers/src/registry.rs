@@ -2,20 +2,38 @@ use std::path::Path;
 use std::sync::Arc;
 
 use loki_core::slots::{
-    ContextBuilder, Embedder, ModelProvider, Onlooker, Speaker, TokenCounter, Transcriber,
+    ContextBuilder, Embedder, ModelError, ModelProvider, Onlooker, Speaker, TokenCounter,
+    Transcriber,
 };
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 use toml::Table;
 
 use crate::{
-    Backend, BuiltInEmbedder, BuiltInSpeaker, BuiltInSpeakerConfig, BuiltInTranscriber,
-    BuiltInTranscriberConfig, Codex, CodexConfig, CodexHearingConfig, CodexOnlooker,
-    CodexTranscriber, Eyes, HeuristicCounter, Lexical, LlamaCppSpeaker, LlamaCppSpeakerConfig,
-    OpenAiCompatible, OpenAiConfig, OpenAiEmbedder, OpenAiEmbedderConfig, OpenAiOnlooker,
-    OpenAiSpeaker, OpenAiSpeakerConfig, OpenAiTranscriber, OpenAiTranscriberConfig, RecentMessages,
-    Scripted, ScriptedConfig,
+    AnthropicCompatible, AnthropicConfig, AnthropicOnlooker, Backend, BuiltInEmbedder,
+    BuiltInSpeaker, BuiltInSpeakerConfig, BuiltInTranscriber, BuiltInTranscriberConfig, Codex,
+    CodexConfig, CodexHearingConfig, CodexOnlooker, CodexTranscriber, Eyes, HeuristicCounter,
+    Lexical, LlamaCppSpeaker, LlamaCppSpeakerConfig, OpenAiCompatible, OpenAiConfig,
+    OpenAiEmbedder, OpenAiEmbedderConfig, OpenAiOnlooker, OpenAiSpeaker, OpenAiSpeakerConfig,
+    OpenAiTranscriber, OpenAiTranscriberConfig, RecentMessages, Scripted, ScriptedConfig,
 };
+
+/// The two dialects that services for chat models speak.
+pub const OPENAI: &str = "openai_compatible";
+pub const ANTHROPIC: &str = "anthropic_compatible";
+
+/// For the settings screen: what a service offers before it is configured.
+pub async fn list_models(
+    kind: &str,
+    base_url: &str,
+    key: Option<&str>,
+) -> Result<Vec<String>, ModelError> {
+    if kind == ANTHROPIC {
+        crate::anthropic::list_models(base_url, key).await
+    } else {
+        crate::openai::list_models(base_url, key).await
+    }
+}
 
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error("[{slot}] {message}")]
@@ -84,6 +102,11 @@ pub fn build_onlooker(
             let onlooker = CodexOnlooker::new(build_codex(rest)?, personality);
             return Ok(Some(Arc::new(onlooker) as _));
         }
+        if kind == ANTHROPIC {
+            let (config, key) = anthropic(rest, secret)?;
+            let onlooker = AnthropicOnlooker::new(config, key, personality)?;
+            return Ok(Some(Arc::new(onlooker) as _));
+        }
         let config: OpenAiConfig = parse(rest)?;
         let key = key_of(config.api_key_env.as_deref(), secret)?;
         let onlooker = OpenAiOnlooker::new(config, key, personality)?;
@@ -107,6 +130,10 @@ pub fn build_eyes(
             "codex" => {
                 let eyes = CodexOnlooker::new(build_codex(rest)?, "");
                 Ok(Some(Arc::new(eyes) as Arc<dyn Eyes>))
+            }
+            ANTHROPIC => {
+                let (config, key) = anthropic(rest, secret)?;
+                Ok(Some(Arc::new(AnthropicOnlooker::new(config, key, "")?) as _))
             }
             _ => {
                 let config: OpenAiConfig = parse(rest)?;
@@ -149,6 +176,16 @@ pub fn build_side_model(
         if kind == "codex" {
             return Ok(Some(Arc::new(build_codex(rest)?) as _));
         }
+        if kind == ANTHROPIC {
+            // It thinks within the same limit, and newer models take no
+            // temperature.
+            let (mut config, key) = anthropic(rest, secret)?;
+            config.max_output_tokens = job
+                .max_output_tokens
+                .max(crate::anthropic::default_output())
+                .min(config.context_tokens / 2);
+            return Ok(Some(Arc::new(AnthropicCompatible::new(config, key)?) as _));
+        }
         rest.insert("temperature".into(), 0.0.into());
         rest.insert(
             "max_output_tokens".into(),
@@ -177,15 +214,29 @@ fn build_model(
             let key = key_of(config.api_key_env.as_deref(), secret)?;
             Ok(Arc::new(OpenAiCompatible::new(config, key)?))
         }
+        ANTHROPIC => {
+            let (config, key) = anthropic(rest, secret)?;
+            Ok(Arc::new(AnthropicCompatible::new(config, key)?))
+        }
         "codex" => Ok(Arc::new(build_codex(rest)?)),
         "scripted" => {
             let config: ScriptedConfig = parse(rest)?;
             Ok(Arc::new(Scripted::new(config)?))
         }
         other => Err(format!(
-            "kind: unknown \"{other}\", expected openai_compatible, codex or scripted"
+            "kind: unknown \"{other}\", expected openai_compatible, anthropic_compatible, codex or \
+             scripted"
         )),
     }
+}
+
+fn anthropic(
+    table: Table,
+    secret: &dyn Fn(&str) -> Option<String>,
+) -> Result<(AnthropicConfig, Option<String>), String> {
+    let config: AnthropicConfig = parse(table)?;
+    let key = key_of(config.api_key_env.as_deref(), secret)?;
+    Ok((config, key))
 }
 
 fn build_codex(table: Table) -> Result<Codex, String> {

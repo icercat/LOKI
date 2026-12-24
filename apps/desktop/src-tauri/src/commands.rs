@@ -75,11 +75,12 @@ pub async fn set_sharing(shell: Shared<'_>, sharing: bool) -> Result<Session, St
 #[tauri::command]
 pub async fn list_models(
     shell: Shared<'_>,
+    kind: String,
     base_url: String,
     api_key: Option<String>,
 ) -> Result<Vec<String>, String> {
     let stored = shell.lock().await.key_for(&base_url);
-    fetch_models(&base_url, api_key.or(stored).as_deref())
+    fetch_models(&kind, &base_url, api_key.or(stored).as_deref())
         .await
         .map_err(|error| error.to_string())
 }

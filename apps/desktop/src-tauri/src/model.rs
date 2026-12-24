@@ -2,12 +2,12 @@
 
 use std::collections::HashMap;
 
+use loki_providers::{ANTHROPIC, OPENAI};
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
 pub const KEY_NAME: &str = "LOKI_MODEL_API_KEY";
 const SCRIPTED: &str = "scripted";
-const OPENAI: &str = "openai_compatible";
 pub const CODEX: &str = "codex";
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -92,10 +92,15 @@ pub fn changed(table: &Table, change: &ModelChange, key: Option<&StoredKey>) -> 
         next.insert("model".into(), change.model.as_str().into());
         return next;
     }
+    let kind = if change.kind == ANTHROPIC {
+        ANTHROPIC
+    } else {
+        OPENAI
+    };
     let is_same =
-        text(table, "kind") == OPENAI && same_address(&text(table, "base_url"), &change.base_url);
+        text(table, "kind") == kind && same_address(&text(table, "base_url"), &change.base_url);
     let mut next = if is_same { table.clone() } else { Table::new() };
-    next.insert("kind".into(), OPENAI.into());
+    next.insert("kind".into(), kind.into());
     next.insert("base_url".into(), change.base_url.as_str().into());
     next.insert("model".into(), change.model.as_str().into());
     if change.api_key.is_some() {
@@ -150,6 +155,19 @@ mod tests {
         assert!(!key.is_for(TWO));
         let next = changed(&service(), &change(TWO, None), Some(&key));
         assert!(!next.contains_key("api_key_env"));
+    }
+
+    #[test]
+    fn another_dialect_keeps_the_key_of_its_address_but_no_tuning() {
+        let key = stored_key(&service(), &secrets(), None);
+        let change = ModelChange {
+            kind: ANTHROPIC.into(),
+            ..change(ONE, None)
+        };
+        let next = changed(&service(), &change, key.as_ref());
+        assert_eq!(text(&next, "kind"), ANTHROPIC);
+        assert_eq!(text(&next, "api_key_env"), "LOKI_TEST_KEY");
+        assert!(!next.contains_key("temperature"));
     }
 
     #[test]

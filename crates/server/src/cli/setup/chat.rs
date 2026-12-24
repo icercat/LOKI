@@ -3,20 +3,21 @@
 use std::path::Path;
 
 use loki_core::slots::ModelError;
-use loki_providers::{CodexState, codex_state, list_models};
+use loki_providers::{ANTHROPIC, CodexState, OPENAI, codex_state, list_models};
 use loki_server::HostConfig;
+use toml::Table;
 
 use super::prompts::{Answer, Leave, Prompts, failed, required};
 use crate::{
     forms::{same_address, text},
-    model::{OLLAMA, Source, adopt, stored_key},
+    model::{OLLAMA, Source, adopt, has_no_list, stored_key},
 };
 
 const OTHER_KEY: &str = "填新的金鑰";
 
 pub async fn model(ui: &mut dyn Prompts, data_dir: &Path) -> Answer<()> {
     let now = HostConfig::look(data_dir).map_err(failed)?.model;
-    let ollama = list_models(OLLAMA, None).await;
+    let ollama = list_models(OPENAI, OLLAMA, None).await;
     let found = match &ollama {
         Ok(models) if models.is_empty() => "Ollama，還沒有模型".to_owned(),
         Ok(models) => format!("Ollama，有 {} 個模型", models.len()),
@@ -24,17 +25,20 @@ pub async fn model(ui: &mut dyn Prompts, data_dir: &Path) -> Answer<()> {
     };
     let lines = [
         found,
-        "其他服務，填網址".to_owned(),
+        "OpenAI 相容的服務，填網址".to_owned(),
+        "Anthropic 相容的服務，填網址".to_owned(),
         "ChatGPT，用 Codex 登入的帳號".to_owned(),
     ];
     let start = match (text(&now, "kind"), text(&now, "base_url")) {
-        ("codex", _) => 2,
-        ("openai_compatible", url) if !same_address(url, OLLAMA) => 1,
+        ("codex", _) => 3,
+        (ANTHROPIC, _) => 2,
+        (OPENAI, url) if !same_address(url, OLLAMA) => 1,
         _ => 0,
     };
     let (source, models) = match ui.choose("聊天模型在哪裡", &lines, start)? {
         0 => (ollama_source(), ollama.map_err(|_| no_ollama())?),
-        1 => service(ui, data_dir, text(&now, "base_url")).await?,
+        1 => service(ui, data_dir, OPENAI, &now).await?,
+        2 => service(ui, data_dir, ANTHROPIC, &now).await?,
         _ => (Source::Codex, chatgpt(ui).await?),
     };
     if models.is_empty() {
@@ -50,13 +54,16 @@ pub async fn model(ui: &mut dyn Prompts, data_dir: &Path) -> Answer<()> {
 
 fn ollama_source() -> Source {
     Source::Service {
+        kind: OPENAI,
         url: OLLAMA.into(),
         key: None,
     }
 }
 
 fn no_ollama() -> Leave {
-    Leave::Failed("連不到 Ollama，請先開啟。在別台電腦上的話，選「其他服務」填它的網址".into())
+    Leave::Failed(
+        "連不到 Ollama，請先開啟。在別台電腦上的話，選 OpenAI 相容的服務，填它的網址".into(),
+    )
 }
 
 fn no_models(source: &Source) -> &'static str {
@@ -71,9 +78,18 @@ fn no_models(source: &Source) -> &'static str {
 async fn service(
     ui: &mut dyn Prompts,
     data_dir: &Path,
-    now: &str,
+    kind: &'static str,
+    now: &Table,
 ) -> Answer<(Source, Vec<String>)> {
-    let url = required(ui, "網址", now, "例如 http://192.168.1.5:11434/v1")?;
+    let known = match text(now, "kind") == kind {
+        true => text(now, "base_url"),
+        false => "",
+    };
+    let example = match kind {
+        ANTHROPIC => "例如 https://api.anthropic.com",
+        _ => "例如 http://192.168.1.5:11434/v1",
+    };
+    let url = required(ui, "網址", known, example)?;
     let stored = stored_key(data_dir, &url).map_err(failed)?;
     let key = key(ui, stored.is_some(), true, "不需要金鑰時留空")?;
     let models = {
@@ -82,14 +98,20 @@ async fn service(
             KeyAnswer::Stored => stored.as_deref(),
             KeyAnswer::Without => None,
         };
-        list_models(&url, key).await
+        list_models(kind, &url, key).await
     };
-    let models = models.map_err(|error| Leave::Failed(unanswered(&error).into()))?;
+    let models = match models {
+        Err(error) if has_no_list(&error) => {
+            let help = "服務沒有提供清單，填它說明中的名稱";
+            vec![required(ui, "模型名稱", "", help)?]
+        }
+        answer => answer.map_err(|error| Leave::Failed(unanswered(&error).into()))?,
+    };
     let key = match key {
         KeyAnswer::New(key) => Some(key),
         KeyAnswer::Stored | KeyAnswer::Without => None,
     };
-    Ok((Source::Service { url, key }, models))
+    Ok((Source::Service { kind, url, key }, models))
 }
 
 fn unanswered(error: &ModelError) -> &'static str {

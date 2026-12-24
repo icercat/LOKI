@@ -2,7 +2,8 @@
 
 use std::{io::Read, path::Path};
 
-use loki_providers::{CodexState, codex_state, list_models};
+use loki_core::slots::ModelError;
+use loki_providers::{ANTHROPIC, CodexState, OPENAI, codex_state, list_models};
 use loki_server::{HostConfig, SettingError, change_table, load_secrets, store_secret};
 use toml::Table;
 
@@ -14,16 +15,18 @@ use crate::{
 
 pub const OLLAMA: &str = "http://127.0.0.1:11434/v1";
 const KEY_NAME: &str = "LOKI_MODEL_API_KEY";
-const SERVICE: &str = "openai_compatible";
 const CODEX: &str = "codex";
 
 #[derive(clap::Args)]
 pub struct ModelOptions {
     /// The model to use. Lists the ones on offer when missing.
     name: Option<String>,
-    /// An OpenAI compatible service, up to and including the version.
+    /// The address of the service, up to and including the version.
     #[arg(long, default_value = OLLAMA, conflicts_with = "codex")]
     url: String,
+    /// The service is compatible with Anthropic instead of OpenAI.
+    #[arg(long, requires = "url", conflicts_with = "codex")]
+    anthropic: bool,
     /// The key of the service, read from standard input. The stored one is
     /// used when it is for the same address.
     #[arg(long, conflicts_with = "codex")]
@@ -36,6 +39,8 @@ pub struct ModelOptions {
 /// Where the chat model runs.
 pub enum Source {
     Service {
+        /// The dialect it speaks.
+        kind: &'static str,
         url: String,
         /// `None` goes on with the stored one, if it is for this address.
         key: Option<String>,
@@ -51,16 +56,20 @@ pub async fn choose(data_dir: &Path, options: ModelOptions) -> Outcome {
     let source = match options.codex {
         true => Source::Codex,
         false => Source::Service {
+            kind: if options.anthropic { ANTHROPIC } else { OPENAI },
             url: options.url,
             key,
         },
     };
     let offered = match &source {
         Source::Codex => codex_models().await?,
-        Source::Service { url, key } => {
+        Source::Service { kind, url, key } => {
             let stored = stored_key(data_dir, url)?;
             let key = key.as_ref().or(stored.as_ref());
-            list_models(url, key.map(String::as_str)).await?
+            match list_models(kind, url, key.map(String::as_str)).await {
+                Err(error) if options.name.is_some() && has_no_list(&error) => Vec::new(),
+                answer => answer?,
+            }
         }
     };
     let Some(name) = options.name else {
@@ -69,7 +78,7 @@ pub async fn choose(data_dir: &Path, options: ModelOptions) -> Outcome {
         }
         return Ok(());
     };
-    if !offered.contains(&name) {
+    if !offered.is_empty() && !offered.contains(&name) {
         return Err(format!(
             "the service has no model \"{name}\"; it has: {}",
             offered.join(", ")
@@ -79,6 +88,17 @@ pub async fn choose(data_dir: &Path, options: ModelOptions) -> Outcome {
     adopt(data_dir, &name, &source)?;
     println!("Loki uses {name}. {}", remote::when_it_counts(data_dir));
     Ok(())
+}
+
+/// Such a service can still be used by whoever knows the name of a model.
+pub fn has_no_list(error: &ModelError) -> bool {
+    matches!(
+        error,
+        ModelError::Rejected {
+            status: 404 | 405 | 501,
+            ..
+        }
+    )
 }
 
 /// The key of the present service, if that is at this address.
@@ -116,8 +136,8 @@ fn table(before: &Table, name: &str, source: &Source) -> Table {
             model: Some(name),
             ..Service::plain(CODEX)
         },
-        Source::Service { url, key } => Service {
-            kind: SERVICE,
+        Source::Service { kind, url, key } => Service {
+            kind,
             base_url: Some(url),
             model: Some(name),
             key: match key {
@@ -153,6 +173,7 @@ mod tests {
 
     fn at(url: &str, key: Option<&str>) -> Source {
         Source::Service {
+            kind: OPENAI,
             url: url.into(),
             key: key.map(str::to_owned),
         }
@@ -161,7 +182,17 @@ mod tests {
     #[test]
     fn what_is_written_can_be_built() {
         let context = "kind = \"recent_messages\"".parse().unwrap();
-        for source in [at(OLLAMA, Some("key")), at(OLLAMA, None), Source::Codex] {
+        let anthropic = Source::Service {
+            kind: ANTHROPIC,
+            url: "https://api.anthropic.com".into(),
+            key: Some("key".into()),
+        };
+        for source in [
+            at(OLLAMA, Some("key")),
+            at(OLLAMA, None),
+            anthropic,
+            Source::Codex,
+        ] {
             let table = table(&Table::new(), "m", &source);
             let secret = |name: &str| (name == KEY_NAME).then(|| "key".to_owned());
             loki_providers::build_slots(&table, &context, &Table::new(), &secret).unwrap();
@@ -179,6 +210,13 @@ mod tests {
 
         adopt(folder, "b", &at(one, None)).unwrap();
         assert!(stored_key(folder, one).unwrap().is_some());
+        let other_dialect = Source::Service {
+            kind: ANTHROPIC,
+            url: one.into(),
+            key: None,
+        };
+        adopt(folder, "b", &other_dialect).unwrap();
+        assert_eq!(stored_key(folder, one).unwrap().unwrap(), "secret");
         adopt(folder, "c", &at(OLLAMA, None)).unwrap();
         assert!(load_secrets(folder).unwrap().is_empty());
         let model = HostConfig::look(folder).unwrap().model;

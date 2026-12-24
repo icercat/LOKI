@@ -60,6 +60,8 @@ impl Progress {
 enum Round {
     Calls {
         calls: Vec<ToolCall>,
+        /// The message with them, for a service that wants it back unchanged.
+        original: Option<serde_json::Value>,
         /// Ran into the length limit, so the last call may miss its end.
         is_cut: bool,
     },
@@ -185,21 +187,26 @@ impl Engine {
                 tools: tools.clone(),
             };
             let said_before = progress.reply.len();
-            let (calls, is_cut) = match self.ask_model(turn, cancel, progress, request).await? {
-                Round::Ended(Ending::Failed(error, response))
-                    if error.kind == ErrorKind::ToolsUnsupported && !tools.is_empty() =>
-                {
-                    tracing::warn!(?response, "the model takes no tools, asking without them");
-                    self.shared
-                        .model_refuses_tools
-                        .store(true, Ordering::Relaxed);
-                    tools.clear();
-                    continue;
-                }
-                Round::Ended(ending) => return Ok(ending),
-                Round::Calls { calls, is_cut } => (calls, is_cut),
-            };
-            work.asked(progress.reply[said_before..].trim(), &calls);
+            let (calls, original, is_cut) =
+                match self.ask_model(turn, cancel, progress, request).await? {
+                    Round::Ended(Ending::Failed(error, response))
+                        if error.kind == ErrorKind::ToolsUnsupported && !tools.is_empty() =>
+                    {
+                        tracing::warn!(?response, "the model takes no tools, asking without them");
+                        self.shared
+                            .model_refuses_tools
+                            .store(true, Ordering::Relaxed);
+                        tools.clear();
+                        continue;
+                    }
+                    Round::Ended(ending) => return Ok(ending),
+                    Round::Calls {
+                        calls,
+                        original,
+                        is_cut,
+                    } => (calls, original, is_cut),
+                };
+            work.asked(progress.reply[said_before..].trim(), &calls, original);
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Ok(Ending::Cancelled(Stage::Tool)),
@@ -377,6 +384,7 @@ impl Engine {
         let mut stage = Stage::Model;
         let mut saved_at = Instant::now();
         let mut calls = Vec::new();
+        let mut original = None;
         // Keeps what it says now apart from what it said before using a tool.
         let mut gap = if progress.reply.is_empty() {
             ""
@@ -420,11 +428,16 @@ impl Engine {
                 }
                 ModelEvent::ReasoningDelta(text) => progress.reasoning.push_str(&text),
                 ModelEvent::ToolCall(call) => calls.push(call),
+                ModelEvent::Original(message) => original = Some(message),
                 ModelEvent::Completed { finish, usage } => {
                     progress.add_usage(usage);
                     if may_call && !calls.is_empty() {
                         let is_cut = finish == FinishReason::Length;
-                        return Ok(Round::Calls { calls, is_cut });
+                        return Ok(Round::Calls {
+                            calls,
+                            original,
+                            is_cut,
+                        });
                     }
                     if progress.reply.trim().is_empty() {
                         let error = ModelError::InvalidResponse {

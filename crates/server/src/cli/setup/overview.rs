@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 
+use loki_providers::{ANTHROPIC, OPENAI};
 use loki_server::HostConfig;
 use toml::Table;
 use unicode_width::UnicodeWidthStr;
@@ -128,8 +129,8 @@ fn model(table: &Table) -> String {
     let name = text(table, "model");
     match text(table, "kind") {
         "codex" => format!("{name}（ChatGPT）"),
-        "openai_compatible" if text(table, "base_url") == OLLAMA => format!("{name}（Ollama）"),
-        "openai_compatible" => name.to_owned(),
+        OPENAI if text(table, "base_url") == OLLAMA => format!("{name}（Ollama）"),
+        OPENAI | ANTHROPIC => name.to_owned(),
         _ => "還沒有選擇".into(),
     }
 }

@@ -8,7 +8,7 @@ use loki_core::slots::{
     TimeoutPhase, ToolCall, ToolSpec,
 };
 use loki_protocol::Usage;
-use loki_providers::{OpenAiCompatible, OpenAiConfig, list_models};
+use loki_providers::{OPENAI, OpenAiCompatible, OpenAiConfig, list_models};
 use serde_json::{Value, json};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -196,7 +196,9 @@ async fn the_key_is_sent_but_never_recorded() {
     assert_eq!(wire.body["temperature"], json!(0.6));
     assert!(wire.body.get("reasoning_effort").is_none());
     assert_eq!(
-        list_models(&server.uri(), Some("s3cret")).await.unwrap(),
+        list_models(OPENAI, &server.uri(), Some("s3cret"))
+            .await
+            .unwrap(),
         ["other"]
     );
 }

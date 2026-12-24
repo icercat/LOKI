@@ -61,6 +61,9 @@ pub struct ModelMessage {
     pub tool_calls: Vec<ToolCall>,
     /// Only on tool messages: the call this answers.
     pub tool_call_id: Option<String>,
+    /// The same message as the service wrote it, for the service only. It can
+    /// be left out, but never changed.
+    pub original: Option<Value>,
 }
 
 impl ModelMessage {
@@ -70,6 +73,7 @@ impl ModelMessage {
             content: content.into(),
             tool_calls: Vec::new(),
             tool_call_id: None,
+            original: None,
         }
     }
 }
@@ -108,6 +112,9 @@ pub enum ModelEvent {
     ReasoningDelta(String),
     /// Whole, never in pieces. Several may come before `Completed`.
     ToolCall(ToolCall),
+    /// The whole message, when the service wants it back with the results of
+    /// its calls. Goes into `ModelMessage::original`.
+    Original(Value),
     /// Exactly once, always last on success.
     Completed {
         finish: FinishReason,

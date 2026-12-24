@@ -16,6 +16,8 @@ pnpm tauri build --bundles nsis # 建置 Windows 安裝檔，需要在 Windows �
 
 第一次啟動會有引導：接上模型、安裝語音和聽寫、選桌面角色，每一步都能跳過。略過時使用模擬模型，不需要任何服務。「設定 → 主機與裝置」可以重新看一次。
 
+「其他服務」接受 OpenAI 相容與 Anthropic 相容的網址，例如 `http://192.168.1.5:11434/v1` 或 `https://api.anthropic.com`。模型、記憶、語音和聽寫各自填網址，所以能放在不同的電腦上。
+
 用 ChatGPT 帳號時，要先安裝 [Codex](https://github.com/openai/codex)，Loki 會借用它的登入，聽寫也能用同一個帳號。這不是 OpenAI 公開提供的連線方式，可能會突然失效。
 `LOKI_DATA_DIR` 可指定另一個資料夾，試用時不影響正式資料。
 
@@ -156,7 +158,7 @@ Loki 會自己搜尋網路，再讀找到的網頁。到「設定 → 搜尋」�
 ```powershell
 .\loki-server.exe status                      # 有沒有執行、位址、開了哪些功能
 .\loki-server.exe model                       # 列出 Ollama 的模型
-.\loki-server.exe model qwen3.8:27b           # 選一個；其他服務加 --url，ChatGPT 加 --codex
+.\loki-server.exe model qwen3.8:27b           # 選一個；其他服務加 --url，Anthropic 相容再加 --anthropic，ChatGPT 用 --codex
 .\loki-server.exe install memory              # 依意思回想；朗讀用 voice，聽寫用 hearing
 .\loki-server.exe config get search.kind
 .\loki-server.exe config set server.listen 0.0.0.0:25654
@@ -175,7 +177,7 @@ LOKI_PUBLISH=25654 docker compose up -d        # 不加 LOKI_PUBLISH 時只有�
 docker compose exec loki loki-server setup     # 設定選單
 ```
 
-Ollama 在同一台電腦上時，在「聊天模型」選「其他服務」，填 `http://host.docker.internal:11434/v1`。
+Ollama 在同一台電腦上時，在「聊天模型」選「OpenAI 相容的服務」，填 `http://host.docker.internal:11434/v1`。
 
 映像檔不含內建語音。
 

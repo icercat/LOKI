@@ -120,7 +120,7 @@ it.each([
 it("finds Ollama, picks a model that can chat and says that it works", async () => {
   await showStep("brain");
   await screen.findByText("找到 Ollama 了");
-  expect(shell.listModels).toHaveBeenCalledWith("http://127.0.0.1:11434/v1", null);
+  expect(shell.listModels).toHaveBeenCalledWith("openai_compatible", "http://127.0.0.1:11434/v1", null);
   await waitFor(() => expect(screen.getByRole<HTMLSelectElement>("combobox").value).toBe("qwen"));
   press("接上");
   await screen.findByText("接好了，我可以思考了");

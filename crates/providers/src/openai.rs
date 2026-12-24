@@ -9,13 +9,13 @@ use loki_core::slots::{
     ModelProvider, ModelRequest, ModelStream, TimeoutPhase, ToolCall, ToolSpec, WireRequest,
 };
 use loki_protocol::Usage;
-use reqwest::{Client, RequestBuilder, Response, StatusCode, header::RETRY_AFTER};
+use reqwest::{Client, ClientBuilder, RequestBuilder, Response, StatusCode, header::RETRY_AFTER};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::events::{Dialect, Out, decode};
 
-const HEALTH_TIMEOUT: Duration = Duration::from_secs(4);
+pub(crate) const HEALTH_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -169,14 +169,21 @@ pub(crate) fn is_this_computer(base_url: &str) -> bool {
 }
 
 pub(crate) fn client(base_url: &str, connect_timeout: Duration) -> Result<Client, String> {
+    built(client_for(base_url, connect_timeout))
+}
+
+pub(crate) fn built(builder: ClientBuilder) -> Result<Client, String> {
+    builder.build().map_err(|error| error.to_string())
+}
+
+pub(crate) fn client_for(base_url: &str, connect_timeout: Duration) -> ClientBuilder {
     let builder = Client::builder().connect_timeout(connect_timeout);
     // A proxy could not reach it, and would see what is sent.
-    let builder = if is_this_computer(base_url) {
+    if is_this_computer(base_url) {
         builder.no_proxy()
     } else {
         builder
-    };
-    builder.build().map_err(|error| error.to_string())
+    }
 }
 
 /// The whole error chain: reqwest hides "connection refused" in its source.
@@ -235,14 +242,16 @@ async fn fetch_models(
         .send()
         .await
         .map_err(|error| sending_failed(&error))?;
-    let list: ModelList =
-        checked(response)
-            .await?
-            .json()
-            .await
-            .map_err(|error| ModelError::InvalidResponse {
-                detail: describe(&error),
-            })?;
+    model_names(checked(response).await?).await
+}
+
+pub(crate) async fn model_names(response: Response) -> Result<Vec<String>, ModelError> {
+    let list: ModelList = response
+        .json()
+        .await
+        .map_err(|error| ModelError::InvalidResponse {
+            detail: describe(&error),
+        })?;
     Ok(list.data.into_iter().map(|model| model.id).collect())
 }
 
@@ -253,8 +262,10 @@ pub(crate) fn authorized(request: RequestBuilder, key: Option<&str>) -> RequestB
     }
 }
 
-/// For the settings screen: what a service offers before it is configured.
-pub async fn list_models(base_url: &str, key: Option<&str>) -> Result<Vec<String>, ModelError> {
+pub(crate) async fn list_models(
+    base_url: &str,
+    key: Option<&str>,
+) -> Result<Vec<String>, ModelError> {
     let invalid = |detail| ModelError::Unreachable { detail };
     let base_url = checked_base_url(base_url).map_err(invalid)?;
     let client = client(&base_url, HEALTH_TIMEOUT).map_err(invalid)?;
@@ -297,7 +308,7 @@ pub(crate) fn wire_tool(tool: &ToolSpec) -> Value {
 }
 
 /// There is no standard code for this, only the service's own words.
-fn refuses_tools(error: &ModelError) -> bool {
+pub(crate) fn refuses_tools(error: &ModelError) -> bool {
     let ModelError::Rejected { status, body } = error else {
         return false;
     };

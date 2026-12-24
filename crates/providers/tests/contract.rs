@@ -7,7 +7,8 @@ use loki_core::slots::{
     ModelProvider, ModelRequest, Role, StoredMessage, TokenCounter,
 };
 use loki_providers::{
-    HeuristicCounter, OpenAiCompatible, OpenAiConfig, RecentMessages, Scripted, ScriptedConfig,
+    AnthropicCompatible, AnthropicConfig, HeuristicCounter, OpenAiCompatible, OpenAiConfig,
+    RecentMessages, Scripted, ScriptedConfig,
 };
 use serde_json::json;
 use wiremock::{
@@ -154,6 +155,32 @@ async fn openai_compatible_model() {
     ))
     .unwrap();
     model_contract(&OpenAiCompatible::new(config, None).unwrap()).await;
+}
+
+#[tokio::test]
+async fn anthropic_compatible_model() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "m"}]})))
+        .mount(&server)
+        .await;
+    let sse = concat!(
+        "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5}}}\n\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"嗨\"}}\n\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
+        .mount(&server)
+        .await;
+    let config: AnthropicConfig =
+        toml::from_str(&format!("base_url = \"{}\"\nmodel = \"m\"", server.uri())).unwrap();
+    model_contract(&AnthropicCompatible::new(config, None).unwrap()).await;
 }
 
 #[tokio::test]

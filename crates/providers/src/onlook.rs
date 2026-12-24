@@ -13,7 +13,7 @@ use crate::openai::{
 };
 
 /// Long enough for a local model that has to load first.
-const TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(120);
 /// Room for a model that thinks before it answers.
 const MAX_TOKENS: u32 = 1_024;
 const TEMPERATURE: f64 = 0.7;
@@ -87,8 +87,7 @@ pub(crate) fn rules(personality: &str) -> String {
     format!("{personality}\n\n{RULES}")
 }
 
-/// The picture as an address, and what is asked about it.
-pub(crate) fn question(glimpse: &Glimpse) -> (String, String) {
+pub(crate) fn question_about(glimpse: &Glimpse) -> String {
     let mut ask = String::from("How much is it worth, and what would you say?");
     if !glimpse.said.is_empty() {
         ask.push_str("\nYour earlier remarks:");
@@ -97,7 +96,12 @@ pub(crate) fn question(glimpse: &Glimpse) -> (String, String) {
             ask.push_str(remark);
         }
     }
-    (picture_address(&glimpse.jpeg), ask)
+    ask
+}
+
+/// The picture as an address, and what is asked about it.
+pub(crate) fn question(glimpse: &Glimpse) -> (String, String) {
+    (picture_address(&glimpse.jpeg), question_about(glimpse))
 }
 
 impl OpenAiOnlooker {

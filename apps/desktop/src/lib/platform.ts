@@ -36,8 +36,11 @@ export interface Settings {
   data_dir: string;
 }
 
+/** What a service for chat models speaks. */
+export type Dialect = "openai_compatible" | "anthropic_compatible";
+
 export interface ModelSettings {
-  kind: "scripted" | "codex" | "openai_compatible";
+  kind: "scripted" | "codex" | Dialect;
   base_url: string;
   model: string;
   /** The only address the stored key is for. */
@@ -185,8 +188,8 @@ export const useEmbeddedHost = () => invoke<Session>("use_embedded_host");
 export const loadSettings = () => invoke<Settings>("settings");
 export const applyModel = (change: ModelChange) => invoke<Session>("apply_model", { change });
 export const setSharing = (sharing: boolean) => invoke<Session>("set_sharing", { sharing });
-export const listModels = (baseUrl: string, apiKey: string | null) =>
-  invoke<string[]>("list_models", { baseUrl, apiKey });
+export const listModels = (kind: Dialect, baseUrl: string, apiKey: string | null) =>
+  invoke<string[]>("list_models", { kind, baseUrl, apiKey });
 
 /** Whether the Codex program on this computer can be used, and with what. */
 export type CodexState =

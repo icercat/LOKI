@@ -165,7 +165,7 @@ it("never carries a stored key to a new address", async () => {
   expect(screen.getByLabelText("API 金鑰").getAttribute("placeholder")).toBe("已儲存");
   fireEvent.change(address, { target: { value: "https://two.example/v1" } });
   expect(screen.getByLabelText("API 金鑰").getAttribute("placeholder")).toBe("不需要時留空");
-  await waitFor(() => expect(shell.listModels).toHaveBeenCalledWith("https://two.example/v1", null));
+  await waitFor(() => expect(shell.listModels).toHaveBeenCalledWith("openai_compatible", "https://two.example/v1", null));
   const apply = screen.getByRole("button", { name: "套用" });
   await waitFor(() => expect((apply as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(apply);

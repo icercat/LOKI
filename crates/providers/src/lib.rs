@@ -1,5 +1,6 @@
 //! Slot implementations and the registry that picks them by `kind`.
 
+mod anthropic;
 mod built_in;
 mod codex;
 mod counter;
@@ -17,6 +18,7 @@ mod search;
 mod speech;
 mod tools;
 
+pub use anthropic::{AnthropicCompatible, AnthropicConfig, AnthropicOnlooker};
 pub use built_in::{
     BuiltInEmbedder, BuiltInEmbedderConfig, BuiltInSpeaker, BuiltInSpeakerConfig,
     BuiltInTranscriber, BuiltInTranscriberConfig,
@@ -30,12 +32,12 @@ pub use embed::{Lexical, OpenAiEmbedder, OpenAiEmbedderConfig};
 pub use exam::{ExamReport, exam_edition, hold_exam};
 pub use hearing::{OpenAiTranscriber, OpenAiTranscriberConfig};
 pub use onlook::{Eyes, OpenAiOnlooker};
-pub use openai::{OpenAiCompatible, OpenAiConfig, list_models};
+pub use openai::{OpenAiCompatible, OpenAiConfig};
 pub use pictures::{Picture, PictureError, Pictures, build_pictures, is_missing_from};
 pub use recent::RecentMessages;
 pub use registry::{
-    MemorySettings, SideJob, SlotError, Slots, VoiceSetting, build_eyes, build_hearing,
-    build_onlooker, build_side_model, build_slots, build_voice,
+    ANTHROPIC, MemorySettings, OPENAI, SideJob, SlotError, Slots, VoiceSetting, build_eyes,
+    build_hearing, build_onlooker, build_side_model, build_slots, build_voice, list_models,
 };
 pub use scripted::{Scripted, ScriptedConfig};
 pub use search::{build_search, try_search};

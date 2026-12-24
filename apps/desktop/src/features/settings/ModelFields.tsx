@@ -1,10 +1,24 @@
+import type { Dialect } from "../../lib/platform";
+import { Segments } from "../../ui/Segments";
 import { CodexLogin } from "./CodexLogin";
 import type { ModelChoice, Source } from "./useModelChoice";
 import type { Lookup } from "./useModels";
 
+const DIALECTS: readonly { value: Dialect; label: string }[] = [
+  { value: "openai_compatible", label: "OpenAI 相容" },
+  { value: "anthropic_compatible", label: "Anthropic 相容" },
+];
+
+const EXAMPLES: Record<Dialect, { url: string; model: string }> = {
+  openai_compatible: { url: "https://api.example.com/v1", model: "qwen3.5:9b" },
+  anthropic_compatible: { url: "https://api.anthropic.com", model: "claude-sonnet-5-6" },
+};
+
 /** What the chosen service needs to know before it can be used. */
 export function ModelFields({ choice }: { choice: ModelChoice }) {
   const { source, codex, models, lookup, model, setModel } = choice;
+  const { dialect, setDialect } = choice;
+  const example = EXAMPLES[source === "other" ? dialect : "openai_compatible"];
   const { otherUrl, setOtherUrl, apiKey, setApiKey, hasStoredKey } = choice;
   const hasModelField = source === "codex" ? models.length > 0 : source !== "scripted";
   return (
@@ -19,12 +33,19 @@ export function ModelFields({ choice }: { choice: ModelChoice }) {
       )}
       {source === "other" && (
         <>
+          <Segments
+            role="radio"
+            label="服務的格式"
+            options={DIALECTS}
+            value={dialect}
+            onChange={setDialect}
+          />
           <label className="field">
             <span className="field-label">網址</span>
             <input
               className="input data"
               value={otherUrl}
-              placeholder="https://api.example.com/v1"
+              placeholder={example.url}
               spellCheck={false}
               onChange={(event) => setOtherUrl(event.target.value)}
             />
@@ -62,7 +83,7 @@ export function ModelFields({ choice }: { choice: ModelChoice }) {
             <input
               className="input data"
               value={model}
-              placeholder="qwen3.5:9b"
+              placeholder={example.model}
               spellCheck={false}
               onChange={(event) => setModel(event.target.value)}
             />

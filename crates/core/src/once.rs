@@ -30,7 +30,9 @@ pub(crate) async fn ask(
             match event? {
                 ModelEvent::TextDelta(text) => answer.push_str(&text),
                 ModelEvent::Completed { .. } => return Ok(answer),
-                ModelEvent::ReasoningDelta(_) | ModelEvent::ToolCall(_) => {}
+                ModelEvent::ReasoningDelta(_)
+                | ModelEvent::ToolCall(_)
+                | ModelEvent::Original(_) => {}
             }
         }
         Err(ModelError::Interrupted {
