@@ -169,8 +169,9 @@ pub enum ServerMessage {
         can_dream: bool,
     },
     /// Loki went through the latest conversations while nobody was talking.
+    /// Without a report, one that was asked for came to nothing.
     #[serde(rename = "dreamt")]
-    Dreamt { report: DreamReport },
+    Dreamt { report: Option<DreamReport> },
     #[serde(rename = "speech")]
     Speech {
         /// Base64.

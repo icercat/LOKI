@@ -6,10 +6,11 @@ use std::sync::Arc;
 use loki_core::{
     Store, StoreError, new_id,
     slots::Role,
-    store::{NewMemory, NewTurn, Outcome, Vector, fail_unfinished},
+    store::{NewChange, NewMemory, NewTurn, Outcome, Vector, fail_unfinished, pair},
 };
 use loki_protocol::{
-    ErrorKind, Stage, StepDetail, ToolRequest, TurnError, TurnStatus, TurnView, Usage,
+    DreamKind, DreamReport, ErrorKind, Stage, StepDetail, ToolRequest, TurnError, TurnStatus,
+    TurnView, Usage,
 };
 use loki_stores::{Postgres, StorageConfig, open_store};
 use tempfile::TempDir;
@@ -430,5 +431,183 @@ async fn an_answer_found_with_a_tool_is_not_remembered() {
         let waiting = store.unremembered(10).await.unwrap();
         assert_eq!(waiting.len(), 1);
         assert_eq!(waiting[0].id, other.id);
+    }
+}
+
+async fn remember(store: &dyn Store, text: &str) -> String {
+    let fact = NewMemory {
+        text,
+        turn_id: None,
+        vector: None,
+    };
+    store.add_memory(&fact).await.unwrap().unwrap().id
+}
+
+async fn known(store: &dyn Store) -> Vec<String> {
+    let mut texts: Vec<_> = store
+        .memories()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|memory| memory.text)
+        .collect();
+    texts.sort();
+    texts
+}
+
+fn merge(text: &str, originals: &[&str]) -> NewChange {
+    NewChange::Merge {
+        text: text.into(),
+        originals: originals.iter().map(|&id| id.to_owned()).collect(),
+    }
+}
+
+#[tokio::test]
+async fn a_dream_adds_what_was_said_and_each_thing_can_be_undone() {
+    for database in Database::each() {
+        let store = database.open().await;
+        assert_eq!(store.last_dream().await.unwrap(), None);
+        let conversation = store.create_conversation().await.unwrap().id;
+        let turn = accept(&*store, &conversation, "我搬到台中了").await;
+        finish(&*store, &turn, TurnStatus::Failed, "").await;
+        let again = store
+            .accept_retry(&new_id(), &turn.id, "test")
+            .await
+            .unwrap();
+        finish(&*store, &again.turn, TurnStatus::Completed, "好").await;
+        let said = store.said_since(0, 10).await.unwrap();
+        assert_eq!(said.len(), 1, "said once, answered twice");
+        assert_eq!(said[0].text, "我搬到台中了");
+
+        let add = NewChange::Add {
+            text: "住在台中\0".replace('\0', ""),
+            turn_id: said[0].turn_id.clone(),
+            quote: "搬到台中".into(),
+            at: said[0].at,
+        };
+        let gone = NewChange::Add {
+            text: "不存在".into(),
+            turn_id: "gone".into(),
+            quote: "x".into(),
+            at: 1,
+        };
+        let report = store
+            .save_dream(said[0].at, &[add.clone(), gone])
+            .await
+            .unwrap();
+        let expected = DreamReport {
+            added: 1,
+            ..DreamReport::default()
+        };
+        assert_eq!(report, expected);
+        let last = store.last_dream().await.unwrap().unwrap();
+        assert_eq!(last.heard_until, said[0].at);
+        assert!(
+            store
+                .said_since(last.heard_until, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let changes = store.dream_changes(10).await.unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].kind, DreamKind::Added);
+        assert_eq!(changes[0].memory.text, "住在台中");
+        assert_eq!(changes[0].memory.created_at, said[0].at);
+        assert_eq!(changes[0].because, "搬到台中");
+        store.undo_change(&changes[0].id).await.unwrap();
+        assert!(store.dream_changes(10).await.unwrap().is_empty());
+        assert!(matches!(
+            store.undo_change(&changes[0].id).await,
+            Err(StoreError::NotFound)
+        ));
+
+        // The quote leaves with its conversation, the fact stays.
+        store.save_dream(said[0].at, &[add]).await.unwrap();
+        store.delete_conversation(&conversation).await.unwrap();
+        assert!(store.dream_changes(10).await.unwrap().is_empty());
+        assert_eq!(known(&*store).await, ["住在台中"]);
+    }
+}
+
+#[tokio::test]
+async fn merged_memories_wait_out_of_sight_until_the_merge_is_undone() {
+    for database in Database::each() {
+        let store = database.open().await;
+        let a = remember(&*store, "a").await;
+        let b = remember(&*store, "b").await;
+        let c = remember(&*store, "c").await;
+        store
+            .save_dream(0, &[merge("ab", &[&a, &b])])
+            .await
+            .unwrap();
+        assert_eq!(known(&*store).await, ["ab", "c"]);
+        let first = store.dream_changes(10).await.unwrap().remove(0);
+        let texts: Vec<_> = first.others.iter().map(|it| it.text.as_str()).collect();
+        assert_eq!((first.kind, texts), (DreamKind::Merged, vec!["a", "b"]));
+
+        // One of them is out of sight, so it cannot be merged once more.
+        let report = store
+            .save_dream(0, &[merge("ac", &[&a, &c])])
+            .await
+            .unwrap();
+        assert_eq!(report, DreamReport::default());
+
+        // Merged again: only the last step can be taken back.
+        let second = [merge("abc", &[&first.memory.id, &c])];
+        store.save_dream(0, &second).await.unwrap();
+        assert_eq!(known(&*store).await, ["abc"]);
+        assert!(store.undo_change(&first.id).await.is_err());
+        let last = store.dream_changes(10).await.unwrap();
+        assert_eq!(last.len(), 1);
+        store.undo_change(&last[0].id).await.unwrap();
+        assert_eq!(known(&*store).await, ["ab", "c"]);
+        store.undo_change(&first.id).await.unwrap();
+        assert_eq!(known(&*store).await, ["a", "b", "c"]);
+        let apart = store.kept_apart().await.unwrap();
+        assert!(apart.contains(&pair(&b, &a)), "not merged again tomorrow");
+
+        // Forgetting what they became forgets them too.
+        store
+            .save_dream(0, &[merge("ab", &[&a, &b])])
+            .await
+            .unwrap();
+        let merged = store.dream_changes(10).await.unwrap().remove(0);
+        store.delete_memory(&merged.memory.id).await.unwrap();
+        assert_eq!(known(&*store).await, ["c"]);
+    }
+}
+
+#[tokio::test]
+async fn two_memories_that_disagree_are_only_pointed_out() {
+    for database in Database::each() {
+        let store = database.open().await;
+        let a = remember(&*store, "住在台北").await;
+        let b = remember(&*store, "住在台中").await;
+        let conflict = |other: &str| NewChange::Conflict {
+            one: a.clone(),
+            other: other.into(),
+            why: "兩個住處".into(),
+        };
+        let changes = [conflict(&b), conflict("gone")];
+        let report = store.save_dream(0, &changes).await.unwrap();
+        assert_eq!(report.conflicts, 1);
+        assert_eq!(known(&*store).await.len(), 2);
+        assert_eq!(store.kept_apart().await.unwrap(), [pair(&a, &b)]);
+        let open = store.dream_changes(10).await.unwrap().remove(0);
+        assert_eq!(open.memory.id, a);
+        assert_eq!(open.others[0].id, b);
+
+        // Both may stand, and it is not brought up again.
+        store.undo_change(&open.id).await.unwrap();
+        assert!(store.dream_changes(10).await.unwrap().is_empty());
+        assert_eq!(store.kept_apart().await.unwrap(), [pair(&a, &b)]);
+
+        // Or one of them goes, which settles it.
+        store.save_dream(0, &[conflict(&b)]).await.unwrap();
+        store.delete_memory(&a).await.unwrap();
+        assert!(store.dream_changes(10).await.unwrap().is_empty());
+        assert_eq!(known(&*store).await, ["住在台中"]);
     }
 }

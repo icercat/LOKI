@@ -2,6 +2,7 @@
 
 mod conversations;
 mod devices;
+mod dreams;
 mod memories;
 mod turns;
 
@@ -19,7 +20,11 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::error::Fail;
 
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("memories.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("schema.sql"),
+    include_str!("memories.sql"),
+    include_str!("dreams.sql"),
+];
 const CONNECTIONS: usize = 4;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// A host that just stopped may need a moment to let go.

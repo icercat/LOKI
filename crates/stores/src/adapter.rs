@@ -74,6 +74,24 @@ macro_rules! adapter {
             async fn unremembered(&self, limit: u32) -> Result<Vec<loki_protocol::TurnView>, loki_core::StoreError> {
                 Ok(<$adapter>::unremembered(self, limit)$($wait)*?)
             }
+            async fn last_dream(&self) -> Result<Option<loki_core::store::LastDream>, loki_core::StoreError> {
+                Ok(<$adapter>::last_dream(self)$($wait)*?)
+            }
+            async fn said_since(&self, since: i64, limit: u32) -> Result<Vec<loki_core::store::Said>, loki_core::StoreError> {
+                Ok(<$adapter>::said_since(self, since, limit)$($wait)*?)
+            }
+            async fn kept_apart(&self) -> Result<Vec<(String, String)>, loki_core::StoreError> {
+                Ok(<$adapter>::kept_apart(self)$($wait)*?)
+            }
+            async fn save_dream(&self, heard_until: i64, changes: &[loki_core::store::NewChange]) -> Result<loki_protocol::DreamReport, loki_core::StoreError> {
+                Ok(<$adapter>::save_dream(self, heard_until, changes)$($wait)*?)
+            }
+            async fn dream_changes(&self, limit: u32) -> Result<Vec<loki_protocol::DreamChange>, loki_core::StoreError> {
+                Ok(<$adapter>::dream_changes(self, limit)$($wait)*?)
+            }
+            async fn undo_change(&self, id: &str) -> Result<(), loki_core::StoreError> {
+                Ok(<$adapter>::undo_change(self, id)$($wait)*?)
+            }
             async fn add_device(&self, name: &str) -> Result<(loki_protocol::Device, String), loki_core::StoreError> {
                 Ok(<$adapter>::add_device(self, name)$($wait)*?)
             }

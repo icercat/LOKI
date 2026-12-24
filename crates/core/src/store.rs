@@ -3,8 +3,8 @@
 
 use async_trait::async_trait;
 use loki_protocol::{
-    Conversation, Device, ErrorKind, Stage, StepDetail, TraceStep, TurnError, TurnStatus, TurnView,
-    Usage,
+    Conversation, Device, DreamChange, DreamReport, ErrorKind, Stage, StepDetail, TraceStep,
+    TurnError, TurnStatus, TurnView, Usage,
 };
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -75,6 +75,42 @@ pub struct StoredMemory {
     /// Empty until it has been embedded.
     pub embedder: String,
     pub vector: Vec<f32>,
+}
+
+/// One message, in the user's own words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    pub turn_id: String,
+    pub text: String,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastDream {
+    pub at: i64,
+    /// Messages up to this moment have been gone through.
+    pub heard_until: i64,
+}
+
+/// What a dream wants to change. Never deletes anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewChange {
+    Add {
+        text: String,
+        /// The message that says it, and the words that do.
+        turn_id: String,
+        quote: String,
+        at: i64,
+    },
+    Merge {
+        text: String,
+        originals: Vec<String>,
+    },
+    Conflict {
+        one: String,
+        other: String,
+        why: String,
+    },
 }
 
 pub fn vector_to_bytes(values: &[f32]) -> Vec<u8> {
@@ -154,6 +190,24 @@ pub trait Store: Send + Sync {
     /// an old time or web page would pass for the present one.
     async fn unremembered(&self, limit: u32) -> Result<Vec<TurnView>, StoreError>;
 
+    async fn last_dream(&self) -> Result<Option<LastDream>, StoreError>;
+    /// What the user said after `since`, oldest first.
+    async fn said_since(&self, since: i64, limit: u32) -> Result<Vec<Said>, StoreError>;
+    /// Pairs of memories to leave alone: those that already count as disagreeing,
+    /// and those the user took apart.
+    async fn kept_apart(&self) -> Result<Vec<(String, String)>, StoreError>;
+    /// Leaves out changes to what is gone by now, and reports the rest.
+    async fn save_dream(
+        &self,
+        heard_until: i64,
+        changes: &[NewChange],
+    ) -> Result<DreamReport, StoreError>;
+    /// What can still be undone, newest first.
+    async fn dream_changes(&self, limit: u32) -> Result<Vec<DreamChange>, StoreError>;
+    /// Takes back an added memory, brings back the ones that were merged, or
+    /// lets two that disagree stand.
+    async fn undo_change(&self, id: &str) -> Result<(), StoreError>;
+
     /// Returns the device and its token. Only the token's hash is stored.
     async fn add_device(&self, name: &str) -> Result<(Device, String), StoreError>;
     async fn devices(&self) -> Result<Vec<Device>, StoreError>;
@@ -187,6 +241,16 @@ pub async fn fail_unfinished(store: &dyn Store) -> Result<usize, StoreError> {
         store.finish_turn(&turn.id, &outcome, step).await?;
     }
     Ok(unfinished.len())
+}
+
+/// The same two always make the same pair.
+pub fn pair(one: &str, other: &str) -> (String, String) {
+    let (first, second) = if one <= other {
+        (one, other)
+    } else {
+        (other, one)
+    };
+    (first.to_owned(), second.to_owned())
 }
 
 /// Where a turn with this status was when it broke off.

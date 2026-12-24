@@ -25,7 +25,7 @@ exchanges: number, source: string,
 /**
  * What dreaming did, newest first, as far as it can still be undone.
  */
-changes: Array<DreamChange>, can_dream: boolean, } } | { "type": "dreamt", "data": { report: DreamReport, } } | { "type": "speech", "data": { 
+changes: Array<DreamChange>, can_dream: boolean, } } | { "type": "dreamt", "data": { report: DreamReport | null, } } | { "type": "speech", "data": { 
 /**
  * Base64.
  */

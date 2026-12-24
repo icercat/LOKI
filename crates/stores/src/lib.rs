@@ -2,6 +2,7 @@
 
 #[macro_use]
 mod adapter;
+mod dreams;
 mod error;
 mod postgres;
 mod sqlite;

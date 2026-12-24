@@ -67,7 +67,10 @@ impl Postgres {
     pub(super) async fn memories(&self) -> Result<Vec<StoredMemory>, Fail> {
         self.client()
             .await?
-            .query(&format!("{SELECT} ORDER BY m.created_at, m.id"), &[])
+            .query(
+                &format!("{SELECT} WHERE m.replaced_by IS NULL ORDER BY m.created_at, m.id"),
+                &[],
+            )
             .await?
             .iter()
             .map(read)

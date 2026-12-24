@@ -57,7 +57,9 @@ impl Sqlite {
 
     pub(super) fn memories(&self) -> Result<Vec<StoredMemory>, Fail> {
         let connection = self.lock();
-        let mut statement = connection.prepare(&format!("{SELECT} ORDER BY m.created_at, m.id"))?;
+        let mut statement = connection.prepare(&format!(
+            "{SELECT} WHERE m.replaced_by IS NULL ORDER BY m.created_at, m.id"
+        ))?;
         let rows = statement.query_map([], read)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
