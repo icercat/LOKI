@@ -413,6 +413,7 @@ button.rail-stop[aria-pressed="true"] {
 }
 
 .ask-title {
+  overflow-wrap: anywhere;
   font-size: 14.5px;
   font-weight: 600;
   color: var(--ink);
@@ -434,6 +435,7 @@ button.rail-stop[aria-pressed="true"] {
 }
 
 .ask-who {
+  overflow-wrap: anywhere;
   font-size: 13px;
   color: var(--ink-3);
 }

@@ -147,7 +147,13 @@
   color: var(--ink);
 }
 
+.phase-head > :first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .phase-time {
+  flex: none;
   font-size: 12.5px;
   font-weight: 400;
   font-variant-numeric: tabular-nums;
