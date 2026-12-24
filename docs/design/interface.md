@@ -61,10 +61,15 @@ Two more places carry colour because it is the content: photos, and temperature,
 
 120 to 240ms, only `transform`, `opacity` and colour. Raised things sink slightly when pressed; the key of a segmented control slides. Nothing loops except the character. One other thing does: light passes over words and places that are waiting for something, sideways and never in and out. A photo that goes to the back of a pile takes 360ms, because it travels out and in again. Reduced motion removes all of it.
 
+A reply appears at an even pace, whatever the rhythm of the model: words come in softly, and the page glides along instead of jumping by lines. Scrolling up lets go of it (`src/ui/flow.ts`, `useFollow.ts`).
+
+The character walks on the lower edge of the screen or on the taskbar, now and then and never while it speaks or is held. Dropped in mid-air it falls and lands. It stands still when 四處走動 is off or motion is reduced.
+
 ## Rules
 
 - Depth must mean something. If two things do the same job, they lie at the same height.
 - No pulsing, glows, atmospheric gradients, textures, emoji icons or all-caps labels.
+- An amount of something is a 4px line with its figures beside it, such as the memory of the graphics card in the sidebar. It takes the colour for trouble only when it is nearly full, and then it says so in words.
 - Text contrast is 4.5:1 or better in both themes. Keyboard focus is always visible.
 - Icons are drawn with a 1.5px stroke.
 - Parts Loki writes are data. They are validated, never markup, and only the newest finished reply accepts input.

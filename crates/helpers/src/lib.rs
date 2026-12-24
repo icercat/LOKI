@@ -35,6 +35,8 @@ pub enum HelperError {
     Damaged(String),
     #[error("the disk is full")]
     DiskFull,
+    #[error("it is being installed or removed somewhere else")]
+    Busy,
     #[error("{0}")]
     Disk(String),
     #[error("it did not start: {0}")]

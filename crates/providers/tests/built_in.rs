@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use loki_core::slots::Recording;
-use loki_helpers::{Helper, Job, Store, default_folder};
+use loki_helpers::{Helper, Job, Store, default_folder, running};
 use loki_providers::{VoiceSetting, build_hearing, build_voice};
 
 async fn install(job: Job) {
@@ -13,6 +13,15 @@ async fn install(job: Job) {
     let begun = Instant::now();
     store.install(&helper, |_| ()).await.unwrap();
     println!("{job:?}: {} bytes in {:?}", helper.bytes(), begun.elapsed());
+}
+
+/// Any page in a browser could use a helper that answers without the key.
+async fn refuses_strangers(job: Job, path: &str) {
+    let url = format!("{}{path}", running(job).unwrap().base_url());
+    let request = reqwest::Client::new().post(url).bearer_auth("wrong");
+    let status = request.body("{}").send().await.unwrap().status();
+    println!("{job:?} with a wrong key: {status}");
+    assert_eq!(status, 401);
 }
 
 #[tokio::test]
@@ -24,6 +33,7 @@ async fn hears() {
     let begun = Instant::now();
     hearing.warm_up().await;
     println!("ready in {:?}", begun.elapsed());
+    refuses_strangers(Job::Hearing, "/audio/transcriptions").await;
     let path = std::env::var("LOKI_TEST_WAV").expect("a recording of \"good morning\"");
     let recording = Recording {
         audio: std::fs::read(path).unwrap(),
@@ -50,6 +60,7 @@ async fn speaks() {
     let begun = Instant::now();
     voice.warm_up().await;
     println!("ready in {:?}", begun.elapsed());
+    refuses_strangers(Job::Voice, "/audio/speech").await;
     let begun = Instant::now();
     let speech = voice.speak("早安。").await;
     println!("spoke in {:?}", begun.elapsed());

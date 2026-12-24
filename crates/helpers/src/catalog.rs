@@ -1,7 +1,7 @@
 //! What is fetched, from where, and what it must turn out to be. Everything is
 //! named by its hash, so a changed file at the other end is never run.
 
-use crate::{Job, vram};
+use crate::{Job, default_folder, vram};
 
 const LLAMA: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b13665";
 const CRISP: &str = "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.61";
@@ -9,6 +9,7 @@ const VOX: &str =
     "https://huggingface.co/ggml-org/VoxCPM2-GGUF/resolve/7ea3060b0878d56dc14325b24daadd18de7a943c";
 const COHERE: &str = "https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/e6ea048e799a67d0d41085ccb48d72f34a6aaecb";
 
+const CUDA: &str = "llama-b13665-cuda";
 const VOX_MODEL: &str = "VoxCPM2-Q8_0.gguf";
 const VOX_SOUND: &str = "mmproj-VoxCPM2-BF16.gguf";
 const COHERE_MODEL: &str = "cohere-transcribe-2-nano-q8_0.gguf";
@@ -63,7 +64,7 @@ fn llama(system: &str, processor: &str, has_nvidia: bool) -> Option<(&'static st
     };
     match (system, processor) {
         ("windows", "x86_64") if has_nvidia => Some(engine(
-            "llama-b13665-cuda",
+            CUDA,
             &[
                 (
                     "llama-b13665-bin-win-cuda-13.5-x64.zip",
@@ -178,7 +179,11 @@ impl Helper {
     pub fn for_this_computer(job: Job) -> Option<Self> {
         let (system, processor) = (std::env::consts::OS, std::env::consts::ARCH);
         match job {
-            Job::Voice => voice(system, processor, vram().is_some()),
+            Job::Voice => {
+                // The driver may still be starting; what was fetched is right.
+                let has_cuda = || default_folder().is_some_and(|folder| folder.join(CUDA).exists());
+                voice(system, processor, vram().is_some() || has_cuda())
+            }
             Job::Hearing => hearing(system, processor),
         }
     }

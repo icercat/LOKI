@@ -120,6 +120,11 @@ fn lock(data_dir: &Path) -> Result<File, HostError> {
     }
 }
 
+/// Whether a host runs with this data folder.
+pub fn is_in_use(data_dir: &Path) -> bool {
+    matches!(lock(data_dir), Err(HostError::InUse(_)))
+}
+
 /// Opens the database this data folder is configured to use.
 pub async fn open_configured_store(data_dir: &Path) -> Result<Arc<dyn Store>, HostError> {
     let config = HostConfig::load(data_dir)?;
@@ -312,6 +317,12 @@ impl Host {
             .is_err()
         {
             abort.abort();
+        }
+        if let Some(speaker) = &self.state.speaker {
+            speaker.rest().await;
+        }
+        if let Some(transcriber) = &self.state.transcriber {
+            transcriber.rest().await;
         }
         self.state.engine.store().release().await;
     }

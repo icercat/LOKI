@@ -1,6 +1,6 @@
 //! How full the graphics card is.
 
-use std::sync::LazyLock;
+use std::sync::OnceLock;
 
 use nvml_wrapper::Nvml;
 use serde::Serialize;
@@ -15,9 +15,16 @@ pub struct Vram {
 
 /// `None` without an NVIDIA card: other makers have no common way to ask.
 pub fn vram() -> Option<Vram> {
-    // Finding the driver takes a moment, asking it does not.
-    static DRIVER: LazyLock<Option<Nvml>> = LazyLock::new(|| Nvml::init().ok());
-    let driver = DRIVER.as_ref()?;
+    // Finding the driver takes a moment, asking it does not. One that is not
+    // there yet, soon after the start of the computer, is looked for again.
+    static DRIVER: OnceLock<Nvml> = OnceLock::new();
+    let driver = match DRIVER.get() {
+        Some(driver) => driver,
+        None => {
+            let found = Nvml::init().ok()?;
+            DRIVER.get_or_init(|| found)
+        }
+    };
     let megabytes = |bytes: u64| u32::try_from(bytes >> 20).unwrap_or(u32::MAX);
     (0..driver.device_count().ok()?)
         .filter_map(|index| {

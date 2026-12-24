@@ -5,7 +5,10 @@ use std::{
     fs::File,
     net::TcpListener,
     process::Stdio,
-    sync::{Arc, LazyLock, Mutex as Lock, PoisonError, Weak},
+    sync::{
+        Arc, LazyLock, Mutex as Lock, PoisonError, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -31,12 +34,15 @@ pub struct Running {
     key: String,
     client: Client,
     state: Mutex<Option<Started>>,
+    starts: AtomicU64,
 }
 
 struct Started {
     child: Box<dyn ChildWrapper>,
     is_ready: bool,
     since: Instant,
+    /// To tell one start from the next.
+    number: u64,
 }
 
 /// The one helper for this job in this program. It ends when the last user
@@ -75,6 +81,7 @@ impl Running {
                 .build()
                 .map_err(|error| HelperError::Start(error.to_string()))?,
             state: Mutex::default(),
+            starts: AtomicU64::new(0),
         })
     }
 
@@ -90,18 +97,24 @@ impl Running {
     /// Starts it if it does not run, and waits until it can work.
     pub async fn ready(&self) -> Result<(), HelperError> {
         let health = format!("http://127.0.0.1:{}/health", self.port);
+        let mut awaited = None;
         loop {
             // Not held while waiting, so that whoever gives up holds up nobody.
             let mut state = self.state.lock().await;
             let started = match state.as_mut() {
-                Some(started) => started,
-                None => state.insert(self.start()?),
+                Some(started) if awaited.is_none_or(|number| number == started.number) => started,
+                None if awaited.is_none() => state.insert(self.start()?),
+                // Somebody stopped it, or saw it fail. Everybody who waited
+                // trying again would load the model once for each of them.
+                _ => return Err(HelperError::Start(self.reason())),
             };
+            awaited = Some(started.number);
             if let Ok(Some(_)) = started.child.try_wait() {
                 let was_ready = started.is_ready;
                 *state = None;
                 if was_ready {
                     tracing::warn!(job = ?self.helper.job, "a helper ended and starts again");
+                    awaited = None;
                     continue;
                 }
                 return Err(HelperError::Start(self.reason()));
@@ -155,6 +168,9 @@ impl Running {
             .store
             .program(&self.helper)
             .ok_or(HelperError::Missing)?;
+        // Whatever took the port meanwhile would be handed the key.
+        TcpListener::bind(("127.0.0.1", self.port))
+            .map_err(|error| HelperError::Start(format!("its port is taken: {error}")))?;
         let folder = self.store.folder();
         let arguments = self.helper.arguments.iter().map(|argument| {
             match argument
@@ -190,6 +206,7 @@ impl Running {
             child,
             is_ready: false,
             since: Instant::now(),
+            number: self.starts.fetch_add(1, Ordering::Relaxed),
         })
     }
 }

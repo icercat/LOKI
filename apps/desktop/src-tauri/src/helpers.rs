@@ -10,10 +10,13 @@ use std::{
 
 use loki_helpers::{Helper, HelperError, Job, Store, default_folder, running};
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, State};
 use tokio::{sync::Mutex, task::JoinHandle};
 
-use crate::shell::{Session, Shell};
+use crate::{
+    shell::{Session, Shell},
+    telemetry,
+};
 
 const GIGABYTE: f64 = 1e9;
 
@@ -58,6 +61,7 @@ fn explain(error: &HelperError, missing: u64) -> String {
                 missing as f64 / GIGABYTE
             )
         }
+        HelperError::Busy => "另一個 Loki 正在安裝或移除，稍候再試".into(),
         HelperError::Unsupported => "這台電腦無法使用內建服務".into(),
         other => format!("無法安裝：{other}"),
     }
@@ -90,7 +94,7 @@ impl Downloads {
         }
     }
 
-    fn begin(&self, job: Job) {
+    fn begin(&self, app: AppHandle, job: Job) {
         let Some((helper, store)) = known(job) else {
             return;
         };
@@ -103,7 +107,9 @@ impl Downloads {
         let (count, end) = (Arc::clone(&here), Arc::clone(&problem));
         let task = tokio::spawn(async move {
             let progress = |bytes| count.store(bytes, Ordering::Relaxed);
-            if let Err(error) = store.install(&helper, progress).await {
+            let installed = store.install(&helper, progress).await;
+            telemetry::note_install(&app, installed.as_ref().err());
+            if let Err(error) = installed {
                 tracing::warn!(%error, ?job, "a helper was not installed");
                 let missing = helper.bytes().saturating_sub(store.bytes_here(&helper));
                 *end.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -144,10 +150,11 @@ pub async fn helper_status(
 
 #[tauri::command]
 pub async fn helper_install(
+    app: AppHandle,
     downloads: State<'_, Downloads>,
     job: Job,
 ) -> Result<HelperView, String> {
-    downloads.begin(job);
+    downloads.begin(app, job);
     Ok(downloads.view(job))
 }
 
@@ -168,14 +175,18 @@ pub async fn helper_remove(
     let Some((helper, store)) = known(job) else {
         return Err(explain(&HelperError::Unsupported, 0));
     };
+    // Held on to, or nobody could wait for its end.
+    let running = running(job);
     let session = shell.lock().await.leave_helper(job).await?;
-    // Its files cannot go while it runs.
-    if let Ok(running) = running(job) {
+    if let Ok(running) = running {
         running.stop().await;
     }
     store
         .remove(&helper)
         .await
-        .map_err(|error| format!("無法移除：{error}"))?;
+        .map_err(|error| match error {
+            HelperError::Busy => explain(&error, 0),
+            error => format!("無法移除，關閉其他正在執行的 Loki 後再試：{error}"),
+        })?;
     Ok(session)
 }

@@ -31,6 +31,15 @@ pub fn manage(_data_dir: &Path, command: ServiceCommand) -> Outcome {
 #[cfg(windows)]
 pub use windows::manage;
 
+/// A path as Windows programs read it from their command line, where a
+/// backslash before the closing quote would make it part of the path.
+#[cfg(any(windows, test))]
+fn quoted(path: &Path) -> String {
+    let path = path.display().to_string();
+    let ending = path.len() - path.trim_end_matches('\\').len();
+    format!("\"{path}{}\"", "\\".repeat(ending))
+}
+
 /// What Task Scheduler is told.
 #[cfg(any(windows, test))]
 fn task(user: &str, program: &Path, data_dir: &Path, listen: SocketAddr) -> String {
@@ -41,11 +50,10 @@ fn task(user: &str, program: &Path, data_dir: &Path, listen: SocketAddr) -> Stri
             .replace('>', "&gt;")
             .replace('"', "&quot;")
     };
-    let log = data_dir.join("server.log");
     let arguments = format!(
-        "--data-dir \"{}\" run --listen {listen} --log \"{}\"",
-        data_dir.display(),
-        log.display(),
+        "--data-dir {} run --listen {listen} --log {}",
+        quoted(data_dir),
+        quoted(&data_dir.join("server.log")),
     );
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
@@ -90,11 +98,14 @@ mod windows {
         time::{Duration, Instant},
     };
 
+    use loki_server::is_in_use;
+
     use super::{ServiceCommand, task};
     use crate::Outcome;
 
     const NAME: &str = "Loki host";
     const STARTING: Duration = Duration::from_secs(30);
+    const ENDING: Duration = Duration::from_secs(5);
 
     pub fn manage(data_dir: &Path, command: ServiceCommand) -> Outcome {
         match command {
@@ -148,6 +159,7 @@ mod windows {
         std::fs::create_dir_all(&folder)?;
         end_task();
         copy(&std::env::current_exe()?, &program)?;
+        check_free(&data_dir, listen.port())?;
 
         let xml = folder.join("task.xml");
         let text = task(&user()?, &program, &data_dir, listen);
@@ -185,6 +197,8 @@ mod windows {
             listen.port()
         );
         println!("Add a device with: loki-server device add <name>");
+        println!("The app on this computer connects to it like any other device,");
+        println!("unless it has a data folder of its own.");
         Ok(())
     }
 
@@ -228,6 +242,26 @@ mod windows {
         }
     }
 
+    /// With another host in the way, the new one would end at once and the
+    /// other one would answer in its place.
+    fn check_free(data_dir: &Path, port: u16) -> Result<(), String> {
+        let begun = Instant::now();
+        loop {
+            let is_taken = TcpStream::connect(("127.0.0.1", port)).is_ok();
+            let is_used = is_in_use(data_dir);
+            if !is_taken && !is_used {
+                return Ok(());
+            }
+            if begun.elapsed() > ENDING {
+                return Err(match is_used {
+                    true => format!("close the Loki that uses {} first", data_dir.display()),
+                    false => format!("another program uses port {port}; choose one with --listen"),
+                });
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
     fn wait_until_it_answers(port: u16) -> Result<(), String> {
         let begun = Instant::now();
         while begun.elapsed() < STARTING {
@@ -260,6 +294,12 @@ mod windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_root_of_a_drive_stays_one_argument() {
+        assert_eq!(quoted(Path::new(r"D:\")), r#""D:\\""#);
+        assert_eq!(quoted(Path::new(r"D:\a b")), r#""D:\a b""#);
+    }
 
     #[test]
     fn names_with_special_letters_do_not_break_the_task() {

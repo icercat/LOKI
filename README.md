@@ -128,7 +128,7 @@ Loki 能查時間、讀網頁、讀指定資料夾的檔案、記住你交代的
 ### Docker
 
 ```bash
-docker compose up -d
+LOKI_PUBLISH=8765 docker compose up -d        # 不加 LOKI_PUBLISH 時只有這台電腦能連
 docker compose exec loki loki-server model qwen3.8:27b --url http://host.docker.internal:11434/v1
 docker compose restart
 docker compose exec loki loki-server device add 筆電

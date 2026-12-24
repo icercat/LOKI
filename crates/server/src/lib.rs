@@ -13,6 +13,6 @@ pub use config::{
     load_secrets, store_secret,
 };
 pub use guard::{exam_result, examine_reviewer};
-pub use host::{Host, HostError, HostOptions, check_dream, open_configured_store};
+pub use host::{Host, HostError, HostOptions, check_dream, is_in_use, open_configured_store};
 pub use loki_stores::StorageConfig;
 pub use network::network_address;

@@ -224,3 +224,25 @@ async fn says_why_it_did_not_start() {
     let error = running.ready().await.unwrap_err().to_string();
     assert!(error.contains("no such card"), "{error}");
 }
+
+#[tokio::test]
+async fn two_programs_do_not_work_on_the_same_files() {
+    let archive = zipped("engine", b"program");
+    let server = MockServer::start().await;
+    let slow = std::time::Duration::from_millis(300);
+    for (name, bytes) in [("engine.zip", archive.as_slice()), ("model.gguf", MODEL)] {
+        let answer = ResponseTemplate::new(200).set_body_bytes(bytes);
+        serve(&server, name, answer.set_delay(slow)).await;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let (one, two) = (
+        Store::new(folder.path().to_owned()),
+        Store::new(folder.path().to_owned()),
+    );
+    let helper = helper(&server, &archive);
+    let (first, second) = tokio::join!(one.install(&helper, |_| ()), two.install(&helper, |_| ()));
+    first.unwrap();
+    second.unwrap();
+    // The second one waited and found everything there.
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}

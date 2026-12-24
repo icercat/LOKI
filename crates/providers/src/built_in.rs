@@ -63,6 +63,10 @@ impl Speaker for BuiltInSpeaker {
             tracing::warn!(%problem, "the voice did not start");
         }
     }
+
+    async fn rest(&self) {
+        self.helper.stop().await;
+    }
 }
 
 pub struct BuiltInTranscriber {
@@ -100,5 +104,9 @@ impl Transcriber for BuiltInTranscriber {
         if let Err(problem) = self.helper.ready().await {
             tracing::warn!(%problem, "the hearing did not start");
         }
+    }
+
+    async fn rest(&self) {
+        self.helper.stop().await;
     }
 }

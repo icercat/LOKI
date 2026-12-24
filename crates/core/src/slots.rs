@@ -372,6 +372,9 @@ pub trait Speaker: Send + Sync {
 
     /// Called once when the host starts, for whatever takes long.
     async fn warm_up(&self) {}
+
+    /// Called when the host stops.
+    async fn rest(&self) {}
 }
 
 /// A short recording of someone talking.
@@ -394,6 +397,9 @@ pub trait Transcriber: Send + Sync {
 
     /// Called once when the host starts, for whatever takes long.
     async fn warm_up(&self) {}
+
+    /// Called when the host stops.
+    async fn rest(&self) {}
 }
 
 /// What is on the screen right now.

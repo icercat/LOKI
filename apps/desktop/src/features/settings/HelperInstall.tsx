@@ -61,6 +61,11 @@ export function HelperInstall({ job, children }: Props) {
               {view.bytes_here > 0 ? "繼續下載" : `下載並安裝（${gigabytes(view.bytes)}）`}
             </button>
           )}
+          {!view.installed && !view.installing && view.bytes_here > 0 && (
+            <button type="button" className="button" disabled={isBusy} onClick={() => run(removeHelper)}>
+              刪除已下載的 {gigabytes(view.bytes_here)}
+            </button>
+          )}
         </div>
       )}
     </div>
