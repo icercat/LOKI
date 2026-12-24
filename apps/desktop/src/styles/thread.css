@@ -193,6 +193,11 @@ button.rail-stop[aria-pressed="true"] {
   cursor: text;
 }
 
+/* A word that has just been written. */
+.fresh {
+  animation: fade-in 260ms ease-out;
+}
+
 .prose > * + * {
   margin-top: 12px;
 }

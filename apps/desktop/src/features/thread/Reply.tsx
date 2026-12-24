@@ -1,10 +1,12 @@
 import { useMemo } from "react";
 import Markdown from "react-markdown";
 import { Components } from "../../genui/Components";
-import { splitReply } from "../../genui/parse";
 import { PictureSource } from "../../genui/pictures";
 import { fetchPicture } from "../../state/pictures";
 import { sendMessage } from "../../state/store";
+import { closeMarks } from "../../ui/flow";
+import { softenNewest } from "./fresh";
+import { useFlow } from "./useFlow";
 
 interface Props {
   turnId: string;
@@ -16,9 +18,11 @@ interface Props {
   isDone: boolean;
 }
 
+const SOFTENED = [softenNewest];
+
 /** What the model wrote: prose as Markdown, `ui` blocks as components. */
 export function Reply({ turnId, text, name, isLive, isDone }: Props) {
-  const parts = useMemo(() => splitReply(text), [text]);
+  const { parts, isFlowing } = useFlow(text, isDone);
   const pictures = useMemo(() => fetchPicture.bind(null, turnId), [turnId]);
   if (!parts.length) return null;
   return (
@@ -28,6 +32,7 @@ export function Reply({ turnId, text, name, isLive, isDone }: Props) {
         part.kind === "text" ? (
           <div className="prose" key={place}>
             <Markdown
+              rehypePlugins={isFlowing && place === parts.length - 1 ? SOFTENED : undefined}
               // Pictures would load from wherever the model points.
               disallowedElements={["img"]}
               components={{
@@ -38,7 +43,7 @@ export function Reply({ turnId, text, name, isLive, isDone }: Props) {
                 ),
               }}
             >
-              {part.text}
+              {isFlowing && place === parts.length - 1 ? closeMarks(part.text) : part.text}
             </Markdown>
           </div>
         ) : (

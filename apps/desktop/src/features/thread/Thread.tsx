@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { isDesktop, loadSettings } from "../../lib/platform";
 import { momentsOf } from "../../state/reduce";
 import { setAutomatic, useSpeech } from "../../state/speech";
@@ -10,10 +10,7 @@ import { Sprite } from "../../ui/Sprite";
 import { Composer } from "./Composer";
 import { MomentRow } from "./MomentRow";
 import { Trust } from "./Trust";
-
-/** Leaving the end takes more than returning to it, so it never flickers. */
-const LEAVE_PX = 80;
-const RETURN_PX = 24;
+import { useFollow } from "./useFollow";
 
 /** The pretend model has a scripted answer for each of these. */
 const REHEARSALS = ["你是誰？", "現在幾點？", "讀一個網頁", "假裝斷線"];
@@ -25,46 +22,8 @@ export function Thread() {
   const isScripted = useLoki((state) => state.status?.model_slot === "scripted");
   const moments = useMemo(() => momentsOf(turns), [turns]);
 
-  const scroller = useRef<HTMLDivElement>(null);
-  const following = useRef(true);
-  const [isAway, setAway] = useState(false);
-
-  const follow = (behavior: ScrollBehavior) => {
-    following.current = true;
-    setAway(false);
-    const element = scroller.current;
-    element?.scrollTo({ top: element.scrollHeight, behavior });
-  };
-
-  const onScroll = () => {
-    const element = scroller.current;
-    if (!element) return;
-    const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
-    if (distance > LEAVE_PX) following.current = false;
-    if (distance < RETURN_PX) following.current = true;
-    setAway(!following.current);
-  };
-
   const newest = moments.at(-1)?.position;
-  // Opening a conversation or sending a message always shows the end.
-  // Runs on purpose when these change: these are the triggers
-  useLayoutEffect(() => follow("instant"), [openId, loaded, newest]);
-  // Runs on purpose when these change: every update may grow the page
-  useLayoutEffect(() => {
-    if (following.current) follow("instant");
-  }, [turns]);
-
-  // A panel opening or a card growing must not push the end out of sight.
-  useEffect(() => {
-    const element = scroller.current;
-    if (!element || typeof ResizeObserver === "undefined") return;
-    const watcher = new ResizeObserver(() => {
-      if (following.current) follow("instant");
-    });
-    watcher.observe(element);
-    for (const child of element.children) watcher.observe(child);
-    return () => watcher.disconnect();
-  }, [openId, loaded, newest]);
+  const { scroller, onScroll, isAway, toEnd } = useFollow([openId, loaded, newest], turns);
 
   if (!openId) return <main className="thread" />;
 
@@ -93,7 +52,7 @@ export function Thread() {
           <button
             type="button"
             className="button button-small to-latest"
-            onClick={() => follow("smooth")}
+            onClick={toEnd}
           >
             <Icon name="down" size={16} />
             最新訊息
