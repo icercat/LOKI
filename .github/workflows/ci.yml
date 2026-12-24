@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@v5
       - run: docker compose up --build --detach --wait --wait-timeout 60
       - run: docker compose exec -T loki loki-server device add laptop
-      - run: curl -fsS http://127.0.0.1:8765/health
+      - run: curl -fsS http://127.0.0.1:25654/health
       - name: It ends when told to
         run: |
           time docker compose stop --timeout 10

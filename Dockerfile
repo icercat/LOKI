@@ -11,9 +11,9 @@ RUN apt-get update \
  && install -d -o loki -g loki /data
 COPY --from=build /src/target/release/loki-server /usr/local/bin/loki-server
 USER loki
-ENV LOKI_DATA_DIR=/data LOKI_LISTEN=0.0.0.0:8765
+ENV LOKI_DATA_DIR=/data LOKI_LISTEN=0.0.0.0:25654
 VOLUME /data
-EXPOSE 8765
-HEALTHCHECK --interval=30s --timeout=3s --start-period=10s CMD curl -fsS http://127.0.0.1:8765/health
+EXPOSE 25654
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s CMD curl -fsS http://127.0.0.1:25654/health
 ENTRYPOINT ["loki-server"]
 CMD ["run"]

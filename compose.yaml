@@ -8,8 +8,8 @@ services:
     image: loki-server
     restart: unless-stopped
     ports:
-      # For this computer only. LOKI_PUBLISH=8765 lets the network in, unencrypted.
-      - "${LOKI_PUBLISH:-127.0.0.1:8765}:8765"
+      # For this computer only. LOKI_PUBLISH=25654 lets the network in, unencrypted.
+      - "${LOKI_PUBLISH:-127.0.0.1:25654}:25654"
     volumes:
       - loki-data:/data
     extra_hosts:

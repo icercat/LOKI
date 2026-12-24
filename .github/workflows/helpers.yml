@@ -1,4 +1,4 @@
-name: Voice and hearing
+name: Voice, hearing and memory
 
 on:
   workflow_dispatch:
@@ -8,6 +8,8 @@ on:
       - crates/providers/src/built_in.rs
       - crates/providers/src/speech/**
       - crates/providers/tests/built_in.rs
+      - crates/providers/src/embed/**
+      - crates/providers/tests/embed_quality.rs
       - .github/workflows/helpers.yml
 
 permissions:
@@ -17,7 +19,7 @@ concurrency:
   group: helpers-${{ github.ref }}
 
 jobs:
-  # Fetches the voice and the hearing as the app does, and uses them. There is no
+  # Fetches the voice, the hearing and the memory as the app does, and uses them. There is no
   # graphics card here, so this shows that they work, not how fast they are.
   helpers:
     runs-on: windows-latest
@@ -50,6 +52,7 @@ jobs:
               echo "[profile.dev.package.$name]"; echo 'opt-level = 3'
             done; } > target/quick.toml
       - run: cargo test --config target/quick.toml -p loki-providers --test built_in --locked -- --ignored --nocapture hears
+      - run: cargo test --config target/quick.toml -p loki-providers --test embed_quality --locked -- --ignored --nocapture
       - run: cargo test --config target/quick.toml -p loki-providers --test built_in --locked -- --ignored --nocapture speaks
       - name: What they said
         if: failure()
