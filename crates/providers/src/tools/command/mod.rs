@@ -1,6 +1,8 @@
 //! Runs commands on this computer, each with a reason. Whether one may run is
 //! decided before it gets here.
 
+#[rustfmt::skip]
+mod familiar;
 mod risk;
 mod shell;
 
@@ -46,6 +48,23 @@ struct Ask {
     reason: String,
     #[serde(default)]
     folder: Option<PathBuf>,
+}
+
+/// Room that would push the rest of a command out of sight.
+fn is_stretched(command: &str) -> bool {
+    let blank_lines = command
+        .lines()
+        .map(|line| line.trim().is_empty())
+        .fold((0, 0), |(run, most), is_blank| {
+            let run = if is_blank { run + 1 } else { 0 };
+            (run, most.max(run))
+        })
+        .1;
+    let widest = command
+        .split(|char: char| !char.is_whitespace() || char == '\n')
+        .map(|gap| gap.chars().count())
+        .max();
+    blank_lines > 2 || widest > Some(80)
 }
 
 /// Characters that make a command look like another one: controls, and marks
@@ -95,11 +114,21 @@ impl RunCommand {
         if command.chars().chain(reason.chars()).any(is_deceiving) {
             return refuse("command: must not contain invisible or control characters");
         }
+        if is_stretched(command) {
+            return refuse("command: must not contain long empty stretches");
+        }
+        // Services that show a model's thinking part it from the answer with this.
+        if [command, reason]
+            .iter()
+            .any(|text| text.contains("</think"))
+        {
+            return refuse("command: must not contain </think>");
+        }
         if reason.chars().filter(|char| char.is_alphanumeric()).count() < 4 {
             return refuse("reason: say in one sentence what this is for, then ask again");
         }
-        let folder = match folder {
-            Some(folder) if !folder.as_os_str().is_empty() => self.folders.resolve(&folder)?,
+        let folder = match &folder {
+            Some(folder) if !folder.as_os_str().is_empty() => self.folders.resolve(folder)?,
             _ => self.folders.all()[0].clone(),
         };
         if !folder.is_dir() {
@@ -159,6 +188,11 @@ impl Tool for RunCommand {
 
     async fn call(&self, arguments: Value) -> Result<ToolOutput, ToolError> {
         let (proposal, folder) = self.proposal(&arguments)?;
+        // The engine passes on the folder that was shown, links followed.
+        let shown = arguments["folder"].as_str().unwrap_or_default();
+        if !shown.is_empty() && shown != proposal.folder {
+            return Err(ToolError("folder: it leads somewhere else now".into()));
+        }
         let done = shell::run(&proposal.command, &folder, &self.hidden, LIMIT)
             .await
             .map_err(|error| ToolError(format!("could not start: {error}")))?;

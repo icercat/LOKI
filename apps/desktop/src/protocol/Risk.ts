@@ -3,4 +3,4 @@
 /**
  * Why a command is asked about every single time.
  */
-export type Risk = "deletes" | "admin" | "installs" | "network" | "secrets" | "hidden" | "own";
+export type Risk = "deletes" | "admin" | "installs" | "network" | "secrets" | "hidden" | "own" | "unfamiliar";

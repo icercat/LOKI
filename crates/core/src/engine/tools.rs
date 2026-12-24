@@ -9,7 +9,7 @@ use super::{Engine, EngineError, Event, permit::Decision};
 use crate::{
     components::{GUIDE, fits},
     memory::{MemoryError, Recalled, day_of},
-    now_ms,
+    new_id, now_ms,
     slots::{MemoryNote, Permission, Tool, ToolCall, ToolSpec},
 };
 
@@ -138,8 +138,10 @@ impl Engine {
             written => written,
         };
         let arguments = serde_json::from_str::<Value>(written);
-        let request = ToolRequest {
-            call_id: call.id.clone(),
+        let mut request = ToolRequest {
+            // Some services give every first call the same name, and an answer
+            // must never reach another question.
+            call_id: new_id(),
             name: call.name.clone(),
             arguments: arguments
                 .as_ref()
@@ -154,6 +156,15 @@ impl Engine {
                 Err(error) => Err(error.to_string()),
             },
         };
+        let permitted = permitted.map(|(tool, arguments, permission)| match &permission {
+            // What is shown, kept and run is what was checked.
+            Permission::Both(proposal) => {
+                request.arguments = proposal.arguments(arguments);
+                (tool, request.arguments.clone(), permission)
+            }
+            _ => (tool, arguments, permission),
+        });
+        let call_id = request.call_id.clone();
         let needs_approval = permitted
             .as_ref()
             .is_ok_and(|(_, _, permission)| *permission != Permission::Free);
@@ -185,7 +196,7 @@ impl Engine {
         self.step(
             turn,
             StepDetail::ToolFinished {
-                call_id: call.id.clone(),
+                call_id,
                 outcome,
                 output: output.clone(),
             },

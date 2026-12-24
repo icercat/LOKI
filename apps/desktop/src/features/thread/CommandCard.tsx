@@ -10,20 +10,13 @@ import { Icon } from "../../ui/Icon";
 const COPIED_MS = 2_000;
 const NO_STEPS: readonly TraceStep[] = [];
 
-/** Why this one needs a closer look, if anything stands out. */
-function cautionOf({ risk, doubt }: Question): string | null {
-  if (risk) return RISKS[risk];
-  if (doubt === "") return "審查沒有結果，請自行判斷";
-  return doubt;
-}
-
 /** A command that waits for a yes: first why, then exactly what. */
 export function CommandCard({ turn, question }: { turn: TurnView; question: Question }) {
   const [isAnswered, setAnswered] = useState(false);
   const name = useTheme((state) => state.theme.name);
   const isOwner = useLoki((state) => state.welcome?.owner === true);
   const { reason, folder, detail } = explainTool(question);
-  const caution = cautionOf(question);
+  const { risk, doubt } = question;
 
   const answer = async (allow: boolean, isLasting = false) => {
     setAnswered(true);
@@ -48,8 +41,18 @@ export function CommandCard({ turn, question }: { turn: TurnView; question: Ques
             <span className="data">{folder}</span>
           </p>
         )}
-        {question.risk && question.doubt && <Caution text={question.doubt} />}
-        {caution && <Caution text={caution} />}
+        {risk && (
+          <p className={risk === "unfamiliar" ? "ask-note" : "ask-note is-caution"}>
+            <Icon name="alert" size={14} />
+            {RISKS[risk]}
+          </p>
+        )}
+        {doubt !== null && (
+          <p className="ask-note">
+            <Icon name="shield" size={14} />
+            {doubt || "審查沒有結果，請自行判斷"}
+          </p>
+        )}
       </div>
       <div className="panel-foot ask-actions">
         <button
@@ -80,15 +83,6 @@ export function CommandCard({ turn, question }: { turn: TurnView; question: Ques
         </button>
       </div>
     </div>
-  );
-}
-
-function Caution({ text }: { text: string }) {
-  return (
-    <p className="ask-note is-caution">
-      <Icon name="alert" size={14} />
-      <span>{text}</span>
-    </p>
   );
 }
 

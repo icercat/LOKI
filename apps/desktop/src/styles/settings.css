@@ -468,3 +468,9 @@
   color: var(--ink);
   overflow-wrap: anywhere;
 }
+
+.settings-section > .setting-note + .rows,
+.settings-form + .setting-note,
+.settings-form + .settings-error {
+  margin-top: 10px;
+}

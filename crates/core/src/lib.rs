@@ -13,7 +13,7 @@ pub use engine::{
     Engine, EngineError, EngineSettings, Event, Guard, Origin, Parts, Reply, Snapshot,
 };
 pub use memory::Memories;
-pub use review::ModelReviewer;
+pub use review::{ModelReviewer, REVIEW_RULES};
 pub use store::{Store, StoreError};
 
 use std::time::{SystemTime, UNIX_EPOCH};

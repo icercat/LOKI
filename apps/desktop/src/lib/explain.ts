@@ -95,6 +95,7 @@ export const RISKS: Record<Risk, string> = {
   secrets: "可能讀取金鑰或密碼",
   hidden: "有一部分內容無法從指令看出來",
   own: "可能動到 Loki 自己的資料",
+  unfamiliar: "不在常用指令清單中",
 };
 
 export const VERDICTS: Record<Verdict, string> = {

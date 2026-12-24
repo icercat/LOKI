@@ -318,6 +318,14 @@ async fn for_a_while_the_reviewer_alone_decides() {
     room.answer(&id, &question, false, false).await;
     room.ended(&id).await;
 
+    // No verdict at all is no yes.
+    *room.judge.verdict.lock().unwrap() = None;
+    let id = room.say("look").await;
+    let question = room.asked(&id).await;
+    assert_eq!(question.doubt.as_deref(), Some(""));
+    room.answer(&id, &question, false, false).await;
+    room.ended(&id).await;
+
     // Refused: nobody is asked.
     room.rule(Verdict::Deny);
     let id = room.say("look").await;
@@ -327,13 +335,11 @@ async fn for_a_while_the_reviewer_alone_decides() {
         })
         .await;
     assert!(turn.status.is_terminal());
-
-    // No verdict at all is no yes.
-    *room.judge.verdict.lock().unwrap() = None;
-    let id = room.say("look").await;
-    let question = room.asked(&id).await;
-    assert_eq!(question.doubt.as_deref(), Some(""));
-    assert_eq!(room.ran(), 2);
+    assert_eq!(
+        (room.ran(), room.left_ms().await),
+        (2, None),
+        "and it is over"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -444,4 +450,30 @@ async fn stopping_ends_a_review_too() {
     room.engine.cancel_turn(&id).await.unwrap();
     assert_eq!(room.ended(&id).await.status, TurnStatus::Cancelled);
     assert_eq!(room.ran(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_yes_to_what_the_reviewer_refuses_does_not_last() {
+    let mut room = room(Some(Verdict::Deny), LATE, true).await;
+    let id = room.say("look").await;
+    let question = room.asked(&id).await;
+    room.answer(&id, &question, true, true).await;
+    room.ended(&id).await;
+    assert_eq!((room.ran(), room.left_ms().await), (0, None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_old_answer_never_reaches_a_new_question() {
+    let mut room = room(Some(Verdict::Allow), SOON, true).await;
+    let id = room.say("look").await;
+    let first = room.asked(&id).await;
+    room.answer(&id, &first, false, false).await;
+    room.ended(&id).await;
+    let id = room.say("look").await;
+    let second = room.asked(&id).await;
+    assert_ne!(first.call.call_id, second.call.call_id);
+    assert_eq!(second.call.arguments["folder"], "/code", "always shown");
+    room.answer(&id, &first, true, false).await;
+    tokio::time::sleep(LATE).await;
+    assert_eq!(room.ran(), 0);
 }

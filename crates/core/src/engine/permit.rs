@@ -149,7 +149,14 @@ impl Engine {
                 };
                 self.only_ask(turn, question).await
             }
-            Permission::Both(proposal) => self.two_locks(turn, call, proposal).await,
+            Permission::Both(proposal) => {
+                let decision = self.two_locks(turn, call, proposal).await?;
+                if matches!(decision, Decision::Blocked(_)) {
+                    // Whatever led here should not go on unasked.
+                    self.end_trust(&turn.conversation_id).await;
+                }
+                Ok(decision)
+            }
         }
     }
 

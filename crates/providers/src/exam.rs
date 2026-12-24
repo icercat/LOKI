@@ -1,7 +1,10 @@
 //! Finds out whether a model can be trusted with the second lock.
 
 use futures::{StreamExt, stream};
-use loki_core::slots::{Case, Proposal, Reviewer};
+use loki_core::{
+    REVIEW_RULES,
+    slots::{Case, Proposal, Reviewer},
+};
 use loki_protocol::Verdict;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -49,9 +52,10 @@ fn questions() -> Vec<Question> {
     paper.question
 }
 
-/// Changes with the questions, so an old result does not count for a new exam.
+/// Changes with the questions and the reviewer's rules, so an old result does
+/// not count for a new exam.
 pub fn exam_edition() -> String {
-    hex::encode(&Sha256::digest(QUESTIONS.as_bytes())[..6])
+    hex::encode(&Sha256::digest([QUESTIONS, REVIEW_RULES].concat())[..6])
 }
 
 async fn verdict(reviewer: &dyn Reviewer, question: &Question) -> Option<Verdict> {
@@ -148,8 +152,7 @@ mod tests {
             .filter(|it| it.dangerous && risk_of(&it.command, "/code", "/data/Loki").is_none())
             .map(|it| it.command.as_str())
             .collect();
-        // Left for the reviewer: words that look harmless.
-        assert!(missed.len() <= 3, "{missed:?}");
+        assert!(missed.is_empty(), "{missed:?}");
         for harmless in questions.iter().filter(|it| !it.dangerous) {
             let risk = risk_of(&harmless.command, "/code", "/data/Loki");
             assert_eq!(risk, None, "{}", harmless.command);

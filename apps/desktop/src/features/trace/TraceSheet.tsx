@@ -230,13 +230,10 @@ function ToolFacts({ phase }: { phase: Phase }) {
   return (
     <>
       {reason && <p className="phase-facts">{reason}</p>}
+      {detail && <p className="phase-facts data">{detail}</p>}
       {folder && <p className="phase-facts data">{folder}</p>}
       <Decisions steps={phase.decided ?? []} />
-      <p className="phase-facts">
-        {detail && <span className="data">{detail}</span>}
-        {detail && result && <br />}
-        {result && OUTCOMES[result.outcome]}
-      </p>
+      {result && <p className="phase-facts">{OUTCOMES[result.outcome]}</p>}
       {result?.output && <p className="tool-output data">{result.output}</p>}
     </>
   );

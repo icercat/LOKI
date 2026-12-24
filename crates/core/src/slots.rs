@@ -259,6 +259,22 @@ pub struct Proposal {
     pub risk: Option<Risk>,
 }
 
+impl Proposal {
+    /// The arguments of the call, saying exactly what was checked.
+    pub fn arguments(&self, mut written: Value) -> Value {
+        if let Some(fields) = written.as_object_mut() {
+            for (name, value) in [
+                ("command", &self.command),
+                ("folder", &self.folder),
+                ("reason", &self.reason),
+            ] {
+                fields.insert(name.into(), value.as_str().into());
+            }
+        }
+        written
+    }
+}
+
 /// What has to happen before a call may run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Permission {

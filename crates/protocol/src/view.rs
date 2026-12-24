@@ -154,6 +154,8 @@ pub enum Risk {
     Hidden,
     /// Touches Loki's own data.
     Own,
+    /// Nothing known against it, but not on the list of everyday commands.
+    Unfamiliar,
 }
 
 /// A tool request that waits for the user.

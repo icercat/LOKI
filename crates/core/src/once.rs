@@ -42,6 +42,9 @@ pub(crate) async fn ask(
         .map_err(|_| ModelError::TimedOut {
             phase: TimeoutPhase::Idle,
         })??;
-    let said = answer.rsplit("</think>").next().unwrap_or_default();
+    // Only the first one ends the thinking; a later one is part of the answer.
+    let said = answer
+        .split_once("</think>")
+        .map_or(answer.as_str(), |(_, said)| said);
     Ok(said.trim().to_owned())
 }

@@ -424,8 +424,9 @@ button.rail-stop[aria-pressed="true"] {
   color: var(--ink-3);
 }
 
+/* All of it, however long: what is out of sight cannot be agreed to. */
 .ask-command {
-  max-height: 220px;
+  max-height: none;
   margin: 0;
   line-height: 1.6;
   white-space: pre-wrap;
