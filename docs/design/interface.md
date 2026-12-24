@@ -46,6 +46,8 @@ The accent is for send, what is switched on, the highlighted value of a chart an
 - Your message is a raised bubble on the right. Loki's reply is plain text on the sheet; only its parts are cards.
 - When a message was tried more than once, its attempts stand on a hairline above the reply. Each opens its trace.
 - The character stands by the newest answer and says what it is doing.
+- A command is shown in full, with its reason first and the folder it runs in. What the app finds risky is red; what the reviewer doubts is a line of its own.
+- What a dream changed lies in the memory page. Two memories that disagree share one well: delete one, or keep both.
 
 ## Motion
 
