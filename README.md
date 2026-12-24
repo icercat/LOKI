@@ -36,7 +36,7 @@ Loki 能查時間、讀網頁、讀指定資料夾的檔案、記住你交代的
 把檔案附在訊息裡，或到「設定 → 檔案」加入資料夾，Loki 就能讀文字檔、PDF、Word、Excel 和 PowerPoint，也能依名稱或內容尋找。圖片要用看得懂圖片的模型。
 
 - 讀資料夾裡的檔案不會再問你；其他地方的檔案讀不到
-- 開啟「可以修改檔案」後，每次修改前會先列出哪幾行不同，你同意才寫入，也可以在這段對話裡允許 15 分鐘。只能改文字檔，隱藏的檔案和資料夾不能改
+- 開啟「可以修改檔案」後，每次修改前會先列出哪幾行不同，你同意才寫入，也可以在這段對話裡允許 15 分鐘。會自己執行的檔案（例如 `.ps1`、`package.json`）每次都會問。只能改文字檔，隱藏的檔案和資料夾不能改
 - 修改前的檔案會留一份在資料位置的 `before/`，最多留最近的 200 份
 - 附加的檔案每個最多 20 MB，刪除對話時一起刪除
 - 掃描的 PDF 只有圖片，讀不到文字
@@ -139,33 +139,49 @@ Loki 會自己搜尋網路，再讀找到的網頁。到「設定 → 搜尋」�
 
 ### Windows
 
-下載 `loki-server.exe`，以系統管理員身分開啟終端機：
+把 `loki-server.exe` 和 `loki-tray.exe` 放在同一個資料夾，打開 `loki-tray.exe`。第一次會先出現設定選單，選好聊天模型就能開始用。
+
+之後從工作列的圖示就能看出 Loki 有沒有執行，也能更改設定、新增裝置、重新啟動或停止。「關閉圖示」不會停止 Loki。
+
+**隨 Windows 啟動**：以系統管理員身分開啟終端機，執行 `.\loki-server.exe setup`，選「隨 Windows 啟動」。之後不必有人登入，Loki 也會執行，防火牆只對「私人」網路開放。在同一個地方可以關閉，對話和設定會留下。
+
+**讓其他裝置連線**：在設定選單的「其他裝置」開放私人網路，再用「新增裝置」取得位址和權杖。
+
+這台電腦若也裝了桌面 App，兩者預設用同一個資料夾，不能同時開；用 `--data-dir` 分開。
+
+### 用指令設定
+
+寫腳本時可以直接用指令，更改在重新啟動後生效：
 
 ```powershell
-.\loki-server.exe model                      # 列出 Ollama 的模型
-.\loki-server.exe model qwen3.8:27b          # 選一個；其他服務加 --url，ChatGPT 加 --codex
-.\loki-server.exe install memory             # 依意思回想
-.\loki-server.exe install voice              # 需要朗讀時
-.\loki-server.exe service install            # 立即啟動，之後隨 Windows 啟動
-.\loki-server.exe device add 筆電            # 顯示位址和權杖
+.\loki-server.exe status                      # 有沒有執行、位址、開了哪些功能
+.\loki-server.exe model                       # 列出 Ollama 的模型
+.\loki-server.exe model qwen3.8:27b           # 選一個；其他服務加 --url，ChatGPT 加 --codex
+.\loki-server.exe install memory              # 依意思回想；朗讀用 voice，聽寫用 hearing
+.\loki-server.exe config get search.kind
+.\loki-server.exe config set server.listen 0.0.0.0:25654
+.\loki-server.exe config set search "{ kind = 'searxng', base_url = 'http://127.0.0.1:8080' }"
+.\loki-server.exe restart                     # 停止用 stop
+.\loki-server.exe device add 筆電             # 顯示位址和權杖
+.\loki-server.exe service install             # 隨 Windows 啟動，移除用 service uninstall
 ```
 
-不必有人登入，Loki 也會執行。防火牆只對「私人」網路開放。`service uninstall` 移除，對話和設定會留下。這台電腦若也裝了桌面 App，兩者預設用同一個資料夾，不能同時開；用 `--data-dir` 分開。
+`config set` 不接受無法啟動的設定，也不接受金鑰。金鑰寫在資料位置的 `.env`。
 
 ### Docker
 
 ```bash
 LOKI_PUBLISH=25654 docker compose up -d        # 不加 LOKI_PUBLISH 時只有這台電腦能連
-docker compose exec loki loki-server model qwen3.8:27b --url http://host.docker.internal:11434/v1
-docker compose restart
-docker compose exec loki loki-server device add 筆電
+docker compose exec loki loki-server setup     # 設定選單
 ```
+
+Ollama 在同一台電腦上時，在「聊天模型」選「其他服務」，填 `http://host.docker.internal:11434/v1`。
 
 映像檔不含內建語音。
 
 ### 連線
 
-在另一台裝置打開「設定 → 主機與裝置 → 另一台主機」，填入位址和權杖。
+在另一台電腦打開「設定 → 主機與裝置 → 另一台主機」，選擇找到的主機，再填入權杖。同一個網路上的裝置看得到主機的電腦名稱；不同網路或 Docker 裡的主機不會出現在清單，請自己輸入位址。
 
 ## 使用統計
 
@@ -184,6 +200,7 @@ macOS 在 `~/Library/Application Support/Loki`，Windows 在 `%APPDATA%\Loki`。
 | `voices/` | 依描述產生的聲音樣本 |
 | `inbox/` | 附加在對話裡的檔案 |
 | `before/` | Loki 修改前的檔案 |
+| `server.log` | 專用主機的執行紀錄 |
 | `usage.json` | 還沒送出的使用統計，只有同意時才有 |
 | `.env` | 模型的 API 金鑰、PostgreSQL 網址 |
 

@@ -10,19 +10,57 @@ mod turns;
 use std::{
     path::Path,
     sync::{Mutex, MutexGuard, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use rusqlite::Connection;
+use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
 use crate::error::Fail;
 use loki_core::StoreError;
 
+/// How long another process may take with the file.
+const PATIENCE: Duration = Duration::from_secs(5);
 const MIGRATIONS: &[&str] = &[
     include_str!("schema.sql"),
     include_str!("memories.sql"),
     include_str!("dreams.sql"),
 ];
+
+fn version_of(connection: &Connection) -> rusqlite::Result<usize> {
+    connection.pragma_query_value(None, "user_version", |row| row.get(0))
+}
+
+/// `busy_timeout` does not cover this change of a new file: when two make it
+/// at once, one of them is refused right away.
+fn log_ahead(connection: &Connection) -> rusqlite::Result<()> {
+    let begun = Instant::now();
+    loop {
+        match connection.pragma_update(None, "journal_mode", "WAL") {
+            Err(error)
+                if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && begun.elapsed() < PATIENCE =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            done => return done,
+        }
+    }
+}
+
+/// Holds the file from the first look on: another process, such as one that
+/// adds a device, may be opening a new one at the same moment.
+fn migrate(connection: &mut Connection) -> Result<(), Fail> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version = version_of(&transaction)?;
+    if version > MIGRATIONS.len() {
+        return Err(StoreError::TooNew.into());
+    }
+    for sql in &MIGRATIONS[version..] {
+        transaction.execute_batch(sql)?;
+    }
+    transaction.pragma_update(None, "user_version", MIGRATIONS.len())?;
+    Ok(transaction.commit()?)
+}
 
 pub struct Sqlite {
     connection: Mutex<Connection>,
@@ -40,21 +78,13 @@ impl Sqlite {
     }
 
     fn prepare(mut connection: Connection) -> Result<Self, Fail> {
-        connection.busy_timeout(Duration::from_secs(5))?;
-        connection.pragma_update(None, "journal_mode", "WAL")?;
+        connection.busy_timeout(PATIENCE)?;
+        log_ahead(&connection)?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
 
-        let version: usize =
-            connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > MIGRATIONS.len() {
-            return Err(StoreError::TooNew.into());
-        }
-        for (index, sql) in MIGRATIONS.iter().enumerate().skip(version) {
-            let transaction = connection.transaction()?;
-            transaction.execute_batch(sql)?;
-            transaction.pragma_update(None, "user_version", index + 1)?;
-            transaction.commit()?;
+        if version_of(&connection)? != MIGRATIONS.len() {
+            migrate(&mut connection)?;
         }
         Ok(Self {
             connection: Mutex::new(connection),
@@ -80,3 +110,24 @@ impl Sqlite {
 }
 
 adapter!(Sqlite;);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn several_can_open_a_new_file_at_once() {
+        for _ in 0..20 {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("loki.db");
+            std::thread::scope(|scope| {
+                let opening: Vec<_> = (0..4)
+                    .map(|_| scope.spawn(|| Sqlite::open(&path).map(|_| ())))
+                    .collect();
+                for opened in opening {
+                    opened.join().unwrap().unwrap();
+                }
+            });
+        }
+    }
+}

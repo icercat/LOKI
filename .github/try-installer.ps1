@@ -21,11 +21,7 @@ foreach ($second in 1..60) {
 }
 Start-Sleep 5
 
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-$area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$picture = [System.Drawing.Bitmap]::new($area.Width, $area.Height)
-[System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
-$picture.Save((Join-Path $PWD "target/loki-window.png"))
+./.github/screenshot.ps1 target/loki-window.png
 
 if (-not $isReady) { throw "The window never reached the host" }
 if ($app.HasExited) { throw "The app closed by itself with code $($app.ExitCode)" }

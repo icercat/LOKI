@@ -13,7 +13,7 @@ use thiserror::Error;
 use toml::Table;
 use toml_edit::{DocumentMut, Item};
 
-const CONFIG_FILE: &str = "config.toml";
+pub(crate) const CONFIG_FILE: &str = "config.toml";
 const PERSONALITY_FILE: &str = "personality.md";
 /// API keys live here, beside the config file, readable by the owner only.
 pub const SECRETS_FILE: &str = ".env";
@@ -152,39 +152,66 @@ impl HostConfig {
     pub fn load(data_dir: &Path) -> Result<Self, ConfigError> {
         let path = Self::path(data_dir);
         let text = read_or_create(&path, DEFAULT_CONFIG)?;
-        toml::from_str(&text).map_err(|error| ConfigError::Invalid {
-            message: error.message().to_owned(),
-            path,
-        })
+        Self::parse(&path, &text)
+    }
+
+    /// The same, but a folder that nobody has used yet stays as it is.
+    pub fn look(data_dir: &Path) -> Result<Self, ConfigError> {
+        Self::parse(&Self::path(data_dir), &current_text(data_dir)?)
+    }
+
+    pub(crate) fn parse(path: &Path, text: &str) -> Result<Self, ConfigError> {
+        toml::from_str(text).map_err(|error| invalid(path, error.message()))
     }
 
     /// Replaces one table, such as `[model]`, and leaves the rest of the file,
     /// comments included, as the owner wrote it.
     pub fn replace_table(data_dir: &Path, name: &str, table: &Table) -> Result<(), ConfigError> {
         let path = Self::path(data_dir);
-        let invalid = |message: String| ConfigError::Invalid {
-            path: path.clone(),
-            message,
-        };
-        let text = read_or_create(&path, DEFAULT_CONFIG)?;
-        let mut document: DocumentMut = text
-            .parse()
-            .map_err(|error: toml_edit::TomlError| invalid(error.message().to_owned()))?;
-        let replacement: DocumentMut = toml::to_string(table)
-            .map_err(|error| invalid(error.to_string()))?
-            .parse()
-            .map_err(|error: toml_edit::TomlError| invalid(error.message().to_owned()))?;
-
-        let mut table = replacement.as_table().clone();
-        if let Some(current) = document.get(name).and_then(Item::as_table) {
-            *table.decor_mut() = current.decor().clone();
-            if let Some(position) = current.position() {
-                table.set_position(position);
-            }
-        }
-        document[name] = Item::Table(table);
-        write_whole(&path, &document.to_string(), false)
+        let text = with_table(&path, &current_text(data_dir)?, name, table)?;
+        write_whole(&path, &text, false)
     }
+}
+
+fn invalid(path: &Path, message: &str) -> ConfigError {
+    ConfigError::Invalid {
+        path: path.to_owned(),
+        message: message.to_owned(),
+    }
+}
+
+/// What the config file says, or would say on first run.
+pub(crate) fn current_text(data_dir: &Path) -> Result<String, ConfigError> {
+    let path = HostConfig::path(data_dir);
+    match fs::read_to_string(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(DEFAULT_CONFIG.to_owned()),
+        read => read.map_err(io_error(&path)),
+    }
+}
+
+pub(crate) fn document(path: &Path, text: &str) -> Result<DocumentMut, ConfigError> {
+    text.parse()
+        .map_err(|error: toml_edit::TomlError| invalid(path, error.message()))
+}
+
+/// The text of a config file with one table replaced.
+pub(crate) fn with_table(
+    path: &Path,
+    text: &str,
+    name: &str,
+    table: &Table,
+) -> Result<String, ConfigError> {
+    let mut whole = document(path, text)?;
+    let table = toml::to_string(table).map_err(|error| invalid(path, &error.to_string()))?;
+    let mut table = document(path, &table)?.as_table().clone();
+    if let Some(current) = whole.get(name).and_then(Item::as_table) {
+        *table.decor_mut() = current.decor().clone();
+        if let Some(position) = current.position() {
+            table.set_position(position);
+        }
+    }
+    whole[name] = Item::Table(table);
+    Ok(whole.to_string())
 }
 
 /// Writes beside the file first, so a crash never leaves half of it.

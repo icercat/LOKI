@@ -5,7 +5,7 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{Router, routing::get};
@@ -25,12 +25,14 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     config::{ConfigError, HostConfig, load_personality, load_secrets, secret_from},
+    discovery::Answering,
     guard::build_guard,
     inbox::Inbox,
     socket,
 };
 
-const LOCK_FILE: &str = "loki.lock";
+pub(crate) const LOCK_FILE: &str = "loki.lock";
+const OTHERS_LOOKING: Duration = Duration::from_secs(1);
 const APP_ORIGINS: [&str; 3] = [
     "tauri://localhost",
     "http://tauri.localhost",
@@ -104,27 +106,33 @@ pub struct Host {
     state: Arc<HostState>,
     task: JoinHandle<()>,
     warming: JoinHandle<()>,
+    /// Tells other devices where this host is. `None` when it is for this
+    /// computer alone.
+    answering: Option<Answering>,
     /// Released when dropped.
     _lock: File,
 }
 
-fn lock(data_dir: &Path) -> Result<File, HostError> {
+/// Whoever only looks whether a host runs holds the lock for a moment, and so
+/// does a program that is just being started from this one.
+async fn lock(data_dir: &Path) -> Result<File, HostError> {
     let path = data_dir.join(LOCK_FILE);
     let failed = |source| HostError::Io {
         path: path.clone(),
         source,
     };
     let file = File::create(&path).map_err(failed)?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(HostError::InUse(data_dir.to_owned())),
-        Err(TryLockError::Error(source)) => Err(failed(source)),
+    let begun = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if begun.elapsed() < OTHERS_LOOKING => {
+                tokio::time::sleep(OTHERS_LOOKING / 20).await;
+            }
+            Err(TryLockError::WouldBlock) => return Err(HostError::InUse(data_dir.to_owned())),
+            Err(TryLockError::Error(source)) => return Err(failed(source)),
+        }
     }
-}
-
-/// Whether a host runs with this data folder.
-pub fn is_in_use(data_dir: &Path) -> bool {
-    matches!(lock(data_dir), Err(HostError::InUse(_)))
 }
 
 /// Opens the database this data folder is configured to use.
@@ -196,7 +204,7 @@ impl Host {
             path: data_dir.clone(),
             source,
         })?;
-        let lock = lock(&data_dir)?;
+        let lock = lock(&data_dir).await?;
 
         let config = HostConfig::load(&data_dir)?;
         let secrets = load_secrets(&data_dir)?;
@@ -308,12 +316,14 @@ impl Host {
             }
         });
         let warming = warm_up(&state);
+        let answering = Answering::start(address, &state.host_name).await;
         tracing::info!(%address, "listening");
         Ok(Self {
             address,
             state,
             task,
             warming,
+            answering,
             _lock: lock,
         })
     }
@@ -325,6 +335,9 @@ impl Host {
     pub async fn stop(self) {
         // It holds on to the voice, which should end together with the host.
         self.warming.abort();
+        if let Some(answering) = self.answering {
+            answering.stop().await;
+        }
         self.state.engine.shut_down().await;
         self.state.stopping.cancel();
         let abort = self.task.abort_handle();
