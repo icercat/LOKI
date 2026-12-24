@@ -9,11 +9,11 @@ use thiserror::Error;
 use toml::Table;
 
 use crate::{
-    Backend, Codex, CodexConfig, CodexHearingConfig, CodexOnlooker, CodexTranscriber,
-    HeuristicCounter, Lexical, LlamaCppSpeaker, LlamaCppSpeakerConfig, OpenAiCompatible,
-    OpenAiConfig, OpenAiEmbedder, OpenAiEmbedderConfig, OpenAiOnlooker, OpenAiSpeaker,
-    OpenAiSpeakerConfig, OpenAiTranscriber, OpenAiTranscriberConfig, RecentMessages, Scripted,
-    ScriptedConfig,
+    Backend, BuiltInSpeaker, BuiltInSpeakerConfig, BuiltInTranscriber, BuiltInTranscriberConfig,
+    Codex, CodexConfig, CodexHearingConfig, CodexOnlooker, CodexTranscriber, HeuristicCounter,
+    Lexical, LlamaCppSpeaker, LlamaCppSpeakerConfig, OpenAiCompatible, OpenAiConfig,
+    OpenAiEmbedder, OpenAiEmbedderConfig, OpenAiOnlooker, OpenAiSpeaker, OpenAiSpeakerConfig,
+    OpenAiTranscriber, OpenAiTranscriberConfig, RecentMessages, Scripted, ScriptedConfig,
 };
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -240,9 +240,15 @@ pub fn build_voice(
         let (kind, rest) = split_kind(table)?;
         match kind.as_str() {
             "off" => Ok(None),
+            "built_in" => {
+                let config: BuiltInSpeakerConfig = parse(rest)?;
+                let speaker = BuiltInSpeaker::new(config, setting.character, setting.data_dir)?;
+                Ok(Some(Arc::new(speaker) as _))
+            }
             "llama_cpp" => {
                 let config: LlamaCppSpeakerConfig = parse(rest)?;
-                let speaker = LlamaCppSpeaker::new(config, setting.character, setting.data_dir)?;
+                let speaker =
+                    LlamaCppSpeaker::new(config, None, setting.character, setting.data_dir)?;
                 Ok(Some(Arc::new(speaker) as _))
             }
             "openai_compatible" => {
@@ -251,7 +257,7 @@ pub fn build_voice(
                 Ok(Some(Arc::new(OpenAiSpeaker::new(config, key)?) as _))
             }
             other => Err(format!(
-                "kind: unknown \"{other}\", expected llama_cpp, openai_compatible or off"
+                "kind: unknown \"{other}\", expected built_in, llama_cpp, openai_compatible or off"
             )),
         }
     };
@@ -278,13 +284,17 @@ pub fn build_hearing(
                 let key = key_of(config.api_key_env.as_deref(), secret)?;
                 Ok(Some(Arc::new(OpenAiTranscriber::new(config, key)?) as _))
             }
+            "built_in" => {
+                let config: BuiltInTranscriberConfig = parse(rest)?;
+                Ok(Some(Arc::new(BuiltInTranscriber::new(config)?) as _))
+            }
             "codex" => {
                 let config: CodexHearingConfig = parse(rest)?;
                 let backend = Backend::new(&config.program)?;
                 Ok(Some(Arc::new(CodexTranscriber::new(backend)?) as _))
             }
             other => Err(format!(
-                "kind: unknown \"{other}\", expected openai_compatible, codex or off"
+                "kind: unknown \"{other}\", expected built_in, openai_compatible, codex or off"
             )),
         }
     };

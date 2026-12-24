@@ -9,6 +9,7 @@ use std::{
 };
 
 use loki_core::{StoreError, slots::Onlooker};
+use loki_helpers::Job;
 use loki_providers::{VoiceSetting, build_hearing, build_onlooker, build_slots, build_voice};
 use loki_server::{
     Host, HostConfig, HostError, HostOptions, check_dream, exam_result, load_personality,
@@ -515,6 +516,28 @@ impl Shell {
         HostConfig::replace_table(&self.data_dir, "hearing", &table).map_err(describe)?;
         self.stop_host().await;
         Ok(self.session().await)
+    }
+
+    /// Turns off what a helper does before the helper goes away.
+    pub async fn leave_helper(&mut self, job: Job) -> Result<Session, String> {
+        let config = HostConfig::load(&self.data_dir).map_err(describe)?;
+        let off = |table: &Table| {
+            let is_used = voice::describe(table).kind == voice::BUILT_IN;
+            is_used.then(|| VoiceSettings {
+                kind: voice::OFF.into(),
+                base_url: String::new(),
+            })
+        };
+        match job {
+            Job::Voice => match off(&config.voice) {
+                Some(change) => self.apply_voice(change).await,
+                None => Ok(self.session().await),
+            },
+            Job::Hearing => match off(&config.hearing) {
+                Some(change) => self.apply_hearing(change).await,
+                None => Ok(self.session().await),
+            },
+        }
     }
 
     /// A host that cannot start would take the switch with it.

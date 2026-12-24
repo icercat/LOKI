@@ -14,6 +14,7 @@ import { useTheme } from "../../lib/theme";
 import { Dialog } from "../../ui/Dialog";
 import { Icon } from "../../ui/Icon";
 import { Sprite } from "../../ui/Sprite";
+import { VramMeter } from "./VramMeter";
 
 export function Sidebar() {
   const conversations = useLoki((state) => state.conversations);
@@ -73,6 +74,7 @@ export function Sidebar() {
         ))}
       </div>
 
+      <VramMeter />
       <HostButton />
 
       {deleting && (

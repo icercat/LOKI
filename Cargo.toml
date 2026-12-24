@@ -18,6 +18,7 @@ all = { level = "warn", priority = -1 }
 [workspace.dependencies]
 loki-protocol = { path = "crates/protocol" }
 loki-core = { path = "crates/core" }
+loki-helpers = { path = "crates/helpers" }
 loki-providers = { path = "crates/providers" }
 loki-stores = { path = "crates/stores" }
 loki-server = { path = "crates/server" }

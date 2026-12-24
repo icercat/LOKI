@@ -18,7 +18,7 @@ use loki_core::{
 };
 use loki_protocol::{
     ClientEnvelope, ClientMessage, HostStatus, ModelState, PROTOCOL_VERSION, ServerEnvelope,
-    ServerMessage,
+    ServerMessage, Vram,
 };
 use tokio::{
     sync::{broadcast::error::RecvError, mpsc},
@@ -571,6 +571,8 @@ async fn status(state: &HostState) -> ServerMessage {
         Err(ModelError::Unauthorized) => ModelState::Unauthorized,
         Err(_) => ModelState::Unreachable,
     };
+    // Asks the driver, which answers when it likes.
+    let vram = tokio::task::spawn_blocking(loki_helpers::vram).await;
     ServerMessage::Status {
         status: HostStatus {
             host_name: state.host_name.clone(),
@@ -581,6 +583,11 @@ async fn status(state: &HostState) -> ServerMessage {
             context_tokens: descriptor.context_tokens,
             can_speak: state.speaker.is_some(),
             can_hear: state.transcriber.is_some(),
+            vram: vram.ok().flatten().map(|vram| Vram {
+                card: vram.card,
+                used_mb: vram.used_mb,
+                total_mb: vram.total_mb,
+            }),
         },
     }
 }

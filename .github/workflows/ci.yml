@@ -32,6 +32,35 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p loki-stores -p loki-server --locked
 
+  # Fetches the voice and the hearing as the app does, and uses them. There is no
+  # graphics card here, so this shows that they work, not how fast they are.
+  helpers:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      LOKI_HELPERS_DIR: ${{ github.workspace }}\target\helpers
+      LOKI_TEST_WAV: ${{ github.workspace }}\target\morning.wav
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.93.0 --profile minimal && rustup default 1.93.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Record a sentence
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force target | Out-Null
+          Add-Type -AssemblyName System.Speech
+          $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $voice.SetOutputToWaveFile($env:LOKI_TEST_WAV)
+          $voice.Speak("Good morning. How are you today?")
+          $voice.Dispose()
+      - run: cargo test -p loki-providers --test built_in --locked -- --ignored --nocapture hears
+      - run: cargo test -p loki-providers --test built_in --locked -- --ignored --nocapture speaks
+      - name: What they said
+        if: failure()
+        shell: pwsh
+        run: Get-ChildItem $env:LOKI_HELPERS_DIR -Filter *.log | ForEach-Object { $_.Name; Get-Content $_ -Tail 60 }
+
   test:
     strategy:
       fail-fast: false

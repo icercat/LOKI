@@ -1,5 +1,6 @@
 //! Slot implementations and the registry that picks them by `kind`.
 
+mod built_in;
 mod codex;
 mod counter;
 mod embed;
@@ -15,6 +16,9 @@ mod scripted;
 mod speech;
 mod tools;
 
+pub use built_in::{
+    BuiltInSpeaker, BuiltInSpeakerConfig, BuiltInTranscriber, BuiltInTranscriberConfig,
+};
 pub use codex::{
     Backend, Codex, CodexConfig, CodexHearingConfig, CodexOnlooker, CodexProgram, CodexState,
     CodexTranscriber, KeptLogin, Login, LoginError, LoginSource, codex_state,

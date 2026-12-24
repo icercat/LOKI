@@ -106,3 +106,13 @@ async fn a_described_voice_is_made_once_and_used_for_every_sentence() {
     assert!(input(0).starts_with("(低沉的聲音)"));
     assert!((1..4).all(|place| !input(place).starts_with(['(', '（'])));
 }
+
+#[test]
+fn the_built_in_voice_needs_no_address() {
+    let build = |text: &str| build(&text.parse().unwrap(), Path::new("unused"));
+    let built = build("kind = \"built_in\"\nvoice = \"calm\"");
+    // Offered on some computers only, and never fetched just by being set up.
+    let is_offered = loki_helpers::Helper::for_this_computer(loki_helpers::Job::Voice).is_some();
+    assert_eq!(built.is_ok(), is_offered);
+    assert!(build("kind = \"built_in\"\nbase_url = \"http://a/v1\"").is_err());
+}

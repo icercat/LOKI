@@ -101,6 +101,7 @@ pub struct Host {
     address: SocketAddr,
     state: Arc<HostState>,
     task: JoinHandle<()>,
+    warming: JoinHandle<()>,
     /// Released when dropped.
     _lock: File,
 }
@@ -155,6 +156,19 @@ fn build_dreamer(
             after: Duration::from_secs(minutes * 60),
         }),
     )
+}
+
+/// So that the first sentence does not wait for a model to load.
+fn warm_up(state: &Arc<HostState>) -> JoinHandle<()> {
+    let (speaker, transcriber) = (state.speaker.clone(), state.transcriber.clone());
+    tokio::spawn(async move {
+        if let Some(transcriber) = transcriber {
+            transcriber.warm_up().await;
+        }
+        if let Some(speaker) = speaker {
+            speaker.warm_up().await;
+        }
+    })
 }
 
 impl Host {
@@ -272,11 +286,13 @@ impl Host {
                 tracing::error!(%error, "the host stopped serving");
             }
         });
+        let warming = warm_up(&state);
         tracing::info!(%address, "listening");
         Ok(Self {
             address,
             state,
             task,
+            warming,
             _lock: lock,
         })
     }
@@ -286,6 +302,8 @@ impl Host {
     }
 
     pub async fn stop(self) {
+        // It holds on to the voice, which should end together with the host.
+        self.warming.abort();
         self.state.engine.shut_down().await;
         self.state.stopping.cancel();
         let abort = self.task.abort_handle();

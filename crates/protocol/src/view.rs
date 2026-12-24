@@ -389,4 +389,17 @@ pub struct HostStatus {
     /// Whether recordings are understood.
     #[serde(default)]
     pub can_hear: bool,
+    /// How full the graphics card is, where that can be known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub vram: Option<Vram>,
+}
+
+/// The memory of the graphics card, in megabytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Vram {
+    pub card: String,
+    pub used_mb: u32,
+    pub total_mb: u32,
 }

@@ -192,6 +192,17 @@
   display: none;
 }
 
+.helper,
+.helper-progress {
+  display: grid;
+  gap: 10px;
+}
+
+.helper-progress {
+  padding: 2px 0;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Something to copy: the words in a well, the button below. */
 .token {
   display: grid;

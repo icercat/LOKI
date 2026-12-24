@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { applyHearing, type HearingSettings, type Session } from "../../lib/platform";
 import { CopyButton } from "../../ui/CopyButton";
+import { useHelpers } from "../../state/helpers";
 import { Segments } from "../../ui/Segments";
 import { ApplyRow } from "./ApplyRow";
 import { CodexLogin } from "./CodexLogin";
+import { HelperInstall } from "./HelperInstall";
 import { useApply } from "./useApply";
 import { useCodex } from "./useCodex";
 
@@ -15,8 +17,9 @@ const MODEL = "https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF";
 
 const KINDS: readonly { value: HearingSettings["kind"]; label: string }[] = [
   { value: "off", label: "關閉" },
+  { value: "built_in", label: "內建" },
   { value: "codex", label: "ChatGPT" },
-  { value: "openai_compatible", label: "本機服務" },
+  { value: "openai_compatible", label: "自己的服務" },
 ];
 
 interface Props {
@@ -27,6 +30,7 @@ interface Props {
 export function HearingSection({ saved, onApplied }: Props) {
   const [kind, setKind] = useState(saved.kind);
   const [url, setUrl] = useState(saved.base_url || LOCAL_URL);
+  const isInstalled = useHelpers((state) => state.hearing?.installed === true);
   const codex = useCodex(kind === "codex");
   const { apply, isApplying, problem } = useApply(onApplied);
 
@@ -50,6 +54,11 @@ export function HearingSection({ saved, onApplied }: Props) {
           void apply(() => applyHearing({ kind, base_url: kind === "openai_compatible" ? url.trim() : "" }));
         }}
       >
+        {kind === "built_in" && (
+          <HelperInstall job="hearing">
+            錄音由 Cohere Transcribe 在這台電腦上聽寫，不會傳到網路上，也不占顯示記憶體
+          </HelperInstall>
+        )}
         {kind === "codex" && (
           <>
             <p className="setting-note">錄音會傳給 OpenAI，用 Codex 的 ChatGPT 登入聽寫</p>
@@ -86,16 +95,19 @@ export function HearingSection({ saved, onApplied }: Props) {
             </label>
           </>
         )}
-        <ApplyRow
-          isReady={
-            kind === "off" ||
-            (kind === "codex"
-              ? codex.status?.state === "ready"
-              : /^https?:\/\/.+/.test(url.trim()))
-          }
-          isApplying={isApplying}
-          problem={problem}
-        />
+        {(kind !== "built_in" || (isInstalled && saved.kind !== kind)) && (
+          <ApplyRow
+            isReady={
+              kind === "off" ||
+              kind === "built_in" ||
+              (kind === "codex"
+                ? codex.status?.state === "ready"
+                : /^https?:\/\/.+/.test(url.trim()))
+            }
+            isApplying={isApplying}
+            problem={problem}
+          />
+        )}
       </form>
     </section>
   );

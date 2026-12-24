@@ -54,12 +54,12 @@ export interface MemorySettings {
 
 /** Other kinds can be set up in the config file and are left alone here. */
 export interface VoiceSettings {
-  kind: "off" | "llama_cpp" | "openai_compatible";
+  kind: "off" | "built_in" | "llama_cpp" | "openai_compatible";
   base_url: string;
 }
 
 export interface HearingSettings {
-  kind: "off" | "codex" | "openai_compatible";
+  kind: "off" | "built_in" | "codex" | "openai_compatible";
   base_url: string;
 }
 
@@ -161,6 +161,29 @@ export const applyMemory = (change: MemorySettings) =>
 export const applyVoice = (change: VoiceSettings) => invoke<Session>("apply_voice", { change });
 export const applyHearing = (change: HearingSettings) =>
   invoke<Session>("apply_hearing", { change });
+
+export type HelperJob = "voice" | "hearing";
+
+/** A program and its model that Loki fetches and runs itself. */
+export interface HelperView {
+  /** Whether there is one for this computer. */
+  offered: boolean;
+  installed: boolean;
+  installing: boolean;
+  bytes: number;
+  bytes_here: number;
+  /** Zero when it does not use the graphics card. */
+  vram_mb: number;
+  /** Why the last download ended. */
+  problem: string | null;
+}
+
+export const helperStatus = (job: HelperJob) => invoke<HelperView>("helper_status", { job });
+/** Goes on in the background; ask for the status to see how far it is. */
+export const helperInstall = (job: HelperJob) => invoke<HelperView>("helper_install", { job });
+export const helperPause = (job: HelperJob) => invoke<HelperView>("helper_pause", { job });
+/** Turns it off first where it is in use. */
+export const helperRemove = (job: HelperJob) => invoke<Session>("helper_remove", { job });
 export const setDreaming = (enabled: boolean) => invoke<Session>("set_dreaming", { enabled });
 export const applyCommands = (change: CommandSettings) =>
   invoke<Session>("apply_commands", { change });

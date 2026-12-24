@@ -458,3 +458,26 @@ select.input option {
     0 0 0 var(--hair) var(--accent-edge),
     inset 0 1px 0 rgb(255 255 255 / 0.5);
 }
+
+/* ── An amount as a thin line ────────────────────────────── */
+
+.meter {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--well);
+  box-shadow: var(--e-well);
+  overflow: hidden;
+}
+
+.meter > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--ink-3);
+  transition: transform var(--dur) var(--ease-out);
+}
+
+.meter.is-tight > span {
+  background: var(--negative);
+}

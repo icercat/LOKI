@@ -14,6 +14,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 loki-providers.workspace = true
 loki-core.workspace = true
+loki-helpers.workspace = true
 loki-server.workspace = true
 serde.workspace = true
 serde_json.workspace = true

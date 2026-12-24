@@ -58,6 +58,7 @@ impl LlamaCppSpeaker {
     /// `voice` is the character's own, used when the config names none.
     pub fn new(
         config: LlamaCppSpeakerConfig,
+        api_key: Option<String>,
         voice: Option<&str>,
         data_dir: &Path,
     ) -> Result<Self, String> {
@@ -78,7 +79,7 @@ impl LlamaCppSpeaker {
         let identity = [model.as_deref().unwrap_or_default(), &voice, SAMPLE].join("\n");
         let name = hex(&Sha256::digest(identity)[..8]);
         Ok(Self {
-            api: SpeechApi::new(&config.base_url, None)?,
+            api: SpeechApi::new(&config.base_url, api_key)?,
             model,
             voice,
             clip_path: data_dir.join(VOICES).join(format!("{name}.wav")),

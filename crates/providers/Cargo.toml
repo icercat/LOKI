@@ -13,6 +13,7 @@ tracing = "0.1"
 base64 = "0.22"
 sha2 = "0.10"
 loki-core.workspace = true
+loki-helpers.workspace = true
 loki-protocol.workspace = true
 async-trait.workspace = true
 futures.workspace = true

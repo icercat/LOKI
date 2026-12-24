@@ -4,7 +4,9 @@
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
-const OFF: &str = "off";
+pub const OFF: &str = "off";
+/// The helper that Loki fetches and runs itself.
+pub const BUILT_IN: &str = "built_in";
 
 /// The form offers one kind of service. Another one, set up in the config
 /// file, is shown by its kind and stays as it is.
@@ -37,7 +39,7 @@ pub fn changed(table: &Table, change: &VoiceSettings) -> Table {
         Table::new()
     };
     next.insert("kind".into(), change.kind.as_str().into());
-    // Codex has no address of its own to fill in.
+    // Codex and the helpers have no address to fill in.
     if !change.base_url.is_empty() {
         next.insert("base_url".into(), change.base_url.as_str().into());
     }

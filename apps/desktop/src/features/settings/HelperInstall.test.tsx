@@ -1,0 +1,89 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { HelperView, Session } from "../../lib/platform";
+
+const platform = vi.hoisted(() => ({
+  helperStatus: vi.fn(),
+  helperInstall: vi.fn(),
+  helperPause: vi.fn(),
+  helperRemove: vi.fn(),
+  applyVoice: vi.fn(),
+}));
+vi.mock("../../lib/platform", async (original) => ({
+  ...(await original<typeof import("../../lib/platform")>()),
+  ...platform,
+}));
+const { VoiceSection } = await import("./VoiceSection");
+const { useHelpers } = await import("../../state/helpers");
+const { useLoki } = await import("../../state/store");
+
+const view = (values: Partial<HelperView> = {}): HelperView => ({
+  offered: true,
+  installed: false,
+  installing: false,
+  bytes: 4e9,
+  bytes_here: 0,
+  vram_mb: 4608,
+  problem: null,
+  ...values,
+});
+// Its error keeps the store from opening a real connection.
+const session = { mode: "embedded", url: "", token: "", device_name: "", error: "test" } as Session;
+const vram = (used_mb: number) =>
+  useLoki.setState({ status: { vram: { card: "card", used_mb, total_mb: 32_768 } } as never });
+const show = async () => {
+  render(<VoiceSection saved={{ kind: "off", base_url: "" }} onApplied={vi.fn()} />);
+  fireEvent.click(screen.getByRole("radio", { name: "內建" }));
+  await act(() => vi.advanceTimersByTimeAsync(0));
+};
+const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.resetAllMocks();
+  useHelpers.setState({}, true);
+  useLoki.setState({ turns: [], status: null });
+});
+
+it("downloads with one button and is in use when it is through", async () => {
+  platform.helperStatus.mockResolvedValue(view());
+  await show();
+  platform.helperInstall.mockResolvedValue(view({ installing: true }));
+  platform.helperStatus.mockResolvedValue(view({ installing: true, bytes_here: 1e9 }));
+  platform.applyVoice.mockResolvedValue(session);
+  fireEvent.click(screen.getByRole("button", { name: "下載並安裝（4.0 GB）" }));
+  await wait(0);
+  screen.getByText("已下載 1.0 GB，共 4.0 GB");
+  expect(platform.applyVoice).not.toHaveBeenCalled();
+  platform.helperStatus.mockResolvedValue(view({ installed: true, bytes_here: 4e9 }));
+  await wait(600);
+  expect(platform.applyVoice).toHaveBeenCalledWith({ kind: "built_in", base_url: "" });
+  screen.getByRole("button", { name: "移除並釋出 4.0 GB" });
+});
+
+it("does not cut off a reply that is being written", async () => {
+  platform.helperStatus.mockResolvedValue(view({ installed: true }));
+  platform.helperInstall.mockResolvedValue(view({ installing: true }));
+  platform.applyVoice.mockResolvedValue(session);
+  useLoki.setState({ turns: [{ id: "a", status: "streaming" }] as never });
+  const { installHelper } = await import("../../state/helpers");
+  await installHelper("voice");
+  await wait(600);
+  expect(platform.applyVoice).not.toHaveBeenCalled();
+  useLoki.setState({ turns: [{ id: "a", status: "completed" }] as never });
+  await wait(0);
+  expect(platform.applyVoice).toHaveBeenCalledOnce();
+});
+
+it("tells whether it fits, and why a download ended", async () => {
+  vram(30_720);
+  platform.helperStatus.mockResolvedValue(view({ bytes_here: 1e9, problem: "下載中斷" }));
+  await show();
+  screen.getByText("執行時約占 4.5 GB 顯示記憶體，目前剩 2.0 GB");
+  expect(screen.getByRole("alert").textContent).toBe("下載中斷");
+  screen.getByRole("button", { name: "繼續下載" });
+});

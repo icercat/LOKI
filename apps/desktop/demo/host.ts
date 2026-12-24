@@ -404,6 +404,7 @@ const status = (): ServerMessage => ({
       context_tokens: 32_768,
       can_speak: false,
       can_hear: false,
+      vram: { card: "NVIDIA GeForce RTX 5090", used_mb: 22_640, total_mb: 32_607 },
     },
   },
 });

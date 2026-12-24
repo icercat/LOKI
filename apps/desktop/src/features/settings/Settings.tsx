@@ -41,12 +41,10 @@ export function Settings() {
   const reload = () => {
     if (isDesktop) void loadSettings().then(setValues);
   };
-  useEffect(reload, []);
-
-  const adopt = (session: Session) => {
-    connect(session);
-    reload();
-  };
+  // Every change of the host comes with a new session.
+  const session = useLoki((state) => state.session);
+  useEffect(reload, [session]);
+  const adopt = (session: Session) => connect(session);
 
   const isOwnHost = values?.mode === "embedded";
   const pages = PAGES.filter(({ id, needsOwnHost }) =>

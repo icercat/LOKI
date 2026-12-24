@@ -4,6 +4,7 @@
 
 mod avatar;
 mod commands;
+mod helpers;
 mod memory;
 mod model;
 mod place;
@@ -103,6 +104,7 @@ fn main() {
             app.manage(avatar::Stand::default());
             app.manage(watch::Watch::default());
             app.manage(commands::SigningIn::default());
+            app.manage(helpers::Downloads::default());
             app.manage(quick::Quick::default());
             quick::start(app.handle(), &shortcut);
             tauri::async_runtime::spawn(watch::run(app.handle().clone()));
@@ -150,6 +152,10 @@ fn main() {
             commands::apply_memory,
             commands::apply_voice,
             commands::apply_hearing,
+            helpers::helper_status,
+            helpers::helper_install,
+            helpers::helper_pause,
+            helpers::helper_remove,
             commands::apply_commands,
             commands::set_dreaming,
             commands::pick_folder,

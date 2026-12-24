@@ -369,6 +369,9 @@ pub struct SpeakError(pub String);
 #[async_trait]
 pub trait Speaker: Send + Sync {
     async fn speak(&self, text: &str) -> Result<Speech, SpeakError>;
+
+    /// Called once when the host starts, for whatever takes long.
+    async fn warm_up(&self) {}
 }
 
 /// A short recording of someone talking.
@@ -388,6 +391,9 @@ pub struct HearError(pub String);
 pub trait Transcriber: Send + Sync {
     /// Empty when nothing was said.
     async fn transcribe(&self, recording: Recording) -> Result<String, HearError>;
+
+    /// Called once when the host starts, for whatever takes long.
+    async fn warm_up(&self) {}
 }
 
 /// What is on the screen right now.

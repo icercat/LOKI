@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { applyVoice, type Session, type VoiceSettings } from "../../lib/platform";
+import { useHelpers } from "../../state/helpers";
 import { useTheme } from "../../lib/theme";
 import { setAutomatic, useSpeech } from "../../state/speech";
 import { CopyButton } from "../../ui/CopyButton";
 import { Segments } from "../../ui/Segments";
 import { ApplyRow } from "./ApplyRow";
+import { HelperInstall } from "./HelperInstall";
 import { useApply } from "./useApply";
 
 const LOCAL_URL = "http://127.0.0.1:8091/v1";
@@ -12,7 +14,8 @@ const COMMAND = "llama-server -hf ggml-org/VoxCPM2-GGUF:Q8_0 --port 8091";
 
 const KINDS: readonly { value: VoiceSettings["kind"]; label: string }[] = [
   { value: "off", label: "關閉" },
-  { value: "llama_cpp", label: "llama.cpp" },
+  { value: "built_in", label: "內建" },
+  { value: "llama_cpp", label: "自己的服務" },
 ];
 const OTHER = { value: "openai_compatible", label: "其他服務" } as const;
 
@@ -27,6 +30,8 @@ export function VoiceSection({ saved, onApplied }: Props) {
   const voice = useTheme((state) => state.theme.voice);
   const isAutomatic = useSpeech((state) => state.automatic);
   const { apply, isApplying, problem } = useApply(onApplied);
+  const isInstalled = useHelpers((state) => state.voice?.installed === true);
+  const hasUrl = kind === "llama_cpp" || kind === OTHER.value;
   const isOther = saved.kind === OTHER.value;
 
   return (
@@ -45,7 +50,7 @@ export function VoiceSection({ saved, onApplied }: Props) {
         className="settings-form"
         onSubmit={(event) => {
           event.preventDefault();
-          void apply(() => applyVoice({ kind, base_url: kind === "off" ? "" : url.trim() }));
+          void apply(() => applyVoice({ kind, base_url: hasUrl ? url.trim() : "" }));
         }}
       >
         {kind === "llama_cpp" && (
@@ -66,19 +71,25 @@ export function VoiceSection({ saved, onApplied }: Props) {
                 onChange={(event) => setUrl(event.target.value)}
               />
             </label>
-            {voice && (
-              <div className="field">
-                <span className="field-label">主題的聲音</span>
-                <span className="field-note">{voice}</span>
-              </div>
-            )}
           </>
         )}
-        <ApplyRow
-          isReady={kind === "off" || /^https?:\/\/.+/.test(url.trim())}
-          isApplying={isApplying}
-          problem={problem}
-        />
+        {kind === "built_in" && (
+          <HelperInstall job="voice">聲音由 VoxCPM2 在這台電腦上產生，不會傳到網路上</HelperInstall>
+        )}
+        {(kind === "built_in" || kind === "llama_cpp") && voice && (
+          <div className="field">
+            <span className="field-label">主題的聲音</span>
+            <span className="field-note">{voice}</span>
+          </div>
+        )}
+        {/* What was just installed is in use without another button. */}
+        {(kind !== "built_in" || (isInstalled && saved.kind !== kind)) && (
+          <ApplyRow
+            isReady={!hasUrl || /^https?:\/\/.+/.test(url.trim())}
+            isApplying={isApplying}
+            problem={problem}
+          />
+        )}
       </form>
       {saved.kind !== "off" && (
         <div className="rows">

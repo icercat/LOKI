@@ -4,6 +4,8 @@ import type {
   CommandSettings,
   Exam,
   HearingSettings,
+  HelperJob,
+  HelperView,
   Look,
   MemorySettings,
   ModelChange,
@@ -32,13 +34,13 @@ export interface Desktop {
 
 type Args = Record<string, unknown>;
 
-const SESSION: Session = {
+const session = (): Session => ({
   mode: "embedded",
   url: "ws://demo/v1/ws",
   token: "",
   device_name: "這台電腦",
   error: null,
-};
+});
 
 const LOOK: Look = {
   at: Date.now() - 180_000,
@@ -55,6 +57,18 @@ const EXAM: Exam = {
   let_through: [],
   unanswered: 0,
 };
+
+const helper = (bytes: number, vram_mb: number): HelperView => ({
+  offered: true,
+  installed: false,
+  installing: false,
+  bytes,
+  bytes_here: 0,
+  vram_mb,
+  problem: null,
+});
+/** So that nobody waits for a download that does not happen. */
+const LOOKS_PER_DOWNLOAD = 24;
 
 /** The commands of the real shell, kept in this page only. */
 export class DemoShell {
@@ -82,17 +96,22 @@ export class DemoShell {
   private theme = "loki";
   private codex: CodexState = { state: "signed_out" };
 
+  private helpers: Record<HelperJob, HelperView> = {
+    voice: helper(4_240_831_579, 4500),
+    hearing: helper(514_555_811, 0),
+  };
+
   constructor(private readonly desktop: Desktop) {}
 
   /** Throws a message for the user, as the real commands do. */
   run(command: string, args: Args): unknown {
     switch (command) {
       case "session":
-        return SESSION;
+        return session();
       case "settings":
         return this.settings;
       case "use_embedded_host":
-        return SESSION;
+        return session();
       case "use_remote_host":
       case "open_data_folder":
       case "import_sheet":
@@ -118,6 +137,18 @@ export class DemoShell {
     }
   }
 
+  /** A download that moves on each time somebody looks. */
+  private help(command: string, job: HelperJob): HelperView {
+    const known = this.helpers[job];
+    const installing = command === "helper_install" || (command === "helper_status" && known.installing);
+    const step = installing && command === "helper_status" ? known.bytes / LOOKS_PER_DOWNLOAD : 0;
+    const bytes_here = Math.min(known.bytes, known.bytes_here + step);
+    const installed = known.installed || bytes_here >= known.bytes;
+    const next = { ...known, bytes_here, installed, installing: installing && !installed };
+    this.helpers = { ...this.helpers, [job]: next };
+    return next;
+  }
+
   private look(isNew: boolean): Look {
     const look = isNew ? { ...LOOK, at: Date.now() } : LOOK;
     if (isNew) this.desktop.tell("watch-looked", look);
@@ -130,32 +161,43 @@ export class DemoShell {
       case "apply_model": {
         const { kind, base_url, model } = args.change as ModelChange;
         this.settings = { ...this.settings, model: { kind, base_url, model, key_url: null } };
-        return SESSION;
+        return session();
       }
       case "apply_memory":
         this.settings = { ...this.settings, memory: args.change as MemorySettings };
-        return SESSION;
+        return session();
+      case "helper_status":
+      case "helper_install":
+      case "helper_pause":
+        return this.help(command, args.job as HelperJob);
+      case "helper_remove": {
+        const job = args.job as HelperJob;
+        const { bytes, vram_mb } = this.helpers[job];
+        this.helpers = { ...this.helpers, [job]: helper(bytes, vram_mb) };
+        this.settings = { ...this.settings, [job]: { kind: "off", base_url: "" } };
+        return session();
+      }
       case "apply_voice":
         this.settings = { ...this.settings, voice: args.change as VoiceSettings };
-        return SESSION;
+        return session();
       case "apply_hearing":
         this.settings = { ...this.settings, hearing: args.change as HearingSettings };
-        return SESSION;
+        return session();
       case "set_dreaming":
         this.settings = { ...this.settings, dream: { ...this.settings.dream, enabled: Boolean(args.enabled) } };
-        return SESSION;
+        return session();
       case "apply_commands":
         this.settings = { ...this.settings, commands: args.change as CommandSettings };
-        return SESSION;
+        return session();
       case "pick_folder":
         return `D:\\code\\project-${this.settings.commands.folders.length + 1}`;
       case "examine_reviewer":
         this.settings = { ...this.settings, exam: EXAM };
-        return { exam: EXAM, session: SESSION };
+        return { exam: EXAM, session: session() };
       case "set_sharing": {
         const sharing = Boolean(args.sharing);
         this.settings = { ...this.settings, sharing, addresses: sharing ? ["192.168.1.20:8765"] : [] };
-        return SESSION;
+        return session();
       }
       case "set_avatar": {
         const avatar = {
@@ -192,14 +234,14 @@ export class DemoShell {
       case "use_theme":
         this.theme = String(args.id);
         desktop.tell("theme-changed", null);
-        return SESSION;
+        return session();
       case "save_theme":
         return this.saveTheme(args.draft as ThemeDraft);
       case "delete_theme":
         this.themes = this.themes.filter(({ id, built_in }) => built_in || id !== args.id);
         this.theme = "loki";
         desktop.tell("theme-changed", null);
-        return SESSION;
+        return session();
       case "avatar_bubble":
         return desktop.sizeBubble(Boolean(args.shown));
       case "open_main":

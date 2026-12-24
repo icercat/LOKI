@@ -9,7 +9,7 @@ pub use message::{ClientEnvelope, ClientMessage, ServerEnvelope, ServerMessage};
 pub use view::{
     Answer, Conversation, Device, DreamChange, DreamKind, DreamReport, ErrorKind, HostStatus,
     Memory, ModelState, Question, RecalledMemory, Risk, Stage, StepDetail, ToolOutcome,
-    ToolRequest, TraceStep, TurnError, TurnStatus, TurnView, Usage, Verdict,
+    ToolRequest, TraceStep, TurnError, TurnStatus, TurnView, Usage, Verdict, Vram,
 };
 
 pub const PROTOCOL_VERSION: u32 = 1;

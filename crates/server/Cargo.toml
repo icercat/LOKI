@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 loki-core.workspace = true
+loki-helpers.workspace = true
 loki-protocol.workspace = true
 loki-providers.workspace = true
 loki-stores.workspace = true
