@@ -1,4 +1,4 @@
-import { type ChangeEvent, useState } from "react";
+import { useState } from "react";
 import {
   type Colors,
   contrast,
@@ -7,8 +7,7 @@ import {
   type Theme,
   type ThemeDraft,
 } from "../../lib/theme";
-import { CopyButton } from "../../ui/CopyButton";
-import { Icon } from "../../ui/Icon";
+import { DrawElsewhere } from "./DrawElsewhere";
 
 const READABLE = 7;
 const START: Colors = {
@@ -56,17 +55,13 @@ export function ThemeEditor({ theme, onSaved, onDelete, onClose }: Props) {
     }
   };
 
-  const pickPicture = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
+  const pickPicture = (file: File) =>
     void run(async () => {
       const saved = await saveTheme(draft);
       // Trying again after a picture that did not work changes this same theme.
       edit({ id: saved.id });
       await onSaved(await importSheet(saved.id, await file.arrayBuffer()), false);
     });
-  };
 
   return (
     <form
@@ -118,7 +113,14 @@ export function ThemeEditor({ theme, onSaved, onDelete, onClose }: Props) {
         rows={3}
         onChange={(appearance) => edit({ appearance })}
       />
-      {theme && <Drawing theme={theme} isBusy={isBusy} onPick={pickPicture} />}
+      {theme && (
+        <DrawElsewhere
+          title="角色圖"
+          prompt={theme.avatar_prompt}
+          isBusy={isBusy}
+          onPick={pickPicture}
+        />
+      )}
       <div className="settings-actions">
         <button
           type="submit"
@@ -148,38 +150,6 @@ export function ThemeEditor({ theme, onSaved, onDelete, onClose }: Props) {
         </p>
       )}
     </form>
-  );
-}
-
-function Drawing({
-  theme,
-  isBusy,
-  onPick,
-}: {
-  theme: Theme;
-  isBusy: boolean;
-  onPick(event: ChangeEvent<HTMLInputElement>): void;
-}) {
-  return (
-    <div className="token">
-      <p className="setting-name">角色圖</p>
-      <p className="setting-note">把提示詞貼到圖片產生工具，再匯入產生的圖</p>
-      <pre className="prompt data">{theme.avatar_prompt}</pre>
-      <div className="settings-actions">
-        <CopyButton label="複製提示詞" text={theme.avatar_prompt} />
-        <label className="button button-small file" aria-disabled={isBusy}>
-          <Icon name="picture" size={15} />
-          匯入圖片
-          <input
-            type="file"
-            className="visually-hidden"
-            accept="image/png,image/jpeg,image/webp"
-            disabled={isBusy}
-            onChange={onPick}
-          />
-        </label>
-      </div>
-    </div>
   );
 }
 

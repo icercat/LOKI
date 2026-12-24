@@ -12,6 +12,7 @@ import {
 import { Icon } from "../../ui/Icon";
 import { Slider } from "../../ui/Slider";
 import { Sprite } from "../../ui/Sprite";
+import { PetMaker } from "./PetMaker";
 import { ThemeEditor } from "./ThemeEditor";
 import { useApply } from "./useApply";
 
@@ -100,6 +101,12 @@ export function ThemeSection({ avatar, onApplied }: Props) {
             {problem}
           </p>
         )}
+      </section>
+      <section className="settings-section" aria-labelledby="pet-heading">
+        <h3 className="settings-heading" id="pet-heading">
+          畫一個自己的角色
+        </h3>
+        <PetMaker onUsed={() => void refresh().catch(() => undefined)} />
       </section>
       <AvatarSettingsRows saved={avatar} />
     </>

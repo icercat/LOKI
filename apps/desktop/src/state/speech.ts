@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { plainText } from "../genui/parse";
-import { isDesktop, onLooked } from "../lib/platform";
+import { isDesktop, noteUsage, onLooked } from "../lib/platform";
 import { cutSentences } from "../lib/sentences";
 import type { TurnView } from "../protocol/TurnView";
 import { isFinished } from "./reduce";
@@ -48,8 +48,10 @@ export function stopReading(): void {
 }
 
 async function fetchSpeech(text: string): Promise<Blob> {
+  const begun = performance.now();
   const answer = await request({ type: "speech.get", data: { text } }, SPEECH_TIMEOUT_MS);
   if (answer.type !== "speech") throw new Error("not speech");
+  noteUsage({ kind: "speech", ms: Math.round(performance.now() - begun) });
   const bytes = Uint8Array.from(atob(answer.data.audio), (char) => char.charCodeAt(0));
   return new Blob([bytes], { type: answer.data.media_type });
 }
@@ -83,6 +85,7 @@ function say(current: Reading, sentence: string): void {
   current.played.catch(() => {
     if (current.isStopped) return;
     stopReading();
+    noteUsage({ kind: "error", code: "speech_failed" });
     notify("無法朗讀，請檢查語音服務");
   });
 }

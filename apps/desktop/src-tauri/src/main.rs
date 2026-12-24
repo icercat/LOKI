@@ -7,6 +7,7 @@ mod commands;
 mod helpers;
 mod memory;
 mod model;
+mod pet;
 mod place;
 mod prefs;
 mod quick;
@@ -14,6 +15,7 @@ mod running;
 mod screen;
 mod shell;
 mod stroll;
+mod telemetry;
 mod theme;
 mod voice;
 mod watch;
@@ -97,6 +99,7 @@ fn main() {
                 .map(PathBuf::from)
                 .or_else(loki_server::default_data_dir)
                 .ok_or("this system has no folder for app data")?;
+            app.manage(telemetry::Usage::new(data_dir.clone()));
             let shell = Shell::new(data_dir);
             let prefs = shell.avatar();
             let shortcut = shell.shortcut().to_owned();
@@ -105,9 +108,11 @@ fn main() {
             app.manage(watch::Watch::default());
             app.manage(commands::SigningIn::default());
             app.manage(helpers::Downloads::default());
+            app.manage(pet::Easel::default());
             app.manage(quick::Quick::default());
             quick::start(app.handle(), &shortcut);
             tauri::async_runtime::spawn(watch::run(app.handle().clone()));
+            tauri::async_runtime::spawn(telemetry::run(app.handle().clone()));
             if prefs.shown {
                 // The app is still of use without its avatar.
                 if let Err(error) = avatar::show(app.handle(), prefs) {
@@ -156,6 +161,12 @@ fn main() {
             helpers::helper_install,
             helpers::helper_pause,
             helpers::helper_remove,
+            pet::pet_draw,
+            pet::pet_status,
+            pet::pet_cancel,
+            pet::pet_import,
+            pet::pet_character,
+            pet::pet_use,
             commands::apply_commands,
             commands::set_dreaming,
             commands::pick_folder,
@@ -179,6 +190,9 @@ fn main() {
             watch::set_watch,
             watch::look_now,
             watch::last_look,
+            telemetry::telemetry_status,
+            telemetry::telemetry_set,
+            telemetry::telemetry_note,
         ])
         .build(tauri::generate_context!());
 
@@ -189,6 +203,7 @@ fn main() {
             RunEvent::Exit => {
                 // Saves the partial reply before the process goes away.
                 tauri::async_runtime::block_on(async {
+                    app.state::<pet::Easel>().clear().await;
                     let state = app.state::<Mutex<Shell>>();
                     let mut shell = state.lock().await;
                     let avatar = shell.avatar();

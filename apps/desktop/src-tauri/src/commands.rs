@@ -17,6 +17,7 @@ use crate::{
     running::{CommandSettings, Exam},
     shell::{Session, Settings, Shell},
     stroll::{self, Outing},
+    telemetry,
     theme::{Avatar, Draft, Theme, Themes},
     voice::VoiceSettings,
     watch,
@@ -82,7 +83,7 @@ pub async fn list_models(
 }
 
 /// The program set up by hand, or empty to look for it.
-async fn codex_program(shell: &Mutex<Shell>) -> String {
+pub async fn codex_program(shell: &Mutex<Shell>) -> String {
     shell.lock().await.codex_program()
 }
 
@@ -199,7 +200,7 @@ pub async fn examine_reviewer(shell: Shared<'_>) -> Result<Examined, String> {
 /// Windows other than the caller learn about a new look through this.
 const THEME_CHANGED: &str = "theme-changed";
 
-fn announce_theme(app: &AppHandle) {
+pub fn announce_theme(app: &AppHandle) {
     if let Err(error) = app.emit(THEME_CHANGED, ()) {
         tracing::warn!(%error, "a window missed the new theme");
     }
@@ -223,16 +224,22 @@ pub struct Character {
     source: String,
 }
 
+impl Character {
+    pub fn new(avatar: Avatar, picture: &[u8]) -> Result<Self, String> {
+        let kind = match image::guess_format(picture) {
+            Ok(image::ImageFormat::Png) => "png",
+            Ok(image::ImageFormat::WebP) => "webp",
+            _ => return Err("角色圖必須是 PNG 或 WebP".into()),
+        };
+        let source = format!("data:image/{kind};base64,{}", STANDARD.encode(picture));
+        Ok(Self { avatar, source })
+    }
+}
+
 #[tauri::command]
 pub async fn theme_avatar(shell: Shared<'_>, id: String) -> Result<Character, String> {
-    let (avatar, bytes) = shell.lock().await.themes.avatar(&id)?;
-    let kind = match image::guess_format(&bytes) {
-        Ok(image::ImageFormat::Png) => "png",
-        Ok(image::ImageFormat::WebP) => "webp",
-        _ => return Err("角色圖必須是 PNG 或 WebP".into()),
-    };
-    let source = format!("data:image/{kind};base64,{}", STANDARD.encode(bytes));
-    Ok(Character { avatar, source })
+    let (avatar, picture) = shell.lock().await.themes.avatar(&id)?;
+    Character::new(avatar, &picture)
 }
 
 #[tauri::command]
@@ -242,6 +249,8 @@ pub async fn use_theme(app: AppHandle, shell: Shared<'_>, id: String) -> Result<
     let session = shell.session().await;
     drop(shell);
     announce_theme(&app);
+    let feature = telemetry::Feature::Themes;
+    telemetry::note(&app, telemetry::Event::Used { feature });
     Ok(session)
 }
 

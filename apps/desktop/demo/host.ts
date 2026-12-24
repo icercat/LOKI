@@ -48,13 +48,14 @@ export class DemoHost {
   private kept: Kept;
   private devices: Device[] = [];
 
-  constructor() {
+  constructor(isNew = false) {
     const memories = MEMORIES.map((text, index) => ({
       id: newId(),
       text,
       created_at: Date.now() - (index * 40 + 1) * HOUR,
     }));
     this.kept = { memories, changes: [] };
+    if (isNew) return;
     for (const past of PAST) this.recount(past.title, Date.now() - past.ago * HOUR, past.said);
   }
 

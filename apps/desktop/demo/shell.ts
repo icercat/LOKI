@@ -12,9 +12,11 @@ import type {
   Outing,
   Session,
   Settings,
+  TelemetryStatus,
   VoiceSettings,
   WatchSettings,
 } from "../src/lib/platform";
+import type { PetView } from "../src/state/pet";
 import type { Character, Theme, ThemeDraft } from "../src/lib/theme";
 import loki from "../src-tauri/themes/loki/theme.json";
 import sheet from "../src-tauri/themes/loki/sheet.png";
@@ -67,8 +69,35 @@ const helper = (bytes: number, vram_mb: number): HelperView => ({
   vram_mb,
   problem: null,
 });
+/** The page sends nothing; this is what the app would. */
+const USAGE = {
+  format: 1,
+  id: "4f0c2a9e-7d31-4b58-9a66-1e8d5c03b7f2",
+  day: new Date().toISOString().slice(0, 10),
+  about: {
+    version: "0.3.0",
+    os: "windows",
+    arch: "x86_64",
+    graphics: { name: "NVIDIA GeForce RTX 5090", memory_gb: 32 },
+    model: "ollama",
+    voice: "built_in",
+    hearing: "off",
+  },
+  counts: {
+    features: { chat: 12, voice: 4, tools: 3 },
+    first_token: { under_500ms: 9, under_1s: 3 },
+    reply: { under_5s: 7, under_15s: 5 },
+    speech: { under_1s: 21 },
+    installs: { ok: 1 },
+    errors: {},
+    onboarding: null,
+  },
+};
+
 /** So that nobody waits for a download that does not happen. */
 const LOOKS_PER_DOWNLOAD = 24;
+const LOOKS_PER_DRAWING = 6;
+const NO_PET: PetView = { state: "idle", problem: null, seconds: 0 };
 
 /** The commands of the real shell, kept in this page only. */
 export class DemoShell {
@@ -96,15 +125,31 @@ export class DemoShell {
   private theme = "loki";
   private codex: CodexState = { state: "signed_out" };
 
+  private telemetry: TelemetryStatus = {
+    offered: true,
+    enabled: false,
+    preview: JSON.stringify(USAGE, null, 2),
+  };
+
+  private pet: PetView = NO_PET;
+
   private helpers: Record<HelperJob, HelperView> = {
     voice: helper(4_240_831_579, 4500),
     hearing: helper(514_555_811, 0),
   };
 
-  constructor(private readonly desktop: Desktop) {}
+  constructor(
+    private readonly desktop: Desktop,
+    isNew = false,
+  ) {
+    if (!isNew) return;
+    const model: Settings["model"] = { kind: "scripted", base_url: "", model: "", key_url: null };
+    this.settings = { ...this.settings, model, avatar: { ...this.settings.avatar, shown: false } };
+  }
 
   /** Throws a message for the user, as the real commands do. */
   run(command: string, args: Args): unknown {
+    if (command.startsWith("pet_")) return this.draw(command, args);
     switch (command) {
       case "session":
         return session();
@@ -121,6 +166,11 @@ export class DemoShell {
       case "codex_sign_in":
         this.codex = { state: "ready", models: ["gpt-6.2-astra", "gpt-6-sol", "gpt-6-luna"] };
         return this.codex;
+      case "telemetry_set":
+        this.telemetry = { ...this.telemetry, enabled: Boolean(args.enabled) };
+        return this.telemetry;
+      case "telemetry_status":
+        return this.telemetry;
       case "list_models":
         return ["qwen3.8:27b", "qwen3.6:27b", "gemma4:e2b"];
       case "theme":
@@ -134,6 +184,42 @@ export class DemoShell {
         return this.look(command === "look_now");
       default:
         return this.apply(command, args);
+    }
+  }
+
+  /** A drawing that is through after a few looks. */
+  private draw(command: string, args: Args): unknown {
+    switch (command) {
+      case "pet_draw":
+        this.pet = { ...NO_PET, state: "drawing" };
+        return this.pet;
+      case "pet_status": {
+        const { state, seconds } = this.pet;
+        if (state !== "drawing") return this.pet;
+        const next = seconds + 1;
+        this.pet = { ...NO_PET, state: next < LOOKS_PER_DRAWING ? "drawing" : "done", seconds: next };
+        return this.pet;
+      }
+      case "pet_character":
+        return { ...loki.avatar, source: sheet } satisfies Character;
+      case "pet_use": {
+        const base = this.themes.find(({ id }) => id === this.theme) ?? this.themes[0];
+        const made = this.saveTheme({
+          id: null,
+          name: String(args.name),
+          appearance: String(args.appearance),
+          voice: base?.voice ?? "",
+          personality: base?.personality ?? "",
+          colors: base?.colors ?? loki.colors,
+        });
+        this.pet = NO_PET;
+        return this.arrange("use_theme", { id: made.id });
+      }
+      case "pet_import":
+        throw "展示頁無法使用這個功能";
+      default:
+        this.pet = NO_PET;
+        return this.pet;
     }
   }
 

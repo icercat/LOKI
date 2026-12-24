@@ -1,0 +1,305 @@
+/* The first run: the character on the canvas, and what it asks on a sheet. */
+.welcome {
+  --pad: clamp(32px, 5vw, 72px);
+  position: relative;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(300px, 0.62fr) minmax(0, 1fr);
+  height: 100%;
+  background: var(--canvas);
+}
+
+.welcome[data-step="meet"] {
+  grid-template-columns: minmax(300px, 0.92fr) minmax(0, 1fr);
+}
+
+/* The window is moved by its upper edge, as everywhere. */
+.welcome-bar {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 48px;
+}
+
+/* ── The character ───────────────────────────────────────── */
+
+.welcome-stage {
+  position: relative;
+  grid-area: 1 / 1;
+  display: grid;
+  justify-items: center;
+  align-content: end;
+  min-width: 0;
+  padding-bottom: clamp(36px, 11vh, 120px);
+  overflow: hidden;
+}
+
+.welcome-character {
+  transform: scale(0.76);
+  transform-origin: 50% 100%;
+  transition: transform 360ms var(--ease-slide);
+}
+
+.welcome[data-step="meet"] .welcome-character {
+  transform: translateY(-8vh) scale(1.1);
+}
+
+.welcome-says {
+  position: absolute;
+  /* On top of the smaller character: 0.76 of its 340px. */
+  bottom: calc(clamp(36px, 11vh, 120px) + 246px);
+  max-width: calc(100% - 40px);
+}
+
+.welcome-words {
+  position: relative;
+  display: block;
+  padding: 10px 15px;
+  border-radius: 14px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--float);
+  box-shadow: var(--e3);
+  animation: arrive var(--dur) var(--ease-out);
+}
+
+.welcome-words::after {
+  content: "";
+  position: absolute;
+  bottom: -5px;
+  left: calc(50% - 5px);
+  width: 10px;
+  height: 10px;
+  border-radius: 0 0 3px 0;
+  background: var(--float);
+  box-shadow: var(--hair) var(--hair) 0 0 var(--edge-strong);
+  clip-path: polygon(100% 0, 120% 0, 120% 120%, 0 120%, 0 100%);
+  transform: rotate(45deg);
+}
+
+/* ── The sheet ───────────────────────────────────────────── */
+
+.welcome-sheet {
+  grid-area: 1 / 2;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  margin: var(--gap) var(--gap) var(--gap) 0;
+  border-radius: var(--r-sheet);
+  background: var(--sheet);
+  box-shadow: var(--e2);
+}
+
+.welcome-body {
+  flex: 1;
+  min-height: 0;
+  padding: clamp(56px, 12vh, 128px) var(--pad) 32px;
+  overflow-y: auto;
+  /* What goes on below fades out before the buttons. */
+  mask-image: linear-gradient(#000 calc(100% - 28px), transparent);
+}
+
+.welcome-body > * {
+  max-width: 520px;
+  animation: arrive 240ms var(--ease-out) backwards;
+}
+
+.welcome-lead {
+  animation-delay: 40ms;
+}
+
+.welcome-content {
+  animation-delay: 80ms;
+}
+
+.welcome-title {
+  font-size: 32px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+  color: var(--ink);
+  outline: none;
+}
+
+.welcome-lead {
+  margin-top: 10px;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--ink-3);
+}
+
+.welcome-content {
+  margin-top: 28px;
+}
+
+.welcome-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 16px var(--pad) clamp(24px, 5vh, 48px);
+}
+
+.welcome-foot .button {
+  height: 40px;
+  padding: 0 20px;
+  border-radius: 11px;
+  font-size: 14.5px;
+}
+
+/* Quiet: neither leads on. */
+.welcome-foot .welcome-back,
+.welcome-skip {
+  color: var(--ink-3);
+  background: none;
+  box-shadow: none;
+}
+
+.welcome-foot .welcome-back {
+  margin-left: auto;
+  margin-right: -20px;
+}
+
+.welcome-back:hover,
+.welcome-skip:hover {
+  color: var(--ink);
+  background: var(--wash);
+}
+
+.welcome-skip {
+  position: absolute;
+  top: 20px;
+  right: 20px;
+}
+
+/* The greeting: words as large as the one who says them. */
+.welcome[data-step="meet"] .welcome-body {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  margin-top: auto;
+  padding-top: 0;
+}
+
+.welcome[data-step="meet"] .welcome-title {
+  font-size: clamp(44px, 6vw, 72px);
+  line-height: 1.1;
+  letter-spacing: -0.035em;
+}
+
+.welcome[data-step="meet"] .welcome-lead {
+  max-width: 19em;
+  margin-top: 18px;
+  /* Breaks after a comma, never inside a word. */
+  word-break: keep-all;
+  font-size: 18px;
+}
+
+.welcome[data-step="meet"] .welcome-foot {
+  margin-bottom: auto;
+}
+
+/* ── Choices as a list ───────────────────────────────────── */
+
+.option + .option {
+  border-top: 1px solid var(--line);
+}
+
+.option-pick {
+  display: grid;
+  grid-template-columns: 18px auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 50px;
+  padding: 8px 0;
+  border-radius: var(--r-control);
+}
+
+.option-mark {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--raised);
+  box-shadow:
+    inset 0 0 0 var(--hair) var(--edge-strong),
+    inset 0 1px 2px var(--s-mid);
+}
+
+.option-pick:hover .option-mark {
+  box-shadow: inset 0 0 0 1px var(--ink-3);
+}
+
+.option-pick[aria-checked="true"] .option-mark {
+  background: radial-gradient(circle, var(--on-accent) 3px, transparent 3.6px) var(--accent);
+  box-shadow: 0 0 0 var(--hair) var(--accent-edge);
+}
+
+.option-name {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.option-note {
+  font-size: 13px;
+  text-align: right;
+  color: var(--ink-3);
+}
+
+.option-more {
+  padding: 4px 0 20px 30px;
+  animation: arrive var(--dur) var(--ease-out);
+}
+
+.welcome-fields {
+  display: grid;
+  gap: 14px;
+}
+
+.welcome-again {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.welcome-part + .welcome-part {
+  margin-top: 24px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+}
+
+.welcome-part .settings-heading {
+  margin-bottom: 4px;
+}
+
+.welcome-part .welcome-again {
+  margin-top: 14px;
+}
+
+/* One solid key in the window: the way on. */
+.welcome-content .helper .button-key {
+  color: var(--ink);
+  background: var(--raised);
+  box-shadow: var(--e1);
+}
+
+.welcome-content .setting-row {
+  min-height: 68px;
+}
+
+/* What the settings keep in a card lies open here. */
+.welcome-content .rows {
+  padding: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.welcome-content .setting-row + .settings-section {
+  margin-top: 0;
+  border-top: 1px solid var(--line);
+}

@@ -181,12 +181,9 @@ pub async fn helper_remove(
     if let Ok(running) = running {
         running.stop().await;
     }
-    store
-        .remove(&helper)
-        .await
-        .map_err(|error| match error {
-            HelperError::Busy => explain(&error, 0),
-            error => format!("無法移除，關閉其他正在執行的 Loki 後再試：{error}"),
-        })?;
+    store.remove(&helper).await.map_err(|error| match error {
+        HelperError::Busy => explain(&error, 0),
+        error => format!("無法移除，關閉其他正在執行的 Loki 後再試：{error}"),
+    })?;
     Ok(session)
 }

@@ -3,6 +3,7 @@ import { Settings } from "./features/settings/Settings";
 import { Sidebar } from "./features/sidebar/Sidebar";
 import { Thread } from "./features/thread/Thread";
 import { TraceSheet } from "./features/trace/TraceSheet";
+import { Welcome } from "./features/welcome/Welcome";
 import { explainRefusal } from "./lib/explain";
 import { isDesktop, onOpenConversation, openDataFolder } from "./lib/platform";
 import { useTheme } from "./lib/theme";
@@ -16,6 +17,7 @@ import {
   useLoki,
 } from "./state/store";
 import { useNotice } from "./state/notice";
+import { useWelcoming } from "./state/welcome";
 import { Icon } from "./ui/Icon";
 import { Sprite } from "./ui/Sprite";
 
@@ -29,8 +31,17 @@ export function App() {
   const settingsOpen = useLoki((state) => state.settingsOpen);
   useShortcuts();
   useAvatarRequests();
+  const isWelcoming = useWelcoming();
 
   if (!session) return null;
+  if (isWelcoming) {
+    return (
+      <>
+        <Welcome />
+        <Notice />
+      </>
+    );
+  }
   const isBlocked = session.error !== null || refusal !== null;
 
   return (

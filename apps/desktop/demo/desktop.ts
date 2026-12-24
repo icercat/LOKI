@@ -16,7 +16,11 @@ find("desktop").dataset.view = query.get("view") ?? "";
 const theme = query.get("theme");
 if (theme) document.documentElement.dataset.theme = theme;
 
-const host = new DemoHost();
+// ?welcome=1 is the app as somebody new finds it.
+const isNew = query.get("welcome") === "1";
+if (isNew) localStorage.removeItem("loki.welcomed");
+
+const host = new DemoHost(isNew);
 const peers = new Map<string, Peer>();
 let hasBubble = false;
 let size = 150;
@@ -97,7 +101,7 @@ const desktop: Desktop = {
   showQuick,
   openMain: () => showQuick(false),
 };
-const shell = new DemoShell(desktop);
+const shell = new DemoShell(desktop, isNew);
 
 interface FromFrame {
   channel: string;

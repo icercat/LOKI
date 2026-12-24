@@ -7,6 +7,7 @@ import {
   type Settings as Values,
 } from "../../lib/platform";
 import { connect, openSettings, useLoki } from "../../state/store";
+import { openWelcome } from "../../state/welcome";
 import { Dialog } from "../../ui/Dialog";
 import { Icon, type IconName } from "../../ui/Icon";
 import { CommandSection } from "./CommandSection";
@@ -17,6 +18,7 @@ import { MemorySection } from "./MemorySection";
 import { ModelSection } from "./ModelSection";
 import { QuickSection } from "./QuickSection";
 import { ThemeSection } from "./ThemeSection";
+import { UsageChoice } from "./UsageChoice";
 import { VoiceSection } from "./VoiceSection";
 import { WatchSection } from "./WatchSection";
 
@@ -137,9 +139,16 @@ function PageBody({
                 開啟資料夾
               </button>
             </div>
+            <div className="setting-row">
+              <p className="setting-name">認識 Loki</p>
+              <button type="button" className="button" onClick={openWelcome}>
+                重新看一次引導
+              </button>
+            </div>
           </div>
         </section>
       )}
+      <UsageChoice />
     </>
   );
 }

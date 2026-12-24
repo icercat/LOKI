@@ -20,7 +20,7 @@ const LOKI: &str = include_str!("../../themes/loki/theme.json");
 const LOKI_SHEET: &[u8] = include_bytes!("../../themes/loki/sheet.png");
 const DEFAULT_PROMPT: &str = include_str!("../../themes/avatar-prompt.md");
 
-const MAX_IMAGE_BYTES: u64 = 12 * 1024 * 1024;
+pub const MAX_IMAGE_BYTES: u64 = 12 * 1024 * 1024;
 const MAX_TEXT_BYTES: u64 = 64 * 1024;
 const MAX_NAME_CHARS: usize = 24;
 const MAX_VOICE_CHARS: usize = 200;
@@ -112,12 +112,37 @@ fn built_in_manifest() -> Manifest {
     serde_json::from_str(LOKI).expect("checked by a test")
 }
 
+/// The timing that fits every sheet made with the prompt, which fixes the rows.
+pub fn sheet_timing() -> Avatar {
+    built_in_manifest().avatar.expect("checked by a test")
+}
+
+/// The whole text for an image model.
+pub fn drawing_prompt(appearance: &str) -> Result<String, String> {
+    let appearance = appearance.trim();
+    if appearance.is_empty() {
+        return Err("請先描述角色的樣子".into());
+    }
+    if appearance.chars().count() > MAX_APPEARANCE_CHARS {
+        return Err(format!("外觀最多 {MAX_APPEARANCE_CHARS} 個字"));
+    }
+    Ok(DEFAULT_PROMPT.replacen(APPEARANCE_MARK, appearance, 1))
+}
+
+/// Cuts a picture made with the prompt into clean frames, as a PNG.
+pub fn cut_sheet(picture: &[u8]) -> Result<Vec<u8>, String> {
+    if picture.len() as u64 > MAX_IMAGE_BYTES {
+        return Err("圖片超過 12 MB".into());
+    }
+    sheet::cut(picture)
+}
+
 fn unsaved(error: &io::Error) -> String {
     format!("無法儲存主題：{error}")
 }
 
 /// A link in someone else's theme could lead to the keys beside it.
-fn plain_size(path: &std::path::Path) -> Option<u64> {
+pub fn plain_size(path: &std::path::Path) -> Option<u64> {
     let about = fs::symlink_metadata(path).ok()?;
     about.is_file().then_some(about.len())
 }
@@ -309,16 +334,40 @@ impl Themes {
         if id == BUILT_IN {
             return Err("內建主題不能修改".into());
         }
-        if picture.len() as u64 > MAX_IMAGE_BYTES {
-            return Err("圖片超過 12 MB".into());
-        }
+        self.manifest(id)?;
+        self.give_sheet(id, &cut_sheet(picture)?)
+    }
+
+    fn give_sheet(&self, id: &str, png: &[u8]) -> Result<Theme, String> {
         let manifest = self.manifest(id)?;
-        let png = sheet::cut(picture)?;
         fs::write(self.path(id)?.join(SHEET), png).map_err(|error| unsaved(&error))?;
-        // The prompt fixes the rows, so the built-in timing fits.
-        let avatar = built_in_manifest().avatar;
+        let avatar = Some(sheet_timing());
         self.write(id, &Manifest { avatar, ..manifest })?;
         self.get(id)
+    }
+
+    /// A new theme like `base`, with another name and a character cut before.
+    pub fn with_character(
+        &self,
+        base: Theme,
+        name: String,
+        appearance: String,
+        sheet: &[u8],
+    ) -> Result<Theme, String> {
+        let made = self.save(Draft {
+            id: None,
+            name,
+            appearance,
+            voice: base.manifest.voice,
+            personality: base.personality.unwrap_or_default(),
+            colors: base.manifest.colors,
+        })?;
+        self.give_sheet(&made.id, sheet).inspect_err(|_| {
+            // Half a theme is of no use to anybody.
+            if let Err(problem) = self.delete(&made.id) {
+                tracing::warn!(%problem, "an unfinished theme stayed");
+            }
+        })
     }
 
     pub fn delete(&self, id: &str) -> Result<(), String> {

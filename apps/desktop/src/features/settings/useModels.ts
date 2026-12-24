@@ -6,8 +6,9 @@ const LOOKUP_DELAY_MS = 500;
 
 export type Lookup = { state: "idle" | "looking" | "failed" } | { state: "found"; models: string[] };
 
-/** Asks a service for its models; only the latest question's answer counts. */
-export function useModels(baseUrl: string | null, apiKey: string | null): Lookup {
+/** Asks a service for its models; only the latest question's answer counts.
+ *  Another number of `tries` asks again. */
+export function useModels(baseUrl: string | null, apiKey: string | null, tries = 0): Lookup {
   const [lookup, setLookup] = useState<Lookup>({ state: "idle" });
   const latest = useRef(0);
   useEffect(() => {
@@ -28,6 +29,6 @@ export function useModels(baseUrl: string | null, apiKey: string | null): Lookup
       );
     }, LOOKUP_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [baseUrl, apiKey]);
+  }, [baseUrl, apiKey, tries]);
   return lookup;
 }

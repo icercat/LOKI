@@ -15,6 +15,7 @@ import { followTheme } from "../lib/theme";
 import { onQuickHidden } from "../lib/platform";
 import { cancelListening } from "../state/hearing";
 import { start } from "../state/store";
+import { followUsage } from "../state/usage";
 import { Quick } from "./Quick";
 import { claimQuickHome, watchHost } from "./session";
 
@@ -23,6 +24,7 @@ void start();
 watchHost();
 void onQuickHidden(cancelListening).catch(console.error);
 void followTheme().catch(console.error);
+void followUsage("quick").catch(console.error);
 
 createRoot(document.getElementById("root") as HTMLElement).render(
   <StrictMode>

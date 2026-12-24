@@ -18,5 +18,5 @@ export function useApply(onApplied: (session: Session) => void) {
       setApplying(false);
     }
   };
-  return { apply, isApplying, problem };
+  return { apply, isApplying, problem, forget: () => setProblem(null) };
 }

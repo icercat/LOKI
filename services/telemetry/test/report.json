@@ -1,0 +1,81 @@
+{
+  "format": 1,
+  "id": "00000000-0000-0000-0000-000000000000",
+  "day": "2026-12-24",
+  "about": {
+    "version": "0.3.0",
+    "os": "windows",
+    "arch": "x86_64",
+    "graphics": {
+      "name": "NVIDIA GeForce RTX 5090",
+      "memory_gb": 32
+    },
+    "model": "ollama",
+    "voice": "built_in",
+    "hearing": "off"
+  },
+  "counts": {
+    "features": {
+      "chat": 1,
+      "voice": 1,
+      "hearing": 1,
+      "quick_window": 1,
+      "tools": 1,
+      "watch": 1,
+      "dream": 1,
+      "themes": 1,
+      "pet_drawing": 1
+    },
+    "first_token": {
+      "under_500ms": 1,
+      "under_1s": 1,
+      "under_2s": 1,
+      "under_5s": 1,
+      "under_15s": 1,
+      "under_60s": 1,
+      "over_60s": 1
+    },
+    "reply": {
+      "under_500ms": 1,
+      "under_1s": 1,
+      "under_2s": 1,
+      "under_5s": 1,
+      "under_15s": 1,
+      "under_60s": 1,
+      "over_60s": 1
+    },
+    "speech": {
+      "under_500ms": 1,
+      "under_1s": 1,
+      "under_2s": 1,
+      "under_5s": 1,
+      "under_15s": 1,
+      "under_60s": 1,
+      "over_60s": 1
+    },
+    "installs": {
+      "ok": 1,
+      "network": 1,
+      "damaged": 1,
+      "disk_full": 1,
+      "other": 1
+    },
+    "errors": {
+      "unreachable": 1,
+      "unauthorized": 1,
+      "rate_limited": 1,
+      "timed_out": 1,
+      "rejected": 1,
+      "tools_unsupported": 1,
+      "invalid_response": 1,
+      "interrupted": 1,
+      "message_too_long": 1,
+      "context_failed": 1,
+      "host_stopped": 1,
+      "host_failed": 1,
+      "speech_failed": 1,
+      "hearing_failed": 1
+    },
+    "onboarding": 9
+  }
+}

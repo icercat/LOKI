@@ -1,5 +1,6 @@
 // Hold to talk: records while held, then asks the host what was said.
 import { create } from "zustand";
+import { noteUsage } from "../lib/platform";
 import { RequestError } from "../lib/socket";
 import { encodeWav, SAMPLE_RATE, samplesOf, toBase64 } from "../lib/wav";
 import { stopReading } from "./speech";
@@ -116,7 +117,9 @@ export async function startListening(deliver: (text: string) => unknown): Promis
           else notify("沒有聽到說話的聲音");
         })
         .catch((error: unknown) => {
-          if (!current.isOver) notify(reasonOf(error));
+          if (current.isOver) return;
+          noteUsage({ kind: "error", code: "hearing_failed" });
+          notify(reasonOf(error));
         })
         .finally(() => {
           if (current.isOver) return;

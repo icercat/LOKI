@@ -2,6 +2,7 @@
 //! of an API key. It is not a documented interface and may change any day.
 //! Loki borrows the login of the Codex program and says that it is Loki.
 
+mod errand;
 mod login;
 mod wire;
 

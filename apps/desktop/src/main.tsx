@@ -11,16 +11,19 @@ import "./styles/genui-more.css";
 import "./styles/genui-plan.css";
 import "./styles/trace.css";
 import "./styles/settings.css";
+import "./styles/welcome.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { followTheme } from "./lib/theme";
 import { followRemarks } from "./state/speech";
 import { start } from "./state/store";
+import { followUsage } from "./state/usage";
 
 void start();
 void followTheme().catch(console.error);
 void followRemarks().catch(console.error);
+void followUsage("main").catch(console.error);
 
 createRoot(document.getElementById("root") as HTMLElement).render(
   <StrictMode>

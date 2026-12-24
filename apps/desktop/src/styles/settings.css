@@ -198,6 +198,12 @@
   gap: 10px;
 }
 
+.helper-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .helper-progress {
   padding: 2px 0;
   font-variant-numeric: tabular-nums;
@@ -342,6 +348,33 @@
 
 .theme-editor .settings-heading {
   margin-bottom: 0;
+}
+
+.pet-maker {
+  display: grid;
+  gap: 16px;
+}
+
+.pet-wait {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.pet-wait .setting-note {
+  font-variant-numeric: tabular-nums;
+}
+
+.pet-poses {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px 12px 12px;
+  border-radius: 8px;
+  background: var(--well);
+  box-shadow: var(--e-well);
+  overflow: hidden;
 }
 
 .swatches {

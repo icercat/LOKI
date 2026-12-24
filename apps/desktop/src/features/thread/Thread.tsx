@@ -3,6 +3,7 @@ import { isDesktop, loadSettings } from "../../lib/platform";
 import { momentsOf } from "../../state/reduce";
 import { setAutomatic, useSpeech } from "../../state/speech";
 import { inspect, sendMessage, useLoki } from "../../state/store";
+import { useWelcome } from "../../state/welcome";
 import { useTheme } from "../../lib/theme";
 import { Icon } from "../../ui/Icon";
 import { Keys } from "../../ui/Keys";
@@ -14,6 +15,8 @@ import { useFollow } from "./useFollow";
 
 /** The pretend model has a scripted answer for each of these. */
 const REHEARSALS = ["你是誰？", "現在幾點？", "讀一個網頁", "假裝斷線"];
+/** For somebody who was just shown around. */
+const FIRST_LINES = ["你能幫我做什麼？", "規劃三天兩夜的京都之旅", "這個週末台北會下雨嗎？"];
 
 export function Thread() {
   const turns = useLoki((state) => state.turns);
@@ -34,7 +37,7 @@ export function Thread() {
       <Header newest={moments.at(-1)?.current.id ?? null} />
       <div className="thread-scroll" ref={scroller} onScroll={onScroll}>
         {isEmpty ? (
-          <Start isScripted={isScripted} />
+          <Start isScripted={isScripted} openId={openId} />
         ) : (
           <ol className="thread-column">
             {moments.map((moment) => (
@@ -77,9 +80,11 @@ function useShortcutKeys(): string {
 }
 
 /** A conversation with nothing in it: the character waits on the composer. */
-function Start({ isScripted }: { isScripted: boolean }) {
+function Start({ isScripted, openId }: { isScripted: boolean; openId: string }) {
   const character = useTheme((state) => state.character);
   const shortcut = useShortcutKeys();
+  const isNew = useWelcome(({ startedIn }) => startedIn !== null && startedIn === openId);
+  const lines = isScripted ? REHEARSALS : isNew ? FIRST_LINES : [];
   return (
     <div className="start">
       <Sprite className="start-mark" character={character} action="idle" height={132} />
@@ -89,9 +94,9 @@ function Start({ isScripted }: { isScripted: boolean }) {
           在其他程式裡按 <Keys shortcut={shortcut} /> 快速問
         </p>
       )}
-      {isScripted && (
+      {lines.length > 0 && (
         <div className="choices-row start-lines">
-          {REHEARSALS.map((line) => (
+          {lines.map((line) => (
             <button key={line} type="button" className="choice" onClick={() => void sendMessage(line)}>
               {line}
             </button>
