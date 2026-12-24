@@ -251,6 +251,15 @@
   color: var(--ink-3);
 }
 
+.record-settings {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.record-foot > button {
+  flex: none;
+}
+
 .recalled {
   display: grid;
   gap: 4px;

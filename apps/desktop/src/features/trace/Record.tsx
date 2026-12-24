@@ -2,6 +2,8 @@ import { useState } from "react";
 import { findStep } from "../../lib/phases";
 import { lastRequest } from "../../lib/requests";
 import { useTheme } from "../../lib/theme";
+import { transcriptOf } from "../../lib/transcript";
+import type { JsonValue } from "../../protocol/serde_json/JsonValue";
 import type { TraceStep } from "../../protocol/TraceStep";
 import { CopyButton } from "../../ui/CopyButton";
 import { Segments } from "../../ui/Segments";
@@ -14,13 +16,12 @@ const TABS: readonly { value: Tab; label: string }[] = [
   { value: "reasoning", label: "思考" },
 ];
 
-const ROLES: { [role: string]: string } = { system: "系統", user: "你", tool: "工具" };
-
-interface WireMessage {
-  role: string;
-  content: string;
-  tool_calls?: { function: { name: string; arguments: string } }[];
-}
+const ROLES: { [role: string]: string } = {
+  system: "系統",
+  user: "你",
+  tool: "工具",
+  thinking: "思考",
+};
 
 /** What went to the model and what came back, word for word. */
 export function Record({ steps }: { steps: readonly TraceStep[] }) {
@@ -57,28 +58,29 @@ export function Record({ steps }: { steps: readonly TraceStep[] }) {
   );
 }
 
-function Prompt({ body }: { body: unknown }) {
+function Prompt({ body }: { body: JsonValue }) {
   const name = useTheme((state) => state.theme.name);
-  const { messages = [], ...rest } = body as { messages?: WireMessage[] };
-  const settings = Object.entries(rest).filter(([, value]) => typeof value !== "object");
+  const { messages, settings } = transcriptOf(body);
   return (
     <>
       <ol>
-        {messages.map((message, index) => (
+        {messages.map(({ role, text, calls }, index) => (
           // The recorded prompt never changes, so its order is its identity.
           <li key={index} className="record-message">
-            <p className="record-role">{message.role === "assistant" ? name : (ROLES[message.role] ?? message.role)}</p>
-            {message.content && <p className="record-text">{message.content}</p>}
-            {message.tool_calls?.map(({ function: call }, place) => (
+            <p className="record-role">{role === "assistant" ? name : (ROLES[role] ?? role)}</p>
+            {text && <p className="record-text">{text}</p>}
+            {calls.map((call, place) => (
               <p key={place} className="record-text data">
-                {call.name}({call.arguments})
+                {call}
               </p>
             ))}
           </li>
         ))}
       </ol>
       <div className="record-foot">
-        <span className="data">{settings.map(([key, value]) => `${key} ${value}`).join("　")}</span>
+        <span className="record-settings data">
+          {settings.map(([key, value]) => `${key} ${value}`).join("　")}
+        </span>
         <CopyButton label="複製 JSON" text={JSON.stringify(body, null, 2)} />
       </div>
     </>
