@@ -13,6 +13,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Nobody debugs here, and writing it down takes Windows longer than compiling.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
 jobs:
   postgres:
     runs-on: ubuntu-latest
@@ -67,12 +72,15 @@ jobs:
           cache: pnpm
       - run: rustup toolchain install 1.93.0 --profile minimal --component clippy,rustfmt && rustup default 1.93.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: pnpm install --frozen-lockfile
       - name: Check and test the interface
         working-directory: apps/desktop
         run: pnpm build && pnpm test
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - if: runner.os != 'Windows'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
       - name: Generated types are up to date
         run: git diff --exit-code -- apps/desktop/src/protocol
@@ -80,24 +88,63 @@ jobs:
         if: runner.os != 'Windows'
         working-directory: apps/desktop
         run: pnpm tauri build --no-bundle
-      # Even when a test failed: one run should show everything that is wrong.
+
+  # Beside the tests and not after them, because Windows is slow to build on.
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: rustup toolchain install 1.93.0 --profile minimal && rustup default 1.93.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: pnpm install --frozen-lockfile
       - name: Build the installer
-        if: runner.os == 'Windows' && !cancelled()
         working-directory: apps/desktop
         run: pnpm tauri build --bundles nsis
       - name: Install and open it
-        if: runner.os == 'Windows' && !cancelled()
         shell: pwsh
         run: ./.github/try-installer.ps1
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: loki-windows
+          path: |
+            target/release/bundle/nsis/*-setup.exe
+            target/loki-window.png
+          if-no-files-found: error
+          retention-days: 30
+
+  server:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.93.0 --profile minimal --component clippy && rustup default 1.93.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Build the host for a computer without a window
-        if: runner.os == 'Windows' && !cancelled()
         run: cargo build --release --locked -p loki-server
       - name: Run it, its icon in the taskbar and its service
-        if: runner.os == 'Windows' && !cancelled()
         shell: pwsh
         run: ./.github/try-server.ps1
       - uses: actions/upload-artifact@v7
-        if: runner.os == 'Windows' && !cancelled()
+        if: ${{ !cancelled() }}
         with:
           name: loki-server-windows
           path: |
@@ -106,12 +153,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - uses: actions/upload-artifact@v7
-        if: runner.os == 'Windows' && !cancelled()
+        if: ${{ !cancelled() }}
         with:
-          name: loki-windows
-          path: |
-            target/release/bundle/nsis/*-setup.exe
-            target/loki-window.png
-            target/loki-tray.png
-          if-no-files-found: error
+          name: loki-tray-picture
+          path: target/loki-tray.png
+          if-no-files-found: warn
           retention-days: 30
+      - name: Check all of the code as Windows sees it
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p apps/desktop/dist && touch apps/desktop/dist/index.html
+          cargo clippy --workspace --all-targets --locked -- -D warnings
