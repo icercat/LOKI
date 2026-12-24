@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import { IconButton } from "../ui/IconButton";
+import { Glint } from "../ui/Glint";
 import { useNear } from "../ui/useNear";
 import { useWidth } from "../ui/useWidth";
 import { type Arrangement, mosaic, pile, type Place, SHOWN_IN_PILE } from "./arrange";
@@ -271,7 +272,11 @@ function Album({ id, title, layout, shown, isReady }: AlbumProps) {
               onFocus={() => setPointed(at)}
               {...(isTop && handlers)}
             >
-              {photo.picture && <img src={photo.picture.url} alt="" draggable={false} />}
+              {photo.picture ? (
+                <img src={photo.picture.url} alt="" draggable={false} />
+              ) : (
+                <Glint />
+              )}
             </button>
           );
         })}

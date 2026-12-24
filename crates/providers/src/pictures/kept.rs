@@ -11,6 +11,7 @@ const MAX_KEPT_BYTES: usize = 32 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Origin {
     Web(Url),
+    Icon(Url),
     File {
         path: PathBuf,
         bytes: u64,

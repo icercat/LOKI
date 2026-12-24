@@ -16,6 +16,7 @@ const MAX_SIDE: u32 = 20_000;
 /// Room for a photo of 100 million pixels.
 const MAX_DECODED_BYTES: u64 = 320 * 1024 * 1024;
 const MAX_PROFILE_BYTES: usize = 64 * 1024;
+const MAX_LOSSLESS: u32 = 64;
 const JPEG_QUALITY: u8 = 85;
 
 impl From<image::ImageError> for PictureError {
@@ -71,7 +72,9 @@ fn encode(image: DynamicImage, profile: Option<Vec<u8>>) -> Result<Picture, Pict
     let mut data = Vec::new();
     let see_through =
         image.color().has_alpha() && image.to_rgba8().pixels().any(|pixel| pixel.0[3] < u8::MAX);
-    let media_type = if see_through {
+    // On few pixels, every flaw of a JPEG shows.
+    let is_icon = width.max(height) <= MAX_LOSSLESS;
+    let media_type = if see_through || is_icon {
         let mut encoder = WebPEncoder::new_lossless(&mut data);
         if let Some(profile) = profile {
             // Only a format without profiles refuses one.
@@ -102,7 +105,13 @@ pub(super) fn shrink(bytes: &[u8], longest: u32) -> Result<Picture, PictureError
         .map_err(|_| PictureError::NotAPicture)?;
     let is_known = matches!(
         reader.format(),
-        Some(ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP | ImageFormat::Gif)
+        Some(
+            ImageFormat::Jpeg
+                | ImageFormat::Png
+                | ImageFormat::WebP
+                | ImageFormat::Gif
+                | ImageFormat::Ico
+        )
     );
     if !is_known {
         return Err(PictureError::NotAPicture);
@@ -165,6 +174,12 @@ pub(super) mod tests {
         }
         let small = shrink(&photo(30, 20, ImageFormat::Png), 720).unwrap();
         assert_eq!((small.width, small.height), (30, 20));
+        let mut icon = Cursor::new(Vec::new());
+        RgbaImage::from_pixel(128, 128, Rgba([9, 9, 9, 255]))
+            .write_to(&mut icon, ImageFormat::Ico)
+            .unwrap();
+        let icon = shrink(&icon.into_inner(), 64).unwrap();
+        assert_eq!((icon.media_type, icon.width), ("image/webp", 64));
         let thin = shrink(&photo(5_000, 1, ImageFormat::Png), 720).unwrap();
         assert_eq!((thin.width, thin.height), (720, 1));
     }

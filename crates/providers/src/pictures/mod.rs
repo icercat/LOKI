@@ -24,10 +24,11 @@ use crate::tools::{ToolsConfig, files::Folders, web};
 
 pub use listing::is_missing_from;
 pub(crate) use listing::with_list;
-pub(crate) use page::pictures_of;
+pub(crate) use page::{Sights, sights_of};
 
 const SMALL: u32 = 720;
 const LARGE: u32 = 2_000;
+const ICON: u32 = 64;
 const MAX_WEB_BYTES: usize = 12 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 40 * 1024 * 1024;
 const MAX_FETCHING: usize = 6;
@@ -102,7 +103,10 @@ async fn download(client: &Client, address: Url) -> Result<Vec<u8>, PictureError
     let failed = |error: reqwest::Error| PictureError::Refused(error.without_url().to_string());
     let response = client
         .get(address)
-        .header(ACCEPT, "image/webp,image/png,image/jpeg,image/gif;q=0.8")
+        .header(
+            ACCEPT,
+            "image/webp,image/png,image/jpeg,image/gif;q=0.8,image/x-icon;q=0.8",
+        )
         .send()
         .await
         .map_err(failed)?;
@@ -170,7 +174,11 @@ impl Pictures {
         if let Some(picture) = self.kept().get(&key) {
             return Ok(picture);
         }
-        let longest = if large { LARGE } else { SMALL };
+        let longest = match key.origin {
+            Origin::Icon(_) => ICON,
+            _ if large => LARGE,
+            _ => SMALL,
+        };
         let picture = Arc::new(self.make(&key.origin, longest).await?);
         self.kept().put(key, Arc::clone(&picture));
         Ok(picture)
@@ -182,6 +190,11 @@ impl Pictures {
                 .map(Origin::Web)
                 .ok_or(PictureError::Unknown);
         }
+        if src.starts_with(listing::ICON) {
+            return listing::icon_of(steps, src)
+                .map(Origin::Icon)
+                .ok_or(PictureError::Unknown);
+        }
         let folders = Arc::clone(self.folders.as_ref().ok_or(PictureError::Unknown)?);
         let path = Path::new(src).to_owned();
         off_thread(move || locate(&folders, &path)).await
@@ -191,7 +204,7 @@ impl Pictures {
         // Only a host that is going away closes these.
         let closed = |_| PictureError::Busy;
         match origin {
-            Origin::Web(address) => {
+            Origin::Web(address) | Origin::Icon(address) => {
                 let client = self.web.as_ref().ok_or(PictureError::Unknown)?;
                 web::check(address).map_err(PictureError::Refused)?;
                 let _place = self.fetching.acquire().await.map_err(closed)?;

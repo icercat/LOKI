@@ -132,6 +132,64 @@ a:hover {
   }
 }
 
+/* ── Shimmer: light passes over what is on its way ─────── */
+
+.shimmer {
+  --lit-word: light-dark(
+    color-mix(in oklab, var(--ink) 22%, var(--ground)),
+    color-mix(in oklab, var(--ink) 100%, white)
+  );
+  --word: light-dark(var(--ink-2), var(--ink-3));
+  /* Wins over whatever colour the words have. */
+  -webkit-text-fill-color: transparent;
+  background: linear-gradient(100deg, var(--word) 40%, var(--lit-word) 50%, var(--word) 60%) 100% 0 /
+    300% 100%;
+  background-clip: text;
+  animation: shimmer 2s linear infinite;
+}
+
+@keyframes shimmer {
+  to {
+    background-position: 0 0;
+  }
+}
+
+.glint {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  background: var(--well);
+  pointer-events: none;
+}
+
+.glint::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 25%,
+    light-dark(rgb(255 255 255 / 0.9), rgb(255 255 255 / 0.13)) 50%,
+    transparent 75%
+  );
+  translate: -100%;
+  animation: glint 1.8s linear infinite;
+}
+
+@keyframes glint {
+  to {
+    translate: 100%;
+  }
+}
+
+@media (forced-colors: active) {
+  .shimmer {
+    -webkit-text-fill-color: currentColor;
+    background: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

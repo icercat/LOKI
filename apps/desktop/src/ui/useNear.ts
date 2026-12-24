@@ -2,9 +2,18 @@ import { useEffect, useRef, useState } from "react";
 
 const AHEAD = "800px 0px";
 
+/** What scrolls it. The margin counts only from there: anything between it and
+    the window cuts off what lies outside. */
+function scrollerOf(node: Element): Element | null {
+  for (let above = node.parentElement; above; above = above.parentElement) {
+    if (/auto|scroll/.test(getComputedStyle(above).overflowY)) return above;
+  }
+  return null;
+}
+
 /** Turns true once the element comes near the visible part, and stays so. */
-export function useNear() {
-  const node = useRef<HTMLDivElement>(null);
+export function useNear<T extends HTMLElement = HTMLDivElement>() {
+  const node = useRef<T>(null);
   const [isNear, setNear] = useState(typeof IntersectionObserver === "undefined");
   useEffect(() => {
     if (isNear || !node.current) return;
@@ -12,7 +21,7 @@ export function useNear() {
       (entries) => {
         if (entries.some(({ isIntersecting }) => isIntersecting)) setNear(true);
       },
-      { rootMargin: AHEAD },
+      { root: scrollerOf(node.current), rootMargin: AHEAD },
     );
     watcher.observe(node.current);
     return () => watcher.disconnect();

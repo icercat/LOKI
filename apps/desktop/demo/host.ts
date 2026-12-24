@@ -15,6 +15,7 @@ import { fill, type Line, lineFor, MEMORIES, PAST } from "./script";
 
 const HOUR = 3_600_000;
 const FIRST_WORD_MS = 420;
+const PICTURE_MS = 1_200;
 const REVIEW_MS = 1_100;
 const DREAM_MS = 2_600;
 const TRUST_MS = 15 * 60_000;
@@ -68,6 +69,8 @@ export class DemoHost {
   }
 
   private async show(peer: Peer, request_id: ClientEnvelope["request_id"], src: string): Promise<void> {
+    // As long as a site would take.
+    await rest(PICTURE_MS);
     const picture = await pictureFor(src).catch(() => null);
     const answer: ServerMessage = picture
       ? { type: "picture", data: picture }

@@ -52,14 +52,14 @@ Two more places carry colour because it is the content: photos, and temperature,
 - Photos are the only things that lie askew. A pile is a small deck of prints at the left edge, never as wide as the page: a white margin, a shadow on whatever lies below, and the next ones looking out at the right, each a little smaller and more askew. It is read from right to left: the top one goes off to the left and slips under the others. Spread out, all outer edges meet the edges of the text and each photo keeps its proportions; only a very long or tall one is cropped until it is opened.
 - Of things compared side by side, the one Loki would take has the mark and the solid button.
 - Of steps to follow, the one at hand is told in full beside a large number; the others are one line each.
-- Search results are a list to read: where it is from, the title, two lines, a picture if there is one. The site is taken from the address, never from what the model says.
+- Search results are a list to read: where it is from, the title, two lines, a picture if there is one. The site is taken from the address, never from what the model says. Its icon stands before it if Loki has read a page there; a globe or a file otherwise.
 - A draft is quoted beside a rule, which takes the colour of the focus while it is edited.
 - What the reader turned to in a part (the photo on top, the step, the answers) stays when they come back to the conversation.
 - What a dream changed lies in the memory page. Two memories that disagree share one well: delete one, or keep both.
 
 ## Motion
 
-120 to 240ms, only `transform`, `opacity` and colour. Raised things sink slightly when pressed; the key of a segmented control slides. Nothing loops except the character. A photo that goes to the back of a pile takes 360ms, because it travels out and in again. Reduced motion removes all of it.
+120 to 240ms, only `transform`, `opacity` and colour. Raised things sink slightly when pressed; the key of a segmented control slides. Nothing loops except the character. One other thing does: light passes over words and places that are waiting for something, sideways and never in and out. A photo that goes to the back of a pile takes 360ms, because it travels out and in again. Reduced motion removes all of it.
 
 ## Rules
 

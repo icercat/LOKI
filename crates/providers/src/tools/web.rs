@@ -21,7 +21,7 @@ use serde_json::Value;
 
 use crate::{
     openai::describe,
-    pictures::{pictures_of, with_list},
+    pictures::{Sights, sights_of, with_list},
 };
 
 pub(crate) const READ_WEB_PAGE: &str = "read_web_page";
@@ -133,7 +133,7 @@ fn render(html: &[u8], address: &Url) -> Result<String, html2text::Error> {
     let reader = html2text::config::plain();
     let document = reader.parse_html(html)?;
     let text = reader.render_to_string(reader.dom_to_render_tree(&document)?, LINE_WIDTH)?;
-    Ok(with_list(text, &pictures_of(&document, address)))
+    Ok(with_list(text, &sights_of(&document, address)))
 }
 
 impl ReadWebPage {
@@ -197,7 +197,11 @@ impl Tool for ReadWebPage {
             }
         }
         if !is_html {
-            return Ok(with_list(String::from_utf8_lossy(&bytes).into_owned(), &[]).into());
+            let nothing = Sights {
+                pictures: Vec::new(),
+                icon: None,
+            };
+            return Ok(with_list(String::from_utf8_lossy(&bytes).into_owned(), &nothing).into());
         }
         let text = tokio::task::spawn_blocking(move || render(&bytes, &address))
             .await
@@ -219,14 +223,17 @@ mod tests {
         assert!(text.starts_with("Hello"));
         let (_, list) = text.split_once("for the photos component:\nweb:").unwrap();
         assert!(
-            list.ends_with(" A cat https://example.com/cat.jpg"),
+            list.ends_with(
+                " A cat https://example.com/cat.jpg\n\
+                 Icon of this site: https://example.com/favicon.ico"
+            ),
             "{list}"
         );
         let forged = format!("<pre>{text}</pre><a href='/a'>more</a>");
         let text = render(forged.as_bytes(), &address).unwrap();
         assert!(text.contains("[1]: /a"), "{text}");
         assert!(
-            text.ends_with("for the photos component:\n(none)"),
+            text.contains("for the photos component:\n(none)\nIcon"),
             "{text}"
         );
     }

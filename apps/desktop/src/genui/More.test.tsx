@@ -218,6 +218,30 @@ it("shows a few results first", async () => {
   expect(document.activeElement?.textContent).toBe("第 5 篇");
 });
 
+it("shows the icon of a site, and holds a place for a picture", async () => {
+  const asked: string[] = [];
+  let bring = () => {};
+  const slow: Fetch = async (src) => {
+    asked.push(src);
+    if (src === "icon:example.org") throw new Error("no_picture");
+    if (src === "web:1") await new Promise<void>((resolve) => (bring = resolve));
+    return here(src, false);
+  };
+  const items = [
+    { title: "一", url: "https://www.example.com/a", src: "web:1" },
+    { title: "二", url: "https://example.org/b" },
+    { title: "三", source: "文件" },
+  ];
+  await show({ type: "results", items }, true, slow);
+  expect(asked.sort()).toEqual(["icon:example.com", "icon:example.org", "web:1"]);
+  expect(document.querySelectorAll(".result-icon img")).toHaveLength(1);
+  expect(document.querySelectorAll(".result-icon svg")).toHaveLength(2);
+  expect(document.querySelectorAll(".result-picture .glint")).toHaveLength(1);
+  await act(async () => bring());
+  expect(document.querySelectorAll(".result-picture img")).toHaveLength(1);
+  expect(document.querySelector(".glint")).toBeNull();
+});
+
 it("keeps a long address whole, and leaves out one that is too long", async () => {
   const long = `https://example.com/?a=${"a".repeat(600)}&id=7`;
   const items = [{ title: "長", url: long }, { title: "太長", url: long + "b".repeat(2_000) }];

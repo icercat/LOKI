@@ -53,7 +53,7 @@ export function Waiting({ turn }: { turn: TurnView }) {
   const words = !isTalking && PROGRESS[turn.status];
   if (!words) return null;
   return (
-    <p className="waiting" role="status">
+    <p className="waiting shimmer" role="status">
       {words}
     </p>
   );

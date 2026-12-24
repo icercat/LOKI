@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Acting } from "./Actions";
 import { Icon } from "../ui/Icon";
+import { Glint } from "../ui/Glint";
 import { useNear } from "../ui/useNear";
 import { Part } from "./Part";
 import { usePictures } from "./pictures";
@@ -10,7 +11,7 @@ import type { ComponentOf, Offer } from "./types";
 export function Compare({ title, items, isLive, onSend }: ComponentOf<"compare"> & Acting) {
   const [chosen, setChosen] = useState<number | null>(null);
   const sources = items.flatMap(({ src }) => (src ? [src] : []));
-  const { node, isNear } = useNear();
+  const { node, isNear } = useNear<HTMLUListElement>();
   const loaded = usePictures(isNear ? sources : []);
   // All with a picture or none: otherwise the names do not line up.
   const hasPictures = sources.length === items.length && !loaded.includes(false);
@@ -20,13 +21,12 @@ export function Compare({ title, items, isLive, onSend }: ComponentOf<"compare">
   };
   return (
     <Part kind="compare" title={title}>
-      <div ref={node} />
-      <ul className="offers">
+      <ul ref={node} className="offers">
         {items.map((item, at) => (
           <li key={at} className="offer">
             {hasPictures && (
               <div className="offer-picture">
-                {loaded[at] && <img src={loaded[at].url} alt="" />}
+                {loaded[at] ? <img src={loaded[at].url} alt="" /> : <Glint />}
               </div>
             )}
             <OfferText {...item} />

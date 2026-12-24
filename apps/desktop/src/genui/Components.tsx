@@ -83,7 +83,7 @@ interface Props extends Acting {
 /** One `ui` block of a reply. */
 export function Components({ components, isOpen, id, ...acting }: Props) {
   if (!components.length) {
-    return isOpen ? <p className="parts-note">正在整理版面</p> : UNREADABLE;
+    return isOpen ? <p className="parts-note shimmer">正在整理版面</p> : UNREADABLE;
   }
   return (
     <div className="parts">

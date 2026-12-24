@@ -1,4 +1,4 @@
-//! Finds the pictures of a web page that are worth showing.
+//! Finds the pictures of a web page that are worth showing, and its icon.
 
 use html2text::{Element, Handle, RcDom};
 use reqwest::Url;
@@ -12,6 +12,8 @@ const MIN_SIDE: u32 = 64;
 const OTHER_KINDS: [&str; 8] = [
     ".svg", ".ico", ".avif", ".heic", ".bmp", ".tif", ".tiff", ".jxl",
 ];
+/// Shown at 18 points, on a screen with two or more pixels for each.
+const SHARP_ICON: u32 = 48;
 const EMPTY_NAMES: [&str; 6] = ["pixel", "spacer", "blank", "1x1", "transparent", "clear"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,19 +62,22 @@ fn one_line(text: &str) -> String {
 }
 
 /// An address that may be listed: https, as a browser would ask for it too.
-fn usable(address: &str, base: &Url) -> Option<Url> {
+fn listable(address: &str, base: &Url) -> Option<Url> {
     let mut address = base.join(address).ok()?;
     if address.scheme() == "http" {
         address.set_scheme("https").ok()?;
     }
     address.set_fragment(None);
+    let fits = address.scheme() == "https" && address.as_str().len() <= MAX_ADDRESS_CHARS;
+    fits.then_some(address)
+}
+
+fn usable(address: &str, base: &Url) -> Option<Url> {
+    let address = listable(address, base)?;
     let path = address.path().to_lowercase();
     let name = path.rsplit('/').next().unwrap_or_default();
     let stem = name.split('.').next().unwrap_or_default();
-    let fits = address.scheme() == "https"
-        && address.as_str().len() <= MAX_ADDRESS_CHARS
-        && !OTHER_KINDS.iter().any(|kind| path.ends_with(kind))
-        && !EMPTY_NAMES.contains(&stem);
+    let fits = !OTHER_KINDS.iter().any(|kind| path.ends_with(kind)) && !EMPTY_NAMES.contains(&stem);
     fits.then_some(address)
 }
 
@@ -138,11 +143,52 @@ fn picture_in(tag: &str, attributes: &Attributes, base: &Url) -> Option<PagePict
     })
 }
 
-/// In the order of the page, each once.
-pub(crate) fn pictures_of(document: &RcDom, page: &Url) -> Vec<PagePicture> {
+/// An icon that the page names, and how wide it says it is.
+fn icon_in(attributes: &Attributes, base: &Url) -> Option<(u32, Url)> {
+    let rel = value(attributes, "rel")?.to_lowercase();
+    let is_for_phones = rel
+        .split_whitespace()
+        .any(|word| word == "apple-touch-icon");
+    if !is_for_phones && !rel.split_whitespace().any(|word| word == "icon") {
+        return None;
+    }
+    let address = listable(value(attributes, "href")?, base)?;
+    let path = address.path().to_lowercase();
+    let is_drawn = value(attributes, "type").is_some_and(|kind| kind.contains("svg"));
+    if is_drawn || [".svg", ".avif"].iter().any(|kind| path.ends_with(kind)) {
+        return None;
+    }
+    let said = value(attributes, "sizes")
+        .and_then(|sizes| sizes.to_lowercase().split_once('x')?.0.parse().ok());
+    Some((
+        said.unwrap_or(if is_for_phones { 180 } else { 16 }),
+        address,
+    ))
+}
+
+/// The smallest that is sharp enough, or else the largest.
+fn better_icon(one: (u32, Url), other: (u32, Url)) -> (u32, Url) {
+    let is_other = if one.0 >= SHARP_ICON {
+        (SHARP_ICON..one.0).contains(&other.0)
+    } else {
+        other.0 > one.0
+    };
+    if is_other { other } else { one }
+}
+
+/// What a page has to show besides its text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Sights {
+    /// In the order of the page, each once.
+    pub pictures: Vec<PagePicture>,
+    pub icon: Option<Url>,
+}
+
+pub(crate) fn sights_of(document: &RcDom, page: &Url) -> Sights {
     let mut base = page.clone();
     let mut has_base = false;
     let mut found: Vec<PagePicture> = Vec::new();
+    let mut icon: Option<(u32, Url)> = None;
     // Not recursive, because a page can nest as deep as it likes.
     let mut waiting: Vec<Handle> = vec![document.document.clone()];
     while let Some(node) = waiting.pop() {
@@ -151,7 +197,7 @@ pub(crate) fn pictures_of(document: &RcDom, page: &Url) -> Vec<PagePicture> {
             continue;
         };
         let tag: &str = &name.local;
-        if !matches!(tag, "img" | "meta" | "base") {
+        if !matches!(tag, "img" | "meta" | "base" | "link") {
             continue;
         }
         let attributes: Attributes = attrs
@@ -172,6 +218,13 @@ pub(crate) fn pictures_of(document: &RcDom, page: &Url) -> Vec<PagePicture> {
             has_base = given.is_some();
             base = given.unwrap_or(base);
         }
+        if tag == "link" {
+            icon = match (icon, icon_in(&attributes, &base)) {
+                (Some(known), Some(new)) => Some(better_icon(known, new)),
+                (known, new) => known.or(new),
+            };
+            continue;
+        }
         let Some(picture) = picture_in(tag, &attributes, &base) else {
             continue;
         };
@@ -185,7 +238,12 @@ pub(crate) fn pictures_of(document: &RcDom, page: &Url) -> Vec<PagePicture> {
             None => {}
         }
     }
-    found
+    let icon = icon.map(|(_, address)| address);
+    Sights {
+        pictures: found,
+        // Where browsers look when a page names none.
+        icon: icon.or_else(|| listable("/favicon.ico", page)),
+    }
 }
 
 #[cfg(test)]
@@ -197,7 +255,8 @@ mod tests {
     fn found(html: &str) -> Vec<(String, String)> {
         let page = Url::parse("https://example.com/blog/post").unwrap();
         let document = config::plain().parse_html(html.as_bytes()).unwrap();
-        pictures_of(&document, &page)
+        sights_of(&document, &page)
+            .pictures
             .into_iter()
             .map(|picture| (picture.about(), picture.address.to_string()))
             .collect()
@@ -226,6 +285,36 @@ mod tests {
                 pair("old.gif", "https://example.com/old.gif"),
             ]
         );
+    }
+
+    #[test]
+    fn takes_an_icon_that_is_sharp_and_can_be_read() {
+        let icon = |head: &str| {
+            let page = Url::parse("https://example.com/blog/post").unwrap();
+            let document = config::plain().parse_html(head.as_bytes()).unwrap();
+            sights_of(&document, &page).icon.unwrap().to_string()
+        };
+        let small = r#"<link rel="shortcut icon" href="s.png" sizes="16x16">"#;
+        let phone = r#"<link rel="apple-touch-icon" href="/phone.png">"#;
+        let right = r#"<link rel="ICON" href="//cdn.example.com/r.png" sizes="96X96">"#;
+        for (head, address) in [
+            (String::new(), "https://example.com/favicon.ico"),
+            (small.into(), "https://example.com/blog/s.png"),
+            (format!("{small}{phone}"), "https://example.com/phone.png"),
+            (
+                format!("{phone}{right}{small}"),
+                "https://cdn.example.com/r.png",
+            ),
+            (
+                r#"<link rel="icon" href="a.svg"><link rel="icon" type="image/svg+xml" href="b">
+                <link rel="mask-icon" href="c.png"><link rel="icon" href="data:image/png;base64,AA">
+                <link rel="stylesheet" href="d.png"><link rel="icon">"#
+                    .into(),
+                "https://example.com/favicon.ico",
+            ),
+        ] {
+            assert_eq!(icon(&head), address, "{head}");
+        }
     }
 
     #[test]
