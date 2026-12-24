@@ -9,6 +9,7 @@ use thiserror::Error;
 use toml::Table;
 
 use crate::{
+    Backend, Codex, CodexConfig, CodexHearingConfig, CodexOnlooker, CodexTranscriber,
     HeuristicCounter, Lexical, LlamaCppSpeaker, LlamaCppSpeakerConfig, OpenAiCompatible,
     OpenAiConfig, OpenAiEmbedder, OpenAiEmbedderConfig, OpenAiOnlooker, OpenAiSpeaker,
     OpenAiSpeakerConfig, OpenAiTranscriber, OpenAiTranscriberConfig, RecentMessages, Scripted,
@@ -72,11 +73,15 @@ pub fn build_onlooker(
 ) -> Result<Option<Arc<dyn Onlooker>>, SlotError> {
     let build = || {
         let (kind, mut rest) = split_kind(model)?;
-        if kind != "openai_compatible" {
+        if kind == "scripted" {
             return Ok(None);
         }
         if !other_model.is_empty() {
             rest.insert("model".into(), other_model.into());
+        }
+        if kind == "codex" {
+            let onlooker = CodexOnlooker::new(build_codex(rest)?, personality);
+            return Ok(Some(Arc::new(onlooker) as _));
         }
         let config: OpenAiConfig = parse(rest)?;
         let key = key_of(config.api_key_env.as_deref(), secret)?;
@@ -108,11 +113,14 @@ pub fn build_side_model(
 ) -> Result<Option<Arc<dyn ModelProvider>>, SlotError> {
     let build = || {
         let (kind, mut rest) = split_kind(model)?;
-        if kind != "openai_compatible" {
+        if kind == "scripted" {
             return Ok(None);
         }
         if !job.model.trim().is_empty() {
             rest.insert("model".into(), job.model.trim().into());
+        }
+        if kind == "codex" {
+            return Ok(Some(Arc::new(build_codex(rest)?) as _));
         }
         rest.insert("temperature".into(), 0.0.into());
         rest.insert(
@@ -142,14 +150,21 @@ fn build_model(
             let key = key_of(config.api_key_env.as_deref(), secret)?;
             Ok(Arc::new(OpenAiCompatible::new(config, key)?))
         }
+        "codex" => Ok(Arc::new(build_codex(rest)?)),
         "scripted" => {
             let config: ScriptedConfig = parse(rest)?;
             Ok(Arc::new(Scripted::new(config)?))
         }
         other => Err(format!(
-            "kind: unknown \"{other}\", expected openai_compatible or scripted"
+            "kind: unknown \"{other}\", expected openai_compatible, codex or scripted"
         )),
     }
+}
+
+fn build_codex(table: Table) -> Result<Codex, String> {
+    let config: CodexConfig = parse(table)?;
+    let backend = Backend::new(&config.program)?;
+    Codex::new(config, backend)
 }
 
 fn key_of(
@@ -263,8 +278,13 @@ pub fn build_hearing(
                 let key = key_of(config.api_key_env.as_deref(), secret)?;
                 Ok(Some(Arc::new(OpenAiTranscriber::new(config, key)?) as _))
             }
+            "codex" => {
+                let config: CodexHearingConfig = parse(rest)?;
+                let backend = Backend::new(&config.program)?;
+                Ok(Some(Arc::new(CodexTranscriber::new(backend)?) as _))
+            }
             other => Err(format!(
-                "kind: unknown \"{other}\", expected openai_compatible or off"
+                "kind: unknown \"{other}\", expected openai_compatible, codex or off"
             )),
         }
     };

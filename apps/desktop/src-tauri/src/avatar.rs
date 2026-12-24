@@ -1,6 +1,9 @@
 //! The character's own window: no frame, no background, always in front.
 
-use std::sync::{Mutex, PoisonError};
+use std::{
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use tauri::{
     AppHandle, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
@@ -14,6 +17,8 @@ const LABEL: &str = "avatar";
 pub const OPEN: &str = "avatar-open";
 /// Starts or stops the glances at the screen.
 pub const WATCH: &str = "avatar-watch";
+/// Lets it walk about, or stay where it is.
+pub const ROAM: &str = "avatar-roam";
 pub const HIDE: &str = "avatar-hide";
 pub const QUIT: &str = "avatar-quit";
 /// From the edge of the screen, when it appears for the first time.
@@ -36,6 +41,11 @@ struct Standing {
     put: Option<(i32, i32)>,
     has_bubble: bool,
     size: u32,
+    /// The walk under way, if any, and how many there were.
+    outing: Option<u64>,
+    outings: u64,
+    /// When somebody last moved it by hand.
+    dragged: Option<Instant>,
 }
 
 impl Stand {
@@ -46,10 +56,68 @@ impl Stand {
     pub fn place(&self) -> Option<(i32, i32)> {
         self.with(|standing| standing.foot)
     }
+
+    /// Its foot and its height, when it may go somewhere now.
+    pub fn ready_to_go(&self, left_alone: Duration) -> Option<((i32, i32), f64)> {
+        self.with(|standing| {
+            let is_held = standing
+                .dragged
+                .is_some_and(|dragged| dragged.elapsed() < left_alone);
+            let is_free = !is_held && !standing.has_bubble && standing.outing.is_none();
+            let foot = standing.foot.filter(|_| is_free)?;
+            Some((foot, f64::from(standing.size)))
+        })
+    }
+
+    pub fn begin_outing(&self) -> u64 {
+        self.with(|standing| {
+            standing.outings += 1;
+            standing.outing = Some(standing.outings);
+            standing.outings
+        })
+    }
+
+    pub fn end_outing(&self, outing: u64) {
+        self.with(|standing| {
+            standing.outing = standing.outing.filter(|current| *current != outing)
+        });
+    }
+
+    /// Stops where it is.
+    pub fn halt(&self) {
+        self.with(|standing| standing.outing = None);
+    }
+
+    /// `false` once this outing was called off. Moves while nobody else can
+    /// change the stand, so a late step never follows a change.
+    pub fn step(
+        &self,
+        outing: u64,
+        foot: (i32, i32),
+        put: (i32, i32),
+        shift: impl FnOnce() -> tauri::Result<()>,
+    ) -> bool {
+        self.with(|standing| {
+            if standing.outing != Some(outing) {
+                return false;
+            }
+            (standing.foot, standing.put) = (Some(foot), Some(put));
+            let is_on = shift().is_ok();
+            if !is_on {
+                standing.outing = None;
+            }
+            is_on
+        })
+    }
 }
 
-fn window(app: &AppHandle) -> Option<WebviewWindow> {
+pub fn window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(LABEL)
+}
+
+/// The width it needs at most, in points.
+pub fn widest(height: f64) -> f64 {
+    (height * ASPECT).max(BUBBLE_WIDTH)
 }
 
 fn extent(standing: Standing) -> LogicalSize<f64> {
@@ -75,7 +143,10 @@ fn on_a_screen(app: &AppHandle, (x, y): (i32, i32)) -> bool {
 pub fn show(app: &AppHandle, prefs: AvatarPrefs) -> tauri::Result<()> {
     if let Some(window) = window(app) {
         let stand = app.state::<Stand>();
-        stand.with(|standing| standing.size = prefs.size);
+        stand.with(|standing| {
+            standing.size = prefs.size;
+            standing.outing = None;
+        });
         fit(&window, &stand)?;
         return window.show();
     }
@@ -128,7 +199,9 @@ pub fn show(app: &AppHandle, prefs: AvatarPrefs) -> tauri::Result<()> {
 fn remember_place(window: &WebviewWindow) {
     if let (Ok(at), Ok(size)) = (window.outer_position(), window.outer_size()) {
         window.state::<Stand>().with(|standing| {
-            if standing.put != Some((at.x, at.y)) {
+            // Its own steps arrive here late, one after the other.
+            if standing.outing.is_none() && standing.put != Some((at.x, at.y)) {
+                standing.dragged = Some(Instant::now());
                 let middle = at.x + size.width as i32 / 2;
                 standing.foot = Some((middle, at.y + size.height as i32));
                 standing.put = None;
@@ -145,7 +218,10 @@ pub fn close(app: &AppHandle) -> tauri::Result<()> {
 /// whatever is behind.
 pub fn set_bubble(app: &AppHandle, has_bubble: bool) -> tauri::Result<()> {
     let stand = app.state::<Stand>();
-    let changed = stand.with(|standing| std::mem::replace(&mut standing.has_bubble, has_bubble));
+    let changed = stand.with(|standing| {
+        standing.outing = None;
+        std::mem::replace(&mut standing.has_bubble, has_bubble)
+    });
     match window(app) {
         Some(window) if changed != has_bubble => fit(&window, &stand),
         _ => Ok(()),
@@ -180,7 +256,7 @@ fn fit(window: &WebviewWindow, stand: &Stand) -> tauri::Result<()> {
     window.set_size(size)
 }
 
-pub fn menu(app: &AppHandle, name: &str, is_watching: bool) -> tauri::Result<()> {
+pub fn menu(app: &AppHandle, name: &str, is_watching: bool, roams: bool) -> tauri::Result<()> {
     let Some(window) = window(app) else {
         return Ok(());
     };
@@ -198,6 +274,15 @@ pub fn menu(app: &AppHandle, name: &str, is_watching: bool) -> tauri::Result<()>
                 }
                 .into(),
             )?,
+            &item(
+                ROAM,
+                if roams {
+                    "待在原地"
+                } else {
+                    "四處走動"
+                }
+                .into(),
+            )?,
             &item(HIDE, format!("隱藏{name}"))?,
             &item(QUIT, "結束".into())?,
         ],
@@ -209,4 +294,24 @@ pub fn menu(app: &AppHandle, name: &str, is_watching: bool) -> tauri::Result<()>
 pub fn spot(app: &AppHandle) -> Option<(i32, i32)> {
     let (x, y) = app.state::<Stand>().place()?;
     Some((x, y - 40))
+}
+
+/// The part of its screen that it covers, with room to spare for its bubble:
+/// left, top, right and bottom, from 0 to 1.
+pub fn shade(app: &AppHandle) -> Option<[f32; 4]> {
+    let standing = app.state::<Stand>().with(|standing| *standing);
+    window(app)?;
+    let (x, y) = standing.foot?;
+    let monitor = place::monitor_at(app, x, y - 40)?;
+    let size: PhysicalSize<f64> = extent(standing).to_physical(monitor.scale_factor());
+    let (at, all) = (monitor.position(), monitor.size());
+    let across = |x: f64| ((x - f64::from(at.x)) / f64::from(all.width)) as f32;
+    let down = |y: f64| ((y - f64::from(at.y)) / f64::from(all.height)) as f32;
+    let (x, y) = (f64::from(x), f64::from(y));
+    Some([
+        across(x - size.width / 2.0),
+        down(y - size.height),
+        across(x + size.width / 2.0),
+        down(y),
+    ])
 }

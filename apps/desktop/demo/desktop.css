@@ -35,7 +35,7 @@ html, body { height: 100%; margin: 0; }
 kbd { font: inherit; }
 iframe { border: 0; background: transparent; color-scheme: inherit; }
 #app { flex: 1; width: 100%; min-height: 0; }
-#avatar { position: absolute; right: 40px; bottom: 0; }
+#avatar { position: absolute; bottom: 0; transform: translateX(-50%); }
 #quick { position: absolute; left: 50%; bottom: 96px; width: min(640px, 100%); transform: translateX(-50%); }
 [hidden] { display: none !important; }
 /* Like the real one, it is laid out while hidden. */

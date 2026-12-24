@@ -14,7 +14,8 @@ import { Segments } from "../../ui/Segments";
 const INTERVALS = ["1", "5", "15", "30"].map((value) => ({ value, label: `${value} 分鐘` }));
 const TIME = new Intl.DateTimeFormat("zh-TW", { hour: "2-digit", minute: "2-digit" });
 
-function receiver(url: string): string {
+function receiver({ kind, base_url: url }: Settings["model"]): string {
+  if (kind === "codex") return " OpenAI ";
   try {
     const { hostname, host } = new URL(url);
     return /^(localhost|127\.|\[::1\])/.test(hostname) ? "這台電腦" : ` ${host} `;
@@ -99,7 +100,7 @@ export function WatchSection({ values }: { values: Settings }) {
                 定時看螢幕，有事才開口
               </p>
               <p className="setting-note">
-                截圖會傳給{receiver(values.model.base_url)}上的 {watch.model || values.model.model}
+                截圖會傳給{receiver(values.model)}上的 {watch.model || values.model.model}
                 ，不會存檔
               </p>
             </div>

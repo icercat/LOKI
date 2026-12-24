@@ -1,7 +1,9 @@
 //! Slot implementations and the registry that picks them by `kind`.
 
+mod codex;
 mod counter;
 mod embed;
+mod events;
 mod exam;
 mod hearing;
 mod onlook;
@@ -13,6 +15,10 @@ mod scripted;
 mod speech;
 mod tools;
 
+pub use codex::{
+    Backend, Codex, CodexConfig, CodexHearingConfig, CodexOnlooker, CodexProgram, CodexState,
+    CodexTranscriber, KeptLogin, Login, LoginError, LoginSource, codex_state,
+};
 pub use counter::HeuristicCounter;
 pub use embed::{Lexical, OpenAiEmbedder, OpenAiEmbedderConfig};
 pub use exam::{ExamReport, exam_edition, hold_exam};

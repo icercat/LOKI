@@ -5,19 +5,28 @@ import {
   type Session,
 } from "../../lib/platform";
 import { Segments } from "../../ui/Segments";
+import { CodexLogin } from "./CodexLogin";
+import { useCodex } from "./useCodex";
 import { type Lookup, OLLAMA_URL, useModels } from "./useModels";
 
-type Source = "scripted" | "ollama" | "other";
-
+type Source = "scripted" | "codex" | "ollama" | "other";
 
 const SOURCES: readonly { value: Source; label: string }[] = [
   { value: "scripted", label: "模擬" },
+  { value: "codex", label: "ChatGPT" },
   { value: "ollama", label: "Ollama" },
   { value: "other", label: "其他服務" },
 ];
 
 const sourceOf = ({ kind, base_url }: ModelSettings): Source =>
-  kind === "scripted" ? "scripted" : base_url === OLLAMA_URL ? "ollama" : "other";
+  kind !== "openai_compatible" ? kind : base_url === OLLAMA_URL ? "ollama" : "other";
+
+const KINDS: Record<Source, ModelSettings["kind"]> = {
+  scripted: "scripted",
+  codex: "codex",
+  ollama: "openai_compatible",
+  other: "openai_compatible",
+};
 
 interface Props {
   saved: ModelSettings;
@@ -32,19 +41,30 @@ export function ModelSection({ saved, onApplied }: Props) {
   const [problem, setProblem] = useState<string | null>(null);
   const [isApplying, setApplying] = useState(false);
 
-  const baseUrl = source === "ollama" ? OLLAMA_URL : otherUrl.trim();
+  const baseUrl = source === "ollama" ? OLLAMA_URL : source === "other" ? otherUrl.trim() : "";
   const hasStoredKey = saved.key_url !== null && baseUrl === saved.key_url;
-  const lookup = useModels(source === "scripted" ? null : baseUrl, key);
-  const models = lookup.state === "found" ? lookup.models : [];
+  const lookup = useModels(baseUrl || null, key);
+  const codex = useCodex(source === "codex");
+  const models =
+    source === "codex"
+      ? codex.status?.state === "ready"
+        ? codex.status.models
+        : []
+      : lookup.state === "found"
+        ? lookup.models
+        : [];
+  const hasModelField = source === "codex" ? models.length > 0 : source !== "scripted";
 
-  const isReady = source === "scripted" || (baseUrl !== "" && model.trim() !== "");
+  const isReady =
+    source === "scripted" ||
+    (source === "codex" ? models.includes(model) : baseUrl !== "" && model.trim() !== "");
 
   const apply = async () => {
     setApplying(true);
     setProblem(null);
     try {
       const session = await applyModel({
-        kind: source === "scripted" ? "scripted" : "openai_compatible",
+        kind: KINDS[source],
         base_url: baseUrl,
         model: model.trim(),
         api_key: key,
@@ -82,6 +102,14 @@ export function ModelSection({ saved, onApplied }: Props) {
           void apply();
         }}
       >
+        {source === "codex" && (
+          <>
+            <p className="setting-note">
+              對話會傳給 OpenAI，並計入你 ChatGPT 帳號的用量，能用哪些模型依帳號而定。這不是 OpenAI 公開提供的連線方式，可能會突然失效
+            </p>
+            <CodexLogin link={codex} />
+          </>
+        )}
         {source === "other" && (
           <>
             <label className="field">
@@ -111,7 +139,7 @@ export function ModelSection({ saved, onApplied }: Props) {
             </label>
           </>
         )}
-        {source !== "scripted" && (
+        {hasModelField && (
           <label className="field">
             <span className="field-label">模型</span>
             {models.length > 0 ? (

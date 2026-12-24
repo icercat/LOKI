@@ -181,6 +181,17 @@
   height: 36px;
 }
 
+.codex,
+.codex-step {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+}
+
+.codex:empty {
+  display: none;
+}
+
 /* Something to copy: the words in a well, the button below. */
 .token {
   display: grid;

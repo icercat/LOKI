@@ -34,6 +34,16 @@ kind = "scripted"
 # temperature = 0.6
 # reasoning_effort = "none"            # 關閉思考；服務不支援時刪除這行
 
+# 用 ChatGPT 帳號時，先安裝 Codex 並登入，再以下列內容取代上面的 [model]。
+# 對話會傳給 OpenAI。這不是 OpenAI 公開提供的連線方式，可能會突然失效。
+#
+# [model]
+# kind = "codex"
+# model = "gpt-6-luna"
+# reasoning_effort = "low"
+# context_tokens = 65536               # 用得越多，越快到達帳號的用量上限
+# program = ""                         # 找不到 Codex 時，填它的完整路徑
+
 [context]
 kind = "recent_messages"
 token_counter = "heuristic"

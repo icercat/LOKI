@@ -8,6 +8,7 @@ use toml::{Table, Value};
 pub const KEY_NAME: &str = "LOKI_MODEL_API_KEY";
 const SCRIPTED: &str = "scripted";
 const OPENAI: &str = "openai_compatible";
+pub const CODEX: &str = "codex";
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct ModelSettings {
@@ -84,6 +85,13 @@ pub fn changed(table: &Table, change: &ModelChange, key: Option<&StoredKey>) -> 
     if change.kind == SCRIPTED {
         return Table::from_iter([("kind".to_owned(), SCRIPTED.into())]);
     }
+    if change.kind == CODEX {
+        let is_same = text(table, "kind") == CODEX;
+        let mut next = if is_same { table.clone() } else { Table::new() };
+        next.insert("kind".into(), CODEX.into());
+        next.insert("model".into(), change.model.as_str().into());
+        return next;
+    }
     let is_same =
         text(table, "kind") == OPENAI && same_address(&text(table, "base_url"), &change.base_url);
     let mut next = if is_same { table.clone() } else { Table::new() };
@@ -142,6 +150,22 @@ mod tests {
         assert!(!key.is_for(TWO));
         let next = changed(&service(), &change(TWO, None), Some(&key));
         assert!(!next.contains_key("api_key_env"));
+    }
+
+    #[test]
+    fn codex_gets_no_address_and_no_key() {
+        let key = stored_key(&service(), &secrets(), None);
+        let change = ModelChange {
+            kind: CODEX.into(),
+            ..change(ONE, None)
+        };
+        let next = changed(&service(), &change, key.as_ref());
+        assert_eq!(next.len(), 2);
+        let tuned: Table =
+            toml::from_str("kind = \"codex\"\nmodel = \"a\"\nreasoning_effort = \"high\"").unwrap();
+        let next = changed(&tuned, &change, None);
+        assert_eq!(text(&next, "model"), "b");
+        assert_eq!(text(&next, "reasoning_effort"), "high");
     }
 
     #[test]

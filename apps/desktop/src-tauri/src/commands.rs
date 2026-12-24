@@ -1,11 +1,12 @@
 //! What the window may ask for. Errors are sentences ready to show.
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use loki_providers::list_models as fetch_models;
+use loki_providers::{CodexProgram, CodexState, codex_state, list_models as fetch_models};
 use serde::Serialize;
+use std::sync::PoisonError;
 use tauri::{AppHandle, Emitter, Manager, State, ipc::Request};
 use tauri_plugin_opener::OpenerExt;
-use tokio::sync::Mutex;
+use tokio::{sync::Mutex, task::AbortHandle};
 
 use crate::{
     avatar,
@@ -15,6 +16,7 @@ use crate::{
     quick::Quick,
     running::{CommandSettings, Exam},
     shell::{Session, Settings, Shell},
+    stroll::{self, Outing},
     theme::{Avatar, Draft, Theme, Themes},
     voice::VoiceSettings,
     watch,
@@ -77,6 +79,53 @@ pub async fn list_models(
     fetch_models(&base_url, api_key.or(stored).as_deref())
         .await
         .map_err(|error| error.to_string())
+}
+
+/// The program set up by hand, or empty to look for it.
+async fn codex_program(shell: &Mutex<Shell>) -> String {
+    shell.lock().await.codex_program()
+}
+
+#[tauri::command]
+pub async fn codex_status(shell: Shared<'_>) -> Result<CodexState, String> {
+    Ok(codex_state(&codex_program(&shell).await).await)
+}
+
+/// The sign-in that is waiting for the user, so a new one can take its place.
+#[derive(Default)]
+pub struct SigningIn(std::sync::Mutex<Option<AbortHandle>>);
+
+/// Opens the page of OpenAI in the browser and waits until the user is through.
+#[tauri::command]
+pub async fn codex_sign_in(
+    app: AppHandle,
+    shell: Shared<'_>,
+    waiting: State<'_, SigningIn>,
+) -> Result<CodexState, String> {
+    let path = codex_program(&shell).await;
+    let program = CodexProgram { path: path.clone() };
+    let signing_in = tokio::spawn(async move {
+        program
+            .sign_in(|page| {
+                if let Err(error) = app.opener().open_url(page, None::<&str>) {
+                    tracing::warn!(%error, "the sign-in page did not open");
+                }
+            })
+            .await
+    });
+    let earlier = waiting
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .replace(signing_in.abort_handle());
+    if let Some(earlier) = earlier {
+        earlier.abort();
+    }
+    match signing_in.await {
+        Ok(Ok(())) => Ok(codex_state(&path).await),
+        Ok(Err(error)) => Err(format!("沒有登入成功：{error}")),
+        Err(_) => Err("已改用新的登入頁面".into()),
+    }
 }
 
 #[tauri::command]
@@ -240,11 +289,13 @@ pub async fn set_avatar(
     shell: Shared<'_>,
     shown: bool,
     size: u32,
+    roams: bool,
 ) -> Result<AvatarPrefs, String> {
     let mut shell = shell.lock().await;
     let place = app.state::<avatar::Stand>().place();
     let prefs = AvatarPrefs {
         shown,
+        roams,
         size: size.clamp(*avatar::SIZES.start(), *avatar::SIZES.end()),
         place: place.or(shell.avatar().place),
     };
@@ -262,8 +313,22 @@ pub async fn set_avatar(
     Ok(prefs)
 }
 
+/// Goes for a walk, when it can. `share` is how much of the room to use, to the
+/// left below zero.
 #[tauri::command]
-pub fn avatar_bubble(app: AppHandle, shown: bool) -> Result<(), String> {
+pub async fn avatar_walk(app: AppHandle, share: f64) -> Result<Option<Outing>, String> {
+    Ok(stroll::set_off(&app, share))
+}
+
+#[tauri::command]
+pub async fn avatar_halt(app: AppHandle) -> Result<(), String> {
+    app.state::<avatar::Stand>().halt();
+    Ok(())
+}
+
+/// Not on the main thread, where it would overtake the steps of a walk.
+#[tauri::command]
+pub async fn avatar_bubble(app: AppHandle, shown: bool) -> Result<(), String> {
     avatar::set_bubble(&app, shown).map_err(|error| error.to_string())
 }
 
@@ -271,12 +336,13 @@ pub fn avatar_bubble(app: AppHandle, shown: bool) -> Result<(), String> {
 pub async fn avatar_menu(app: AppHandle, shell: Shared<'_>) -> Result<(), String> {
     let shell = shell.lock().await;
     let name = shell.theme()?.manifest.name;
-    let is_watching = shell.watch().enabled;
+    let (is_watching, roams) = (shell.watch().enabled, shell.avatar().roams);
     drop(shell);
+    app.state::<avatar::Stand>().halt();
     let handle = app.clone();
     // Menus belong to the main thread.
     app.run_on_main_thread(move || {
-        if let Err(error) = avatar::menu(&handle, &name, is_watching) {
+        if let Err(error) = avatar::menu(&handle, &name, is_watching, roams) {
             tracing::warn!(%error, "the menu did not open");
         }
     })

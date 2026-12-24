@@ -11,8 +11,12 @@ const CHANGED_SHARE: f32 = 0.02;
 const CHANGED_LEVELS: u8 = 12;
 
 /// A tiny grey copy, to tell whether anything happened.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Sketch(Vec<u8>);
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sketch {
+    levels: Vec<u8>,
+    /// The part that the character covers, which walks about.
+    shade: Option<[f32; 4]>,
+}
 
 pub struct Shot {
     pub jpeg: Vec<u8>,
@@ -20,24 +24,40 @@ pub struct Shot {
 }
 
 impl Sketch {
-    fn of(picture: &DynamicImage) -> Self {
+    fn of(picture: &DynamicImage, shade: Option<[f32; 4]>) -> Self {
         let (width, height) = SKETCH;
         let small = picture.resize_exact(width, height, FilterType::Triangle);
-        Self(small.to_luma8().into_raw())
+        Self {
+            levels: small.to_luma8().into_raw(),
+            shade,
+        }
+    }
+
+    fn is_shaded(&self, place: usize) -> bool {
+        let (width, height) = SKETCH;
+        let (x, y) = ((place as u32 % width) as f32, (place as u32 / width) as f32);
+        self.shade.is_some_and(|[left, top, right, bottom]| {
+            x + 1.0 > left * width as f32
+                && x < right * width as f32
+                && y + 1.0 > top * height as f32
+                && y < bottom * height as f32
+        })
     }
 
     pub fn is_like(&self, other: &Self) -> bool {
         let changed = self
-            .0
+            .levels
             .iter()
-            .zip(&other.0)
-            .filter(|(one, other)| one.abs_diff(**other) > CHANGED_LEVELS)
+            .zip(&other.levels)
+            .enumerate()
+            .filter(|(place, _)| !self.is_shaded(*place) && !other.is_shaded(*place))
+            .filter(|(_, (one, other))| one.abs_diff(**other) > CHANGED_LEVELS)
             .count();
-        (changed as f32) < self.0.len() as f32 * CHANGED_SHARE
+        (changed as f32) < self.levels.len() as f32 * CHANGED_SHARE
     }
 }
 
-fn shrink(picture: DynamicImage) -> Result<Shot, String> {
+fn shrink(picture: DynamicImage, shade: Option<[f32; 4]>) -> Result<Shot, String> {
     let picture = if picture.width().max(picture.height()) > LONGEST {
         picture.resize(LONGEST, LONGEST, FilterType::Triangle)
     } else {
@@ -49,14 +69,15 @@ fn shrink(picture: DynamicImage) -> Result<Shot, String> {
         .write_with_encoder(JpegEncoder::new_with_quality(&mut jpeg, QUALITY))
         .map_err(|error| format!("無法處理截圖：{error}"))?;
     Ok(Shot {
-        sketch: Sketch::of(&picture),
+        sketch: Sketch::of(&picture, shade),
         jpeg,
     })
 }
 
-/// The screen with this point on it, or the main one.
+/// The screen with this point on it, or the main one. `shade` is the part of it
+/// where a change does not count.
 #[cfg(any(target_os = "macos", windows))]
-pub fn capture(spot: Option<(i32, i32)>) -> Result<Shot, String> {
+pub fn capture(spot: Option<(i32, i32)>, shade: Option<[f32; 4]>) -> Result<Shot, String> {
     use xcap::Monitor;
 
     #[cfg(target_os = "macos")]
@@ -79,11 +100,11 @@ pub fn capture(spot: Option<(i32, i32)>) -> Result<Shot, String> {
         })
         .or_else(|| monitors.first().cloned())
         .ok_or("找不到螢幕")?;
-    shrink(monitor.capture_image().map_err(failed)?.into())
+    shrink(monitor.capture_image().map_err(failed)?.into(), shade)
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-pub fn capture(_: Option<(i32, i32)>) -> Result<Shot, String> {
+pub fn capture(_: Option<(i32, i32)>, _: Option<[f32; 4]>) -> Result<Shot, String> {
     Err("這個系統還不能截取畫面".into())
 }
 
@@ -111,13 +132,26 @@ mod tests {
 
     #[test]
     fn a_picture_is_made_small_and_a_ticking_clock_is_no_news() {
-        let shot = shrink(screen(None)).unwrap();
+        let shot = shrink(screen(None), None).unwrap();
         let read = image::load_from_memory(&shot.jpeg).unwrap();
         assert_eq!((read.width(), read.height()), (1_440, 810));
 
-        let clock = shrink(screen(Some((120, 30)))).unwrap();
+        let clock = shrink(screen(Some((120, 30))), None).unwrap();
         assert!(shot.sketch.is_like(&clock.sketch));
-        let window = shrink(screen(Some((900, 700)))).unwrap();
+        let window = shrink(screen(Some((900, 700))), None).unwrap();
         assert!(!shot.sketch.is_like(&window.sketch));
+    }
+
+    #[test]
+    fn a_walk_of_the_character_is_no_news() {
+        let empty = shrink(screen(None), None).unwrap().sketch;
+        // The picture has it from 100 to 400, on a screen of 2560 by 1440.
+        let shade = [0.035, 0.065, 0.16, 0.28];
+        let there = shrink(screen(Some((300, 300))), Some(shade))
+            .unwrap()
+            .sketch;
+        assert!(there.is_like(&empty) && empty.is_like(&there));
+        let unknown = shrink(screen(Some((300, 300))), None).unwrap().sketch;
+        assert!(!unknown.is_like(&empty));
     }
 }

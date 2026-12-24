@@ -1,10 +1,13 @@
 import type {
   AvatarSettings,
+  CodexState,
   CommandSettings,
   Exam,
+  HearingSettings,
   Look,
   MemorySettings,
   ModelChange,
+  Outing,
   Session,
   Settings,
   VoiceSettings,
@@ -20,6 +23,8 @@ export interface Desktop {
   tell(event: string, payload: unknown): void;
   showAvatar(avatar: AvatarSettings): void;
   sizeBubble(isShown: boolean): void;
+  walk(share: number): Outing | null;
+  halt(): void;
   sizeQuick(height: number): void;
   showQuick(isShown: boolean): void;
   openMain(): void;
@@ -63,7 +68,7 @@ export class DemoShell {
     hearing: { kind: "off", base_url: "" },
     commands: { enabled: true, folders: ["D:\\code\\garden"], reviewer: "" },
     exam: EXAM,
-    avatar: { shown: true, size: 150 },
+    avatar: { shown: true, size: 150, roams: true },
     watch: { enabled: false, every_minutes: 5, model: "", service: "" },
     shortcut: "Control+Alt+KeyL",
     shortcut_problem: null,
@@ -75,6 +80,7 @@ export class DemoShell {
     { ...loki, id: "loki", built_in: true, personality: null, avatar_prompt: prompt.replaceAll("{appearance}", loki.appearance) },
   ];
   private theme = "loki";
+  private codex: CodexState = { state: "signed_out" };
 
   constructor(private readonly desktop: Desktop) {}
 
@@ -91,6 +97,11 @@ export class DemoShell {
       case "open_data_folder":
       case "import_sheet":
         throw "展示頁無法使用這個功能";
+      case "codex_status":
+        return this.codex;
+      case "codex_sign_in":
+        this.codex = { state: "ready", models: ["gpt-6.2-astra", "gpt-6-sol", "gpt-6-luna"] };
+        return this.codex;
       case "list_models":
         return ["qwen3.8:27b", "qwen3.6:27b", "gemma4:e2b"];
       case "theme":
@@ -127,6 +138,9 @@ export class DemoShell {
       case "apply_voice":
         this.settings = { ...this.settings, voice: args.change as VoiceSettings };
         return SESSION;
+      case "apply_hearing":
+        this.settings = { ...this.settings, hearing: args.change as HearingSettings };
+        return SESSION;
       case "set_dreaming":
         this.settings = { ...this.settings, dream: { ...this.settings.dream, enabled: Boolean(args.enabled) } };
         return SESSION;
@@ -144,12 +158,20 @@ export class DemoShell {
         return SESSION;
       }
       case "set_avatar": {
-        const avatar = { shown: Boolean(args.shown), size: Number(args.size) };
+        const avatar = {
+          shown: Boolean(args.shown),
+          size: Number(args.size),
+          roams: Boolean(args.roams),
+        };
         this.settings = { ...this.settings, avatar };
         desktop.showAvatar(avatar);
         desktop.tell("avatar-changed", avatar);
         return avatar;
       }
+      case "avatar_walk":
+        return desktop.walk(Number(args.share));
+      case "avatar_halt":
+        return desktop.halt();
       case "set_watch": {
         const watch = { ...(args.watch as WatchSettings), service: this.settings.model.base_url };
         this.settings = { ...this.settings, watch };

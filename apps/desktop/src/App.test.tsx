@@ -22,7 +22,7 @@ const settings: Settings = {
   dream: { enabled: false, idle_minutes: 30 },
   commands: { enabled: false, folders: [], reviewer: "" },
   exam: null,
-  avatar: { shown: false, size: 150 },
+  avatar: { shown: false, size: 150, roams: false },
   watch: { enabled: false, every_minutes: 5, model: "", service: "" },
   sharing: false,
   addresses: [],

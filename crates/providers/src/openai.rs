@@ -1,10 +1,9 @@
 //! Any service that speaks the OpenAI chat completions API, Ollama included.
 
-use std::{collections::VecDeque, time::Duration};
+use std::time::Duration;
 
 use async_trait::async_trait;
-use eventsource_stream::Eventsource;
-use futures::{Stream, StreamExt, stream};
+use futures::StreamExt;
 use loki_core::slots::{
     FinishReason, ModelDescriptor, ModelError, ModelEvent, ModelHealth, ModelMessage,
     ModelProvider, ModelRequest, ModelStream, TimeoutPhase, ToolCall, ToolSpec, WireRequest,
@@ -13,6 +12,8 @@ use loki_protocol::Usage;
 use reqwest::{Client, RequestBuilder, Response, StatusCode, header::RETRY_AFTER};
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+use crate::events::{Dialect, Out, decode};
 
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(4);
 
@@ -389,105 +390,56 @@ impl ModelProvider for OpenAiCompatible {
             }
         })?;
         let idle = Duration::from_secs(self.config.idle_timeout_seconds);
-        Ok(decode(response.bytes_stream(), first_token, idle).boxed())
+        Ok(decode(
+            response.bytes_stream(),
+            Chunks::default(),
+            first_token,
+            idle,
+        )
+        .boxed())
     }
 }
 
-struct Decoder<S> {
-    source: S,
-    ready: VecDeque<Result<ModelEvent, ModelError>>,
+/// Usage arrives in a chunk after the finish reason, so completion is only
+/// announced at the end.
+#[derive(Default)]
+struct Chunks {
     finish: Option<FinishReason>,
     usage: Option<Usage>,
     calls: Vec<Call>,
-    started: bool,
-    done: bool,
 }
 
-/// Turns server-sent events into model events. Usage arrives in a chunk after
-/// the finish reason, so completion is only announced at the end.
-fn decode<B, E>(
-    bytes: impl Stream<Item = Result<B, E>> + Send + 'static,
-    first_token: Duration,
-    idle: Duration,
-) -> impl Stream<Item = Result<ModelEvent, ModelError>> + Send
-where
-    B: AsRef<[u8]> + Send + 'static,
-    E: std::fmt::Display + Send + 'static,
-{
-    let decoder = Decoder {
-        source: Box::pin(bytes.eventsource()),
-        ready: VecDeque::new(),
-        finish: None,
-        usage: None,
-        calls: Vec::new(),
-        started: false,
-        done: false,
-    };
-    stream::unfold(decoder, move |mut decoder| async move {
-        loop {
-            if let Some(event) = decoder.ready.pop_front() {
-                return Some((event, decoder));
-            }
-            if decoder.done {
-                return None;
-            }
-            let (wait, phase) = if decoder.started {
-                (idle, TimeoutPhase::Idle)
-            } else {
-                (first_token, TimeoutPhase::FirstToken)
-            };
-            match tokio::time::timeout(wait, decoder.source.next()).await {
-                Err(_) => decoder.fail(ModelError::TimedOut { phase }),
-                Ok(None) => decoder.end(),
-                Ok(Some(Err(error))) => decoder.fail(ModelError::Interrupted {
-                    detail: error.to_string(),
-                }),
-                Ok(Some(Ok(event))) if event.data.trim() == "[DONE]" => decoder.end(),
-                Ok(Some(Ok(event))) => decoder.accept(&event.data),
-            }
-        }
-    })
-}
-
-impl<S> Decoder<S> {
-    fn fail(&mut self, error: ModelError) {
-        self.ready.push_back(Err(error));
-        self.done = true;
-    }
-
-    fn end(&mut self) {
+impl Dialect for Chunks {
+    fn end(&mut self, out: &mut Out) {
         match self.finish.take() {
             Some(finish) => {
                 for (place, call) in std::mem::take(&mut self.calls).into_iter().enumerate() {
-                    self.ready.push_back(Ok(ModelEvent::ToolCall(ToolCall {
+                    out.push(ModelEvent::ToolCall(ToolCall {
                         id: call.id.unwrap_or_else(|| format!("call_{place}")),
                         name: call.name,
                         arguments: call.arguments,
-                    })));
+                    }));
                 }
-                self.ready.push_back(Ok(ModelEvent::Completed {
+                out.push(ModelEvent::Completed {
                     finish,
                     usage: self.usage,
-                }));
-                self.done = true;
+                });
             }
-            None => self.fail(ModelError::Interrupted {
-                detail: "the stream ended before the reply was complete".into(),
-            }),
+            None => out.cut_short(),
         }
     }
 
-    fn accept(&mut self, data: &str) {
+    fn accept(&mut self, data: &str, out: &mut Out) {
         let chunk: Chunk = match serde_json::from_str(data) {
             Ok(chunk) => chunk,
             Err(error) => {
-                return self.fail(ModelError::InvalidResponse {
+                return out.fail(ModelError::InvalidResponse {
                     detail: format!("unreadable chunk: {error}"),
                 });
             }
         };
         if let Some(error) = chunk.error {
-            return self.fail(ModelError::Interrupted {
+            return out.fail(ModelError::Interrupted {
                 detail: error
                     .get("message")
                     .and_then(Value::as_str)
@@ -513,15 +465,15 @@ impl<S> Decoder<S> {
             .or(reasoning_content)
             .filter(|text| !text.is_empty())
         {
-            self.started = true;
-            self.ready.push_back(Ok(ModelEvent::ReasoningDelta(text)));
+            out.started = true;
+            out.push(ModelEvent::ReasoningDelta(text));
         }
         if let Some(text) = content.filter(|text| !text.is_empty()) {
-            self.started = true;
-            self.ready.push_back(Ok(ModelEvent::TextDelta(text)));
+            out.started = true;
+            out.push(ModelEvent::TextDelta(text));
         }
         for piece in tool_calls.into_iter().flatten() {
-            self.started = true;
+            out.started = true;
             self.accept_call(piece);
         }
         if let Some(reason) = choice.finish_reason {
@@ -532,7 +484,9 @@ impl<S> Decoder<S> {
             });
         }
     }
+}
 
+impl Chunks {
     /// Pieces belong together by index. Services that leave it out send every
     /// call whole, or continue the last one without repeating its id.
     fn accept_call(&mut self, piece: CallPiece) {

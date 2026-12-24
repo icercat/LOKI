@@ -61,6 +61,15 @@ pub fn put(
     }
 }
 
+/// Moves a window that keeps its size, in the pixels of its screen.
+pub fn shift(window: &WebviewWindow, at: PhysicalPosition<i32>, scale: f64) -> tauri::Result<()> {
+    if cfg!(target_os = "macos") {
+        window.set_position(at.to_logical::<f64>(scale))
+    } else {
+        window.set_position(at)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

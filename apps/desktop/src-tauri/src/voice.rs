@@ -37,7 +37,10 @@ pub fn changed(table: &Table, change: &VoiceSettings) -> Table {
         Table::new()
     };
     next.insert("kind".into(), change.kind.as_str().into());
-    next.insert("base_url".into(), change.base_url.as_str().into());
+    // Codex has no address of its own to fill in.
+    if !change.base_url.is_empty() {
+        next.insert("base_url".into(), change.base_url.as_str().into());
+    }
     next
 }
 
@@ -58,5 +61,10 @@ mod tests {
         };
         assert!(!changed(&table, &other).contains_key("voice"));
         assert_eq!(describe(&Table::new()).kind, OFF);
+        let codex = VoiceSettings {
+            kind: "codex".into(),
+            base_url: String::new(),
+        };
+        assert_eq!(changed(&table, &codex).len(), 1);
     }
 }

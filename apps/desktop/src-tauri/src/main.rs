@@ -12,6 +12,7 @@ mod quick;
 mod running;
 mod screen;
 mod shell;
+mod stroll;
 mod theme;
 mod voice;
 mod watch;
@@ -40,12 +41,24 @@ fn hide_avatar(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let shell = app.state::<Mutex<Shell>>();
-        let size = shell.lock().await.avatar().size;
-        if let Err(problem) = commands::set_avatar(app.clone(), shell, false, size).await {
+        let prefs::AvatarPrefs { size, roams, .. } = shell.lock().await.avatar();
+        if let Err(problem) = commands::set_avatar(app.clone(), shell, false, size, roams).await {
             tracing::warn!(%problem, "the avatar stayed");
         }
         // Without the avatar a hidden window would leave nothing to click.
         open_main(&app);
+    });
+}
+
+fn toggle_roaming(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let shell = app.state::<Mutex<Shell>>();
+        let now = shell.lock().await.avatar();
+        let done = commands::set_avatar(app.clone(), shell, now.shown, now.size, !now.roams).await;
+        if let Err(problem) = done {
+            tracing::warn!(%problem, "the avatar goes on as before");
+        }
     });
 }
 
@@ -89,6 +102,7 @@ fn main() {
             app.manage(Mutex::new(shell));
             app.manage(avatar::Stand::default());
             app.manage(watch::Watch::default());
+            app.manage(commands::SigningIn::default());
             app.manage(quick::Quick::default());
             quick::start(app.handle(), &shortcut);
             tauri::async_runtime::spawn(watch::run(app.handle().clone()));
@@ -104,6 +118,7 @@ fn main() {
             avatar::OPEN => open_main(app),
             avatar::HIDE => hide_avatar(app),
             avatar::WATCH => toggle_watch(app),
+            avatar::ROAM => toggle_roaming(app),
             avatar::QUIT => app.exit(0),
             _ => {}
         })
@@ -129,6 +144,8 @@ fn main() {
             commands::apply_model,
             commands::set_sharing,
             commands::list_models,
+            commands::codex_status,
+            commands::codex_sign_in,
             commands::open_data_folder,
             commands::apply_memory,
             commands::apply_voice,
@@ -146,6 +163,8 @@ fn main() {
             commands::delete_theme,
             commands::set_avatar,
             commands::avatar_bubble,
+            commands::avatar_walk,
+            commands::avatar_halt,
             commands::avatar_menu,
             commands::open_main,
             quick::set_shortcut,

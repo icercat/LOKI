@@ -1,4 +1,4 @@
-import type { AvatarSettings } from "../src/lib/platform";
+import type { AvatarSettings, Outing } from "../src/lib/platform";
 import { DemoHost, type Peer } from "./host";
 import { type Desktop, DemoShell } from "./shell";
 
@@ -20,11 +20,49 @@ const host = new DemoHost();
 const peers = new Map<string, Peer>();
 let hasBubble = false;
 let size = 150;
+/** The middle of the character, from the left. */
+let spot = 0;
+let walking: Animation | null = null;
+const EDGE = BUBBLE.width / 2;
 
 function placeAvatar(): void {
   avatar.style.width = `${Math.max(size, hasBubble ? BUBBLE.width : 0)}px`;
   avatar.style.height = `${size + (hasBubble ? BUBBLE.height : 0)}px`;
+  const room = find("desktop").clientWidth;
+  spot = Math.max(EDGE, Math.min(room - EDGE, spot || room - EDGE - 24));
+  avatar.style.left = `${spot}px`;
 }
+
+/** Stays where the walk has brought it. */
+function halt(): void {
+  if (!walking) return;
+  const { left, width } = avatar.getBoundingClientRect();
+  walking.cancel();
+  walking = null;
+  spot = left - find("desktop").getBoundingClientRect().left + width / 2;
+  placeAvatar();
+}
+
+/** Like the shell's own, only that it never falls. */
+function walk(share: number): Outing | null {
+  halt();
+  const room = share < 0 ? spot - EDGE : find("desktop").clientWidth - EDGE - spot;
+  const distance = Math.max(0, room) * share;
+  if (Math.abs(distance) < 40) return null;
+  const ms = (Math.abs(distance) / (size * 0.55) / 0.85) * 1_000;
+  const from = spot;
+  spot += distance;
+  placeAvatar();
+  walking = avatar.animate([{ left: `${from}px` }, { left: `${spot}px` }], {
+    duration: ms,
+    easing: "cubic-bezier(0.2, 0.1, 0.8, 0.9)",
+  });
+  return { gait: "walk", direction: Math.sign(distance), ms };
+}
+window.addEventListener("resize", () => {
+  halt();
+  placeAvatar();
+});
 
 const tell = (event: string, payload: unknown) => {
   for (const { contentWindow } of frames) {
@@ -46,7 +84,10 @@ const desktop: Desktop = {
     avatar.hidden = !next.shown;
     placeAvatar();
   },
+  walk,
+  halt,
   sizeBubble(isShown) {
+    halt();
     hasBubble = isShown;
     placeAvatar();
   },

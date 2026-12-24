@@ -34,7 +34,7 @@ export interface Settings {
 }
 
 export interface ModelSettings {
-  kind: "scripted" | "openai_compatible";
+  kind: "scripted" | "codex" | "openai_compatible";
   base_url: string;
   model: string;
   /** The only address the stored key is for. */
@@ -59,7 +59,7 @@ export interface VoiceSettings {
 }
 
 export interface HearingSettings {
-  kind: "off" | "openai_compatible";
+  kind: "off" | "codex" | "openai_compatible";
   base_url: string;
 }
 
@@ -86,6 +86,8 @@ export interface Exam {
 export interface AvatarSettings {
   shown: boolean;
   size: number;
+  /** Whether it walks about by itself. */
+  roams: boolean;
 }
 
 /** Glances at the screen, while the character is on the desktop. */
@@ -144,6 +146,16 @@ export const applyModel = (change: ModelChange) => invoke<Session>("apply_model"
 export const setSharing = (sharing: boolean) => invoke<Session>("set_sharing", { sharing });
 export const listModels = (baseUrl: string, apiKey: string | null) =>
   invoke<string[]>("list_models", { baseUrl, apiKey });
+
+/** Whether the Codex program on this computer can be used, and with what. */
+export type CodexState =
+  | { state: "ready"; models: string[] }
+  | { state: "no_program" | "signed_out" }
+  | { state: "failed"; detail: string };
+
+export const codexStatus = () => invoke<CodexState>("codex_status");
+/** Opens a page in the browser and ends when the user is through with it. */
+export const codexSignIn = () => invoke<CodexState>("codex_sign_in");
 export const applyMemory = (change: MemorySettings) =>
   invoke<Session>("apply_memory", { change });
 export const applyVoice = (change: VoiceSettings) => invoke<Session>("apply_voice", { change });
@@ -157,8 +169,8 @@ export const pickFolder = () => invoke<string | null>("pick_folder");
 /** Takes minutes. */
 export const examineReviewer = () =>
   invoke<{ exam: Exam; session: Session }>("examine_reviewer");
-export const setAvatar = (shown: boolean, size: number) =>
-  invoke<AvatarSettings>("set_avatar", { shown, size });
+export const setAvatar = ({ shown, size, roams }: AvatarSettings) =>
+  invoke<AvatarSettings>("set_avatar", { shown, size, roams });
 export const setWatch = (watch: WatchSettings) => invoke<WatchSettings>("set_watch", { watch });
 export const lookNow = () => invoke<Look>("look_now");
 export const loadLastLook = () => invoke<Look | null>("last_look");
@@ -199,4 +211,16 @@ export const onAvatarChanged = (follow: (avatar: AvatarSettings) => void) =>
   listen<AvatarSettings>("avatar-changed", ({ payload }) => follow(payload));
 export const openMain = (conversation: string | null) => invoke<void>("open_main", { conversation });
 export const showAvatarBubble = (shown: boolean) => invoke<void>("avatar_bubble", { shown });
+
+/** What the character does with its window for the next `ms`. */
+export interface Outing {
+  gait: "walk" | "fall";
+  /** -1 to the left, 1 to the right. */
+  direction: number;
+  ms: number;
+}
+/** `share` is how much of the room to use, to the left below zero. `null` when
+ *  it stays where it is. */
+export const walkAvatar = (share: number) => invoke<Outing | null>("avatar_walk", { share });
+export const haltAvatar = () => invoke<void>("avatar_halt");
 export const showAvatarMenu = () => invoke<void>("avatar_menu");

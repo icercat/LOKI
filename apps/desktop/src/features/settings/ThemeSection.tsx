@@ -133,7 +133,7 @@ function AvatarSettingsRows({ saved }: { saved: AvatarSettings }) {
   const change = async (next: AvatarSettings) => {
     setProblem(null);
     try {
-      setShown(await setAvatar(next.shown, next.size));
+      setShown(await setAvatar(next));
     } catch (error) {
       setProblem(String(error));
     }
@@ -157,6 +157,21 @@ function AvatarSettingsRows({ saved }: { saved: AvatarSettings }) {
             onClick={() => void change({ ...avatar, shown: !avatar.shown })}
           />
         </div>
+        {avatar.shown && (
+          <div className="setting-row">
+            <p className="setting-name" id="avatar-roams">
+              四處走動
+            </p>
+            <button
+              type="button"
+              className="switch"
+              role="switch"
+              aria-checked={avatar.roams}
+              aria-labelledby="avatar-roams"
+              onClick={() => void change({ ...avatar, roams: !avatar.roams })}
+            />
+          </div>
+        )}
         {avatar.shown && (
           <label className="setting-row">
             <span className="setting-name">大小</span>

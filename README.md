@@ -14,7 +14,9 @@ pnpm tauri build --bundles app  # 建置 macOS App
 pnpm tauri build --bundles nsis # 建置 Windows 安裝檔，需要在 Windows 上執行
 ```
 
-第一次啟動使用模擬模型，不需要任何服務。Ollama 或其他 OpenAI 相容服務在「設定」切換。
+第一次啟動使用模擬模型，不需要任何服務。ChatGPT 帳號、Ollama 或其他 OpenAI 相容服務在「設定」切換。
+
+用 ChatGPT 帳號時，要先安裝 [Codex](https://github.com/openai/codex)，Loki 會借用它的登入，聽寫也能用同一個帳號。這不是 OpenAI 公開提供的連線方式，可能會突然失效。
 `LOKI_DATA_DIR` 可指定另一個資料夾，試用時不影響正式資料。
 
 只執行主機：

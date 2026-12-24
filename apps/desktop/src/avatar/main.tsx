@@ -6,6 +6,7 @@ import "../styles/avatar.css";
 import { StrictMode, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  type AvatarSettings,
   type Look,
   loadSession,
   loadSettings,
@@ -77,15 +78,15 @@ function useActivity() {
   return { activity, answer };
 }
 
-/** The window cannot be measured for this: it also grows for the bubble. */
-function useHeight(): number {
-  const [height, setHeight] = useState(0);
+/** The window cannot be measured for its size: it also grows for the bubble. */
+function useAvatar(): AvatarSettings {
+  const [avatar, setAvatar] = useState<AvatarSettings>({ shown: true, size: 0, roams: false });
   useEffect(() => {
-    void loadSettings().then(({ avatar }) => setHeight(avatar.size));
-    const following = onAvatarChanged(({ size }) => setHeight(size));
+    void loadSettings().then(({ avatar }) => setAvatar(avatar));
+    const following = onAvatarChanged(setAvatar);
     return () => void following.then((stop) => stop());
   }, []);
-  return height;
+  return avatar;
 }
 
 /** The eye shows for as long as the character may look at the screen. */
@@ -107,9 +108,9 @@ function useWatch(): { isWatching: boolean; look: Look | null } {
 
 function Root() {
   const { activity, answer } = useActivity();
-  const height = useHeight();
+  const { size, roams } = useAvatar();
   const watch = useWatch();
-  return <Avatar activity={activity} height={height} {...watch} onAnswer={answer} />;
+  return <Avatar activity={activity} height={size} roams={roams} {...watch} onAnswer={answer} />;
 }
 
 void followTheme().catch(console.error);

@@ -3,7 +3,9 @@ import { applyHearing, type HearingSettings, type Session } from "../../lib/plat
 import { CopyButton } from "../../ui/CopyButton";
 import { Segments } from "../../ui/Segments";
 import { ApplyRow } from "./ApplyRow";
+import { CodexLogin } from "./CodexLogin";
 import { useApply } from "./useApply";
+import { useCodex } from "./useCodex";
 
 const LOCAL_URL = "http://127.0.0.1:8092/v1";
 const COMMAND =
@@ -13,6 +15,7 @@ const MODEL = "https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF";
 
 const KINDS: readonly { value: HearingSettings["kind"]; label: string }[] = [
   { value: "off", label: "關閉" },
+  { value: "codex", label: "ChatGPT" },
   { value: "openai_compatible", label: "本機服務" },
 ];
 
@@ -24,6 +27,7 @@ interface Props {
 export function HearingSection({ saved, onApplied }: Props) {
   const [kind, setKind] = useState(saved.kind);
   const [url, setUrl] = useState(saved.base_url || LOCAL_URL);
+  const codex = useCodex(kind === "codex");
   const { apply, isApplying, problem } = useApply(onApplied);
 
   return (
@@ -43,10 +47,16 @@ export function HearingSection({ saved, onApplied }: Props) {
         className="settings-form"
         onSubmit={(event) => {
           event.preventDefault();
-          void apply(() => applyHearing({ kind, base_url: kind === "off" ? "" : url.trim() }));
+          void apply(() => applyHearing({ kind, base_url: kind === "openai_compatible" ? url.trim() : "" }));
         }}
       >
-        {kind !== "off" && (
+        {kind === "codex" && (
+          <>
+            <p className="setting-note">錄音會傳給 OpenAI，用 Codex 的 ChatGPT 登入聽寫</p>
+            <CodexLogin link={codex} />
+          </>
+        )}
+        {kind === "openai_compatible" && (
           <>
             <div className="token">
               <p className="setting-name">
@@ -77,7 +87,12 @@ export function HearingSection({ saved, onApplied }: Props) {
           </>
         )}
         <ApplyRow
-          isReady={kind === "off" || /^https?:\/\/.+/.test(url.trim())}
+          isReady={
+            kind === "off" ||
+            (kind === "codex"
+              ? codex.status?.state === "ready"
+              : /^https?:\/\/.+/.test(url.trim()))
+          }
           isApplying={isApplying}
           problem={problem}
         />

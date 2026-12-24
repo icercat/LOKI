@@ -42,6 +42,24 @@ pub struct OpenAiOnlooker {
     system: String,
 }
 
+pub(crate) fn rules(personality: &str) -> String {
+    format!("{personality}\n\n{RULES}")
+}
+
+/// The picture as an address, and what is asked about it.
+pub(crate) fn question(glimpse: &Glimpse) -> (String, String) {
+    let mut ask = String::from("How much is it worth, and what would you say?");
+    if !glimpse.said.is_empty() {
+        ask.push_str("\nYour earlier remarks:");
+        for remark in &glimpse.said {
+            ask.push_str("\n- ");
+            ask.push_str(remark);
+        }
+    }
+    let picture = format!("data:image/jpeg;base64,{}", STANDARD.encode(&glimpse.jpeg));
+    (picture, ask)
+}
+
 impl OpenAiOnlooker {
     pub fn new(
         config: OpenAiConfig,
@@ -52,21 +70,13 @@ impl OpenAiOnlooker {
             client: client(Duration::from_secs(config.connect_timeout_seconds))?,
             endpoint: format!("{}/chat/completions", checked_base_url(&config.base_url)?),
             api_key: api_key.filter(|key| !key.is_empty()),
-            system: format!("{personality}\n\n{RULES}"),
+            system: rules(personality),
             config,
         })
     }
 
     fn body(&self, glimpse: &Glimpse) -> Value {
-        let mut ask = String::from("How much is it worth, and what would you say?");
-        if !glimpse.said.is_empty() {
-            ask.push_str("\nYour earlier remarks:");
-            for remark in &glimpse.said {
-                ask.push_str("\n- ");
-                ask.push_str(remark);
-            }
-        }
-        let picture = format!("data:image/jpeg;base64,{}", STANDARD.encode(&glimpse.jpeg));
+        let (picture, ask) = question(glimpse);
         let mut body = json!({
             "model": self.config.model,
             "max_tokens": MAX_TOKENS,
@@ -103,7 +113,7 @@ impl OpenAiOnlooker {
 
 /// The remark in an answer, when it is worth making. An answer without a number
 /// is not one the model thought about, so it stays unsaid.
-fn remark_in(answer: &str) -> Option<String> {
+pub(crate) fn remark_in(answer: &str) -> Option<String> {
     // Some services leave the thinking in the text.
     let answer = answer.rsplit("</think>").next().unwrap_or_default();
     let start = answer.find(|char: char| char.is_ascii_digit())?;

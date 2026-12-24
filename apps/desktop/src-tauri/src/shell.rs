@@ -177,11 +177,25 @@ impl Shell {
         &self.prefs.watch
     }
 
+    /// Where the Codex program is, when the config file says so.
+    pub fn codex_program(&self) -> String {
+        let config = HostConfig::load(&self.data_dir).ok();
+        config
+            .iter()
+            .flat_map(|config| [&config.model, &config.hearing])
+            .filter(|table| table.get("kind").and_then(|kind| kind.as_str()) == Some(model::CODEX))
+            .find_map(|table| table.get("program")?.as_str())
+            .unwrap_or_default()
+            .to_owned()
+    }
+
     /// The service pictures would go to now, if any.
     fn seeing_service(&self) -> Option<String> {
         let config = HostConfig::load(&self.data_dir).ok()?;
-        let url = config.model.get("base_url")?.as_str()?.to_owned();
-        (self.prefs.mode == Mode::Embedded).then_some(url)
+        let named = |name: &str| config.model.get(name)?.as_str();
+        // Codex always goes to the same place, so its name says enough.
+        let service = named("base_url").or(named("kind").filter(|kind| *kind == model::CODEX))?;
+        (self.prefs.mode == Mode::Embedded).then(|| service.to_owned())
     }
 
     /// How often to look. `None` when it is off, the character is away, or the

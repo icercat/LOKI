@@ -7,6 +7,7 @@ import { isFinished } from "../state/reduce";
 import { Icon } from "../ui/Icon";
 import { Sprite } from "../ui/Sprite";
 import { type Activity, lastWords, mood } from "./activity";
+import { useStroll } from "./useStroll";
 
 /** How long the last words stay up. */
 const LINGER_MS = 9_000;
@@ -15,13 +16,15 @@ const DRAG_PX = 4;
 interface Props {
   activity: Activity;
   height: number;
+  /** Whether it may walk about. */
+  roams: boolean;
   isWatching: boolean;
   /** The last glance at the screen that led to a remark. */
   look: Look | null;
   onAnswer(allow: boolean): Promise<void>;
 }
 
-export function Avatar({ activity, height, isWatching, look, onAnswer }: Props) {
+export function Avatar({ activity, height, roams, isWatching, look, onAnswer }: Props) {
   const { theme, character } = useTheme();
   const { turn, gesture, dream } = activity;
   const [played, setPlayed] = useState<Activity["gesture"]>(null);
@@ -68,6 +71,12 @@ export function Avatar({ activity, height, isWatching, look, onAnswer }: Props) 
   const resting = current === "sad" && mourned === turn?.id ? "idle" : current;
   const action = isGesturing ? gesture.action : resting;
 
+  // It stands still for the pointer, or nobody could click it.
+  const [isTouched, setTouched] = useState(false);
+  const step = useStroll(roams && action === "idle" && !hasBubble && !isTouched);
+  const canWalk = character.actions.walk !== undefined;
+  const gait = step && (canWalk && step.gait === "walk" ? "stride" : step.gait);
+
   return (
     <div className="stage">
       {isShown && turn && (
@@ -105,6 +114,8 @@ export function Avatar({ activity, height, isWatching, look, onAnswer }: Props) 
           if (event.button === 0) press.current = { x: event.screenX, y: event.screenY };
         }}
         onPointerMove={onPointerMove}
+        onPointerEnter={() => setTouched(true)}
+        onPointerLeave={() => setTouched(false)}
         onClick={(event) => {
           // Still set after a click, cleared once it became a drag. The
           // keyboard presses nothing down and counts no clicks.
@@ -116,16 +127,18 @@ export function Avatar({ activity, height, isWatching, look, onAnswer }: Props) 
           void showAvatarMenu();
         }}
       >
-        <Sprite
-          key={isGesturing ? `gesture-${gesture.count}` : resting}
-          character={character}
-          action={action}
-          height={height}
-          onEnd={() => {
-            if (isGesturing) setPlayed(gesture);
-            else if (turn) setMourned(turn.id);
-          }}
-        />
+        <span className="gait" data-gait={gait ?? undefined} data-to={step?.direction}>
+          <Sprite
+            key={isGesturing ? `gesture-${gesture.count}` : resting}
+            character={character}
+            action={gait === "stride" ? "walk" : action}
+            height={height}
+            onEnd={() => {
+              if (isGesturing) setPlayed(gesture);
+              else if (turn) setMourned(turn.id);
+            }}
+          />
+        </span>
         {isWatching && (
           <span className="watching" title="會定時看螢幕">
             <Icon name="eye" size={14} />

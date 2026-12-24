@@ -47,6 +47,8 @@ pub struct AvatarPrefs {
     pub shown: bool,
     /// How tall it stands, in points.
     pub size: u32,
+    /// Whether it walks about by itself.
+    pub roams: bool,
     /// Where its window was left, in physical pixels.
     pub place: Option<(i32, i32)>,
 }
@@ -81,6 +83,7 @@ impl Default for AvatarPrefs {
         Self {
             shown: false,
             size: 150,
+            roams: true,
             place: None,
         }
     }
@@ -134,6 +137,7 @@ mod tests {
             avatar: AvatarPrefs {
                 shown: true,
                 size: 200,
+                roams: false,
                 place: Some((-40, 90)),
             },
             watch: WatchPrefs {

@@ -66,7 +66,7 @@ pub struct Watch {
 fn explain(error: &ModelError) -> String {
     match error {
         ModelError::Unreachable { .. } => "連不到模型".into(),
-        ModelError::Unauthorized => "API 金鑰不正確".into(),
+        ModelError::Unauthorized => "需要重新登入，或更換金鑰".into(),
         ModelError::RateLimited { .. } => "模型服務暫時不接受更多請求".into(),
         ModelError::TimedOut { .. } => "模型太久沒有回應".into(),
         ModelError::Rejected { .. } => "模型沒有接受這張截圖，請確認它看得懂圖片".into(),
@@ -154,8 +154,8 @@ async fn glance(app: &AppHandle, seen: &mut Seen, is_asked_for: bool) -> (Option
         Ok(onlooker) => Arc::clone(&onlooker),
         Err(problem) => return (None, Outcome::Failed(problem)),
     };
-    let spot = avatar::spot(app);
-    let shot = tauri::async_runtime::spawn_blocking(move || screen::capture(spot)).await;
+    let (spot, shade) = (avatar::spot(app), avatar::shade(app));
+    let shot = tauri::async_runtime::spawn_blocking(move || screen::capture(spot, shade)).await;
     let shot = match shot {
         Ok(Ok(shot)) => shot,
         Ok(Err(problem)) => return (None, Outcome::Failed(problem)),

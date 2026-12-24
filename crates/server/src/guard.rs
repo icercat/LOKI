@@ -34,6 +34,7 @@ fn candidate(config: &HostConfig, reviewer: &dyn Reviewer) -> Candidate {
         service: config
             .model
             .get("base_url")
+            .or_else(|| config.model.get("kind"))
             .and_then(|url| url.as_str())
             .unwrap_or_default()
             .trim_end_matches('/')

@@ -93,6 +93,61 @@ body {
   filter: drop-shadow(0 0 1px rgb(255 255 255 / 0.6)) drop-shadow(0 3px 4px rgb(0 0 0 / 0.25));
 }
 
+/* It has no legs to speak of: it rocks from foot to foot and leans ahead. */
+.gait {
+  display: block;
+  transform-origin: 50% 96%;
+}
+
+.gait[data-gait="walk"] {
+  --lean: 2deg;
+  animation: waddle 520ms ease-in-out infinite;
+}
+
+.gait[data-gait="walk"][data-to="-1"] {
+  --lean: -2deg;
+}
+
+/* A walk that was drawn goes to the right. */
+.gait[data-gait="stride"][data-to="-1"] {
+  transform: scaleX(-1);
+}
+
+.gait[data-gait="fall"] {
+  transform: scale(0.96, 1.05);
+  transition: transform 160ms ease-out;
+}
+
+.gait[data-gait="land"] {
+  animation: land 320ms ease-out;
+}
+
+@keyframes waddle {
+  0%,
+  100% {
+    transform: rotate(calc(var(--lean) - 3.5deg));
+  }
+  25%,
+  75% {
+    transform: translateY(-3.5%) rotate(var(--lean));
+  }
+  50% {
+    transform: rotate(calc(var(--lean) + 3.5deg));
+  }
+}
+
+@keyframes land {
+  0% {
+    transform: scale(0.96, 1.05);
+  }
+  35% {
+    transform: scale(1.1, 0.86);
+  }
+  70% {
+    transform: scale(0.98, 1.03);
+  }
+}
+
 .watching {
   position: absolute;
   right: 6px;

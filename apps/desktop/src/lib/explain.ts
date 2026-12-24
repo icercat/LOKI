@@ -17,8 +17,8 @@ interface Explanation {
 /** Every failure names its cause and what to do next. */
 export const TURN_ERRORS: Record<ErrorKind, Explanation> = {
   unreachable: { title: "連不到模型服務", fix: "確認服務已啟動，網址正確" },
-  unauthorized: { title: "模型服務不接受這組金鑰", fix: "在設定中更換金鑰" },
-  rate_limited: { title: "請求次數超過服務上限", fix: "稍候再重試" },
+  unauthorized: { title: "模型服務不接受這次登入", fix: "在設定的「模型」重新登入，或更換金鑰" },
+  rate_limited: { title: "用量達到服務的上限", fix: "稍候再重試，或在設定中更換模型" },
   timed_out: { title: "模型太久沒有回應", fix: "模型可能仍在載入，稍候再重試" },
   tools_unsupported: { title: "模型不支援工具", fix: "在設定中更換模型" },
   rejected: { title: "模型服務拒絕這次請求", fix: "過程的「回應」有服務回傳的原因" },
@@ -116,7 +116,7 @@ export const MODEL_STATES: Record<ModelState, string> = {
   ready: "可用",
   model_missing: "找不到模型",
   unreachable: "連不上",
-  unauthorized: "金鑰無效",
+  unauthorized: "需要登入",
 };
 
 const REFUSALS: Record<string, Explanation> = {

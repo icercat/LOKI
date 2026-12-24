@@ -48,7 +48,41 @@ pub struct OpenAiTranscriber {
     endpoint: String,
     api_key: Option<String>,
     config: OpenAiTranscriberConfig,
-    traditional: Option<OpenCC>,
+    script: Script,
+}
+
+/// How a transcript is written down.
+pub(crate) struct Script(Option<OpenCC>);
+
+impl Script {
+    /// `traditional`: Chinese the way it is written in Taiwan.
+    pub fn new(traditional: bool) -> Result<Self, String> {
+        traditional
+            .then(|| OpenCC::from_config(BuiltinConfig::S2twp))
+            .transpose()
+            .map(Self)
+            .map_err(|error| format!("traditional: {error}"))
+    }
+
+    pub fn write(&self, heard: &str) -> String {
+        let text = heard.trim();
+        // Kana means Japanese, which writes some of these letters its own way.
+        let is_japanese = text.contains(|c| matches!(c, '\u{3041}'..='\u{30FA}'));
+        match &self.0 {
+            // The formal letter it picks is rare in everyday writing.
+            Some(converter) if !is_japanese => converter.convert(text).replace('臺', "台"),
+            _ => text.to_owned(),
+        }
+    }
+}
+
+pub(crate) fn recording_part(recording: &Recording) -> Result<Part, String> {
+    // Services tell the format by the name of the file.
+    let ending = recording.media_type.rsplit('/').next().unwrap_or("wav");
+    Part::bytes(recording.audio.clone())
+        .file_name(format!("speech.{ending}"))
+        .mime_str(&recording.media_type)
+        .map_err(|error| error.to_string())
 }
 
 #[derive(Deserialize)]
@@ -62,11 +96,7 @@ fn failed(error: ModelError) -> HearError {
 
 impl OpenAiTranscriber {
     pub fn new(config: OpenAiTranscriberConfig, api_key: Option<String>) -> Result<Self, String> {
-        let traditional = config
-            .traditional
-            .then(|| OpenCC::from_config(BuiltinConfig::S2twp))
-            .transpose()
-            .map_err(|error| format!("traditional: {error}"))?;
+        let script = Script::new(config.traditional)?;
         Ok(Self {
             client: client(CONNECT_TIMEOUT)?,
             endpoint: format!(
@@ -75,17 +105,12 @@ impl OpenAiTranscriber {
             ),
             api_key: api_key.filter(|key| !key.is_empty()),
             config,
-            traditional,
+            script,
         })
     }
 
-    fn form(&self, recording: Recording) -> Result<Form, HearError> {
-        // Services tell the format by the name of the file.
-        let ending = recording.media_type.rsplit('/').next().unwrap_or("wav");
-        let file = Part::bytes(recording.audio)
-            .file_name(format!("speech.{ending}"))
-            .mime_str(&recording.media_type)
-            .map_err(|error| HearError(error.to_string()))?;
+    fn form(&self, recording: &Recording) -> Result<Form, HearError> {
+        let file = recording_part(recording).map_err(HearError)?;
         let form = Form::new()
             .part("file", file)
             .text("model", self.config.model.clone())
@@ -104,7 +129,7 @@ impl Transcriber for OpenAiTranscriber {
             .client
             .post(&self.endpoint)
             .timeout(TIMEOUT)
-            .multipart(self.form(recording)?);
+            .multipart(self.form(&recording)?);
         let response = authorized(request, self.api_key.as_deref())
             .send()
             .await
@@ -115,14 +140,6 @@ impl Transcriber for OpenAiTranscriber {
             .json()
             .await
             .map_err(|_| HearError("the service sent no transcript".into()))?;
-        let text = answer.text.trim();
-        // Kana means Japanese, which writes some of these letters its own way.
-        let is_japanese = text.contains(|c| matches!(c, '\u{3041}'..='\u{30FA}'));
-        Ok(match &self.traditional {
-            _ if is_japanese => text.to_owned(),
-            // The formal letter it picks is rare in everyday writing.
-            Some(converter) => converter.convert(text).replace('臺', "台"),
-            None => text.to_owned(),
-        })
+        Ok(self.script.write(&answer.text))
     }
 }
