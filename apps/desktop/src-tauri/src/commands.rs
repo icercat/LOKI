@@ -21,11 +21,23 @@ use crate::{
     stroll::{self, Outing},
     telemetry,
     theme::{Avatar, Draft, Theme, Themes},
-    voice::VoiceSettings,
+    voice::{self, VoiceSettings},
     watch,
 };
 
 type Shared<'a> = State<'a, Mutex<Shell>>;
+
+#[tauri::command]
+pub async fn server_command(
+    window: tauri::WebviewWindow,
+    shell: Shared<'_>,
+    line: String,
+) -> Result<(String, Option<Session>), String> {
+    if window.label() != "main" {
+        return Err("請從主視窗管理伺服器".into());
+    }
+    shell.lock().await.server_command(&line).await
+}
 
 #[tauri::command]
 pub async fn session(shell: Shared<'_>) -> Result<Session, String> {
@@ -46,8 +58,11 @@ pub async fn use_remote_host(
 }
 
 #[tauri::command]
-pub async fn use_embedded_host(shell: Shared<'_>) -> Result<Session, String> {
-    shell.lock().await.use_embedded().await
+pub async fn use_embedded_host(app: AppHandle, shell: Shared<'_>) -> Result<Session, String> {
+    let mut shell = shell.lock().await;
+    let session = shell.use_embedded().await;
+    watch::announce(&app, shell.watch());
+    session
 }
 
 #[tauri::command]
@@ -146,8 +161,60 @@ pub async fn apply_memory(shell: Shared<'_>, change: MemoryChange) -> Result<Ses
 }
 
 #[tauri::command]
-pub async fn apply_voice(shell: Shared<'_>, change: VoiceSettings) -> Result<Session, String> {
+pub async fn apply_voice(shell: Shared<'_>, change: VoiceSettings) -> Result<(), String> {
     shell.lock().await.apply_voice(change).await
+}
+
+#[derive(Serialize)]
+pub struct Spoken {
+    audio: String,
+    media_type: String,
+}
+
+/// Only a local IPC call can synthesize speech. Do not hold the shell during inference.
+#[tauri::command]
+pub async fn speak_local(shell: Shared<'_>, text: String) -> Result<Spoken, String> {
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > 600 {
+        return Err("朗讀內容空白或過長".into());
+    }
+    let speaker = shell.lock().await.local_speaker()?;
+    render_speech(&*speaker, text).await
+}
+
+#[tauri::command]
+pub async fn local_vram() -> Option<loki_helpers::Vram> {
+    tokio::task::spawn_blocking(loki_helpers::vram)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Preview the current edit without changing the active provider or the saved theme.
+#[tauri::command]
+pub async fn preview_local_voice(
+    shell: Shared<'_>,
+    change: VoiceSettings,
+) -> Result<Spoken, String> {
+    if change.kind != voice::BUILT_IN && change.kind != "llama_cpp" {
+        return Err("請選擇內建服務或 llama.cpp".into());
+    }
+    let provider = shell.lock().await.preview_speaker(change)?;
+    render_speech(&*provider, "嗨，我是洛基。今天想跟我聊點什麼呢？").await
+}
+
+async fn render_speech(
+    speaker: &dyn loki_core::slots::Speaker,
+    text: &str,
+) -> Result<Spoken, String> {
+    let speech = tokio::time::timeout(std::time::Duration::from_secs(125), speaker.speak(text))
+        .await
+        .map_err(|_| "本機語音服務回應逾時")?
+        .map_err(|problem| problem.to_string())?;
+    Ok(Spoken {
+        audio: STANDARD.encode(speech.audio),
+        media_type: speech.media_type,
+    })
 }
 
 #[tauri::command]

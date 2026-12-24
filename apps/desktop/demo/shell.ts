@@ -79,7 +79,7 @@ const USAGE = {
   id: "4f0c2a9e-7d31-4b58-9a66-1e8d5c03b7f2",
   day: new Date().toISOString().slice(0, 10),
   about: {
-    version: "0.3.2",
+    version: "0.3.5",
     os: "windows",
     arch: "x86_64",
     graphics: { name: "NVIDIA GeForce RTX 5090", memory_gb: 32 },
@@ -123,7 +123,7 @@ export class DemoShell {
     search: { kind: "exa", base_url: "", has_key: false },
     exam: EXAM,
     avatar: { shown: true, size: 150, roams: true },
-    watch: { enabled: false, every_minutes: 5, model: "", service: "" },
+    watch: { enabled: false, every_minutes: 5, model: "", service: "", host: "" },
     shortcut: "Control+Alt+KeyL",
     shortcut_problem: null,
     sharing: false,
@@ -372,6 +372,8 @@ export class DemoShell {
         return desktop.tell("open-conversation", args.conversation ?? null);
       case "size_quick":
         return desktop.sizeQuick(Number(args.height));
+      case "open_quick":
+        return desktop.showQuick(true);
       case "hide_quick":
         return desktop.showQuick(false);
       default:

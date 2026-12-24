@@ -121,7 +121,7 @@ function Header({ newest }: { newest: string | null }) {
     (state) => state.conversations.find(({ id }) => id === state.openId)?.title,
   );
   const inspecting = useLoki((state) => state.inspecting);
-  const canSpeak = useLoki((state) => state.status?.can_speak === true);
+  const canSpeak = useSpeech((state) => state.canSpeak);
   const isAutomatic = useSpeech((state) => state.automatic);
   return (
     <header className="thread-bar" data-tauri-drag-region>

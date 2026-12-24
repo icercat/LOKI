@@ -39,7 +39,7 @@ export interface ModelChoice {
   apply(): Promise<boolean>;
 }
 
-const offeredBy = (source: Source, codex: CodexLink, lookup: Lookup): readonly string[] => {
+export const offeredBy = (source: Source, codex: CodexLink, lookup: Lookup): readonly string[] => {
   if (source === "codex") return codex.status?.state === "ready" ? codex.status.models : [];
   return lookup.state === "found" ? lookup.models : [];
 };

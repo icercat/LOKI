@@ -15,7 +15,7 @@ interface Props {
 /** Fetches a helper with one button, or takes it away again. */
 export function HelperInstall(props: Props) {
   const remote = useRemoteForms();
-  return remote ? <ServerHelper job={props.job} installed={remote.saved.helpers[props.job]} /> : <LocalHelper {...props} />;
+  return remote && props.job !== "voice" ? <ServerHelper job={props.job} installed={remote.saved.helpers[props.job]} /> : <LocalHelper {...props} />;
 }
 
 interface Transfer {
@@ -25,7 +25,7 @@ interface Transfer {
   bytes_here: number;
 }
 
-function ServerHelper({ job, installed }: { job: HelperJob; installed: boolean }) {
+function ServerHelper({ job, installed }: { job: Exclude<HelperJob, "voice">; installed: boolean }) {
   const remote = useRemoteForms();
   const [status, setStatus] = useState<Transfer | null>(null);
   const [problem, setProblem] = useState("");

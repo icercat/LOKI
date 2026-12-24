@@ -131,6 +131,9 @@ fn voice(system: &str, processor: &str, has_nvidia: bool) -> Option<Helper> {
             "{VoxCPM2-Q8_0.gguf}",
             "-mm",
             "{mmproj-VoxCPM2-BF16.gguf}",
+            // Offload all supported layers on the client, using CUDA, Vulkan or Metal.
+            "-ngl",
+            "99",
             "-np",
             "1",
             "-c",

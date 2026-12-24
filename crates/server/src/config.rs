@@ -98,7 +98,7 @@ impl Default for ReplyConfig {
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
     pub listen: SocketAddr,
-    /// The registered device allowed to edit settings on a standalone host.
+    /// The registered device allowed to edit settings on this host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_device: Option<String>,
     /// Extra web origins that may connect, beyond the desktop app itself.

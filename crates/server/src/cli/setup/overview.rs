@@ -17,7 +17,6 @@ use crate::{
 pub enum Page {
     Model,
     Memory,
-    Voice,
     Hearing,
     Search,
     Files,
@@ -32,7 +31,6 @@ impl Page {
         match self {
             Self::Model => "聊天模型",
             Self::Memory => "記憶",
-            Self::Voice => "朗讀",
             Self::Hearing => "聽寫",
             Self::Search => "搜尋",
             Self::Files => "檔案",
@@ -60,7 +58,6 @@ impl Overview {
         let everywhere = [
             Page::Model,
             Page::Memory,
-            Page::Voice,
             Page::Hearing,
             Page::Search,
             Page::Files,
@@ -87,7 +84,6 @@ impl Overview {
         match page {
             Page::Model => model(&self.config.model),
             Page::Memory => self.part(Part::Memory),
-            Page::Voice => self.part(Part::Voice),
             Page::Hearing => self.part(Part::Hearing),
             Page::Search => search(&self.config).into(),
             Page::Files => files(&self.config),
@@ -168,7 +164,7 @@ mod tests {
         Overview {
             listen: config.server.listen,
             config,
-            missing: vec![Part::Voice],
+            missing: Vec::new(),
             devices: 0,
             starts_with_windows: Some(false),
         }
@@ -180,7 +176,6 @@ mod tests {
         let states = [
             (Page::Model, "還沒有選擇"),
             (Page::Memory, "比對用字"),
-            (Page::Voice, "關閉"),
             (Page::Search, "Exa"),
             (Page::Files, "沒有開放的資料夾"),
             (Page::Network, "只有這台電腦能連線"),
@@ -199,13 +194,11 @@ mod tests {
                 "kind = \"openai_compatible\"\nmodel = \"m\"\nbase_url = \"{OLLAMA}\""
             ))
             .unwrap();
-            config.voice = toml::from_str("kind = \"built_in\"").unwrap();
             config.tools.folders = vec!["/notes".into()];
             config.tools.write = true;
             config.server.listen = "0.0.0.0:1".parse().unwrap();
         });
         assert_eq!(overview.state(Page::Model), "m（Ollama）");
-        assert_eq!(overview.state(Page::Voice), "內建，還沒有下載");
         assert_eq!(overview.state(Page::Files), "1 個資料夾，可以修改");
         assert_eq!(overview.state(Page::Network), "私人網路裡的裝置可以連線");
     }

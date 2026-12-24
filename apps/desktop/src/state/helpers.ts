@@ -1,3 +1,4 @@
+import { localVoiceChanged } from "./speech";
 import { create } from "zustand";
 import {
   applyHearing,
@@ -21,8 +22,7 @@ const LOOK_EVERY_MS = 500;
 export const useHelpers = create<Partial<Record<HelperJob, HelperView>>>(() => ({}));
 
 const NAMES: Record<HelperJob, string> = { voice: "朗讀", hearing: "聽寫", memory: "記憶模型" };
-const APPLY: Record<HelperJob, () => Promise<Session>> = {
-  voice: () => applyVoice({ kind: "built_in", base_url: "" }),
+const APPLY: Record<Exclude<HelperJob, "voice">, () => Promise<Session>> = {
   hearing: () => applyHearing({ kind: "built_in", base_url: "" }),
   memory: () => applyMemory({ kind: "built_in", base_url: "", model: "", api_key: null }),
 };
@@ -35,7 +35,7 @@ const keep = (job: HelperJob, view: HelperView): HelperView => {
 export const lookAtHelper = async (job: HelperJob): Promise<HelperView> =>
   keep(job, await helperStatus(job));
 
-/** Taking a new voice into use restarts the host, which would cut a reply off. */
+/** Changing hearing or memory restarts the host, which would cut a reply off. */
 function quiet(): Promise<void> {
   const isQuiet = () => useLoki.getState().turns.every(({ status }) => isFinished(status));
   if (isQuiet()) return Promise.resolve();
@@ -70,7 +70,13 @@ async function follow(job: HelperJob): Promise<void> {
       notify(`${NAMES[job]}已下載，可以在設定裡改用`);
       return;
     }
-    connect(await APPLY[job]());
+    if (job === "voice") {
+      const voice = { kind: "built_in", base_url: "" } as const;
+      await applyVoice(voice);
+      localVoiceChanged(voice);
+    } else {
+      connect(await APPLY[job]());
+    }
     notify(`${NAMES[job]}已裝好`);
   } catch (error) {
     notify(`${NAMES[job]}沒有裝好：${String(error)}`);
@@ -90,7 +96,9 @@ export async function pauseHelper(job: HelperJob): Promise<void> {
 
 export async function removeHelper(job: HelperJob): Promise<void> {
   try {
-    connect(await helperRemove(job));
+    const session = await helperRemove(job);
+    if (job === "voice") localVoiceChanged((await loadSettings()).voice);
+    else connect(session);
   } finally {
     await lookAtHelper(job);
   }

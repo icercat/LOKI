@@ -10,6 +10,7 @@ interface Press {
   screenY: number;
 }
 
+/** Drags the character. Two clicks open it, or one press of a key. */
 export function useAvatarDrag(open: () => void) {
   const [held, setHeld] = useState(false);
   const press = useRef<Press | null>(null);
@@ -70,7 +71,8 @@ export function useAvatarDrag(open: () => void) {
       onLostPointerCapture: end,
       onDragStart: (event: React.DragEvent) => event.preventDefault(),
       onClick(event: MouseEvent) {
-        if (!moved.current || event.detail === 0) open();
+        const isKey = event.detail === 0;
+        if (isKey || (event.detail === 2 && !moved.current)) open();
         moved.current = false;
       },
     },

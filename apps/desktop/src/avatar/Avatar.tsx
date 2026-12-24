@@ -2,7 +2,7 @@ import { useAvatarDrag } from "./useAvatarDrag";
 import { useEffect, useState } from "react";
 import { COMMAND, dreamWords, explainTool, SCREEN, TURN_ERRORS } from "../lib/explain";
 import { nameOf } from "../lib/files";
-import { type Look, openMain, showAvatarBubble, showAvatarMenu } from "../lib/platform";
+import { type Look, openMain, openQuick, showAvatarBubble, showAvatarMenu } from "../lib/platform";
 import { useTheme } from "../lib/theme";
 import { isFinished } from "../state/reduce";
 import { Icon } from "../ui/Icon";
@@ -58,7 +58,7 @@ export function Avatar({ activity, height, roams, isWatching, look, onAnswer }: 
   const hasBubble = isShown || isRemarking || tidied !== null;
   useEffect(() => void showAvatarBubble(hasBubble).catch(console.error), [hasBubble]);
 
-  const drag = useAvatarDrag(() => void openMain(turn?.conversation_id ?? null));
+  const drag = useAvatarDrag(() => void openQuick().catch(console.error));
 
   const [mourned, setMourned] = useState<string | null>(null);
   const current = mood(activity);
@@ -103,7 +103,7 @@ export function Avatar({ activity, height, roams, isWatching, look, onAnswer }: 
       <button
         type="button"
         className="figure"
-        aria-label={`開啟與 ${theme.name} 的對話`}
+        aria-label={`開啟與 ${theme.name} 的快速對話`}
         {...drag.handlers}
         onPointerEnter={() => setTouched(true)}
         onPointerLeave={() => setTouched(false)}

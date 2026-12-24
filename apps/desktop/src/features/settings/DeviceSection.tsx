@@ -93,6 +93,9 @@ export function DeviceSection({ values, canManage, onChanged }: Props) {
           <div className="setting-row" key={device.id}>
             <div>
               <p className="setting-name">{device.name}</p>
+              {values.mode === "embedded" && (
+                <code className="data server-grant">config set server.settings_device {device.id}</code>
+              )}
               <p className="setting-note">
                 {device.online
                   ? "已連線"

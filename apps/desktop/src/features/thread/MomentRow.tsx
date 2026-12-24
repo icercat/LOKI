@@ -50,7 +50,7 @@ function Foot({ turn, isNow, canRetry }: FootProps) {
       ].filter(Boolean)
     : ["過程"];
 
-  const canSpeak = useLoki((state) => state.status?.can_speak === true);
+  const canSpeak = useSpeech((state) => state.canSpeak);
   const isReading = useSpeech((state) => state.turnId === turn.id);
   const words = isFinished(turn.status) ? plainText(turn.reply_text).trim() : "";
 

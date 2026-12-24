@@ -7,7 +7,6 @@ const sections = {
   memory: "記憶",
   dream: "做夢",
   reply: "回覆",
-  voice: "語音",
   hearing: "聽寫",
   search: "搜尋",
 };

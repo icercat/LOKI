@@ -115,7 +115,7 @@ function Notice() {
   );
 }
 
-/** A click on the character opens the conversation it was talking about. */
+/** A click on the character's bubble opens the conversation it was talking about. */
 function useAvatarRequests(): void {
   useEffect(() => {
     if (!isDesktop) return;

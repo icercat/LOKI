@@ -8,6 +8,7 @@ import {
   type Settings,
 } from "../../lib/platform";
 import { FolderList } from "./FolderList";
+import { ReviewerField } from "./ReviewerField";
 import { SwitchRow } from "./SwitchRow";
 import { useApply } from "./useApply";
 
@@ -25,6 +26,13 @@ export function CommandSection({ values, onApplied }: Props) {
 
   const change = (next: Partial<CommandSettings>) =>
     apply(() => applyCommands({ ...saved, reviewer: reviewer.trim(), ...next }));
+
+  const saveReviewer = async (name: string) => {
+    const next = name.trim();
+    setReviewer(next);
+    if (next === saved.reviewer) return;
+    if (!(await change({ reviewer: next }))) setReviewer(saved.reviewer);
+  };
 
   return (
     <>
@@ -63,9 +71,7 @@ export function CommandSection({ values, onApplied }: Props) {
         reviewer={reviewer}
         setReviewer={setReviewer}
         isBusy={isBusy}
-        onSave={() => {
-          if (reviewer.trim() !== saved.reviewer) void change({});
-        }}
+        onSave={(name) => void saveReviewer(name)}
         onExamined={onApplied}
       />
     </>
@@ -77,7 +83,7 @@ interface ReviewerProps {
   reviewer: string;
   setReviewer(name: string): void;
   isBusy: boolean;
-  onSave(): void;
+  onSave(name: string): void;
   onExamined(session: Session): void;
 }
 
@@ -125,20 +131,16 @@ function Reviewer(props: ReviewerProps) {
         className="settings-form"
         onSubmit={(event) => {
           event.preventDefault();
-          onSave();
+          onSave(reviewer);
         }}
       >
-        <label className="field">
-          <span className="field-label">負責審查的模型</span>
-          <input
-            className="input data"
-            value={reviewer}
-            placeholder={values.model.model}
-            spellCheck={false}
-            onChange={(event) => setReviewer(event.target.value)}
-            onBlur={onSave}
-          />
-        </label>
+        <ReviewerField
+          chat={values.model}
+          reviewer={reviewer}
+          isDisabled={isBusy || isExamining}
+          onEdit={setReviewer}
+          onSave={onSave}
+        />
       </form>
       {problem ? (
         <p className="settings-error" role="alert">

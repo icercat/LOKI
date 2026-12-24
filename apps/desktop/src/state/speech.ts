@@ -1,18 +1,19 @@
 import { create } from "zustand";
 import { plainText } from "../genui/parse";
-import { isDesktop, noteUsage, onLooked } from "../lib/platform";
+import { isDesktop, loadSettings, noteUsage, onLooked, speakLocal, type VoiceSettings } from "../lib/platform";
 import { cutSentences } from "../lib/sentences";
 import type { TurnView } from "../protocol/TurnView";
 import { isFinished } from "./reduce";
-import { notify, request, useLoki } from "./store";
+import { notify, useLoki } from "./store";
 
 /** In place of a turn, for a remark about the screen. */
 const REMARK = "remark";
 const READ_ALOUD = "loki.read-aloud";
-/** A sentence of speech, and before the first one possibly making the voice. */
-const SPEECH_TIMEOUT_MS = 125_000;
 
 interface SpeechState {
+  /** A host status describes the server, never the speaker on this device. */
+  voice: VoiceSettings | null;
+  canSpeak: boolean;
   /** Read every new reply without being asked. */
   automatic: boolean;
   /** The turn being read. */
@@ -22,7 +23,14 @@ interface SpeechState {
 export const useSpeech = create<SpeechState>(() => ({
   automatic: localStorage.getItem(READ_ALOUD) === "yes",
   turnId: null,
+  voice: null,
+  canSpeak: false,
 }));
+
+export function localVoiceChanged(voice: VoiceSettings): void {
+  stopReading();
+  useSpeech.setState({ voice, canSpeak: voice.kind !== "off" });
+}
 
 interface Reading {
   turnId: string;
@@ -31,6 +39,7 @@ interface Reading {
   fetched: Promise<unknown>;
   played: Promise<void>;
   audio: HTMLAudioElement | null;
+  cancelSystem?: () => void;
   isStopped: boolean;
   isWhole: boolean;
 }
@@ -40,6 +49,7 @@ let reading: Reading | null = null;
 export function stopReading(): void {
   if (!reading) return;
   reading.isStopped = true;
+  reading.cancelSystem?.();
   reading.audio?.pause();
   // An audio element that never ends would keep its promise waiting.
   reading.audio?.dispatchEvent(new Event("ended"));
@@ -47,16 +57,52 @@ export function stopReading(): void {
   useSpeech.setState({ turnId: null });
 }
 
-async function fetchSpeech(text: string): Promise<Blob> {
-  const begun = performance.now();
-  const answer = await request({ type: "speech.get", data: { text } }, SPEECH_TIMEOUT_MS);
-  if (answer.type !== "speech") throw new Error("not speech");
-  noteUsage({ kind: "speech", ms: Math.round(performance.now() - begun) });
-  const bytes = Uint8Array.from(atob(answer.data.audio), (char) => char.charCodeAt(0));
-  return new Blob([bytes], { type: answer.data.media_type });
+/** A browser tab uses only voices the operating system marks as local. */
+function browserVoice(): SpeechSynthesisVoice | undefined {
+  if (!window.speechSynthesis) return undefined;
+  const voices = window.speechSynthesis.getVoices().filter((voice) => voice.localService);
+  return voices.find((voice) => /^zh[-_]TW/i.test(voice.lang)) ??
+    voices.find((voice) => /^zh/i.test(voice.lang)) ?? voices[0];
 }
 
-async function play(current: Reading, sound: Blob): Promise<void> {
+/** To be played from a blob address, the only kind the app's own policy allows. */
+export function soundOf({ audio, media_type }: { audio: string; media_type: string }): Blob {
+  const bytes = Uint8Array.from(atob(audio), (char) => char.charCodeAt(0));
+  return new Blob([bytes], { type: media_type });
+}
+
+async function fetchSpeech(text: string): Promise<Blob | SpeechSynthesisUtterance> {
+  if (!isDesktop) {
+    const voice = browserVoice();
+    if (!voice) throw new Error("沒有本機語音");
+    const phrase = new SpeechSynthesisUtterance(text);
+    phrase.voice = voice;
+    phrase.lang = voice.lang;
+    return phrase;
+  }
+  const begun = performance.now();
+  const answer = await speakLocal(text);
+  noteUsage({ kind: "speech", ms: Math.round(performance.now() - begun) });
+  return soundOf(answer);
+}
+
+async function play(current: Reading, sound: Blob | SpeechSynthesisUtterance): Promise<void> {
+  if (!(sound instanceof Blob)) {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        current.cancelSystem = () => {
+          window.speechSynthesis.cancel();
+          resolve();
+        };
+        sound.onend = () => resolve();
+        sound.onerror = () => reject(new Error("無法播放系統語音"));
+        window.speechSynthesis.speak(sound);
+      });
+    } finally {
+      delete current.cancelSystem;
+    }
+    return;
+  }
   const url = URL.createObjectURL(sound);
   const audio = new Audio(url);
   current.audio = audio;
@@ -93,7 +139,7 @@ function say(current: Reading, sentence: string): void {
 function feed(current: Reading, turn: TurnView): void {
   if (current.isWhole) return;
   const isDone = isFinished(turn.status);
-  const { sentences, next } = cutSentences(plainText(turn.reply_text), current.next, isDone);
+  const { sentences, next } = cutSentences(plainText(turn.reply_text, !isDone), current.next, isDone);
   current.next = next;
   for (const sentence of sentences) say(current, sentence);
   if (!isDone) return;
@@ -133,14 +179,24 @@ function readRemark(text: string): void {
   if (reading) return;
   const current = begin(REMARK);
   current.isWhole = true;
-  for (const sentence of cutSentences(text, 0, true).sentences) say(current, sentence);
+  for (const sentence of cutSentences(plainText(text), 0, true).sentences) say(current, sentence);
   finishAfter(current);
 }
 
 export async function followRemarks(): Promise<void> {
-  if (!isDesktop) return;
+  if (!isDesktop) {
+    const refresh = () => useSpeech.setState({ canSpeak: !!browserVoice() });
+    refresh();
+    window.speechSynthesis?.addEventListener("voiceschanged", refresh);
+    return;
+  }
+  try {
+    localVoiceChanged((await loadSettings()).voice);
+  } catch (error) {
+    console.warn("Cannot read local speech settings", error);
+  }
   await onLooked(({ outcome }) => {
-    const canSpeak = useLoki.getState().status?.can_speak && useSpeech.getState().automatic;
+    const canSpeak = useSpeech.getState().canSpeak && useSpeech.getState().automatic;
     if (outcome.kind === "said" && canSpeak) readRemark(outcome.text);
   });
 }
@@ -168,7 +224,7 @@ useLoki.subscribe((state, before) => {
   const isNew = turn.id !== before.turns.at(-1)?.id;
   if (isNew && !isFinished(turn.status) && turn.id !== reading?.turnId) stopReading();
   const isMine = turn.device === state.welcome?.device_name;
-  if (!state.status?.can_speak || !isMine || turn.status !== "streaming") return;
+  if (!useSpeech.getState().canSpeak || !isMine || turn.status !== "streaming") return;
   // Once per reply: after a failure, or when another one was picked by hand,
   // the next word must not start it again.
   if (turn.id === begunId) return;

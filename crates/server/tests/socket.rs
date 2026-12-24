@@ -51,7 +51,6 @@ async fn start_with_owner(
         owner_token,
         allowed_origins: Vec::new(),
         personality: None,
-        voice: None,
     })
     .await
 }
@@ -192,10 +191,14 @@ async fn only_the_designated_device_can_configure_a_standalone_server() {
     assert_eq!(forms["type"], "settings.form", "{forms}");
     let settings = &forms["data"]["value"];
     for key in [
-        "model", "memory", "voice", "hearing", "files", "search", "commands", "dream",
+        "model", "memory", "hearing", "files", "search", "commands", "dream",
     ] {
         assert!(settings[key].is_object(), "{key}");
     }
+    assert!(settings.get("voice").is_none());
+    assert!(settings["helpers"].get("voice").is_none());
+    let speech = admin.ask("speech.get", json!({"text":"test"})).await;
+    assert_eq!(speech["data"]["code"], "no_voice");
     assert!(settings.get("server").is_none());
     let directory = tempfile::tempdir().unwrap();
     let mut edit = json!({"action":"save","value":{"section":"files","previous":settings["files"],
@@ -217,6 +220,13 @@ async fn only_the_designated_device_can_configure_a_standalone_server() {
     let answer = admin.ask("settings.form", set).await;
     assert_eq!(answer["type"], "settings.form", "{answer}");
     assert!(!answer.to_string().contains("test-private-value"));
+    // A picture goes only to the service its sender was told about.
+    let look = json!({"action":"look","value":{"picture":"","said":[],"model":"",
+        "service":"https://elsewhere.example/v1"}});
+    let denied = guest.ask("settings.form", look.clone()).await;
+    assert_eq!(denied["data"]["code"], "forbidden");
+    let denied = admin.ask("settings.form", look).await;
+    assert_eq!(denied["data"]["code"], "settings_failed");
     let list = admin.ask("device.list", Value::Null).await;
     assert_eq!(list["type"], "device.list");
     let refuse = admin.ask("device.revoke", json!({"id":device.id})).await;

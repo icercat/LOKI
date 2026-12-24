@@ -93,6 +93,8 @@ export function Quick() {
       focus();
     });
     window.addEventListener("focus", focus);
+    // A window that is built only now was shown before this page could hear of it.
+    if (document.hasFocus()) focus();
     return () => {
       window.removeEventListener("focus", focus);
       void listening.then((stop) => stop());

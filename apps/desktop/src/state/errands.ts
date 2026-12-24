@@ -1,0 +1,36 @@
+import { answerLook, isDesktop, type LookErrand, onLookErrand } from "../lib/platform";
+import { RequestError } from "../lib/socket";
+import { request, useLoki } from "./store";
+
+/** Longer than a host waits for its model. */
+const LOOK_TIMEOUT_MS = 130_000;
+
+const explain = (error: unknown): string => {
+  const code = error instanceof RequestError ? error.code : "";
+  if (code === "offline") return "目前沒有連上伺服器";
+  if (code === "timeout") return "伺服器太久沒有回應";
+  if (code === "forbidden") return "這台裝置沒有伺服器的管理權限";
+  return error instanceof Error ? error.message : String(error);
+};
+
+async function lookThrough({ url, picture, said, model, service }: LookErrand): Promise<string | null> {
+  // The picture is for the host that the user named, and for no other one.
+  if (useLoki.getState().session?.url !== url) throw new Error("已改為連接其他主機");
+  const value = { picture, said, model, service };
+  const answer = await request({ type: "settings.form", data: { action: "look", value } }, LOOK_TIMEOUT_MS);
+  if (answer.type !== "settings.form") throw new Error("請先更新伺服器，再重新連線");
+  return (answer.data.value as { remark: string | null }).remark;
+}
+
+/** Hands pictures of the screen to the model of a remote host. */
+export async function followErrands(): Promise<void> {
+  if (!isDesktop) return;
+  await onLookErrand((errand) => {
+    void lookThrough(errand)
+      .then(
+        (remark) => answerLook(errand.id, remark, null),
+        (error) => answerLook(errand.id, null, explain(error)),
+      )
+      .catch(console.error);
+  });
+}

@@ -1,4 +1,4 @@
-//! Memory, voice, hearing and search. Each is done by Loki itself, by a
+//! Memory, hearing and search. Each is done by Loki itself, by a
 //! service, or not at all.
 
 use std::{path::Path, sync::Arc, time::Duration};
@@ -163,28 +163,6 @@ async fn try_out(embedder: &dyn Embedder) -> Answer<()> {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(error)) => Err(Leave::Failed(format!("這個模型無法用來找回記憶：{error}"))),
         Err(_) => Err(Leave::Failed("服務太久沒有回應".into())),
-    }
-}
-
-pub async fn voice(ui: &mut dyn Prompts, data_dir: &Path) -> Answer<()> {
-    let config = HostConfig::look(data_dir).map_err(failed)?;
-    let lines = [
-        built_in(Part::Voice, "，約占 4.4 GB 顯示記憶體"),
-        OWN.to_owned(),
-        OFF.to_owned(),
-    ];
-    let start = match text(&config.voice, "kind") {
-        "built_in" => 0,
-        "" | "off" => 2,
-        _ => 1,
-    };
-    match ui.choose("誰來朗讀", &lines, start)? {
-        0 => use_built_in(ui, data_dir, Part::Voice).await,
-        1 => {
-            let usual = "http://127.0.0.1:8091/v1";
-            address(ui, data_dir, Part::Voice, "llama_cpp", usual)
-        }
-        _ => turned(ui, data_dir, Part::Voice, "off"),
     }
 }
 

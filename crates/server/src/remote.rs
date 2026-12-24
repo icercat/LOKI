@@ -1,14 +1,23 @@
 //! Desktop forms for the standalone server. Only the designated device can call these.
 use std::path::Path;
 
+use base64::{Engine, engine::general_purpose::STANDARD};
+use loki_core::slots::Glimpse;
 use loki_helpers::{Helper, Job, Store, default_folder};
+use loki_providers::build_onlooker;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use toml::Table;
 
 use crate::{
-    HostConfig, change_table, exam_result, examine_reviewer,
-    forms::{files, memory, model, running, search, voice},
+    HostConfig, change_table,
+    config::secret_from,
+    exam_result, examine_reviewer,
+    forms::{
+        files,
+        look::{self, LookRequest},
+        memory, model, running, search, voice,
+    },
     host::HostState,
     load_secrets,
 };
@@ -39,14 +48,13 @@ fn snapshot(folder: &Path, config: &HostConfig) -> Result<Value, String> {
     Ok(json!({
         "model": model::describe(&config.model, key.as_ref()),
         "memory": memory::describe(&config.memory, &keys),
-        "voice": voice::describe(&config.voice),
         "hearing": voice::describe(&config.hearing),
         "search": search::describe(&config.search, &keys),
         "commands": running::describe(&config.commands),
         "files": files::describe(&config.tools),
         "exam": exam_result(folder).ok().flatten().map(running::Exam::from),
         "dream": {"enabled": config.dream.enabled, "idle_minutes": config.dream.idle_minutes},
-        "helpers": {"memory":installed(Job::Memory), "voice":installed(Job::Voice), "hearing":installed(Job::Hearing)},
+        "helpers": {"memory":installed(Job::Memory), "hearing":installed(Job::Hearing)},
     }))
 }
 
@@ -84,14 +92,12 @@ async fn save(folder: &Path, config: HostConfig, name: &str, value: Value) -> Re
             let new_key = change.api_key.as_deref().map(|key| (model::KEY_NAME, key));
             write(folder, name, &table, new_key)
         }
-        "voice" | "hearing" => {
-            let old = if name == "voice" {
-                &config.voice
-            } else {
-                &config.hearing
-            };
-            write(folder, name, &voice::changed(old, &decode(value)?), None)
-        }
+        "hearing" => write(
+            folder,
+            name,
+            &voice::changed(&config.hearing, &decode(value)?),
+            None,
+        ),
         "memory" => memory::save(folder, decode(value)?).await,
         "search" => search::save(folder, decode(value)?).await,
         "dream" => {
@@ -120,6 +126,9 @@ async fn save(folder: &Path, config: HostConfig, name: &str, value: Value) -> Re
 }
 
 async fn download(state: &HostState, action: &str, job: Job) -> Result<Value, String> {
+    if job == Job::Voice {
+        return Err("請在用戶端管理朗讀服務".into());
+    }
     let (part, store) = helper(job).ok_or("這台伺服器不支援此內建服務")?;
     let mut jobs = state.downloads.lock().await;
     if action == "remove" {
@@ -171,12 +180,42 @@ async fn download(state: &HostState, action: &str, job: Job) -> Result<Value, St
     )
 }
 
+/// The picture is looked at once and kept nowhere.
+async fn look(state: &HostState, config: &HostConfig, value: Value) -> Result<Value, String> {
+    let request: LookRequest = decode(value)?;
+    let service = look::service(&config.model);
+    if request.service.is_some_and(|agreed| agreed != service) {
+        return Err("伺服器換了模型服務，請到「設定 → 看螢幕」重新開啟".into());
+    }
+    let jpeg = STANDARD
+        .decode(&request.picture)
+        .map_err(|_| "收到的截圖不完整")?;
+    let secrets = load_secrets(&state.data_dir).map_err(failed)?;
+    let onlooker = build_onlooker(
+        &config.model,
+        request.model.trim(),
+        &state.personality,
+        &|name| secret_from(&secrets, name),
+    )
+    .map_err(|error| format!("設定不正確：{}", error.message))?
+    .ok_or("模擬模型看不到畫面，請先連接真正的模型")?;
+    let glimpse = Glimpse {
+        jpeg,
+        said: request.said,
+    };
+    let remark = onlooker.remark(&glimpse).await.map_err(|error| {
+        tracing::warn!(%error, "no remark");
+        look::explain(&error)
+    })?;
+    Ok(json!({ "remark": remark }))
+}
+
 pub(crate) async fn form(state: &HostState, action: &str, value: Value) -> Result<Value, String> {
     if matches!(action, "install" | "pause" | "helper" | "remove") {
         return download(state, action, decode(value)?).await;
     }
     let folder = &state.data_dir;
-    let _lock = if matches!(action, "models" | "codex") {
+    let _lock = if matches!(action, "models" | "codex" | "look") {
         None
     } else {
         Some(
@@ -189,6 +228,7 @@ pub(crate) async fn form(state: &HostState, action: &str, value: Value) -> Resul
     let config = HostConfig::load(folder).map_err(failed)?;
     match action {
         "read" => snapshot(folder, &config),
+        "look" => look(state, &config, value).await,
         "models" => {
             let kind = value["kind"].as_str().ok_or("請選擇服務類型")?;
             let url = value["base_url"].as_str().ok_or("請填入服務位址")?;

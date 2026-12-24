@@ -27,7 +27,7 @@ use std::path::PathBuf;
 
 use shell::Shell;
 use tauri::{
-    AppHandle, Manager, RunEvent, WindowEvent,
+    AppHandle, Emitter, Manager, RunEvent, WindowEvent,
     webview::{PermissionKind, PermissionResponse},
 };
 use tokio::sync::Mutex;
@@ -106,7 +106,22 @@ fn main() {
             let shell = Shell::new(data_dir);
             let prefs = shell.avatar();
             let shortcut = shell.shortcut().to_owned();
+            let restart = shell.restart_signal.clone();
             app.manage(Mutex::new(shell));
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    restart.notified().await;
+                    let shell = handle.state::<Mutex<Shell>>();
+                    let mut shell = shell.lock().await;
+                    match shell.restart_embedded().await {
+                        Ok(session) => {
+                            let _ = handle.emit("embedded-restarted", session);
+                        }
+                        Err(problem) => tracing::warn!(%problem, "cannot restart embedded host"),
+                    }
+                }
+            });
             app.manage(avatar::Stand::default());
             app.manage(watch::Watch::default());
             app.manage(commands::SigningIn::default());
@@ -148,6 +163,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::session,
+            commands::server_command,
             nearby::find_hosts,
             commands::use_remote_host,
             commands::use_embedded_host,
@@ -160,6 +176,9 @@ fn main() {
             commands::open_data_folder,
             commands::apply_memory,
             commands::apply_voice,
+            commands::speak_local,
+            commands::preview_local_voice,
+            commands::local_vram,
             commands::apply_hearing,
             commands::apply_search,
             commands::apply_files,
@@ -192,10 +211,12 @@ fn main() {
             commands::avatar_menu,
             commands::open_main,
             quick::set_shortcut,
+            quick::open_quick,
             quick::hide_quick,
             quick::size_quick,
             watch::set_watch,
             watch::look_now,
+            watch::answer_look,
             watch::last_look,
             screen::can_show_screen,
             screen::capture_screens,
@@ -223,6 +244,7 @@ fn main() {
                             tracing::warn!(%problem, "the avatar's place was not kept");
                         }
                     }
+                    shell.release_voice().await;
                     shell.stop_host().await;
                 });
             }

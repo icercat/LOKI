@@ -4,8 +4,8 @@
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 use loki_providers::{
-    AvatarStage, SlotError, VoiceSetting, Workshop, build_eyes, build_hearing, build_pictures,
-    build_search, build_slots, build_tools, build_voice,
+    AvatarStage, SlotError, Workshop, build_eyes, build_hearing, build_pictures, build_search,
+    build_slots, build_tools,
 };
 use thiserror::Error;
 use toml::{Table, Value};
@@ -54,17 +54,11 @@ fn kind(kind: &str) -> Table {
 /// the port. Each part is tried on its own, so one does not hide another.
 fn problems(config: &HostConfig, data_dir: &Path, secret: Secret) -> Vec<SlotError> {
     let (no_model, no_memory) = (kind("scripted"), kind("off"));
-    let voice = VoiceSetting {
-        character: None,
-        data_dir,
-        secret,
-    };
     [
         build_slots(&config.model, &config.context, &no_memory, secret).err(),
         build_slots(&no_model, &config.context, &config.memory, secret)
             .err()
             .filter(|error| error.slot == "memory"),
-        build_voice(&config.voice, &voice).err(),
         build_hearing(&config.hearing, secret).err(),
         build_search(&config.search, secret).err(),
         check_tools(config, data_dir, secret).err(),
@@ -427,7 +421,7 @@ mod tests {
         fs::write(HostConfig::path(folder), broken).unwrap();
         assert!(check_settings(folder).is_err());
         set_setting(folder, "search.kind", "exa").unwrap();
-        assert!(set_setting(folder, "voice.kind", "magic").is_err());
+        assert!(set_setting(folder, "hearing.kind", "magic").is_err());
         set_setting(folder, "memory.kind", "lexical").unwrap();
         assert!(check_settings(folder).is_ok());
     }

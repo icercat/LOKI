@@ -25,7 +25,7 @@ const settings: Settings = {
   search: { kind: "exa", base_url: "", has_key: false },
   exam: null,
   avatar: { shown: false, size: 150, roams: false },
-  watch: { enabled: false, every_minutes: 5, model: "", service: "" },
+  watch: { enabled: false, every_minutes: 5, model: "", service: "", host: "" },
   sharing: false,
   addresses: [],
   data_dir: "/tmp",
@@ -249,7 +249,9 @@ it("shows what a glance at the screen sent and what came of it", async () => {
   expect(screen.getByText(/截圖會傳給 one.example 上的 a/)).toBeTruthy();
   fireEvent.click(screen.getByRole("switch", { name: "定時看螢幕，有事才開口" }));
   await screen.findByText(/桌面角色隱藏時不會看螢幕/);
-  expect(shell.setWatch).toHaveBeenCalledWith({ enabled: true, every_minutes: 5, model: "", service: "" });
+  expect(shell.setWatch).toHaveBeenCalledWith({
+    enabled: true, every_minutes: 5, model: "", service: "https://one.example/v1", host: "",
+  });
   fireEvent.click(screen.getByRole("button", { name: "現在看一次" }));
   await screen.findByText("測試沒過喔");
   expect(screen.getByAltText("傳給模型的截圖")).toBeTruthy();

@@ -8,6 +8,7 @@ const platform = vi.hoisted(() => ({
   helperPause: vi.fn(),
   helperRemove: vi.fn(),
   applyVoice: vi.fn(),
+  previewLocalVoice: vi.fn(),
   loadSettings: vi.fn(),
 }));
 vi.mock("../../lib/platform", async (original) => ({
@@ -33,7 +34,7 @@ const session = { mode: "embedded", url: "", token: "", device_name: "", error: 
 const vram = (used_mb: number) =>
   useLoki.setState({ status: { vram: { card: "card", used_mb, total_mb: 32_768 } } as never });
 const show = async () => {
-  render(<VoiceSection saved={{ kind: "off", base_url: "" }} onApplied={vi.fn()} />);
+  render(<VoiceSection saved={{ kind: "off", base_url: "" }} onSaved={vi.fn()} />);
   fireEvent.click(screen.getByRole("radio", { name: "內建" }));
   await act(() => vi.advanceTimersByTimeAsync(0));
 };
@@ -46,6 +47,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.resetAllMocks();
   useHelpers.setState({}, true);
   useLoki.setState({ turns: [], status: null });
@@ -79,6 +81,35 @@ it("does not cut off a reply that is being written", async () => {
   useLoki.setState({ turns: [{ id: "a", status: "completed" }] as never });
   await wait(0);
   expect(platform.applyVoice).toHaveBeenCalledOnce();
+});
+
+it("plays a preview from the only kind of address the app lets through", async () => {
+  platform.helperStatus.mockResolvedValue(view({ installed: true }));
+  platform.previewLocalVoice.mockResolvedValue({ audio: btoa("RIFF"), media_type: "audio/wav" });
+  const addresses: string[] = [];
+  const play = vi.fn(async () => undefined);
+  const sounds: { onended?: () => void }[] = [];
+  vi.stubGlobal("Audio", class {
+    onended?: () => void;
+    play = play;
+    pause = vi.fn();
+    constructor(address: string) {
+      addresses.push(address);
+      sounds.push(this);
+    }
+  });
+  await show();
+  fireEvent.click(screen.getByRole("button", { name: "試聽聲音" }));
+  await wait(0);
+  expect(addresses[0]).toMatch(/^blob:/);
+  screen.getByRole("button", { name: "停止試聽" });
+  act(() => sounds[0]?.onended?.());
+
+  play.mockRejectedValueOnce(new Error("NotSupportedError"));
+  fireEvent.click(screen.getByRole("button", { name: "試聽聲音" }));
+  await wait(0);
+  expect(screen.getByRole("alert").textContent).toBe("無法播放試聽音訊");
+  screen.getByRole("button", { name: "試聽聲音" });
 });
 
 it("tells whether it fits, and why a download ended", async () => {

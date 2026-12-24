@@ -108,7 +108,6 @@ async fn start(data_dir: &Path, listen: Option<SocketAddr>) -> Result<Host, Host
         owner_token: None,
         allowed_origins: Vec::new(),
         personality: None,
-        voice: None,
     })
     .await
 }

@@ -37,7 +37,6 @@ const MAX_MESSAGE_BYTES: usize = 3 * 1024 * 1024;
 const MAX_NAME_CHARS: usize = 40;
 /// Parts of files that one connection may have in memory at the same time.
 const MAX_PARTS: usize = 2;
-const MAX_SPOKEN_CHARS: usize = 600;
 /// How many changes that dreams made are listed: weeks of them.
 const MAX_CHANGES: u32 = 300;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -219,13 +218,6 @@ impl Connection {
                                 continue;
                             };
                             let id = envelope.request_id;
-                            if let ClientMessage::SpeechGet { text } = envelope.message {
-                                let (state, slow) = (Arc::clone(&self.state), slow.clone());
-                                tokio::spawn(async move {
-                                    let _ = slow.send((id, speech(&state, &text).await));
-                                });
-                                continue;
-                            }
                             if let ClientMessage::TranscriptGet { audio, media_type } = envelope.message {
                                 let (state, slow) = (Arc::clone(&self.state), slow.clone());
                                 tokio::spawn(async move {
@@ -420,7 +412,6 @@ async fn remote_settings(
             | "memory"
             | "dream"
             | "reply"
-            | "voice"
             | "hearing"
             | "search"
             | "tools"
@@ -497,6 +488,13 @@ async fn handle(
             let Ok(_guard) = state.settings_lock.try_lock() else {
                 return Ok(error("busy", "請等伺服器儲存完成再重啟"));
             };
+            if state.owner_token.is_some() {
+                let Some(signal) = state.embedded_restart.get() else {
+                    return Ok(error("restart_failed", "請在內建主機重新啟動"));
+                };
+                signal.notify_one();
+                return Ok(ServerMessage::Ok);
+            }
             match crate::ask(&state.data_dir, crate::Action::Restart) {
                 Ok(_) => ServerMessage::Ok,
                 Err(_) => error("restart_failed", "無法要求主機重新啟動"),
@@ -632,8 +630,8 @@ async fn handle(
         // The connection itself takes note of these.
         ClientMessage::ActivityWatch { .. } | ClientMessage::ScreenOffer => ServerMessage::Ok,
         // Answered separately because it waits for the model service.
+        ClientMessage::SpeechGet { .. } => error("no_voice", "speech runs on the client"),
         ClientMessage::StatusGet
-        | ClientMessage::SpeechGet { .. }
         | ClientMessage::PictureGet { .. }
         | ClientMessage::FileAdd { .. }
         | ClientMessage::TranscriptGet { .. } => ServerMessage::Ok,
@@ -660,26 +658,6 @@ async fn handle(
             ServerMessage::Ok
         }
     })
-}
-
-async fn speech(state: &HostState, text: &str) -> ServerMessage {
-    let text = text.trim();
-    if text.is_empty() || text.chars().count() > MAX_SPOKEN_CHARS {
-        return error("bad_message", "nothing to say, or too much at once");
-    }
-    let Some(speaker) = &state.speaker else {
-        return error("no_voice", "this host has no voice");
-    };
-    match speaker.speak(text).await {
-        Ok(speech) => ServerMessage::Speech {
-            audio: STANDARD.encode(speech.audio),
-            media_type: speech.media_type,
-        },
-        Err(problem) => {
-            tracing::warn!(%problem, "could not speak");
-            error("voice_failed", &problem.to_string())
-        }
-    }
 }
 
 async fn transcript(state: &HostState, audio: &str, media_type: String) -> ServerMessage {
@@ -724,7 +702,7 @@ async fn status(state: &HostState) -> ServerMessage {
             model: descriptor.model,
             model_state,
             context_tokens: descriptor.context_tokens,
-            can_speak: state.speaker.is_some(),
+            can_speak: false,
             can_hear: state.transcriber.is_some(),
             vram: vram.ok().flatten().map(|vram| Vram {
                 card: vram.card,

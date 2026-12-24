@@ -70,6 +70,7 @@ export interface MemoryChange {
 
 /** Other kinds can be set up in the config file and are left alone here. */
 export interface VoiceSettings {
+  voice?: string;
   kind: "off" | "built_in" | "llama_cpp" | "openai_compatible";
   base_url: string;
 }
@@ -134,6 +135,8 @@ export interface WatchSettings {
   model: string;
   /** Where pictures may go. The app fills it in. */
   service: string;
+  /** The remote host they go through, or empty. The app fills it in. */
+  host: string;
 }
 
 /** One glance: the picture the model got and what came of it. */
@@ -184,6 +187,8 @@ export interface FoundHost {
 
 /** Takes a second and a half. Rejects with a message to show. */
 export const findHosts = () => invoke<FoundHost[]>("find_hosts");
+export const serverCommand = (line: string) =>
+  invoke<[string, Session | null]>("server_command", { line });
 export const useEmbeddedHost = () => invoke<Session>("use_embedded_host");
 export const loadSettings = () => invoke<Settings>("settings");
 export const applyModel = (change: ModelChange) => invoke<Session>("apply_model", { change });
@@ -202,7 +207,14 @@ export const codexStatus = () => invoke<CodexState>("codex_status");
 export const codexSignIn = () => invoke<CodexState>("codex_sign_in");
 export const applyMemory = (change: MemoryChange) =>
   invoke<Session>("apply_memory", { change });
-export const applyVoice = (change: VoiceSettings) => invoke<Session>("apply_voice", { change });
+/** Local to this computer. Changing speech never restarts the chat host. */
+export const applyVoice = (change: VoiceSettings) => invoke<void>("apply_voice", { change });
+export const localVram = () =>
+  invoke<{ card: string; used_mb: number; total_mb: number } | null>("local_vram");
+export const previewLocalVoice = (change: VoiceSettings) =>
+  invoke<{ audio: string; media_type: string }>("preview_local_voice", { change });
+export const speakLocal = (text: string) =>
+  invoke<{ audio: string; media_type: string }>("speak_local", { text });
 export const applyHearing = (change: HearingSettings) =>
   invoke<Session>("apply_hearing", { change });
 
@@ -242,6 +254,25 @@ export const setAvatar = ({ shown, size, roams }: AvatarSettings) =>
   invoke<AvatarSettings>("set_avatar", { shown, size, roams });
 export const setWatch = (watch: WatchSettings) => invoke<WatchSettings>("set_watch", { watch });
 export const lookNow = () => invoke<Look>("look_now");
+
+/** A picture of the screen for the model of a remote host. */
+export interface LookErrand {
+  id: string;
+  /** The host it is for. */
+  url: string;
+  /** A JPEG in Base64. */
+  picture: string;
+  said: string[];
+  model: string;
+  /** The service the user agreed to; `null` when they asked for this look. */
+  service: string | null;
+}
+
+export const onLookErrand = (follow: (errand: LookErrand) => void) =>
+  listen<LookErrand>("watch-errand", ({ payload }) => follow(payload));
+/** What the model said, if anything, or why it could not look. */
+export const answerLook = (id: string, remark: string | null, problem: string | null) =>
+  invoke<void>("answer_look", { id, remark, problem });
 /** Whether this app can take pictures of the screen. */
 export const canShowScreen = () =>
   isDesktop ? invoke<boolean>("can_show_screen") : Promise.resolve(false);
@@ -255,6 +286,8 @@ export const onWatchChanged = (follow: (watch: WatchSettings) => void) =>
   listen<WatchSettings>("watch-changed", ({ payload }) => follow(payload));
 /** Rejects with a message to show when another program has the keys. */
 export const setShortcut = (shortcut: string) => invoke<string>("set_shortcut", { shortcut });
+/** Shows the small window for a quick word, also when it has no shortcut. */
+export const openQuick = () => invoke<void>("open_quick");
 export const hideQuick = () => invoke<void>("hide_quick");
 /** Grows upwards from the bottom edge, which stays where it is. */
 export const sizeQuick = (height: number) => invoke<void>("size_quick", { height });

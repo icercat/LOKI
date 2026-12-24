@@ -271,3 +271,64 @@ async fn tells_a_model_without_tools_from_a_bad_request() {
     let off = provider(&server.uri(), "tools = false", None).wire_request(&with_tools());
     assert!(off.body.get("tools").is_none());
 }
+
+/// A local Ollama model may finish normally despite never emitting a final answer.
+#[tokio::test]
+async fn qwen_retries_only_a_reasoning_only_stop() {
+    for (first, expected) in [
+        (
+            vec![
+                json!({"choices":[{"delta":{"reasoning":"private"}}]}),
+                finish("stop"),
+            ],
+            2,
+        ),
+        (vec![text("hello"), finish("stop")], 1),
+        (
+            vec![
+                json!({"choices":[{"delta":{"reasoning":"private"}}]}),
+                finish("length"),
+            ],
+            1,
+        ),
+        (vec![finish("stop")], 1),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(move |req: &wiremock::Request| {
+                let body: Value = req.body_json().unwrap();
+                if body["reasoning_effort"] == "none" {
+                    assert!(!body["messages"].to_string().contains("private"));
+                    sse(&[text("hello"), finish("stop")], true)
+                } else {
+                    sse(&first, true)
+                }
+            })
+            .expect(expected)
+            .mount(&server)
+            .await;
+        let mut config: OpenAiConfig = toml::from_str(&format!(
+            "base_url = '{}'\nmodel = 'qwen3.5:9b'",
+            server.uri()
+        ))
+        .unwrap();
+        config.tools = true;
+        let model = OpenAiCompatible::new(config, None).unwrap();
+        let events: Vec<_> = model.stream_chat(hello()).await.unwrap().collect().await;
+        let events = events.into_iter().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, ModelEvent::Completed { .. }))
+                .count(),
+            1
+        );
+        if expected == 2 {
+            assert!(
+                events
+                    .iter()
+                    .any(|event| matches!(event,ModelEvent::TextDelta(text) if text == "hello"))
+            );
+        }
+    }
+}

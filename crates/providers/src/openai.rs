@@ -399,7 +399,81 @@ impl ModelProvider for OpenAiCompatible {
     }
 
     async fn stream_chat(&self, request: ModelRequest) -> Result<ModelStream, ModelError> {
-        let WireRequest { endpoint, body } = self.wire_request(&request);
+        let wire = self.wire_request(&request);
+        let retry = self.no_thinking_retry(&wire);
+        let stream = self.send_chat(wire).await?;
+        let Some(retry) = retry else {
+            return Ok(stream);
+        };
+        let service = Self {
+            client: self.client.clone(),
+            config: self.config.clone(),
+            base_url: self.base_url.clone(),
+            api_key: self.api_key.clone(),
+        };
+        // Some Ollama/Qwen versions stop after reasoning without a visible reply.
+        // Keep streaming the original events, but withhold that single empty stop.
+        let start = (stream, Some((service, retry)), false);
+        Ok(futures::stream::unfold(
+            start,
+            |(mut stream, mut fallback, mut thinking)| async move {
+                loop {
+                    let event = stream.next().await?;
+                    match &event {
+                        Ok(ModelEvent::ReasoningDelta(text)) => thinking |= !text.trim().is_empty(),
+                        Ok(ModelEvent::TextDelta(text)) if text.trim().is_empty() => {}
+                        Ok(ModelEvent::Completed {
+                            finish: FinishReason::Stop,
+                            ..
+                        }) if thinking => {
+                            if let Some((service, retry)) = fallback.take() {
+                                tracing::info!(
+                                    "reasoning-only response; retrying once without thinking"
+                                );
+                                match service.send_chat(retry).await {
+                                    Ok(next) => {
+                                        stream = next;
+                                        continue;
+                                    }
+                                    Err(error) => {
+                                        stream = futures::stream::iter([Err(error)]).boxed()
+                                    }
+                                }
+                                continue;
+                            }
+                        }
+                        _ => fallback = None,
+                    }
+                    return Some((event, (stream, fallback, thinking)));
+                }
+            },
+        )
+        .boxed())
+    }
+}
+
+impl OpenAiCompatible {
+    fn no_thinking_retry(&self, wire: &WireRequest) -> Option<WireRequest> {
+        let url = reqwest::Url::parse(&self.base_url).ok()?;
+        let ollama = url.port() == Some(11434)
+            || url.host_str() == Some("ollama")
+            || (is_this_computer(&self.base_url)
+                && self.config.model.to_ascii_lowercase().contains("qwen3"));
+        if !ollama || self.config.reasoning_effort.as_deref() == Some("none") {
+            return None;
+        }
+        let mut body = wire.body.clone();
+        body["reasoning_effort"] = json!("none");
+        let messages = body["messages"].as_array_mut()?;
+        messages.push(json!({"role":"system", "content":"請直接給使用者最終回答，不要輸出思考過程。 /no_think"}));
+        Some(WireRequest {
+            endpoint: wire.endpoint.clone(),
+            body,
+        })
+    }
+
+    async fn send_chat(&self, wire: WireRequest) -> Result<ModelStream, ModelError> {
+        let WireRequest { endpoint, body } = wire;
         let first_token = Duration::from_secs(self.config.first_token_timeout_seconds);
         let sends_tools = body.get("tools").is_some();
         let request = authorized(self.client.post(endpoint), self.api_key.as_deref()).json(&body);

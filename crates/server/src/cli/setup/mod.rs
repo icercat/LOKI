@@ -138,7 +138,6 @@ async fn visit(ui: &mut dyn Prompts, data_dir: &Path, page: Page) -> Answer<()> 
     match page {
         Page::Model => chat::model(ui, data_dir).await,
         Page::Memory => services::memory(ui, data_dir).await,
-        Page::Voice => services::voice(ui, data_dir).await,
         Page::Hearing => services::hearing(ui, data_dir).await,
         Page::Search => services::search(ui, data_dir).await,
         Page::Files => places::files(ui, data_dir),

@@ -146,7 +146,6 @@ fn switched_on(config: &HostConfig, missing: &[parts::Part]) -> Vec<Line> {
     vec![
         ("model", model),
         ("memory", helped(parts::Part::Memory, "lexical")),
-        ("voice", helped(parts::Part::Voice, "off")),
         ("hearing", helped(parts::Part::Hearing, "off")),
         ("search", search),
         ("folders", folders),
@@ -163,15 +162,15 @@ mod tests {
     fn status_says_what_is_on() {
         let folder = tempfile::tempdir().unwrap();
         let mut config = HostConfig::look(folder.path()).unwrap();
-        config.voice = toml::from_str("kind = \"built_in\"").unwrap();
+        config.hearing = toml::from_str("kind = \"built_in\"").unwrap();
         config.tools.folders = vec!["/notes".into()];
-        let lines = switched_on(&config, &[parts::Part::Voice]);
+        let lines = switched_on(&config, &[parts::Part::Hearing]);
         let of = |name: &str| {
             let line = lines.iter().find(|(known, _)| *known == name);
             line.map(|(_, value)| value.as_str()).unwrap()
         };
         assert_eq!(of("model"), "scripted");
-        assert_eq!(of("voice"), "built_in, not downloaded");
+        assert_eq!(of("hearing"), "built_in, not downloaded");
         assert_eq!(of("search"), "exa");
         assert_eq!(of("folders"), "1, read only");
         assert_eq!(of("commands"), "off");

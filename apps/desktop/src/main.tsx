@@ -17,13 +17,20 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { followTheme } from "./lib/theme";
+import { followErrands } from "./state/errands";
 import { followRemarks } from "./state/speech";
-import { start } from "./state/store";
+import { connect, start } from "./state/store";
+import { isDesktop, type Session } from "./lib/platform";
+import { listen } from "@tauri-apps/api/event";
 import { followUsage } from "./state/usage";
 
+if (isDesktop) {
+  void listen<Session>("embedded-restarted", ({ payload }) => connect(payload)).catch(console.error);
+}
 void start();
 void followTheme().catch(console.error);
 void followRemarks().catch(console.error);
+void followErrands().catch(console.error);
 void followUsage("main").catch(console.error);
 
 createRoot(document.getElementById("root") as HTMLElement).render(

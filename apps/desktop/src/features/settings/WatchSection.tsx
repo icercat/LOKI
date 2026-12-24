@@ -9,18 +9,22 @@ import {
   setWatch,
   type WatchSettings,
 } from "../../lib/platform";
+import { useLoki } from "../../state/store";
 import { Segments } from "../../ui/Segments";
 
 const INTERVALS = ["1", "5", "15", "30"].map((value) => ({ value, label: `${value} 分鐘` }));
 const TIME = new Intl.DateTimeFormat("zh-TW", { hour: "2-digit", minute: "2-digit" });
 
-function receiver({ kind, base_url: url }: Settings["model"]): string {
-  if (kind === "codex") return " OpenAI ";
+/** Where pictures end up, and the host they pass on the way. */
+function receiver({ kind, base_url: url }: Settings["model"], server: string | null): string {
+  const passing = server === null ? "" : `伺服器 ${server}，再傳給`;
+  if (kind === "codex") return `${passing} OpenAI `;
   try {
     const { hostname, host } = new URL(url);
-    return /^(localhost|127\.|\[::1\])/.test(hostname) ? "這台電腦" : ` ${host} `;
+    if (!/^(localhost|127\.|\[::1\])/.test(hostname)) return `${passing} ${host} `;
+    return server === null ? "這台電腦" : `伺服器 ${server} `;
   } catch {
-    return ` ${url} `;
+    return `${passing} ${url} `;
   }
 }
 
@@ -43,6 +47,16 @@ export function WatchSection({ values }: { values: Settings }) {
   const [isLooking, setLooking] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const isReal = values.model.kind !== "scripted";
+  const hostName = useLoki((state) => state.welcome?.host_name ?? "");
+  const isRemote = values.mode === "remote";
+  const receiving = {
+    service: values.model.kind === "codex" ? "codex" : values.model.base_url,
+    host: isRemote ? values.remote_url : "",
+  };
+  // A yes to one server and its service is no yes to another.
+  const isOnHere = ({ enabled, service, host }: WatchSettings) =>
+    enabled && (!isRemote || (service === receiving.service && host === receiving.host));
+  const isOn = isOnHere(watch);
 
   useEffect(() => {
     void loadLastLook().then(setLook);
@@ -67,7 +81,8 @@ export function WatchSection({ values }: { values: Settings }) {
   // must build on the first before it is saved.
   const latest = useRef(watch);
   const change = (next: Partial<WatchSettings>) => {
-    latest.current = { ...latest.current, ...next };
+    const { current } = latest;
+    latest.current = { ...current, ...receiving, enabled: isOnHere(current), ...next };
     return attempt(async () => setSaved(await setWatch(latest.current)));
   };
   const lookOnce = async () => {
@@ -100,7 +115,8 @@ export function WatchSection({ values }: { values: Settings }) {
                 定時看螢幕，有事才開口
               </p>
               <p className="setting-note">
-                截圖會傳給{receiver(values.model)}上的 {watch.model || values.model.model}
+                截圖會傳給{receiver(values.model, isRemote ? hostName : null)}上的{" "}
+                {watch.model || values.model.model}
                 ，不會存檔
               </p>
             </div>
@@ -108,13 +124,13 @@ export function WatchSection({ values }: { values: Settings }) {
               type="button"
               className="switch"
               role="switch"
-              aria-checked={watch.enabled}
+              aria-checked={isOn}
               aria-labelledby="watch-enabled"
-              onClick={() => void change({ enabled: !watch.enabled })}
+              onClick={() => void change({ enabled: !isOn })}
             />
           </div>
         </div>
-        {watch.enabled && !values.avatar.shown && (
+        {isOn && !values.avatar.shown && (
           <p className="setting-note">桌面角色隱藏時不會看螢幕，請到「主題」開啟</p>
         )}
         <div className="settings-form">

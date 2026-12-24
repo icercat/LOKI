@@ -6,25 +6,29 @@
 
 use std::{
     collections::VecDeque,
-    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use loki_core::slots::{Glimpse, ModelError};
+use loki_core::slots::Glimpse;
+use loki_server::forms::look::explain;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, Notify, oneshot};
+use uuid::Uuid;
 
 use crate::{
     avatar,
     prefs::WatchPrefs,
     screen::{self, Sketch},
-    shell::Shell,
+    shell::{Shell, Viewer},
 };
 
 const LOOKED: &str = "watch-looked";
 const CHANGED: &str = "watch-changed";
+const ERRAND: &str = "watch-errand";
+/// Longer than a host waits for its model, and than the window waits for the host.
+const HOST_TIMEOUT: Duration = Duration::from_secs(140);
 const REMEMBERED: usize = 5;
 const MINUTES: std::ops::RangeInclusive<u32> = 1..=120;
 
@@ -48,6 +52,24 @@ pub struct Look {
     outcome: Outcome,
 }
 
+/// The remark, if there is one, or why nobody could look.
+type Answer = Result<Option<String>, String>;
+
+/// A picture for the model of a remote host. The main window hands it over,
+/// because it is the one with a connection.
+#[derive(Serialize)]
+struct Errand {
+    id: String,
+    /// The host it is for.
+    url: String,
+    /// A JPEG in Base64.
+    picture: String,
+    said: Vec<String>,
+    model: String,
+    /// `None` when the user asked for this look.
+    service: Option<String>,
+}
+
 #[derive(Default)]
 struct Seen {
     look: Option<Look>,
@@ -60,18 +82,9 @@ pub struct Watch {
     /// Held during a look, so two never happen at once.
     seen: Mutex<Seen>,
     last: std::sync::Mutex<Option<Look>>,
+    /// The errand the main window is on.
+    errand: std::sync::Mutex<Option<(String, oneshot::Sender<Answer>)>>,
     changed: Notify,
-}
-
-fn explain(error: &ModelError) -> String {
-    match error {
-        ModelError::Unreachable { .. } => "連不到模型".into(),
-        ModelError::Unauthorized => "需要重新登入，或更換金鑰".into(),
-        ModelError::RateLimited { .. } => "模型服務暫時不接受更多請求".into(),
-        ModelError::TimedOut { .. } => "模型太久沒有回應".into(),
-        ModelError::Rejected { .. } => "模型沒有接受這張截圖，請確認它看得懂圖片".into(),
-        _ => "看不懂模型的回應".into(),
-    }
 }
 
 async fn interval(app: &AppHandle) -> Option<Duration> {
@@ -146,12 +159,26 @@ async fn is_allowed(app: &AppHandle, is_asked_for: bool) -> bool {
     is_asked_for || interval(app).await.is_some()
 }
 
+async fn ask_host(app: &AppHandle, errand: Errand) -> Answer {
+    let (send, answered) = oneshot::channel();
+    *app.state::<Watch>()
+        .errand
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((errand.id.clone(), send));
+    app.emit_to("main", ERRAND, &errand)
+        .map_err(|error| format!("無法把截圖交給主視窗：{error}"))?;
+    match tokio::time::timeout(HOST_TIMEOUT, answered).await {
+        Ok(Ok(answer)) => answer,
+        _ => Err("伺服器太久沒有回應".into()),
+    }
+}
+
 async fn glance(app: &AppHandle, seen: &mut Seen, is_asked_for: bool) -> (Option<String>, Outcome) {
     if !is_allowed(app, is_asked_for).await {
         return (None, Outcome::Quiet);
     }
-    let onlooker = match app.state::<Mutex<Shell>>().lock().await.onlooker() {
-        Ok(onlooker) => Arc::clone(&onlooker),
+    let viewer = match app.state::<Mutex<Shell>>().lock().await.viewer() {
+        Ok(viewer) => viewer,
         Err(problem) => return (None, Outcome::Failed(problem)),
     };
     let (spot, shade) = (avatar::spot(app), avatar::shade(app));
@@ -174,17 +201,40 @@ async fn glance(app: &AppHandle, seen: &mut Seen, is_asked_for: bool) -> (Option
     if !is_allowed(app, is_asked_for).await {
         return (None, Outcome::Quiet);
     }
-    let picture = format!("data:image/jpeg;base64,{}", STANDARD.encode(&shot.jpeg));
-    let glimpse = Glimpse {
-        jpeg: shot.jpeg,
-        said: seen.said.iter().cloned().collect(),
+    let encoded = STANDARD.encode(&shot.jpeg);
+    let picture = format!("data:image/jpeg;base64,{encoded}");
+    let said = seen.said.iter().cloned().collect();
+    let answer = match viewer {
+        Viewer::Here(onlooker) => {
+            let glimpse = Glimpse {
+                jpeg: shot.jpeg,
+                said,
+            };
+            let remark = onlooker.remark(&glimpse).await;
+            remark.map_err(|error| explain(&error))
+        }
+        Viewer::Host {
+            url,
+            model,
+            service,
+        } => {
+            let errand = Errand {
+                id: Uuid::new_v4().to_string(),
+                url,
+                picture: encoded,
+                said,
+                model,
+                service: (!is_asked_for).then_some(service),
+            };
+            ask_host(app, errand).await
+        }
     };
-    let outcome = match onlooker.remark(&glimpse).await {
+    let outcome = match answer {
         Ok(Some(remark)) => Outcome::Said(remark),
         Ok(None) => Outcome::Quiet,
-        Err(error) => {
-            tracing::warn!(%error, "no remark");
-            return (Some(picture), Outcome::Failed(explain(&error)));
+        Err(problem) => {
+            tracing::warn!(%problem, "no remark");
+            return (Some(picture), Outcome::Failed(problem));
         }
     };
     // Only what the model has really seen counts as seen.
@@ -230,4 +280,21 @@ pub fn last_look(watch: State<'_, Watch>) -> Option<Look> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
+}
+
+/// What came of an errand. An answer to an earlier one counts for nothing.
+#[tauri::command]
+pub fn answer_look(
+    watch: State<'_, Watch>,
+    id: String,
+    remark: Option<String>,
+    problem: Option<String>,
+) {
+    let mut errand = watch
+        .errand
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, send)) = errand.take_if(|(known, _)| *known == id) {
+        let _ = send.send(problem.map_or(Ok(remark), Err));
+    }
 }

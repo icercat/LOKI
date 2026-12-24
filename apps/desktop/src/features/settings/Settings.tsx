@@ -16,6 +16,7 @@ import { CommandSection } from "./CommandSection";
 import { DeviceSection } from "./DeviceSection";
 import { FileSection } from "./FileSection";
 import { HearingSection } from "./HearingSection";
+import { ServerConsole } from "./ServerConsole";
 import { HostSection } from "./HostSection";
 import { MemorySection } from "./MemorySection";
 import { ModelSection } from "./ModelSection";
@@ -94,7 +95,7 @@ export function Settings() {
   const context = useMemo(() => saved && session ? {
     saved,
     deviceId: welcome?.device_id,
-    installed(job: import("../../lib/platform").HelperJob, ready: boolean) {
+    installed(job: Exclude<import("../../lib/platform").HelperJob, "voice">, ready: boolean) {
       setSnapshot({ session, values: { ...saved, helpers: { ...saved.helpers, [job]: ready } } });
     },
     actions: serverForms(session, saved, (next, needsRestart) => {
@@ -104,15 +105,18 @@ export function Settings() {
   } : null, [saved, session, welcome?.device_id]);
 
   const pages = PAGES.filter(({ id, needsOwnHost }) => {
+    if (id === "voice") return true;
     if (id === "remote") return admin;
     if (id === "watch") return isOwnHost || admin;
     return needsOwnHost ? isOwnHost || admin : id === "host" || values !== null;
   });
   const page = pages.find(({ id }) => id === chosen) ?? (isOwnHost || admin ? pages[0] : pages.at(-1));
 
-  const useServer = admin && (page?.needsOwnHost || page?.id === "host" || page?.id === "remote");
+  const useServer = admin && ((page?.needsOwnHost && (page.id !== "voice" || !!saved)) || page?.id === "host" || page?.id === "remote");
   const shown = saved && values ? { ...values, ...saved, mode: "remote" as const } : values;
-  const needsLoad = admin && page?.needsOwnHost && !saved;
+  const needsLoad = admin && page?.needsOwnHost && page.id !== "voice" && !saved;
+  /** Kept on this computer, though the host does some of the work. */
+  const isKeptHere = page?.id === "voice" || page?.id === "watch";
   const restartServer = async () => {
     if (!window.confirm("重新啟動伺服器會暫時中斷所有連線，確定要繼續嗎？")) return;
     try {
@@ -154,13 +158,13 @@ export function Settings() {
           {remote && !admin && page?.id === "host" && (
             <section className="server-summary">
               <h3 className="settings-heading">伺服器管理權限</h3>
-              <p className="setting-note">要從這台裝置調整模型、記憶、語音和檔案等設定，請在伺服器授權後重新連線。</p>
+              <p className="setting-note">要從這台裝置調整模型、記憶、語音和檔案等設定，請在主機電腦的「主機與裝置 → 內建伺服器指令」逐行執行下列指令，或在獨立伺服器的終端機執行。</p>
               {welcome?.device_id ? (
                 <code className="data server-grant">loki-server config set server.settings_device {welcome.device_id}<br />loki-server restart</code>
               ) : <p className="setting-note">請更新伺服器至 0.3.2，並用 loki-server device list 查詢裝置 ID。</p>}
             </section>
           )}
-          {useServer && (
+          {useServer && (!isKeptHere || needsLoad || restart || problem) && (
             <section className="server-summary">
               <div className="settings-headline server-heading">
                 <h3 className="settings-heading">伺服器 · {welcome?.host_name}</h3>
@@ -203,34 +207,33 @@ function PageBody({
     return <QuickSection saved={values.shortcut} savedProblem={values.shortcut_problem} onSaved={reload} />;
   }
   if (values && page === "theme") return <ThemeSection avatar={values.avatar} onApplied={adopt} />;
+  if (page === "voice" && !isDesktop) {
+    return <p className="setting-note">此瀏覽器只使用這台裝置已安裝的系統語音。請用對話頁的朗讀按鈕開啟自動朗讀。</p>;
+  }
   if (values && page === "voice") {
     return (
       <>
-        <VoiceSection saved={values.voice} onApplied={adopt} />
-        <HearingSection saved={values.hearing} onApplied={adopt} />
+        <VoiceSection saved={values.voice} onSaved={reload} />
+        {values.mode === "remote" && <p className="setting-note">{manages
+          ? "以下聽寫設定由伺服器負責，儲存後需重啟伺服器。"
+          : "聽寫由伺服器處理，需管理權限才能修改。"}</p>}
+        {(values.mode === "embedded" || (manages && "helpers" in values)) && (
+          <HearingSection saved={values.hearing} onApplied={adopt} />
+        )}
       </>
     );
   }
   if (values && page === "search") return <SearchSection saved={values.search} onApplied={adopt} />;
   if (values && page === "files") return <FileSection saved={values.files} onApplied={adopt} />;
   if (values && page === "commands") return <CommandSection values={values} onApplied={adopt} />;
-  if (values && page === "watch") {
-    if (manages && values.mode === "remote") {
-      return (
-        <section className="settings-section">
-          <h3 className="settings-heading">看螢幕</h3>
-          <p className="setting-note">獨立伺服器沒有桌面。模型要求看螢幕時，請在要分享畫面的電腦上預覽並允許那張截圖。定時查看僅適用於此電腦的內建主機。</p>
-        </section>
-      );
-    }
-    return <WatchSection values={values} />;
-  }
+  if (values && page === "watch") return <WatchSection values={values} />;
   if (values && page === "memory") {
     return <MemorySection values={values} canManage={isOwner || manages} onApplied={adopt} />;
   }
   return (
     <>
       <HostSection values={values} onChanged={adopt} />
+      {values?.mode === "embedded" && <ServerConsole onChanged={adopt} />}
       {values && (values.mode === "embedded" || manages) && (
         <DeviceSection values={values} canManage={isOwner || manages} onChanged={adopt} />
       )}

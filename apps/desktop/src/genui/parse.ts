@@ -17,6 +17,13 @@ const closes = (line: string, marker: string): boolean => {
   return fence !== null && fence[2] === "" && (fence[1] ?? "").startsWith(marker);
 };
 
+/** Recognize a misplaced display-only card, never executable controls in a JSON example. */
+function looseCard(source: string): Component | undefined {
+  if (!source.startsWith("{") || !source.endsWith("}")) return undefined;
+  const card = readComponent(source);
+  return card?.type === "card" ? card : undefined;
+}
+
 /**
  * Cuts a reply into prose and `ui` blocks. Works on a reply that is still
  * arriving: a half-written line is never shown. What counts as a block is the
@@ -40,7 +47,9 @@ export function splitReply(text: string): Part[] {
     components = null;
   };
 
+  let skipUntil = -1;
   for (const [place, raw] of lines.entries()) {
+    if (place <= skipUntil) continue;
     const line = raw.replace(/\r?\n$/, "");
     const isUnfinished = place === lines.length - 1 && !raw.endsWith("\n");
     if (components) {
@@ -66,6 +75,28 @@ export function splitReply(text: string): Part[] {
       if (isFence) continue;
       // Without a closing fence, this is already the next sentence.
     }
+    if (!code && count < LIMITS.components) {
+      const fence = FENCE.exec(line);
+      const marker = fence?.[1];
+      const json = marker !== undefined && fence?.[2]?.toLowerCase() === "json";
+      const trimmed = line.trim();
+      if (json || trimmed.startsWith("{")) {
+        let end = place;
+        if (json) {
+          end++;
+          while (end < lines.length && !closes(lines[end]!.trimEnd(), marker)) end++;
+        }
+        const content = json ? lines.slice(place + 1, end).join("").trim() : trimmed;
+        const card = looseCard(content);
+        if (card) {
+          flush();
+          parts.push({ kind: "ui", components: [card], isOpen: !!json && end === lines.length });
+          count += 1;
+          skipUntil = end;
+          continue;
+        }
+      }
+    }
     if (code) {
       prose += raw;
       if (closes(line, code)) code = null;
@@ -86,7 +117,13 @@ export function splitReply(text: string): Part[] {
  * The reply with components left out, for reading aloud and copying. While a
  * reply grows, what was returned before stays the start of what comes next.
  */
-export function plainText(reply: string): string {
+export function plainText(reply: string, streaming = false): string {
+  // A bare card can contain punctuation long before the closing brace arrives.
+  // Do not enqueue those fragments as sentences while the model is typing.
+  if (streaming) {
+    const start = reply.lastIndexOf("\n") + 1;
+    if (reply.slice(start).trimStart().startsWith("{")) reply = reply.slice(0, start);
+  }
   return splitReply(reply)
     .map((part) => (part.kind === "text" ? part.text : ""))
     .join("");

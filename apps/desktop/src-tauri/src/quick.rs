@@ -290,6 +290,19 @@ pub async fn set_shortcut(
     Ok(shortcut)
 }
 
+/// Without a shortcut there is no window yet.
+fn open(app: &AppHandle) -> tauri::Result<()> {
+    prepare(app)?;
+    window(app).map_or(Ok(()), |window| show(app, &window))
+}
+
+/// For the character on the desktop. Not on the main thread, where Windows
+/// cannot build a window while it is handling a click.
+#[tauri::command]
+pub async fn open_quick(app: AppHandle) -> Result<(), String> {
+    open(&app).map_err(|error| format!("無法開啟快速對話：{error}"))
+}
+
 #[tauri::command]
 pub fn hide_quick(app: AppHandle) -> Result<(), String> {
     hide(&app).map_err(|error| error.to_string())

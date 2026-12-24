@@ -8,7 +8,10 @@ use std::{
     time::Duration,
 };
 
-use loki_core::{StoreError, slots::Onlooker};
+use loki_core::{
+    StoreError,
+    slots::{Onlooker, Speaker},
+};
 use loki_helpers::Job;
 use loki_providers::{VoiceSetting, build_hearing, build_onlooker, build_slots, build_voice};
 use loki_server::{
@@ -75,6 +78,9 @@ pub struct Shell {
     pub themes: Themes,
     prefs: Prefs,
     host: Option<Host>,
+    pub restart_signal: Arc<tokio::sync::Notify>,
+    /// Owned by this device even when the chat host is on another computer.
+    speaker: Option<Arc<dyn Speaker>>,
     /// Made anew on every launch and never written down.
     owner_token: String,
 }
@@ -92,6 +98,17 @@ fn explain(error: &HostError) -> String {
     }
 }
 
+/// Who looks at a picture of the screen.
+pub enum Viewer {
+    Here(Arc<dyn Onlooker>),
+    /// The model of the host at this address, as far as the user agreed.
+    Host {
+        url: String,
+        model: String,
+        service: String,
+    },
+}
+
 fn port_taken(port: u16) -> String {
     format!("連接埠 {port} 已被其他程式使用")
 }
@@ -107,6 +124,8 @@ impl Shell {
             themes: Themes::new(&data_dir),
             data_dir,
             host: None,
+            restart_signal: Arc::new(tokio::sync::Notify::new()),
+            speaker: None,
             owner_token: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
         }
     }
@@ -135,6 +154,7 @@ impl Shell {
             theme: id.to_owned(),
             ..self.prefs.clone()
         })?;
+        self.release_voice().await;
         // The next session starts the host again, with the new personality.
         self.stop_host().await;
         Ok(())
@@ -185,7 +205,7 @@ impl Shell {
             .to_owned()
     }
 
-    /// The service pictures would go to now, if any.
+    /// The service pictures would go to now from this app itself, if any.
     fn seeing_service(&self) -> Option<String> {
         let config = HostConfig::load(&self.data_dir).ok()?;
         let named = |name: &str| config.model.get(name)?.as_str();
@@ -194,19 +214,49 @@ impl Shell {
         (self.prefs.mode == Mode::Embedded).then(|| service.to_owned())
     }
 
+    /// The remote host pictures would go through now, or empty.
+    fn seeing_host(&self) -> &str {
+        match self.prefs.mode {
+            Mode::Embedded => "",
+            Mode::Remote => &self.prefs.remote_url,
+        }
+    }
+
+    /// Whether pictures would go where the user agreed to. Only a remote host
+    /// knows which service it uses, so it compares that by itself.
+    fn is_seeing_agreed(&self) -> bool {
+        let watch = &self.prefs.watch;
+        let is_same_service = match self.prefs.mode {
+            Mode::Embedded => self.seeing_service().as_ref() == Some(&watch.service),
+            Mode::Remote => !watch.service.is_empty(),
+        };
+        is_same_service && watch.host == self.seeing_host()
+    }
+
     /// How often to look. `None` when it is off, the character is away, or the
     /// service is not the one the user agreed to.
     pub fn watching(&self) -> Option<Duration> {
         let watch = &self.prefs.watch;
-        let is_agreed = || self.seeing_service().as_ref() == Some(&watch.service);
-        (watch.enabled && self.prefs.avatar.shown && is_agreed())
+        (watch.enabled && self.prefs.avatar.shown && self.is_seeing_agreed())
             .then(|| Duration::from_secs(u64::from(watch.every_minutes) * 60))
     }
 
     pub fn save_watch(&mut self, watch: WatchPrefs) -> Result<(), String> {
-        let service = self.seeing_service().unwrap_or_default();
+        let service = match self.prefs.mode {
+            Mode::Embedded => self.seeing_service().unwrap_or_default(),
+            // The settings page read it from the host and showed it.
+            Mode::Remote => watch.service,
+        };
+        if watch.enabled && self.prefs.mode == Mode::Remote && service.is_empty() {
+            return Err("請到「設定 → 看螢幕」開啟".into());
+        }
+        let host = self.seeing_host().to_owned();
         self.save_prefs(Prefs {
-            watch: WatchPrefs { service, ..watch },
+            watch: WatchPrefs {
+                service,
+                host,
+                ..watch
+            },
             ..self.prefs.clone()
         })
     }
@@ -214,7 +264,7 @@ impl Shell {
     /// Another service is another question to the user.
     fn stop_watching_elsewhere(&mut self) -> Result<(), String> {
         let watch = &self.prefs.watch;
-        if !watch.enabled || self.seeing_service().as_ref() == Some(&watch.service) {
+        if !watch.enabled || self.is_seeing_agreed() {
             return Ok(());
         }
         self.save_watch(WatchPrefs {
@@ -223,12 +273,20 @@ impl Shell {
         })
     }
 
+    pub fn viewer(&self) -> Result<Viewer, String> {
+        match self.prefs.mode {
+            Mode::Embedded => self.onlooker().map(Viewer::Here),
+            Mode::Remote => Ok(Viewer::Host {
+                url: self.prefs.remote_url.clone(),
+                model: self.prefs.watch.model.clone(),
+                service: self.prefs.watch.service.clone(),
+            }),
+        }
+    }
+
     /// Whoever looks at the screen, in the theme's character, with the service
     /// set up for the host inside this app.
-    pub fn onlooker(&self) -> Result<Arc<dyn Onlooker>, String> {
-        if self.prefs.mode != Mode::Embedded {
-            return Err("連接其他主機時不會看螢幕".into());
-        }
+    fn onlooker(&self) -> Result<Arc<dyn Onlooker>, String> {
         let config = HostConfig::load(&self.data_dir).map_err(|error| error.to_string())?;
         let secrets = load_secrets(&self.data_dir).map_err(|error| error.to_string())?;
         let instead = self
@@ -273,7 +331,6 @@ impl Shell {
             personality: theme
                 .as_ref()
                 .and_then(|theme| self.themes.personality_file(&theme.id)),
-            voice: theme.map(|theme| theme.manifest.voice),
             allowed_origins: if tauri::is_dev() {
                 vec![DEV_ORIGIN.to_owned()]
             } else {
@@ -281,6 +338,7 @@ impl Shell {
             },
         })
         .await?;
+        host.forward_restart(self.restart_signal.clone());
         let address = host.address();
         self.host = Some(host);
         Ok(address)
@@ -348,7 +406,75 @@ impl Shell {
             mode: Mode::Embedded,
             ..self.prefs.clone()
         })?;
+        self.stop_watching_elsewhere()?;
         Ok(self.session().await)
+    }
+
+    /// Keep the desktop host in this process, with the same prefs and data directory.
+    pub async fn restart_embedded(&mut self) -> Result<Session, String> {
+        if self.prefs.mode != Mode::Embedded {
+            return Err("請先切換到內建主機".into());
+        }
+        loki_server::check_settings(&self.data_dir).map_err(describe)?;
+        self.stop_host().await;
+        Ok(self.session().await)
+    }
+
+    pub async fn server_command(
+        &mut self,
+        line: &str,
+    ) -> Result<(String, Option<Session>), String> {
+        if self.prefs.mode != Mode::Embedded {
+            return Err("請在執行內建主機的電腦上輸入管理指令".into());
+        }
+        if line.lines().count() != 1 || line.len() > 512 {
+            return Err("請一次輸入一行指令".into());
+        }
+        let mut words = line.split_whitespace();
+        if matches!(
+            words.clone().next(),
+            Some("loki-server" | "loki-server.exe" | r".\loki-server.exe")
+        ) {
+            words.next();
+        }
+        let words = words.collect::<Vec<_>>();
+        let folder = &self.data_dir;
+        let config = HostConfig::load(folder).map_err(describe)?;
+        let mut result = None;
+        let output: String = match words.as_slice() {
+            ["help"] => "status · device list · config get server.settings_device · config set server.settings_device ID · device unmanage · restart".into(),
+            ["status"] => format!("{} · 管理裝置：{}",self.host.as_ref().map(|host|host.address().to_string()).unwrap_or_else(|| "已停止".into()), config.server.settings_device.as_deref().unwrap_or("尚未指定")),
+            ["config","get","server.settings_device"] => config.server.settings_device.unwrap_or_else(|| "尚未指定".into()),
+            ["restart"] => {
+                result = Some(self.restart_embedded().await?);
+                "已重新啟動內建主機".into()
+            }
+            ["device","list"] => {
+                let store = loki_server::open_configured_store(folder).await.map_err(describe)?;
+                let devices = store.devices().await.map_err(describe)?;
+                if devices.is_empty() { "尚未加入裝置".into() } else {
+                    devices.iter().map(|d| format!("{}  {}", d.id,d.name)).collect::<Vec<_>>().join("\n")
+                }
+            }
+            ["device","unmanage"] => {
+                let mut server = config.server;
+                server.settings_device = None;
+                HostConfig::replace_table(folder, "server", &Table::try_from(server).map_err(describe)?).map_err(describe)?;
+                result = Some(self.restart_embedded().await?);
+                "已取消遠端管理權限並重啟".into()
+            }
+            ["config","set","server.settings_device",id] => {
+                let store = loki_server::open_configured_store(folder).await.map_err(describe)?;
+                let id = id.trim_matches('"');
+                if !store.device_is_active(id).await.map_err(describe)? {
+                    return Err("裝置 ID 不存在或已撤銷，請先執行 device list".into());
+                }
+                loki_server::set_setting(folder, "server.settings_device", &format!("{id:?}")).map_err(describe)?;
+                "已指定管理裝置，請執行 restart 套用".into()
+            }
+            _ => return Err("不支援此指令，輸入 help 查看清單".into()),
+        };
+        Ok((output, result))
     }
 
     pub async fn set_sharing(&mut self, sharing: bool) -> Result<Session, String> {
@@ -464,30 +590,60 @@ impl Shell {
     }
 
     /// On its own, because what it borrows must be gone before any waiting.
-    fn check_voice(&self, table: &Table, secrets: &HashMap<String, String>) -> Result<(), String> {
+    fn create_speaker(
+        &self,
+        table: &Table,
+        secrets: &HashMap<String, String>,
+    ) -> Result<Option<Arc<dyn Speaker>>, String> {
         let secret = |name: &str| {
             std::env::var(name)
                 .ok()
                 .or_else(|| secrets.get(name).cloned())
         };
+        let theme = self.theme().ok();
         let setting = VoiceSetting {
-            character: None,
+            character: theme.as_ref().map(|theme| theme.manifest.voice.as_str()),
             data_dir: &self.data_dir,
             secret: &secret,
         };
-        build_voice(table, &setting)
-            .map(|_| ())
-            .map_err(|error| format!("設定不正確：{}", error.message))
+        build_voice(table, &setting).map_err(|error| format!("設定不正確：{}", error.message))
     }
 
-    pub async fn apply_voice(&mut self, change: VoiceSettings) -> Result<Session, String> {
-        let config = HostConfig::load(&self.data_dir).map_err(|error| error.to_string())?;
-        let secrets = load_secrets(&self.data_dir).map_err(|error| error.to_string())?;
+    /// Clone the provider before waiting for audio so a slow voice cannot block the app.
+    pub fn preview_speaker(&self, change: VoiceSettings) -> Result<Arc<dyn Speaker>, String> {
+        let config = HostConfig::load(&self.data_dir).map_err(describe)?;
+        let secrets = load_secrets(&self.data_dir).map_err(describe)?;
         let table = voice::changed(&config.voice, &change);
-        self.check_voice(&table, &secrets)?;
+        self.create_speaker(&table, &secrets)?
+            .ok_or_else(|| "請先開啟朗讀".into())
+    }
+
+    pub fn local_speaker(&mut self) -> Result<Arc<dyn Speaker>, String> {
+        if self.speaker.is_none() {
+            let config = HostConfig::load(&self.data_dir).map_err(describe)?;
+            let secrets = load_secrets(&self.data_dir).map_err(describe)?;
+            self.speaker = self.create_speaker(&config.voice, &secrets)?;
+        }
+        self.speaker
+            .clone()
+            .ok_or_else(|| "請先在這台裝置的語音設定開啟朗讀".into())
+    }
+
+    pub async fn release_voice(&mut self) {
+        if let Some(speaker) = self.speaker.take() {
+            speaker.rest().await;
+        }
+    }
+
+    pub async fn apply_voice(&mut self, change: VoiceSettings) -> Result<(), String> {
+        let config = HostConfig::load(&self.data_dir).map_err(describe)?;
+        let secrets = load_secrets(&self.data_dir).map_err(describe)?;
+        let table = voice::changed(&config.voice, &change);
+        let next = self.create_speaker(&table, &secrets)?;
         HostConfig::replace_table(&self.data_dir, "voice", &table).map_err(describe)?;
-        self.stop_host().await;
-        Ok(self.session().await)
+        self.release_voice().await;
+        self.speaker = next;
+        Ok(())
     }
 
     pub async fn apply_hearing(&mut self, change: VoiceSettings) -> Result<Session, String> {
@@ -512,12 +668,16 @@ impl Shell {
             let is_used = voice::describe(table).kind == voice::BUILT_IN;
             is_used.then(|| VoiceSettings {
                 kind: voice::OFF.into(),
+                voice: String::new(),
                 base_url: String::new(),
             })
         };
         match job {
             Job::Voice => match off(&config.voice) {
-                Some(change) => self.apply_voice(change).await,
+                Some(change) => {
+                    self.apply_voice(change).await?;
+                    Ok(self.session().await)
+                }
                 None => Ok(self.session().await),
             },
             Job::Hearing => match off(&config.hearing) {
@@ -595,6 +755,39 @@ mod tests {
             model: model.into(),
             api_key: None,
         }
+    }
+
+    #[tokio::test]
+    async fn server_management_is_local_and_never_interprets_shell_programs() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut shell = Shell::new(folder.path().to_owned());
+        shell.prefs.mode = Mode::Embedded;
+        assert!(shell.server_command("loki-server status").await.is_ok());
+        assert!(shell.server_command("device list").await.is_ok());
+        for command in [
+            "device list; echo surprise",
+            "restart\nstatus",
+            "config set server.settings_device unknown",
+            "config set server.listen 0.0.0.0:1",
+        ] {
+            assert!(shell.server_command(command).await.is_err());
+        }
+        let store = loki_server::open_configured_store(folder.path())
+            .await
+            .unwrap();
+        let (device, _) = store.add_device("test").await.unwrap();
+        let grant = format!(
+            "loki-server config set server.settings_device {}",
+            device.id
+        );
+        shell.server_command(&grant).await.unwrap();
+        let (value, _) = shell
+            .server_command("config get server.settings_device")
+            .await
+            .unwrap();
+        assert_eq!(value, device.id);
+        shell.prefs.mode = Mode::Remote;
+        assert!(shell.server_command("restart").await.is_err());
     }
 
     #[tokio::test]
@@ -696,6 +889,40 @@ mod tests {
         let text = std::fs::read_to_string(&config).unwrap();
         std::fs::write(&config, text.replace("one.example", "two.example")).unwrap();
         assert_eq!(shell.watching(), None);
+        shell.stop_host().await;
+    }
+
+    #[tokio::test]
+    async fn pictures_for_a_remote_host_go_only_through_that_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut shell = Shell::new(folder.path().to_owned());
+        shell.prefs.mode = Mode::Remote;
+        shell.prefs.remote_url = "ws://one.example/v1/ws".into();
+        shell.prefs.avatar.shown = true;
+        let on = |service: &str| WatchPrefs {
+            enabled: true,
+            service: service.into(),
+            ..WatchPrefs::default()
+        };
+        assert!(shell.save_watch(on("")).is_err(), "nobody named a service");
+        shell.save_watch(on("http://127.0.0.1:11434/v1")).unwrap();
+        assert_eq!(shell.watch().host, "ws://one.example/v1/ws");
+        assert!(shell.watching().is_some());
+
+        shell.prefs.remote_url = "ws://two.example/v1/ws".into();
+        assert_eq!(shell.watching(), None);
+        shell.stop_watching_elsewhere().unwrap();
+        assert!(!shell.watch().enabled);
+
+        // The same address means another computer once the host is this one.
+        HostConfig::load(folder.path()).unwrap();
+        let local =
+            "kind = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:11434/v1\"\nmodel = \"m\"";
+        HostConfig::replace_table(folder.path(), "model", &local.parse().unwrap()).unwrap();
+        shell.save_watch(on("http://127.0.0.1:11434/v1")).unwrap();
+        shell.use_embedded().await.unwrap();
+        assert_eq!(shell.watching(), None);
+        assert!(!shell.watch().enabled);
         shell.stop_host().await;
     }
 

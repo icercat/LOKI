@@ -48,7 +48,7 @@ enum Command {
     Config(ConfigCommand),
     /// Choose the chat model, or list what a service offers.
     Model(model::ModelOptions),
-    /// Download the voice, the hearing or the memory and turn it on.
+    /// Download the hearing or the memory and turn it on.
     Install { what: parts::Part },
     /// Turn it off again and delete its files.
     Remove { what: parts::Part },
@@ -64,7 +64,7 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ConfigCommand {
-    /// Print one setting such as voice.kind, one table, or everything.
+    /// Print one setting such as hearing.kind, one table, or everything.
     Get { setting: Option<String> },
     /// Change one setting, unless the host could not start with it. A whole
     /// table goes in one go: search "{ kind = 'searxng', base_url = 'http://...' }"

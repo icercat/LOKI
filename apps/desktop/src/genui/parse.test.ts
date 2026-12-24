@@ -130,3 +130,15 @@ it("reads a runaway number without stalling", () => {
   splitReply(`\`\`\`ui\n{"type":"timer","seconds":"${"1".repeat(200_000)}x"}\n`);
   expect(performance.now() - started).toBeLessThan(200);
 });
+
+it("shows a card even if the model used a JSON fence, and never speaks the JSON", () => {
+  const card = '{"type":"card","title":"The Anime Vault","text":"7.3 TB, 98% Full","facts":[{"label":"Biggest folder","value":"NAOKI-Raws"},{"label":"Mood","value":"Chaotic but cute"}]}';
+  for (const reply of [card, ["```json", card, "```"].join("\n")]) {
+    expect(splitReply(reply)).toMatchObject([{ kind: "ui", components: [{ type: "card", title: "The Anime Vault" }] }]);
+    expect(plainText(reply)).toBe("");
+  }
+  const unfinished = '說明。\n{"type":"card","title":"好！還沒寫完';
+  expect(plainText(unfinished, true)).toBe("說明。\n");
+  const ordinary = '```json\n{"name":"Loki"}\n```';
+  expect(plainText(ordinary)).toBe(ordinary);
+});

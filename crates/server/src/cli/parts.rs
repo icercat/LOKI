@@ -1,4 +1,4 @@
-//! The voice, the hearing and the memory that Loki fetches and runs itself.
+//! The hearing and the memory that Loki fetches and runs itself.
 
 use std::{
     fmt,
@@ -21,7 +21,6 @@ pub const BUILT_IN: &str = "built_in";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Part {
-    Voice,
     Hearing,
     Memory,
 }
@@ -30,7 +29,6 @@ pub enum Part {
 impl fmt::Display for Part {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         formatter.write_str(match self {
-            Self::Voice => "voice",
             Self::Hearing => "hearing",
             Self::Memory => "memory",
         })
@@ -40,7 +38,6 @@ impl fmt::Display for Part {
 impl Part {
     fn job(self) -> Job {
         match self {
-            Self::Voice => Job::Voice,
             Self::Hearing => Job::Hearing,
             Self::Memory => Job::Memory,
         }
@@ -49,7 +46,7 @@ impl Part {
     /// What does without it. Memory still compares words.
     fn without(self) -> &'static str {
         match self {
-            Self::Voice | Self::Hearing => "off",
+            Self::Hearing => "off",
             Self::Memory => "lexical",
         }
     }
@@ -58,13 +55,12 @@ impl Part {
     pub fn own_fields(self) -> &'static [&'static str] {
         match self {
             Self::Memory => &["recall"],
-            Self::Voice | Self::Hearing => &[],
+            Self::Hearing => &[],
         }
     }
 
     pub fn table(self, config: &HostConfig) -> &Table {
         match self {
-            Self::Voice => &config.voice,
             Self::Hearing => &config.hearing,
             Self::Memory => &config.memory,
         }
@@ -95,7 +91,7 @@ pub fn bytes_missing(what: Part) -> Option<u64> {
 /// Parts that are turned on but cannot work yet.
 pub fn missing(data_dir: &Path) -> Result<Vec<Part>, SettingError> {
     let config = HostConfig::look(data_dir)?;
-    Ok([Part::Voice, Part::Hearing, Part::Memory]
+    Ok([Part::Hearing, Part::Memory]
         .into_iter()
         .filter(|part| part.is_built_in(&config) && bytes_missing(*part) != Some(0))
         .collect())

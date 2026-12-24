@@ -32,20 +32,26 @@ it("keeps the grab point during a drag, stops walking and suppresses the followi
   expect(platform.dragAvatar).toHaveBeenCalledWith(21, 13);
   act(() => result.current.handlers.onPointerUp(point(140, 0)));
   expect(result.current.held).toBe(false);
-  result.current.handlers.onClick({ detail: 1 } as React.MouseEvent);
+  result.current.handlers.onClick({ detail: 2 } as React.MouseEvent);
   expect(open).not.toHaveBeenCalled();
   result.current.handlers.onPointerMove(point(180));
   expect(platform.dragAvatar).toHaveBeenCalledOnce();
 });
 
-it("opens on a click and forgets a cancelled press", () => {
+it("opens on the second click or a key, and forgets a cancelled press", () => {
   const open = vi.fn();
   const { result } = renderHook(() => useAvatarDrag(open));
   act(() => result.current.handlers.onPointerDown(point(100)));
   act(() => result.current.handlers.onPointerMove(point(102)));
   act(() => result.current.handlers.onPointerUp(point(102, 0)));
   result.current.handlers.onClick({ detail: 1 } as React.MouseEvent);
+  expect(open).not.toHaveBeenCalled();
+  result.current.handlers.onClick({ detail: 2 } as React.MouseEvent);
   expect(open).toHaveBeenCalledOnce();
+  result.current.handlers.onClick({ detail: 3 } as React.MouseEvent);
+  expect(open).toHaveBeenCalledOnce();
+  result.current.handlers.onClick({ detail: 0 } as React.MouseEvent);
+  expect(open).toHaveBeenCalledTimes(2);
   act(() => result.current.handlers.onPointerDown(point(100)));
   act(() => result.current.handlers.onPointerCancel(point(101)));
   act(() => result.current.handlers.onPointerMove(point(115)));

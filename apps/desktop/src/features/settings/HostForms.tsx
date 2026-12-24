@@ -2,9 +2,9 @@ import { createContext, useContext } from "react";
 import * as local from "../../lib/platform";
 import { request } from "../../state/store";
 
-type Section = "model" | "memory" | "voice" | "hearing" | "search" | "dream" | "commands" | "files";
+type Section = "model" | "memory" | "hearing" | "search" | "dream" | "commands" | "files";
 export type ServerValues = Pick<local.Settings, Section | "exam"> & {
-  helpers: Record<local.HelperJob, boolean>;
+  helpers: Record<Exclude<local.HelperJob, "voice">, boolean>;
 };
 
 export async function serverCall<T>(action: string, value: unknown = null): Promise<T> {
@@ -13,7 +13,7 @@ export async function serverCall<T>(action: string, value: unknown = null): Prom
   return answer.data.value as T;
 }
 
-type Forms = Pick<typeof local, "applyModel" | "applyMemory" | "applyVoice" | "applyHearing" |
+type Forms = Pick<typeof local, "applyModel" | "applyMemory" | "applyHearing" |
   "applyFiles" | "applyCommands" | "applySearch" | "setDreaming" | "listModels" |
   "codexStatus" | "codexSignIn" | "examineReviewer">;
 
@@ -30,7 +30,6 @@ export function serverForms(
   return {
     applyModel: (change) => save("model", change),
     applyMemory: (change) => save("memory", change),
-    applyVoice: (change) => save("voice", change),
     applyHearing: (change) => save("hearing", change),
     applySearch: (change) => save("search", change),
     applyFiles: (change) => save("files", change),
@@ -49,6 +48,6 @@ export function serverForms(
   };
 }
 
-export const HostForms = createContext<{ actions: Forms; saved: ServerValues; deviceId?: string; installed(job: local.HelperJob, ready: boolean): void } | null>(null);
+export const HostForms = createContext<{ actions: Forms; saved: ServerValues; deviceId?: string; installed(job: Exclude<local.HelperJob, "voice">, ready: boolean): void } | null>(null);
 export const useRemoteForms = () => useContext(HostForms);
 export const useHostForms = () => useRemoteForms()?.actions ?? local;

@@ -31,7 +31,7 @@ export function Ready({ values }: { values: Settings }) {
           <p className="setting-name" id="welcome-avatar">
             住在桌面上
           </p>
-          <p className="setting-note">有事會冒出來說一聲，點一下就能聊</p>
+          <p className="setting-note">有事會冒出來說一聲，點兩下就能聊</p>
         </div>
         <button
           type="button"

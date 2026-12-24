@@ -10,14 +10,12 @@ use std::{
 
 use axum::{Router, routing::get};
 use loki_core::{
-    Dreamer, Engine, EngineSettings, Memories, Parts, Store, StoreError,
-    slots::{Speaker, Transcriber},
+    Dreamer, Engine, EngineSettings, Memories, Parts, Store, StoreError, slots::Transcriber,
     store::fail_unfinished,
 };
 use loki_providers::{
-    AvatarStage, Pictures, Screens, SideJob, SlotError, VoiceSetting, Workshop, build_eyes,
-    build_hearing, build_pictures, build_search, build_side_model, build_slots, build_tools,
-    build_voice,
+    AvatarStage, Pictures, Screens, SideJob, SlotError, Workshop, build_eyes, build_hearing,
+    build_pictures, build_search, build_side_model, build_slots, build_tools,
 };
 use loki_stores::open_store;
 use thiserror::Error;
@@ -68,8 +66,6 @@ pub struct HostOptions {
     pub allowed_origins: Vec<String>,
     /// Used instead of the personality file in the data folder.
     pub personality: Option<PathBuf>,
-    /// How the character sounds, in words.
-    pub voice: Option<String>,
 }
 
 /// Room for a model that thinks first.
@@ -79,14 +75,16 @@ const MAX_GREETING: usize = 16;
 
 pub(crate) struct HostState {
     pub settings_device: Option<String>,
+    pub embedded_restart: std::sync::OnceLock<Arc<tokio::sync::Notify>>,
     pub data_dir: PathBuf,
     pub settings_lock: tokio::sync::Mutex<()>,
+    /// The character that looks at a screen another device shows.
+    pub personality: String,
     pub downloads:
         tokio::sync::Mutex<HashMap<loki_helpers::Job, tokio::task::JoinHandle<Result<(), String>>>>,
     pub engine: Engine,
     pub stage: Arc<AvatarStage>,
     pub screens: Arc<Screens>,
-    pub speaker: Option<Arc<dyn Speaker>>,
     pub transcriber: Option<Arc<dyn Transcriber>>,
     /// One model on one processor: more at a time only makes everyone wait.
     pub transcribing: Semaphore,
@@ -182,7 +180,7 @@ fn build_dreamer(
 
 /// So that the first sentence does not wait for a model to load.
 fn warm_up(state: &Arc<HostState>) -> JoinHandle<()> {
-    let (speaker, transcriber) = (state.speaker.clone(), state.transcriber.clone());
+    let transcriber = state.transcriber.clone();
     let memories = state.engine.memories().cloned();
     tokio::spawn(async move {
         if let Some(memories) = memories {
@@ -190,9 +188,6 @@ fn warm_up(state: &Arc<HostState>) -> JoinHandle<()> {
         }
         if let Some(transcriber) = transcriber {
             transcriber.warm_up().await;
-        }
-        if let Some(speaker) = speaker {
-            speaker.warm_up().await;
         }
     })
 }
@@ -205,7 +200,6 @@ impl Host {
             owner_token,
             allowed_origins,
             personality,
-            voice,
         } = options;
         fs::create_dir_all(&data_dir).map_err(|source| HostError::Io {
             path: data_dir.clone(),
@@ -216,14 +210,6 @@ impl Host {
         let config = HostConfig::load(&data_dir)?;
         let secrets = load_secrets(&data_dir)?;
         let secret = |name: &str| secret_from(&secrets, name);
-        let speaker = build_voice(
-            &config.voice,
-            &VoiceSetting {
-                character: voice.as_deref(),
-                data_dir: &data_dir,
-                secret: &secret,
-            },
-        )?;
         let transcriber = build_hearing(&config.hearing, &secret)?;
         let searcher = build_search(&config.search, &secret)?;
         let slots = build_slots(&config.model, &config.context, &config.memory, &secret)?;
@@ -293,17 +279,15 @@ impl Host {
         let address = listener.local_addr().map_err(listening)?;
 
         let state = Arc::new(HostState {
-            settings_device: config
-                .server
-                .settings_device
-                .filter(|_| owner_token.is_none()),
+            settings_device: config.server.settings_device,
+            embedded_restart: std::sync::OnceLock::new(),
             data_dir,
             settings_lock: tokio::sync::Mutex::new(()),
+            personality: settings.system_prompt.clone(),
             downloads: Default::default(),
             engine: Engine::new(parts, settings),
             stage,
             screens,
-            speaker,
             transcriber,
             transcribing: Semaphore::new(MAX_TRANSCRIBING),
             pictures,
@@ -345,12 +329,16 @@ impl Host {
         })
     }
 
+    /// An embedded host is restarted by its desktop shell, not the service CLI.
+    pub fn forward_restart(&self, signal: Arc<tokio::sync::Notify>) {
+        let _ = self.state.embedded_restart.set(signal);
+    }
+
     pub fn address(&self) -> SocketAddr {
         self.address
     }
 
     pub async fn stop(self) {
-        // It holds on to the voice, which should end together with the host.
         self.warming.abort();
         if let Some(answering) = self.answering {
             answering.stop().await;
@@ -363,9 +351,6 @@ impl Host {
             .is_err()
         {
             abort.abort();
-        }
-        if let Some(speaker) = &self.state.speaker {
-            speaker.rest().await;
         }
         if let Some(transcriber) = &self.state.transcriber {
             transcriber.rest().await;

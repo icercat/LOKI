@@ -120,6 +120,7 @@ reviewer = ""                          # 負責審查的模型，須在同一個
 components = true
 
 # 語音：把回覆念出來。
+# 朗讀由桌面用戶端執行。此區段只用於這台電腦上的桌面 App。
 [voice]
 kind = "off"
 

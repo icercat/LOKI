@@ -65,6 +65,8 @@ pub struct WatchPrefs {
     /// The service that was named when the user turned it on. Pictures go to no
     /// other one.
     pub service: String,
+    /// The remote host pictures go through, or empty for the one in this app.
+    pub host: String,
 }
 
 impl Default for WatchPrefs {
@@ -74,6 +76,7 @@ impl Default for WatchPrefs {
             every_minutes: 5,
             model: String::new(),
             service: String::new(),
+            host: String::new(),
         }
     }
 }
@@ -145,6 +148,7 @@ mod tests {
                 every_minutes: 15,
                 model: "eyes".into(),
                 service: "http://a/v1".into(),
+                host: "ws://192.168.1.5:25654/v1/ws".into(),
             },
             shortcut: Some(String::new()),
         };

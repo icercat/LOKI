@@ -14,6 +14,9 @@ pub const BUILT_IN: &str = "built_in";
 pub struct VoiceSettings {
     pub kind: String,
     pub base_url: String,
+    /// Empty follows the character. Only VoxCPM and llama.cpp use a description.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub voice: String,
 }
 
 pub fn describe(table: &Table) -> VoiceSettings {
@@ -22,9 +25,15 @@ pub fn describe(table: &Table) -> VoiceSettings {
         value.unwrap_or_default().to_owned()
     };
     let kind = text("kind");
+    let voice = if matches!(kind.as_str(), BUILT_IN | "llama_cpp") {
+        text("voice")
+    } else {
+        String::new()
+    };
     VoiceSettings {
         kind: if kind.is_empty() { OFF.into() } else { kind },
         base_url: text("base_url"),
+        voice,
     }
 }
 
@@ -33,7 +42,8 @@ pub fn changed(table: &Table, change: &VoiceSettings) -> Table {
     if change.kind == OFF {
         return Table::from_iter([("kind".to_owned(), OFF.into())]);
     }
-    let mut next = if describe(table) == *change {
+    let previous = describe(table);
+    let mut next = if previous.kind == change.kind && previous.base_url == change.base_url {
         table.clone()
     } else {
         Table::new()
@@ -43,12 +53,33 @@ pub fn changed(table: &Table, change: &VoiceSettings) -> Table {
     if !change.base_url.is_empty() {
         next.insert("base_url".into(), change.base_url.as_str().into());
     }
+    if matches!(change.kind.as_str(), BUILT_IN | "llama_cpp") {
+        let words = change.voice.trim();
+        if words.is_empty() {
+            next.remove("voice");
+        } else {
+            next.insert("voice".into(), words.into());
+        }
+    }
     next
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_the_description_preserves_the_model_and_can_restore_the_theme() {
+        let old: Table =
+            toml::from_str("kind = 'llama_cpp'\nbase_url = 'http://localhost/v1'\nmodel = 'vox'")
+                .unwrap();
+        let mut change = describe(&old);
+        change.voice = "  低沉平穩，台灣口音  ".into();
+        let updated = changed(&old, &change);
+        assert_eq!(describe(&updated).voice, "低沉平穩，台灣口音");
+        change.voice.clear();
+        assert_eq!(changed(&updated, &change), old);
+    }
 
     #[test]
     fn details_stay_with_their_service() {
@@ -59,6 +90,7 @@ mod tests {
         assert_eq!(changed(&table, &known), table);
         let other = VoiceSettings {
             base_url: "http://b/v1".into(),
+            voice: String::new(),
             ..known
         };
         assert!(!changed(&table, &other).contains_key("voice"));
@@ -66,6 +98,7 @@ mod tests {
         let codex = VoiceSettings {
             kind: "codex".into(),
             base_url: String::new(),
+            voice: String::new(),
         };
         assert_eq!(changed(&table, &codex).len(), 1);
     }

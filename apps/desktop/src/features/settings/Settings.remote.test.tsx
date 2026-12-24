@@ -7,6 +7,7 @@ const state = vi.hoisted(() => ({
   welcome: { can_configure: true, device_id: "test-id", host_name: "書房" },
 }));
 const request = vi.hoisted(() => vi.fn());
+const setWatch = vi.hoisted(() => vi.fn(async (watch: object) => ({ ...watch, host: "wss://example.test" })));
 vi.mock("../../state/store", async (original) => ({
   ...await original<typeof import("../../state/store")>(),
   useLoki: Object.assign((select: (s: typeof state) => unknown) => select(state), { subscribe: () => () => {}, getState: () => state }),
@@ -15,7 +16,16 @@ vi.mock("../../state/store", async (original) => ({
 vi.mock("../../lib/platform", async (original) => ({
   ...await original<typeof import("../../lib/platform")>(),
   isDesktop: true,
-  loadSettings: async () => ({ mode: "remote", remote_url: "wss://example.test" }),
+  loadSettings: async () => ({
+    mode: "remote",
+    remote_url: "wss://example.test",
+    avatar: { shown: true, size: 150, roams: true },
+    watch: { enabled: false, every_minutes: 5, model: "", service: "", host: "" },
+  }),
+  loadLastLook: async () => null,
+  onLooked: async () => () => undefined,
+  onWatchChanged: async () => () => undefined,
+  setWatch,
 }));
 
 afterEach(() => {
@@ -38,6 +48,23 @@ it("shows the same host forms to an authorized remote desktop", async () => {
   fireEvent.click(screen.getByRole("button", { name: "檔案" }));
   expect(await screen.findByText("/srv/data")).toBeTruthy();
   expect(screen.getByRole("textbox")).toBeTruthy();
+});
+
+it("lets a remote desktop watch its own screen with the server's model", async () => {
+  const forms = {
+    model: { kind: "openai_compatible", model: "eyes", base_url: "http://127.0.0.1:11434/v1", key_url: null },
+  };
+  request.mockResolvedValue({ type: "settings.form", data: { value: forms } });
+  render(<Settings />);
+  expect(await screen.findByText("伺服器 · 書房")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "看螢幕" }));
+  expect(await screen.findByText(/截圖會傳給伺服器 書房 上的 eyes/)).toBeTruthy();
+  expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(screen.getByRole("switch"));
+  await waitFor(() => expect(setWatch).toHaveBeenCalledWith(expect.objectContaining({
+    enabled: true, service: "http://127.0.0.1:11434/v1",
+  })));
+  await waitFor(() => expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("true"));
 });
 
 it("explains how the connected device gets permission and never requests protected data", async () => {
