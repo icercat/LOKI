@@ -149,6 +149,95 @@ pub fn capture(_: Option<(i32, i32)>, _: Option<[f32; 4]>) -> Result<Shot, Strin
     Err("這個系統還不能截取畫面".into())
 }
 
+#[cfg(any(target_os = "macos", windows))]
+pub fn negative_source((x, y): (i32, i32)) -> Result<Vec<u8>, String> {
+    check_permission()?;
+    let monitor = xcap::Monitor::from_point(x, y).map_err(failed)?;
+    jpeg(&monitor.capture_image().map_err(failed)?.into(), 93)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+pub fn negative_source(_: (i32, i32)) -> Result<Vec<u8>, String> {
+    Err("這個系統無法反色".into())
+}
+
+#[tauri::command]
+pub async fn game_windows() -> Result<Vec<([u32; 2], String)>, String> {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        check_permission()?;
+        let windows = xcap::Window::all().map_err(failed)?;
+        Ok(windows
+            .into_iter()
+            .filter_map(|window| {
+                let title = window.title().ok()?;
+                let pid = window.pid().ok()?;
+                if pid == std::process::id() || title.trim().is_empty() {
+                    return None;
+                }
+                Some(([window.id().ok()?, pid], title))
+            })
+            .collect())
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    Err("這個系統無法擷取遊戲視窗".into())
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn focused([id, pid]: [u32; 2]) -> Option<xcap::Window> {
+    xcap::Window::all().ok()?.into_iter().find(|window| {
+        window.id().ok() == Some(id)
+            && window.pid().ok() == Some(pid)
+            && window.is_focused().unwrap_or(false)
+    })
+}
+
+pub fn game_active(target: [u32; 2]) -> bool {
+    #[cfg(any(target_os = "macos", windows))]
+    return focused(target).is_some();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = target;
+        false
+    }
+}
+
+/// One JPEG for image-only models. Never substitute the desktop for a game.
+#[cfg(any(target_os = "macos", windows))]
+pub fn game_strip(target: [u32; 2]) -> Result<Option<Shot>, String> {
+    check_permission()?;
+    let mut frames = Vec::new();
+    for index in 0..3 {
+        if index > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(650));
+        }
+        let Some(window) = focused(target) else {
+            return Ok(None);
+        };
+        let frame = window.capture_image().map_err(failed)?;
+        frames.push(fitted(frame.into(), 800));
+    }
+    strip(&frames).map(Some)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+pub fn game_strip(_: [u32; 2]) -> Result<Option<Shot>, String> {
+    Err("這個系統無法擷取遊戲視窗".into())
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn strip(frames: &[DynamicImage]) -> Result<Shot, String> {
+    let width = frames.iter().map(DynamicImage::width).max().unwrap_or(0);
+    let height = frames.iter().map(DynamicImage::height).sum();
+    let mut sheet = DynamicImage::new_rgb8(width, height);
+    let mut y = 0;
+    for frame in frames {
+        image::imageops::replace(&mut sheet, frame, 0, y);
+        y += i64::from(frame.height());
+    }
+    shrink(sheet, None)
+}
+
 /// Every screen, the one with this point on it first.
 #[cfg(any(target_os = "macos", windows))]
 fn capture_all(spot: Option<(i32, i32)>) -> Result<Vec<Vec<u8>>, String> {
@@ -297,6 +386,19 @@ mod tests {
         let plain = to_show(screen(None)).unwrap();
         let read = image::load_from_memory(&plain).unwrap();
         assert_eq!((read.width(), read.height()), (1_920, 1_080));
+    }
+
+    #[test]
+    fn game_frames_are_ordered_and_not_cropped() {
+        let frames = [20, 110, 230].map(|level| {
+            DynamicImage::ImageRgb8(image::RgbImage::from_pixel(80, 48, image::Rgb([level; 3])))
+        });
+        let shot = strip(&frames).unwrap();
+        let decoded = image::load_from_memory(&shot.jpeg).unwrap().to_luma8();
+        assert_eq!(decoded.dimensions(), (80, 144));
+        for (y, level) in [(24, 20), (72, 110), (120, 230)] {
+            assert!(decoded.get_pixel(40, y)[0].abs_diff(level) <= 3);
+        }
     }
 
     #[test]

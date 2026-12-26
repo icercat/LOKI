@@ -257,6 +257,8 @@ async fn glances_at_a_picture() {
     .await;
     let onlooker = CodexOnlooker::new(codex(&server), "You are Loki.");
     let glimpse = Glimpse {
+        commentary: Default::default(),
+        game: false,
         jpeg: vec![1, 2, 3],
         said: Vec::new(),
     };

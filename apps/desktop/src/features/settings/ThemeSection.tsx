@@ -1,5 +1,5 @@
 import { type CSSProperties, useCallback, useEffect, useState } from "react";
-import { type AvatarSettings, type Session, setAvatar } from "../../lib/platform";
+import { type AvatarSettings, type Session, isDesktop, onAvatarChanged, previewPrank, setAvatar } from "../../lib/platform";
 import {
   type Character,
   chooseTheme,
@@ -137,6 +137,11 @@ function Preview({ theme }: { theme: Theme }) {
 function AvatarSettingsRows({ saved }: { saved: AvatarSettings }) {
   const [avatar, setShown] = useState(saved);
   const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isDesktop) return;
+    const subscription = onAvatarChanged(setShown);
+    return () => { void subscription.then((stop) => stop()); };
+  }, []);
   const change = async (next: AvatarSettings) => {
     setProblem(null);
     try {
@@ -177,6 +182,23 @@ function AvatarSettingsRows({ saved }: { saved: AvatarSettings }) {
               aria-labelledby="avatar-roams"
               onClick={() => void change({ ...avatar, roams: !avatar.roams })}
             />
+          </div>
+        )}
+        {avatar.shown && (
+          <div className="setting-row">
+            <div>
+              <p className="setting-name" id="avatar-pranks">惡作劇影像</p>
+              <p className="setting-note">Loki 主動搭話時，偶爾讓角色所在的整個螢幕反色 2 秒。使用本機快照，滑鼠可穿透。</p>
+              {avatar.pranks && (
+                <button type="button" className="button button-small"
+                  onClick={() => void previewPrank().catch((error) => setProblem(String(error)))}>
+                  試玩反色
+                </button>
+              )}
+            </div>
+            <button type="button" className="switch" role="switch"
+              aria-checked={!!avatar.pranks} aria-labelledby="avatar-pranks"
+              onClick={() => void change({ ...avatar, pranks: !avatar.pranks })} />
           </div>
         )}
         {avatar.shown && (

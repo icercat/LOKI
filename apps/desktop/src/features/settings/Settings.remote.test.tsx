@@ -25,11 +25,13 @@ vi.mock("../../lib/platform", async (original) => ({
   loadLastLook: async () => null,
   onLooked: async () => () => undefined,
   onWatchChanged: async () => () => undefined,
+  gameWindows: async () => [[[42, 7], "Trial Game"]],
   setWatch,
 }));
 
 afterEach(() => {
   cleanup();
+  setWatch.mockClear();
   request.mockReset();
   state.welcome.can_configure = true;
 });
@@ -59,12 +61,12 @@ it("lets a remote desktop watch its own screen with the server's model", async (
   expect(await screen.findByText("伺服器 · 書房")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "看螢幕" }));
   expect(await screen.findByText(/截圖會傳給伺服器 書房 上的 eyes/)).toBeTruthy();
-  expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("false");
-  fireEvent.click(screen.getByRole("switch"));
+  expect(screen.getByRole("switch", { name: /定時看螢幕/ }).getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(screen.getByRole("switch", { name: /定時看螢幕/ }));
   await waitFor(() => expect(setWatch).toHaveBeenCalledWith(expect.objectContaining({
     enabled: true, service: "http://127.0.0.1:11434/v1",
   })));
-  await waitFor(() => expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("true"));
+  await waitFor(() => expect(screen.getByRole("switch", { name: /定時看螢幕/ }).getAttribute("aria-checked")).toBe("true"));
 });
 
 it("explains how the connected device gets permission and never requests protected data", async () => {
@@ -73,4 +75,34 @@ it("explains how the connected device gets permission and never requests protect
   await waitFor(() => expect(screen.getByText(/server.settings_device test-id/)).toBeTruthy());
   expect(screen.queryByRole("button", { name: "模型" })).toBeNull();
   expect(request).not.toHaveBeenCalledWith(expect.objectContaining({ type: "settings.form" }), expect.anything());
+});
+
+it("requires a new opt-in for a selected game and sends the chosen style", async () => {
+  const model = { kind: "openai_compatible", model: "eyes", base_url: "http://localhost/v1", key_url: null };
+  request.mockResolvedValue({ type: "settings.form", data: { value: { model } } });
+  render(<Settings />);
+  await screen.findByText("伺服器 · 書房");
+  fireEvent.click(screen.getByRole("button", { name: "看螢幕" }));
+  const normal = await screen.findByRole("checkbox", { name: "偶爾說話" }) as HTMLInputElement;
+  expect(normal.checked).toBe(true);
+  expect(normal.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox", { name: "嘴我一下" }));
+  await waitFor(() => expect(normal.disabled).toBe(false));
+  fireEvent.click(screen.getByRole("checkbox", { name: "給建議" }));
+  await waitFor(() => expect(setWatch).toHaveBeenCalledWith(expect.objectContaining({
+    commentary: ["normal", "roast", "helpful"],
+  })));
+  fireEvent.click(normal);
+  await waitFor(() => expect(normal.checked).toBe(false));
+  fireEvent.click(screen.getByRole("switch", { name: "遊戲吐槽" }));
+  fireEvent.click(await screen.findByText("重新整理視窗清單"));
+  await screen.findByText("Trial Game");
+  fireEvent.change(screen.getByLabelText("遊戲視窗"), { target: { value: "42:7" } });
+  await waitFor(() => expect(setWatch).toHaveBeenCalledWith(expect.objectContaining({
+    game: true, target: [42, 7], enabled: false, commentary: ["roast", "helpful"],
+  })));
+  fireEvent.click(screen.getByRole("switch", { name: /定時看螢幕/ }));
+  await waitFor(() => expect(setWatch).toHaveBeenCalledWith(expect.objectContaining({
+    game: true, target: [42, 7], enabled: true, commentary: ["roast", "helpful"],
+  })));
 });

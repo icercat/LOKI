@@ -125,10 +125,16 @@ export interface AvatarSettings {
   size: number;
   /** Whether it walks about by itself. */
   roams: boolean;
+  pranks?: boolean;
 }
 
 /** Glances at the screen, while the character is on the desktop. */
+export type Commentary = "normal" | "helpful" | "playful" | "roast";
+
 export interface WatchSettings {
+  commentary?: Commentary[];
+  game?: boolean;
+  target?: [number, number] | null;
   enabled: boolean;
   every_minutes: number;
   /** Empty for the model that chats. */
@@ -250,13 +256,17 @@ export const pickFolder = () => invoke<string | null>("pick_folder");
 /** Takes minutes. */
 export const examineReviewer = () =>
   invoke<{ exam: Exam; session: Session }>("examine_reviewer");
-export const setAvatar = ({ shown, size, roams }: AvatarSettings) =>
-  invoke<AvatarSettings>("set_avatar", { shown, size, roams });
+export const previewPrank = () => invoke<void>("preview_prank");
+export const setAvatar = ({ shown, size, roams, pranks }: AvatarSettings) =>
+  invoke<AvatarSettings>("set_avatar", { shown, size, roams, pranks });
+export const gameWindows = () => invoke<Array<[[number, number], string]>>("game_windows");
 export const setWatch = (watch: WatchSettings) => invoke<WatchSettings>("set_watch", { watch });
 export const lookNow = () => invoke<Look>("look_now");
 
 /** A picture of the screen for the model of a remote host. */
 export interface LookErrand {
+  commentary?: WatchSettings["commentary"];
+  game?: boolean;
   id: string;
   /** The host it is for. */
   url: string;

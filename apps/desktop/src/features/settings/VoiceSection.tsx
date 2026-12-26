@@ -147,7 +147,7 @@ export function VoiceSection({ saved, onSaved }: Props) {
           </>
         )}
         {kind === "built_in" && (
-          <HelperInstall job="voice">VoxCPM2 在本機執行，優先使用本機 GPU，無法使用時改用 CPU。</HelperInstall>
+          <HelperInstall job="voice">VoxCPM2 在本機執行，優先使用本機 GPU，無法使用時改用 CPU。朗讀或試聽後，模型會留在記憶體中，閒置 5 分鐘後釋放。</HelperInstall>
         )}
         {configurable && (
           <div className="field">

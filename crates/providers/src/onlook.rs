@@ -89,6 +89,29 @@ pub(crate) fn rules(personality: &str) -> String {
 
 pub(crate) fn question_about(glimpse: &Glimpse) -> String {
     let mut ask = String::from("How much is it worth, and what would you say?");
+    use loki_core::slots::Commentary;
+    if glimpse.game {
+        ask.push_str("\nThree game frames run top to bottom, oldest to newest. React to a visible change, a close call, a win or a mistake. Skip menus and loading. Never invent what happened between frames.");
+    }
+    if !glimpse.commentary.is_empty() {
+        ask.push_str("\nPick just one of these approaches that best fits the screen. Vary your approach across remarks. Stay quiet when unsure.");
+        for style in &glimpse.commentary {
+            ask.push_str("\n- ");
+            ask.push_str(match style {
+                Commentary::Normal => "Occasionally react to a genuinely noteworthy change like a friend.",
+                Commentary::Helpful => "Offer one concrete next step or point out an overlooked detail.",
+                Commentary::Playful => "Volunteer a funny observation about the visible task, even without an error.",
+                Commentary::Roast => "Tease the player about a specific visible blunder. Laugh at the play, never at personal traits or sensitive situations.",
+            });
+        }
+        if glimpse
+            .commentary
+            .iter()
+            .any(|style| *style != Commentary::Normal)
+        {
+            ask.push_str("\nA fresh opportunity for a selected approach counts as 7 or higher.");
+        }
+    }
     if !glimpse.said.is_empty() {
         ask.push_str("\nYour earlier remarks:");
         for remark in &glimpse.said {
@@ -236,6 +259,30 @@ impl Eyes for OpenAiOnlooker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_has_ordered_frames_and_the_selected_voice() {
+        let mut glimpse = Glimpse {
+            commentary: vec![
+                loki_core::slots::Commentary::Roast,
+                loki_core::slots::Commentary::Helpful,
+            ],
+            game: true,
+            jpeg: Vec::new(),
+            said: vec!["上一局".into()],
+        };
+        let prompt = question_about(&glimpse);
+        assert!(prompt.contains("oldest to newest"));
+        assert!(prompt.contains("Tease"));
+        assert!(prompt.contains("concrete next step"));
+        assert!(!prompt.contains("funny observation"));
+        assert!(prompt.contains("上一局"));
+        glimpse.game = false;
+        glimpse.commentary = Default::default();
+        let normal = question_about(&glimpse);
+        assert!(!normal.contains("oldest to newest"));
+        assert!(!normal.contains("Tease"));
+    }
 
     #[test]
     fn only_what_is_worth_saying_is_said() {

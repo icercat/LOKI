@@ -1,6 +1,6 @@
 //! Voice, hearing and memory from the helpers that Loki fetches and runs itself.
 
-use std::{path::Path, sync::Arc};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use loki_core::slots::{
@@ -8,6 +8,10 @@ use loki_core::slots::{
 };
 use loki_helpers::{Job, Running, running};
 use serde::Deserialize;
+use tokio::{
+    sync::{Mutex, MutexGuard},
+    task::JoinHandle,
+};
 
 use crate::{
     LlamaCppSpeaker, LlamaCppSpeakerConfig, OpenAiEmbedder, OpenAiEmbedderConfig,
@@ -38,12 +42,63 @@ pub struct BuiltInTranscriberConfig {
     pub traditional: Option<bool>,
 }
 
+// The single local voice server has one synthesis slot, shared by previews
+// and normal replies. Its idle task also keeps preview-only helpers alive.
+const VOICE_IDLE: Duration = Duration::from_secs(300);
+static VOICE_TIMER: Mutex<Option<IdleVoice>> = Mutex::const_new(None);
+
+struct IdleVoice {
+    task: JoinHandle<()>,
+    helper: Arc<Running>,
+}
+
+// Cancellation (including a synthesis timeout) must also start the idle clock.
+struct VoiceUse<'a> {
+    timer: MutexGuard<'static, Option<IdleVoice>>,
+    helper: &'a Arc<Running>,
+}
+
+impl<'a> VoiceUse<'a> {
+    async fn acquire(helper: &'a Arc<Running>) -> Self {
+        let mut timer = VOICE_TIMER.lock().await;
+        if let Some(idle) = timer.take() {
+            idle.task.abort();
+        }
+        Self { timer, helper }
+    }
+}
+
+impl Drop for VoiceUse<'_> {
+    fn drop(&mut self) {
+        let deadline = tokio::time::Instant::now() + VOICE_IDLE;
+        let task = tokio::spawn(async move {
+            tokio::time::sleep_until(deadline).await;
+            let mut timer = VOICE_TIMER.lock().await;
+            if let Some(idle) = timer.take() {
+                idle.helper.stop().await;
+            }
+        });
+        *self.timer = Some(IdleVoice {
+            task,
+            helper: self.helper.clone(),
+        });
+    }
+}
+
 pub struct BuiltInSpeaker {
     helper: Arc<Running>,
     speaker: LlamaCppSpeaker,
 }
 
 impl BuiltInSpeaker {
+    pub async fn stop_local_voice() {
+        let mut timer = VOICE_TIMER.lock().await;
+        if let Some(idle) = timer.take() {
+            idle.task.abort();
+            idle.helper.stop().await;
+        }
+    }
+
     pub fn new(
         config: BuiltInSpeakerConfig,
         character: Option<&str>,
@@ -64,19 +119,21 @@ impl BuiltInSpeaker {
 #[async_trait]
 impl Speaker for BuiltInSpeaker {
     async fn speak(&self, text: &str) -> Result<Speech, SpeakError> {
+        let _usage = VoiceUse::acquire(&self.helper).await;
         let ready = self.helper.ready().await;
         ready.map_err(|error| SpeakError(error.to_string()))?;
         self.speaker.speak(text).await
     }
 
     async fn warm_up(&self) {
+        let _usage = VoiceUse::acquire(&self.helper).await;
         if let Err(problem) = self.helper.ready().await {
             tracing::warn!(%problem, "the voice did not start");
         }
     }
 
     async fn rest(&self) {
-        self.helper.stop().await;
+        Self::stop_local_voice().await;
     }
 }
 
@@ -188,6 +245,36 @@ impl Embedder for BuiltInEmbedder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn previews_share_the_voice_until_idle() {
+        let Ok(first) = running(Job::Voice) else {
+            // The bundled voice is platform-specific.
+            return;
+        };
+        let weak = Arc::downgrade(&first);
+        drop(VoiceUse::acquire(&first).await);
+        drop(first);
+        tokio::time::advance(VOICE_IDLE - Duration::from_secs(1)).await;
+        let preview = weak.upgrade().expect("preview stays warm");
+        let usage = VoiceUse::acquire(&preview).await;
+        tokio::time::advance(VOICE_IDLE).await;
+        drop(usage);
+        drop(preview);
+        tokio::time::advance(VOICE_IDLE - Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+        assert!(weak.upgrade().is_some());
+        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::task::yield_now().await;
+        assert!(weak.upgrade().is_none());
+
+        let helper = running(Job::Voice).unwrap();
+        let weak = Arc::downgrade(&helper);
+        drop(VoiceUse::acquire(&helper).await);
+        drop(helper);
+        BuiltInSpeaker::stop_local_voice().await;
+        assert!(weak.upgrade().is_none());
+    }
 
     #[test]
     fn a_long_text_is_read_from_its_start() {

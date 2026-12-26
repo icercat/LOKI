@@ -18,6 +18,7 @@ pub const OPEN: &str = "avatar-open";
 /// Starts or stops the glances at the screen.
 pub const WATCH: &str = "avatar-watch";
 /// Lets it walk about, or stay where it is.
+pub const PRANK: &str = "avatar-prank";
 pub const ROAM: &str = "avatar-roam";
 pub const HIDE: &str = "avatar-hide";
 pub const QUIT: &str = "avatar-quit";
@@ -256,7 +257,12 @@ fn fit(window: &WebviewWindow, stand: &Stand) -> tauri::Result<()> {
     window.set_size(size)
 }
 
-pub fn menu(app: &AppHandle, name: &str, is_watching: bool, roams: bool) -> tauri::Result<()> {
+pub fn menu(
+    app: &AppHandle,
+    name: &str,
+    is_watching: bool,
+    prefs: AvatarPrefs,
+) -> tauri::Result<()> {
     let Some(window) = window(app) else {
         return Ok(());
     };
@@ -276,10 +282,19 @@ pub fn menu(app: &AppHandle, name: &str, is_watching: bool, roams: bool) -> taur
             )?,
             &item(
                 ROAM,
-                if roams {
+                if prefs.roams {
                     "待在原地"
                 } else {
                     "四處走動"
+                }
+                .into(),
+            )?,
+            &item(
+                PRANK,
+                if prefs.pranks {
+                    "關閉惡作劇影像"
+                } else {
+                    "開啟惡作劇影像（反色 2 秒）"
                 }
                 .into(),
             )?,

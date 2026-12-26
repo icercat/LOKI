@@ -247,7 +247,7 @@ it("shows what a glance at the screen sent and what came of it", async () => {
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: "看螢幕" }));
   expect(screen.getByText(/截圖會傳給 one.example 上的 a/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("switch", { name: "定時看螢幕，有事才開口" }));
+  fireEvent.click(screen.getByRole("switch", { name: /定時看螢幕/ }));
   await screen.findByText(/桌面角色隱藏時不會看螢幕/);
   expect(shell.setWatch).toHaveBeenCalledWith({
     enabled: true, every_minutes: 5, model: "", service: "https://one.example/v1", host: "",

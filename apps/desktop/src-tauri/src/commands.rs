@@ -379,16 +379,21 @@ pub async fn set_avatar(
     shown: bool,
     size: u32,
     roams: bool,
+    pranks: Option<bool>,
 ) -> Result<AvatarPrefs, String> {
     let mut shell = shell.lock().await;
     let place = app.state::<avatar::Stand>().place();
     let prefs = AvatarPrefs {
         shown,
         roams,
+        pranks: shown && pranks.unwrap_or(shell.avatar().pranks),
         size: size.clamp(*avatar::SIZES.start(), *avatar::SIZES.end()),
         place: place.or(shell.avatar().place),
     };
     shell.save_avatar(prefs)?;
+    if !prefs.pranks {
+        crate::prank::dismiss(&app);
+    }
     let done = if shown {
         avatar::show(&app, prefs)
     } else {
@@ -443,13 +448,14 @@ pub async fn avatar_bubble(app: AppHandle, shown: bool) -> Result<(), String> {
 pub async fn avatar_menu(app: AppHandle, shell: Shared<'_>) -> Result<(), String> {
     let shell = shell.lock().await;
     let name = shell.theme()?.manifest.name;
-    let (is_watching, roams) = (shell.watch().enabled, shell.avatar().roams);
+    let is_watching = shell.watch().enabled;
+    let prefs = shell.avatar();
     drop(shell);
     app.state::<avatar::Stand>().halt();
     let handle = app.clone();
     // Menus belong to the main thread.
     app.run_on_main_thread(move || {
-        if let Err(error) = avatar::menu(&handle, &name, is_watching, roams) {
+        if let Err(error) = avatar::menu(&handle, &name, is_watching, prefs) {
             tracing::warn!(%error, "the menu did not open");
         }
     })

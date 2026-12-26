@@ -12,6 +12,8 @@ fn table(base: &str) -> Table {
 
 fn glimpse(said: &[&str]) -> Glimpse {
     Glimpse {
+        commentary: Default::default(),
+        game: false,
         jpeg: b"clip".to_vec(),
         said: said.iter().map(ToString::to_string).collect(),
     }

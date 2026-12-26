@@ -49,6 +49,7 @@ pub struct AvatarPrefs {
     pub size: u32,
     /// Whether it walks about by itself.
     pub roams: bool,
+    pub pranks: bool,
     /// Where its window was left, in physical pixels.
     pub place: Option<(i32, i32)>,
 }
@@ -60,6 +61,11 @@ pub struct WatchPrefs {
     /// Off until someone turns it on: the screen can show anything.
     pub enabled: bool,
     pub every_minutes: u32,
+    #[serde(default, deserialize_with = "loki_core::slots::read_commentary")]
+    pub commentary: Vec<loki_core::slots::Commentary>,
+    pub game: bool,
+    /// Window id and process id. Never reuse a handle after a restart.
+    pub target: Option<[u32; 2]>,
     /// A model that sees pictures, or empty for the one that chats.
     pub model: String,
     /// The service that was named when the user turned it on. Pictures go to no
@@ -74,6 +80,9 @@ impl Default for WatchPrefs {
         Self {
             enabled: false,
             every_minutes: 5,
+            commentary: vec![loki_core::slots::Commentary::Normal],
+            game: false,
+            target: None,
             model: String::new(),
             service: String::new(),
             host: String::new(),
@@ -87,6 +96,7 @@ impl Default for AvatarPrefs {
             shown: false,
             size: 150,
             roams: true,
+            pranks: false,
             place: None,
         }
     }
@@ -108,7 +118,12 @@ impl Prefs {
     pub fn save(&self, data_dir: &Path) -> io::Result<()> {
         fs::create_dir_all(data_dir)?;
         let draft = data_dir.join(format!("{PREFS_FILE}.new"));
-        fs::write(&draft, serde_json::to_vec_pretty(self)?)?;
+        let mut saved = self.clone();
+        saved.watch.target = None;
+        if saved.watch.game {
+            saved.watch.enabled = false;
+        }
+        fs::write(&draft, serde_json::to_vec_pretty(&saved)?)?;
         fs::rename(draft, data_dir.join(PREFS_FILE))
     }
 }
@@ -127,6 +142,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn old_watch_settings_preserve_the_single_style() {
+        let old: WatchPrefs =
+            serde_json::from_str(r#"{"commentary":"playful","every_minutes":3}"#).unwrap();
+        assert_eq!(old.commentary, vec![loki_core::slots::Commentary::Playful]);
+        assert_eq!(old.every_minutes, 3);
+        let saved = serde_json::to_value(old).unwrap();
+        assert_eq!(saved["commentary"], serde_json::json!(["playful"]));
+    }
+
+    #[test]
+    fn game_windows_are_only_shared_for_the_current_session() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut prefs = Prefs::default();
+        prefs.watch.game = true;
+        prefs.watch.enabled = true;
+        prefs.watch.target = Some([12, 34]);
+        prefs.watch.commentary = vec![
+            loki_core::slots::Commentary::Roast,
+            loki_core::slots::Commentary::Helpful,
+        ];
+        prefs.save(folder.path()).unwrap();
+        let saved = Prefs::load(folder.path());
+        assert!(saved.watch.game);
+        assert!(!saved.watch.enabled);
+        assert_eq!(saved.watch.target, None);
+        assert_eq!(saved.watch.commentary, prefs.watch.commentary);
+        assert!(prefs.watch.enabled);
+    }
+
+    #[test]
     fn choices_survive_a_restart_and_a_broken_file_means_defaults() {
         let folder = tempfile::tempdir().unwrap();
         assert_eq!(Prefs::load(folder.path()), Prefs::default());
@@ -141,11 +186,15 @@ mod tests {
                 shown: true,
                 size: 200,
                 roams: false,
+                pranks: false,
                 place: Some((-40, 90)),
             },
             watch: WatchPrefs {
                 enabled: true,
                 every_minutes: 15,
+                commentary: vec![loki_core::slots::Commentary::Normal],
+                game: false,
+                target: None,
                 model: "eyes".into(),
                 service: "http://a/v1".into(),
                 host: "ws://192.168.1.5:25654/v1/ws".into(),

@@ -13,10 +13,10 @@ const explain = (error: unknown): string => {
   return error instanceof Error ? error.message : String(error);
 };
 
-async function lookThrough({ url, picture, said, model, service }: LookErrand): Promise<string | null> {
+async function lookThrough({ url, picture, said, model, service, game, commentary }: LookErrand): Promise<string | null> {
   // The picture is for the host that the user named, and for no other one.
   if (useLoki.getState().session?.url !== url) throw new Error("已改為連接其他主機");
-  const value = { picture, said, model, service };
+  const value = { picture, said, model, service, game, commentary };
   const answer = await request({ type: "settings.form", data: { action: "look", value } }, LOOK_TIMEOUT_MS);
   if (answer.type !== "settings.form") throw new Error("請先更新伺服器，再重新連線");
   return (answer.data.value as { remark: string | null }).remark;

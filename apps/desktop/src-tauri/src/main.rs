@@ -21,6 +21,7 @@ mod stroll;
 mod telemetry;
 mod theme;
 use loki_server::forms::voice;
+mod prank;
 mod watch;
 
 use std::path::PathBuf;
@@ -48,7 +49,9 @@ fn hide_avatar(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let shell = app.state::<Mutex<Shell>>();
         let prefs::AvatarPrefs { size, roams, .. } = shell.lock().await.avatar();
-        if let Err(problem) = commands::set_avatar(app.clone(), shell, false, size, roams).await {
+        if let Err(problem) =
+            commands::set_avatar(app.clone(), shell, false, size, roams, None).await
+        {
             tracing::warn!(%problem, "the avatar stayed");
         }
         // Without the avatar a hidden window would leave nothing to click.
@@ -56,12 +59,23 @@ fn hide_avatar(app: &AppHandle) {
     });
 }
 
-fn toggle_roaming(app: &AppHandle) {
+fn toggle_avatar(app: &AppHandle, prank: bool) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let shell = app.state::<Mutex<Shell>>();
         let now = shell.lock().await.avatar();
-        let done = commands::set_avatar(app.clone(), shell, now.shown, now.size, !now.roams).await;
+        let done = commands::set_avatar(
+            app.clone(),
+            shell,
+            now.shown,
+            now.size,
+            if prank { now.roams } else { !now.roams },
+            prank.then_some(!now.pranks),
+        )
+        .await;
+        if prank && !now.pranks && done.is_ok() {
+            crate::prank::play(&app).await;
+        }
         if let Err(problem) = done {
             tracing::warn!(%problem, "the avatar goes on as before");
         }
@@ -143,7 +157,8 @@ fn main() {
             avatar::OPEN => open_main(app),
             avatar::HIDE => hide_avatar(app),
             avatar::WATCH => toggle_watch(app),
-            avatar::ROAM => toggle_roaming(app),
+            avatar::ROAM => toggle_avatar(app, false),
+            avatar::PRANK => toggle_avatar(app, true),
             avatar::QUIT => app.exit(0),
             _ => {}
         })
@@ -204,6 +219,7 @@ fn main() {
             commands::import_sheet,
             commands::delete_theme,
             commands::set_avatar,
+            prank::preview_prank,
             commands::avatar_bubble,
             commands::avatar_walk,
             commands::avatar_halt,
@@ -214,6 +230,7 @@ fn main() {
             quick::open_quick,
             quick::hide_quick,
             quick::size_quick,
+            screen::game_windows,
             watch::set_watch,
             watch::look_now,
             watch::answer_look,

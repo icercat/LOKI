@@ -468,9 +468,48 @@ pub trait Transcriber: Send + Sync {
     async fn rest(&self) {}
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Commentary {
+    #[default]
+    Normal,
+    Helpful,
+    Playful,
+    Roast,
+}
+
+/// Older desktops stored and sent a single voice.
+pub fn read_commentary<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Commentary>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Selection {
+        One(Commentary),
+        Many(Vec<Commentary>),
+    }
+    let mut choices = Vec::new();
+    match <Selection as serde::Deserialize>::deserialize(deserializer)? {
+        Selection::One(style) => choices.push(style),
+        Selection::Many(styles) => {
+            for style in styles {
+                if !choices.contains(&style) {
+                    choices.push(style);
+                }
+            }
+        }
+    }
+    if choices.is_empty() {
+        choices.push(Commentary::Normal);
+    }
+    Ok(choices)
+}
+
 /// What is on the screen right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Glimpse {
+    pub commentary: Vec<Commentary>,
+    pub game: bool,
     pub jpeg: Vec<u8>,
     /// Recent remarks, oldest first, so they are not made again.
     pub said: Vec<String>,

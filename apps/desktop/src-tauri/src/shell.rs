@@ -237,8 +237,11 @@ impl Shell {
     /// service is not the one the user agreed to.
     pub fn watching(&self) -> Option<Duration> {
         let watch = &self.prefs.watch;
-        (watch.enabled && self.prefs.avatar.shown && self.is_seeing_agreed())
-            .then(|| Duration::from_secs(u64::from(watch.every_minutes) * 60))
+        (watch.enabled
+            && (!watch.game || watch.target.is_some())
+            && self.prefs.avatar.shown
+            && self.is_seeing_agreed())
+        .then(|| Duration::from_secs(u64::from(watch.every_minutes) * 60))
     }
 
     pub fn save_watch(&mut self, watch: WatchPrefs) -> Result<(), String> {
@@ -630,9 +633,9 @@ impl Shell {
     }
 
     pub async fn release_voice(&mut self) {
-        if let Some(speaker) = self.speaker.take() {
-            speaker.rest().await;
-        }
+        self.speaker = None;
+        // A preview may be the only owner of the built-in voice.
+        loki_providers::BuiltInSpeaker::stop_local_voice().await;
     }
 
     pub async fn apply_voice(&mut self, change: VoiceSettings) -> Result<(), String> {
@@ -641,7 +644,9 @@ impl Shell {
         let table = voice::changed(&config.voice, &change);
         let next = self.create_speaker(&table, &secrets)?;
         HostConfig::replace_table(&self.data_dir, "voice", &table).map_err(describe)?;
-        self.release_voice().await;
+        if voice::describe(&table).kind != voice::BUILT_IN {
+            self.release_voice().await;
+        }
         self.speaker = next;
         Ok(())
     }

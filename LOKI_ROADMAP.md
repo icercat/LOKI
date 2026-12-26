@@ -13,6 +13,22 @@ Updated: 2026-12-24
 
 ## Next
 
+### Desktop companion
+
+- [ ] Local wake word. Validate 喂 Loki, 喂洛基 and 嘿 Loki offline against
+  ordinary conversation and game audio. Make microphone listening opt-in,
+  show when active, and open quick chat only on a match.
+- [x] Desktop prototype for proactive suggestions, jokes and playful roasts.
+  Game mode samples three frames of one selected foreground window per look,
+  sends one composite through the existing image route and pauses off focus.
+- [x] Opt-in local desktop negative with a two-second lifetime, a preview
+  and off switches in the avatar menu and theme settings.
+- [ ] Check real game capture, timing, protected windows and multiple displays
+  on hardware. Compare sampled frames with video input on fast games.
+- [ ] Measure local TTS cold/warm latency and VRAM during gameplay. Verify
+  consecutive replies and previews share one load, then check memory after
+  five idle minutes and on disabling narration.
+
 - [ ] Sign and notarize the macOS app; build a Windows installer.
 - [ ] Encrypt LAN connections.
 - [ ] Rename and search conversations.

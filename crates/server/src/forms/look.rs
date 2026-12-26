@@ -9,6 +9,10 @@ use super::model::{self, CODEX};
 
 #[derive(Debug, Deserialize)]
 pub struct LookRequest {
+    #[serde(default, deserialize_with = "loki_core::slots::read_commentary")]
+    pub commentary: Vec<loki_core::slots::Commentary>,
+    #[serde(default)]
+    pub game: bool,
     /// A JPEG in Base64.
     pub picture: String,
     /// Recent remarks, oldest first.
