@@ -348,6 +348,7 @@ const THEME_CHANGED: &str = "theme-changed";
 
 pub fn announce_theme(app: &AppHandle) {
     crate::character_icon::refresh(app);
+    crate::obs::refresh(app);
     if let Err(error) = app.emit(THEME_CHANGED, ()) {
         tracing::warn!(%error, "a window missed the new theme");
     }

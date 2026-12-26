@@ -1,4 +1,5 @@
-import { poseFor, type Expression, type CompanionEvent } from "../lib/companion";
+import { usePose } from "./usePose";
+import { useObsPose, useObsSource } from "./Obs";
 import { useAvatarDrag } from "./useAvatarDrag";
 import { useEffect, useState } from "react";
 import { COMMAND, dreamWords, explainTool, SCREEN, TURN_ERRORS } from "../lib/explain";
@@ -8,7 +9,7 @@ import { useTheme } from "../lib/theme";
 import { isFinished } from "../state/reduce";
 import { Icon } from "../ui/Icon";
 import { Sprite } from "../ui/Sprite";
-import { type Activity, lastWords, mood } from "./activity";
+import { type Activity, lastWords } from "./activity";
 import { useStroll } from "./useStroll";
 
 /** How long the last words stay up. */
@@ -30,11 +31,12 @@ interface Props {
 
 export function Avatar({ studio = false, activity, height, roams, bounded = true, isWatching, look, onAnswer }: Props) {
   const { theme, character } = useTheme();
-  const { turn, gesture, dream } = activity;
-  const [played, setPlayed] = useState<Activity["gesture"]>(null);
+  const { turn, dream } = activity;
+  const { action, intent, feeling, speech, talking, onEnd, key: poseKey } = usePose(activity);
+  const obs = useObsSource(!studio);
+  useObsPose(action, obs);
+  const words = studio && speech ? speech.text : null;
   const [dismissed, setDismissed] = useState<string | null>(null);
-  const isGesturing =
-    gesture !== null && gesture !== played && character.actions[gesture.action]?.loop === false;
 
   // One bubble per turn and question; closing it closes only that one.
   const key = turn && `${turn.id}:${turn.pending?.call_id ?? ""}`;
@@ -64,64 +66,6 @@ export function Avatar({ studio = false, activity, height, roams, bounded = true
   }, [studio, hasBubble]);
 
   const drag = useAvatarDrag(() => void openQuick().catch(console.error), bounded);
-
-  const [mourned, setMourned] = useState<string | null>(null);
-  const current = mood(activity);
-  const resting = current === "sad" && mourned === turn?.id ? "idle" : current;
-  const [listening, setListening] = useState(false);
-  const [expression, setExpression] = useState<Expression>("neutral");
-  const [requested, setRequested] = useState<string | null>(null);
-  useEffect(() => {
-    if (typeof BroadcastChannel === "undefined") return;
-    const link = new BroadcastChannel("loki-character-events");
-    let expiry: number | undefined;
-    let resetMood: number | undefined;
-    link.onmessage = ({ data }: MessageEvent<CompanionEvent>) => {
-      if (data.type === "agent.state") {
-        setListening(data.state === "listening");
-        window.clearTimeout(expiry);
-        if (data.state === "listening") expiry = window.setTimeout(() => setListening(false), 61000);
-      }
-      if (data.type === "avatar.expression") {
-        setExpression(data.emotion);
-        window.clearTimeout(resetMood);
-        resetMood = window.setTimeout(() => setExpression("neutral"), 4500);
-      }
-      if (data.type === "avatar.action") setRequested(data.action);
-    };
-    return () => {
-      window.clearTimeout(expiry);
-      window.clearTimeout(resetMood);
-      link.close();
-    };
-  }, []);
-  const [speech, setSpeech] = useState<{ text: string; energy: number; emotion?: Expression } | null>(null);
-  useEffect(() => {
-    if (typeof BroadcastChannel === "undefined") return;
-    const bus = new BroadcastChannel("loki-character-speech");
-    let expiry: number | undefined;
-    bus.onmessage = ({ data }) => {
-      if (data && typeof data.text !== "string") return;
-      window.clearTimeout(expiry);
-      setSpeech(data);
-      if (data) expiry = window.setTimeout(() => setSpeech(null), 1800);
-    };
-    return () => {
-      window.clearTimeout(expiry);
-      bus.close();
-    };
-  }, []);
-  const talking = speech !== null && !turn?.pending;
-  const feeling = speech?.emotion ?? expression;
-  const intent = turn?.pending ? resting : listening ? "listening" : talking ? "talking" :
-    isGesturing ? gesture.action : requested ?? (resting === "idle" ? feeling : resting);
-  const action = poseFor(character.actions, intent === "listening" && !character.actions.listening ? "thinking" : intent);
-  const words = studio && speech ? speech.text : null;
-  useEffect(() => {
-    if (!requested) return;
-    const expiry = setTimeout(() => setRequested(null), 3000);
-    return () => clearTimeout(expiry);
-  }, [requested]);
 
   // It stands still for the pointer, or nobody could click it.
   const [isTouched, setTouched] = useState(false);
@@ -174,16 +118,12 @@ export function Avatar({ studio = false, activity, height, roams, bounded = true
         <span className="gait"
           data-gait={gait ?? undefined} data-to={step?.direction}>
           <Sprite
-            key={isGesturing ? `gesture-${gesture.count}` : resting}
+            key={poseKey}
             character={character}
-            mouth={talking ? Math.min(speech.energy, 1) : 0}
+            mouth={talking && speech ? Math.min(speech.energy, 1) : 0}
             action={gait === "stride" ? "walk" : action}
             height={height}
-            onEnd={() => {
-              if (requested) setRequested(null);
-              if (isGesturing) setPlayed(gesture);
-              else if (turn) setMourned(turn.id);
-            }}
+            onEnd={onEnd}
           />
         </span>
         {!studio && isWatching && (

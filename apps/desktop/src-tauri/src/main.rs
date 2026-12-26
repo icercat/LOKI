@@ -13,6 +13,7 @@ use loki_server::forms::model;
 mod cli;
 mod nearby;
 mod notes;
+mod obs;
 mod pet;
 mod place;
 mod prefs;
@@ -134,6 +135,7 @@ fn main() {
             });
             app.manage(archive::Archive(data_dir.clone()));
             app.manage(telemetry::Usage::new(data_dir.clone()));
+            app.manage(Mutex::new(obs::Bridge::new(&data_dir)));
             let mut shell = Shell::new(data_dir);
             let only_avatar = startup::avatar_only(std::env::args_os().skip(1));
             if only_avatar {
@@ -169,6 +171,7 @@ fn main() {
             }
             app.manage(character_icon::Icons::default());
             character_icon::refresh(app.handle());
+            obs::refresh(app.handle());
             quick::start(app.handle(), &shortcut);
             tauri::async_runtime::spawn(watch::run(app.handle().clone()));
             tauri::async_runtime::spawn(telemetry::run(app.handle().clone()));
@@ -258,6 +261,9 @@ fn main() {
             startup::startup_mode,
             startup::set_startup,
             commands::session,
+            obs::obs_status,
+            obs::obs_set,
+            obs::obs_pose,
             notes::pick_notes,
             commands::server_command,
             nearby::find_hosts,

@@ -17,6 +17,7 @@ import { followWake } from "./state/wake";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { ObsFallback } from "./avatar/Obs";
 import { followTheme } from "./lib/theme";
 import { followGameMic } from "./state/gameMic";
 import { followErrands } from "./state/errands";
@@ -40,5 +41,6 @@ void followUsage("main").catch(console.error);
 createRoot(document.getElementById("root") as HTMLElement).render(
   <StrictMode>
     <App />
+    {isDesktop && <ObsFallback />}
   </StrictMode>,
 );

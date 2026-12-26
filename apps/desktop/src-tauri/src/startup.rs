@@ -126,7 +126,7 @@ pub fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         &[
             &item(crate::avatar::OPEN, "開啟 Loki")?,
             &item("tray-quick", "快速對話")?,
-            &item("tray-obs", "開啟／關閉 OBS 角色視窗")?,
+            &item("tray-obs", "舊版 OBS 字幕視窗（開啟／關閉）")?,
             &item("tray-avatar", "顯示／隱藏桌面角色")?,
             &item("tray-pass", "角色滑鼠穿透")?,
             &item("tray-interact", "恢復角色互動")?,

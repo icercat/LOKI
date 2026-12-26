@@ -14,6 +14,7 @@ import { Icon } from "../../ui/Icon";
 import { Slider } from "../../ui/Slider";
 import { Sprite } from "../../ui/Sprite";
 import { PetMaker } from "./PetMaker";
+import { ObsSection } from "./ObsSection";
 import { ThemeEditor } from "./ThemeEditor";
 import { useApply } from "./useApply";
 
@@ -113,6 +114,7 @@ export function ThemeSection({ avatar, onApplied }: Props) {
         <PetMaker onUsed={() => void refresh().catch(() => undefined)} />
       </section>
       <AvatarSettingsRows saved={avatar} />
+      {isDesktop && <ObsSection />}
     </>
   );
 }
