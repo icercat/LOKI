@@ -61,7 +61,11 @@ jobs:
         run: pnpm build && pnpm test
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Process-lifetime tests start real shells. Keep them from competing
+      # for startup on a fresh Windows runner.
       - run: cargo test --workspace --locked --no-fail-fast
+        env:
+          RUST_TEST_THREADS: "1"
       - name: Generated types are up to date
         run: git diff --exit-code -- apps/desktop/src/protocol
       - name: Build the app

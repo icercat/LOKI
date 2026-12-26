@@ -183,31 +183,38 @@ async fn length_after(path: &Path, wait: Duration) -> u64 {
 #[tokio::test]
 async fn everything_it_started_ends_with_it() {
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("ticks");
-    let command = ticking("ticks");
-
-    // Stopped by the user, which drops the future.
-    {
-        let running = shell::run(&command, folder.path(), &[], LIMIT);
-        tokio::pin!(running);
-        let started = async { while length_after(&path, Duration::from_millis(50)).await == 0 {} };
-        tokio::select! {
-            _ = &mut running => panic!("it should still run"),
-            () = started => {}
-            () = tokio::time::sleep(Duration::from_secs(30)) => panic!("it never started"),
+    // Each case needs its own signal that the grandchild actually ran.
+    for (name, expire) in [("cancelled", false), ("expired", true)] {
+        let path = folder.path().join(name);
+        let command = ticking(name);
+        {
+            let running = shell::run(&command, folder.path(), &[], LIMIT);
+            tokio::pin!(running);
+            let started =
+                async { while length_after(&path, Duration::from_millis(50)).await == 0 {} };
+            tokio::select! {
+                _ = &mut running => panic!("{name}: command ended before the first tick"),
+                () = started => {}
+                () = tokio::time::sleep(Duration::from_secs(60)) => panic!("{name}: no first tick"),
+            }
+            if expire {
+                // Cross the command deadline only after the child is ready.
+                // Resume real time before draining its real OS pipes.
+                tokio::time::pause();
+                tokio::time::advance(LIMIT).await;
+                tokio::time::resume();
+                let done = tokio::time::timeout(Duration::from_secs(5), running)
+                    .await
+                    .expect("the command did not stop after its deadline")
+                    .unwrap();
+                assert!(matches!(done.ended, shell::Ended::TimedOut));
+            }
+            // Cancellation drops the running future here.
         }
+        let after = length_after(&path, Duration::from_millis(500)).await;
+        assert!(after > 0, "{name}: expected the tick file to remain");
+        assert_eq!(length_after(&path, Duration::from_millis(500)).await, after);
     }
-    let after = length_after(&path, Duration::from_millis(500)).await;
-    assert_eq!(length_after(&path, Duration::from_millis(500)).await, after);
-
-    // Out of time.
-    let limit = Duration::from_secs(if cfg!(windows) { 5 } else { 1 });
-    let done = shell::run(&command, folder.path(), &[], limit)
-        .await
-        .unwrap();
-    assert!(matches!(done.ended, shell::Ended::TimedOut));
-    let after = length_after(&path, Duration::from_millis(500)).await;
-    assert_eq!(length_after(&path, Duration::from_millis(500)).await, after);
 }
 
 #[cfg(unix)]
