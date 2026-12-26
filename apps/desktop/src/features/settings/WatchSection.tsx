@@ -107,13 +107,15 @@ function Diagnostics({ look }: { look: Look }) {
 }
 
 const games = [
-  ["mc", "Minecraft"], ["apex", "Apex Legends"], ["d2", "Destiny 2"], ["hsr", "崩壞：星穹鐵道"],
+  ["mc", "Minecraft"], ["apex", "Apex Legends"], ["d2", "Destiny 2"],
+  ["hsr", "崩壞：星穹鐵道"], ["genshin", "原神"],
 ] as const;
 function titleFrom(name: string) {
   if (/minecraft/i.test(name)) return "mc";
   if (/apex legends/i.test(name)) return "apex";
   if (/destiny 2|天命 ?2/i.test(name)) return "d2";
   if (/star rail|星穹[鐵铁]道/i.test(name)) return "hsr";
+  if (/genshin|原神/i.test(name)) return "genshin";
   return "";
 }
 
@@ -243,7 +245,7 @@ export function WatchSection({ values }: { values: Settings }) {
                   <>截圖會傳給{receiver(values.model, isRemote ? hostName : null)}上的 {watch.model || values.model.model}。</> :
                   "請先確認主機權限與模型。"}
               </p>
-              <p className="setting-note">主動發話會存入側欄中有眼睛圖示的「主動搭話」。文字由主機保存，截圖只存在這台電腦，刪除對話時一起移除。手動查看及未發話的畫面不會存入對話。</p>
+              <p className="setting-note">主動發話會存入側欄中有眼睛圖示的「主動搭話」。文字由主機保存，截圖只存在這台電腦，合計超過 1 GiB 時會從最舊的截圖開始清理，保留文字與分數。刪除對話時也會移除對應截圖。手動查看及未發話的畫面不會存入對話。</p>
             </div>
             <button
               type="button"
@@ -328,14 +330,15 @@ export function WatchSection({ values }: { values: Settings }) {
                   <option key={key.join(":")} value={key.join(":")}>{title}</option>
                 ))}
               </select>
-              {local && <>
-                <label className="field-label" htmlFor="game-title">辨識遊戲</label>
-                <select className="input" id="game-title" value={watch.game_title ?? ""}
-                  onChange={(e) => void change({ game_title: e.target.value })}>
-                  <option value="">通用遊戲</option>
-                  {games.map(([id,title]) => <option key={id} value={id}>{title}</option>)}
-                </select>
-              </>}
+              <label className="field-label" htmlFor="game-title">辨識遊戲</label>
+              <select className="input" id="game-title" value={watch.game_title ?? ""}
+                onChange={(e) => void change({ game_title: e.target.value })}>
+                <option value="">通用遊戲</option>
+                {games.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+              </select>
+              {(watch.game_title === "hsr" || watch.game_title === "genshin") && (
+                <p className="setting-note">抽卡時優先看揭曉和十連結果。開啟「主動一點」並停在結算頁，或開啟「驚呼時查看」讓 Loki 在你出聲時看結果。</p>
+              )}
               <div className="rows">
                 <SwitchRow isDisabled={isLooking} name="驚呼時查看" note="使用麥克風的音量和人聲特徵，聲音不會上傳或存檔。切離遊戲時停止。"
                   isOn={!!watch.on_shout} onToggle={() => void change({ on_shout: !watch.on_shout })} />

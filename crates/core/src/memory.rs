@@ -231,6 +231,33 @@ impl Memories {
         Ok(memory)
     }
 
+    /// Save facts without waiting for the embedding service. The normal catch-up
+    /// worker indexes them in batches. Retrying after a storage error skips saved rows.
+    pub async fn import_facts(&self, texts: &[String]) -> Result<usize, StoreError> {
+        self.load().await?;
+        let mut known = self.known.lock().await;
+        let mut added = 0;
+        for text in texts {
+            if known.values().any(|m| m.place.is_none() && m.text == *text) {
+                continue;
+            }
+            let new = NewMemory {
+                text,
+                turn_id: None,
+                vector: None,
+            };
+            let saved = self
+                .store
+                .add_memory(&new)
+                .await?
+                .ok_or(StoreError::NotFound)?;
+            known.insert(saved.id.clone(), saved);
+            self.more.notify_one();
+            added += 1;
+        }
+        Ok(added)
+    }
+
     pub async fn forget(&self, id: &str) -> Result<(), StoreError> {
         self.store.delete_memory(id).await?;
         self.known.lock().await.remove(id);

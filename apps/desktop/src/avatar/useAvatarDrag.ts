@@ -11,7 +11,7 @@ interface Press {
 }
 
 /** Drags the character. Two clicks open it, or one press of a key. */
-export function useAvatarDrag(open: () => void) {
+export function useAvatarDrag(open: () => void, bounded = true) {
   const [held, setHeld] = useState(false);
   const press = useRef<Press | null>(null);
   const moved = useRef(false);
@@ -32,7 +32,10 @@ export function useAvatarDrag(open: () => void) {
         await dragAvatar(down.x, down.y);
       } while (again.current && press.current === down);
     } catch {
-      if (press.current === down) await getCurrentWindow().startDragging().catch(console.error);
+      // The native drag loop bypasses the work-area limits.
+      if (!bounded && press.current === down) {
+        await getCurrentWindow().startDragging().catch(console.error);
+      }
     } finally {
       pending.current = false;
     }

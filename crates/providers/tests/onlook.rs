@@ -17,6 +17,7 @@ fn glimpse(said: &[&str]) -> Glimpse {
         audience: None,
         commentary: Default::default(),
         game: false,
+        game_title: String::new(),
         jpeg: b"clip".to_vec(),
         said: said.iter().map(ToString::to_string).collect(),
     }

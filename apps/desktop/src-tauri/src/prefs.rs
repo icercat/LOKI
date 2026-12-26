@@ -49,6 +49,8 @@ pub struct AvatarPrefs {
     pub size: u32,
     /// Whether it walks about by itself.
     pub roams: bool,
+    /// Keep the avatar and its bubble inside the monitor work area.
+    pub bounded: bool,
     pub pranks: bool,
     /// Where its window was left, in physical pixels.
     pub place: Option<(i32, i32)>,
@@ -116,6 +118,7 @@ impl Default for AvatarPrefs {
             shown: false,
             size: 150,
             roams: true,
+            bounded: true,
             pranks: false,
             place: None,
         }
@@ -162,6 +165,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn older_avatars_stay_on_screen_by_default() {
+        let old: AvatarPrefs = serde_json::from_str(r#"{"shown":true,"roams":false}"#).unwrap();
+        assert!(old.bounded);
+        assert!(!old.roams);
+    }
+
+    #[test]
     fn old_watch_settings_preserve_the_single_style() {
         let old: WatchPrefs =
             serde_json::from_str(r#"{"commentary":"playful","every_minutes":3}"#).unwrap();
@@ -206,6 +216,7 @@ mod tests {
                 shown: true,
                 size: 200,
                 roams: false,
+                bounded: false,
                 pranks: false,
                 place: Some((-40, 90)),
             },

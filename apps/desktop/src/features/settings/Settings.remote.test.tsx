@@ -110,9 +110,13 @@ it("requires a new opt-in for a selected game and sends the chosen style", async
   await waitFor(() => expect(setWatch).toHaveBeenCalledWith(expect.objectContaining({
     game: true, target: [42, 7], enabled: false, commentary: ["roast", "helpful"],
   })));
+  fireEvent.change(screen.getByLabelText("辨識遊戲"), { target: { value: "genshin" } });
+  await waitFor(() => expect(setWatch).toHaveBeenCalledWith(expect.objectContaining({
+    game_title: "genshin", target: [42, 7], enabled: false,
+  })));
   fireEvent.click(screen.getByRole("switch", { name: /定時看螢幕/ }));
   await waitFor(() => expect(setWatch).toHaveBeenCalledWith(expect.objectContaining({
-    game: true, target: [42, 7], enabled: true, commentary: ["roast", "helpful"],
+    game: true, game_title: "genshin", target: [42, 7], enabled: true, commentary: ["roast", "helpful"],
   })));
 });
 

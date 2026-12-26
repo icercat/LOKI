@@ -2,6 +2,30 @@
 //! event independently before it can become a spoken line.
 type Event = (&'static str, &'static str, &'static str);
 
+// These labels are also checked by a separate yes/no pass. Avoid treating a
+// banner portrait, an inventory grid or combat effects as newly acquired items.
+const BANNER: Event = (
+    "pull banner with 1/10 pull buttons or a currency confirmation dialog, no results",
+    "還在看池子，先看清楚是哪一池。",
+    "我在旁邊看，你慢慢選。",
+);
+const REVEAL: Event = (
+    "one newly acquired pull item with name and stars on a reveal screen",
+    "單張結果出來了，看看這張！",
+    "揭曉了，這張是你在等的嗎？",
+);
+const SUMMARY: Event = (
+    "multi-pull results with several separate reward cards and rarity stars",
+    "整排結果出來了，先看高星的那幾張。",
+    "這排裡面，你最喜歡哪一張？",
+);
+
+const QUEST: Event = (
+    "a quest dialogue changes with a legible speaker name, objective or location",
+    "這段對話有線索耶，先聽聽看。",
+    "這句話好像值得多看一眼。",
+);
+
 pub(super) fn vocabulary(id: &str) -> Option<(&'static str, &'static [Event])> {
     let result: (&str, &[Event]) = match id {
         "mc" => (
@@ -114,9 +138,47 @@ pub(super) fn vocabulary(id: &str) -> Option<(&'static str, &'static [Event])> {
                 ),
             ],
         ),
+        "genshin" => (
+            "Genshin Impact",
+            &[
+                SUMMARY,
+                REVEAL,
+                BANNER,
+                QUEST,
+                (
+                    "a Wish animation with a meteor trail in a swirling sky before the reveal",
+                    "流星來了，等它落地再揭曉。",
+                    "這顆流星讓我也跟著緊張了。",
+                ),
+                (
+                    "a character gliding with wings open",
+                    "風之翼都打開了，空中視野真好。",
+                    "這段路用飛的，派蒙應該很熟。",
+                ),
+                (
+                    "a chest lid opens and loot appears",
+                    "寶箱開了，看看裡面有什麼。",
+                    "旅行者又多了一筆旅費。",
+                ),
+                (
+                    "the word Vaporize or 蒸發 over an enemy in battle",
+                    "這下蒸發，水火配合得真好。",
+                    "這鍋開了，蒸氣都冒出來了。",
+                ),
+            ],
+        ),
         "hsr" => (
             "崩壞：星穹鐵道",
             &[
+                SUMMARY,
+                REVEAL,
+                BANNER,
+                QUEST,
+                (
+                    "a Warp ticket entering the slot or the Warp Express door opening in the pull animation",
+                    "車門要開了，等結果亮出來。",
+                    "帕姆，這次載了什麼來？",
+                ),
                 (
                     "a character shoots at an enemy from a distance",
                     "這個距離出手，挺會挑位置喔。",
@@ -152,4 +214,32 @@ pub(super) fn vocabulary(id: &str) -> Option<(&'static str, &'static [Event])> {
         _ => return None,
     };
     Some(result)
+}
+
+pub(super) fn is_quest(event: &str) -> bool {
+    event == QUEST.0
+}
+
+pub(super) fn is_preview(event: &str) -> bool {
+    event == BANNER.0
+}
+
+pub(super) fn is_reward(event: &str) -> bool {
+    event == REVEAL.0 || event == SUMMARY.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_games_separate_previews_from_single_and_batch_results() {
+        for id in ["hsr", "genshin"] {
+            let (_, events) = vocabulary(id).unwrap();
+            assert_eq!(events.iter().filter(|event| is_reward(event.0)).count(), 2);
+            assert_eq!(events.iter().filter(|event| is_preview(event.0)).count(), 1);
+            assert!(!is_reward(BANNER.0));
+            assert!(events.len() < 23, "X is reserved for no event");
+        }
+    }
 }

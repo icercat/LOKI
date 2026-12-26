@@ -29,19 +29,35 @@ fn pointer_on((x, y): (f64, f64), reported: f64, scale: f64) -> (f64, f64) {
 
 /// The screen the pointer is on, or else the main one.
 pub fn monitor_in_use(app: &AppHandle) -> Option<Monitor> {
-    let primary = app.primary_monitor().ok()?;
-    let found = app.cursor_position().ok().and_then(|at| {
-        let main_scale = primary.as_ref().map_or(1.0, Monitor::scale_factor);
-        app.available_monitors().ok()?.into_iter().find(|monitor| {
-            let point = if cfg!(target_os = "macos") {
-                pointer_on((at.x, at.y), main_scale, monitor.scale_factor())
-            } else {
-                (at.x, at.y)
-            };
-            holds(monitor, point)
-        })
-    });
-    found.or(primary)
+    monitor_and_pointer(app)
+        .ok()
+        .flatten()
+        .map(|(monitor, _)| monitor)
+        .or_else(|| app.primary_monitor().ok().flatten())
+}
+
+pub(crate) type Pointer = (Monitor, (f64, f64));
+
+/// Sample the pointer once so the grab point and limits use the same display.
+pub fn monitor_and_pointer(app: &AppHandle) -> tauri::Result<Option<Pointer>> {
+    let at = app.cursor_position()?;
+    let primary = app.primary_monitor()?;
+    let main_scale = primary.as_ref().map_or(1.0, Monitor::scale_factor);
+    let point = |monitor: &Monitor| {
+        if cfg!(target_os = "macos") {
+            pointer_on((at.x, at.y), main_scale, monitor.scale_factor())
+        } else {
+            (at.x, at.y)
+        }
+    };
+    let found = app
+        .available_monitors()?
+        .into_iter()
+        .find(|m| holds(m, point(m)));
+    Ok(found.or(primary).map(|monitor| {
+        let cursor = point(&monitor);
+        (monitor, cursor)
+    }))
 }
 
 /// Moves and sizes a window in the pixels of the screen it is going to, whose

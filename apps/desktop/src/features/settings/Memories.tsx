@@ -6,6 +6,9 @@ import type { Memory } from "../../protocol/Memory";
 import type { ServerMessage } from "../../protocol/ServerMessage";
 import { notify, request, useLoki } from "../../state/store";
 import { Icon } from "../../ui/Icon";
+import { isDesktop } from "../../lib/platform";
+import { ImportMemory } from "./ImportMemory";
+import { serverCall } from "./HostForms";
 import { DreamSection } from "./DreamSection";
 
 /** How many changes are shown at first. */
@@ -22,6 +25,9 @@ interface Props {
 export function Memories({ dream, onApplied }: Props) {
   const [known, setKnown] = useState<Known | null>(null);
   const [isLong, setLong] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [result, setResult] = useState("");
+  const session = useLoki((state) => state.session);
   const dreams = useLoki((state) => state.dreams.count);
   const link = useLoki((state) => state.link);
   const refresh = useCallback(async () => {
@@ -45,12 +51,52 @@ export function Memories({ dream, onApplied }: Props) {
   const undo = (id: string) =>
     act({ type: "dream.undo", data: { change_id: id } }, "這項更改已經無法復原");
 
+  const importGame = async (id: string, name: string) => {
+    setImporting(true);
+    setResult("");
+    try {
+      const { added } = await serverCall<{ added: number }>("game_memory", id);
+      setResult(added ? `${name}已新增 ${added} 則記憶。` : `${name}的記憶已收錄。`);
+    } catch (error) {
+      setResult(String(error));
+    } finally {
+      await refresh().catch(() => undefined);
+      setImporting(false);
+    }
+  };
+
   if (!known) return null;
   const conflicts = known.changes.filter(({ kind }) => kind === "conflict");
   const tidied = known.changes.filter(({ kind }) => kind !== "conflict");
   return (
     <>
       <DreamSection saved={dream} canDream={known.can_dream} onApplied={onApplied} />
+      {isDesktop && known.source && link === "online" && (
+        <ImportMemory key={session?.url} known={known.items.map((item) => item.text)} refresh={refresh} />
+      )}
+      {known.source && (
+        <section className="settings-section" aria-labelledby="game-notes">
+          <h3 id="game-notes" className="settings-heading">遊戲記憶</h3>
+          <p className="setting-note">外觀筆記可單獨匯入。主線含劇透。主機上的裝置共用這些記憶，可在「記住的事」逐則刪除。使用外部嵌入服務時會送出筆記文字。</p>
+          <div className="rows">
+            {([
+              ["hsr-portraits", "星穹鐵道角色外觀", "4.6～4.8 新角與知更鳥・晴歌，共 5 人"],
+              ["hsr", "星穹鐵道主線", "4.8，3 則"],
+              ["genshin", "原神主線", "7.3，3 則"],
+            ] as const).map(([id, name, detail]) => (
+              <div key={id} className="setting-row">
+                <div>
+                  <p className="setting-name">{name}</p>
+                  <p className="setting-note">{detail}</p>
+                </div>
+                <button type="button" className="button button-small" disabled={importing}
+                  aria-label={`匯入${name}`} onClick={() => void importGame(id, name)}>匯入記憶</button>
+              </div>
+            ))}
+          </div>
+          {result && <p className="setting-note" role="status">{result}</p>}
+        </section>
+      )}
       {conflicts.length > 0 && (
         <section className="settings-section" aria-labelledby="conflicts-heading">
           <h3 className="settings-heading" id="conflicts-heading">

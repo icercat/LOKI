@@ -191,6 +191,22 @@ function AvatarSettingsRows({ saved }: { saved: AvatarSettings }) {
         {avatar.shown && (
           <div className="setting-row">
             <div>
+              <p className="setting-name" id="avatar-bounded">限制在螢幕內</p>
+              <p className="setting-note">走動或拖曳時，角色和對話泡泡會停在桌面邊緣。可拖到其他螢幕。</p>
+            </div>
+            <button
+              type="button"
+              className="switch"
+              role="switch"
+              aria-checked={avatar.bounded ?? true}
+              aria-labelledby="avatar-bounded"
+              onClick={() => void change({ ...avatar, bounded: !(avatar.bounded ?? true) })}
+            />
+          </div>
+        )}
+        {avatar.shown && (
+          <div className="setting-row">
+            <div>
               <p className="setting-name" id="avatar-pranks">惡作劇影像</p>
               <p className="setting-note">Loki 主動搭話時，偶爾讓角色所在的整個螢幕反色 2 秒。使用本機快照，滑鼠可穿透。</p>
               {avatar.pranks && (

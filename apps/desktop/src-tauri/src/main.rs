@@ -10,7 +10,9 @@ mod files;
 mod helpers;
 mod memory;
 use loki_server::forms::model;
+mod cli;
 mod nearby;
+mod notes;
 mod pet;
 mod place;
 mod prefs;
@@ -54,7 +56,7 @@ fn hide_avatar(app: &AppHandle) {
         let shell = app.state::<Mutex<Shell>>();
         let prefs::AvatarPrefs { size, roams, .. } = shell.lock().await.avatar();
         if let Err(problem) =
-            commands::set_avatar(app.clone(), shell, false, size, roams, None).await
+            commands::set_avatar(app.clone(), shell, false, size, roams, None, None).await
         {
             tracing::warn!(%problem, "the avatar stayed");
         }
@@ -75,6 +77,7 @@ fn toggle_avatar(app: &AppHandle, prank: bool) {
             now.size,
             if prank { now.roams } else { !now.roams },
             prank.then_some(!now.pranks),
+            None,
         )
         .await;
         if prank && !now.pranks && done.is_ok() {
@@ -102,6 +105,9 @@ fn toggle_watch(app: &AppHandle) {
 }
 
 fn main() {
+    if let Some(code) = cli::run() {
+        std::process::exit(code);
+    }
     tracing_subscriber::fmt().init();
 
     let app = tauri::Builder::default()
@@ -120,6 +126,12 @@ fn main() {
                 .map(PathBuf::from)
                 .or_else(loki_server::default_data_dir)
                 .ok_or("this system has no folder for app data")?;
+            let pictures = archive::Archive(data_dir.clone());
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(error) = pictures.enforce_limit() {
+                    tracing::warn!(%error, "could not trim remark pictures");
+                }
+            });
             app.manage(archive::Archive(data_dir.clone()));
             app.manage(telemetry::Usage::new(data_dir.clone()));
             let mut shell = Shell::new(data_dir);
@@ -203,6 +215,7 @@ fn main() {
                         now.size,
                         now.roams,
                         None,
+                        None,
                     )
                     .await
                     {
@@ -245,6 +258,7 @@ fn main() {
             startup::startup_mode,
             startup::set_startup,
             commands::session,
+            notes::pick_notes,
             commands::server_command,
             nearby::find_hosts,
             commands::use_remote_host,

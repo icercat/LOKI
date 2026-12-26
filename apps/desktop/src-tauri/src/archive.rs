@@ -1,5 +1,5 @@
 //! A private Client attachment store. Only a pending caption crosses the socket.
-//! Pictures survive restarts and are never pruned by time, count or a new capture.
+//! Evict JPEG payloads oldest first. Captions, pending delivery and scores survive.
 use std::path::PathBuf;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -8,6 +8,7 @@ use serde::Serialize;
 use tauri::State;
 use uuid::Uuid;
 
+const PICTURE_LIMIT: i64 = 1024 * 1024 * 1024;
 const JPEG: &str = "data:image/jpeg;base64,";
 
 pub struct Archive(pub PathBuf);
@@ -52,15 +53,64 @@ impl Archive {
             .and_then(|encoded| STANDARD.decode(encoded).ok())
             .ok_or("無法讀取主動搭話的截圖")?;
         std::fs::create_dir_all(&self.0).map_err(|e| e.to_string())?;
-        let id = format!("remark-{}", Uuid::new_v4().simple());
-        self.open()
-            .and_then(|db| {
-                db.execute(
-                    "INSERT INTO pictures (id,host,pending,jpeg,score,threshold) VALUES (?,?,?,?,?,?)",
-                    params![id, host, text, jpeg, report.score, report.threshold],
-                )
-            })
-            .map_err(|e| e.to_string())?;
+        self.save(host, text, &jpeg, report, PICTURE_LIMIT)
+            .map_err(|e| e.to_string())
+    }
+
+    fn save(
+        &self,
+        host: &str,
+        text: &str,
+        jpeg: &[u8],
+        report: &loki_core::slots::ScreenReport,
+        limit: i64,
+    ) -> rusqlite::Result<()> {
+        let mut db = self.open()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO pictures (id,host,pending,jpeg,score,threshold) VALUES (?,?,?,?,?,?)",
+            params![
+                format!("remark-{}", Uuid::new_v4().simple()),
+                host,
+                text,
+                jpeg,
+                report.score,
+                report.threshold
+            ],
+        )?;
+        Self::trim(&tx, limit)?;
+        tx.commit()
+    }
+
+    // SQLite reads the stored BLOB length from the record header. Only update
+    // rows outside the newest prefix, including captions still awaiting sync.
+    fn trim(db: &Connection, limit: i64) -> rusqlite::Result<()> {
+        let total: i64 = db.query_row(
+            "SELECT coalesce(sum(length(jpeg)),0) FROM pictures",
+            [],
+            |row| row.get(0),
+        )?;
+        if total > limit {
+            db.execute(
+                "UPDATE pictures SET jpeg=x'' WHERE rowid IN (
+                     SELECT rowid FROM (
+                         SELECT rowid, sum(length(jpeg)) OVER (ORDER BY rowid DESC) AS bytes
+                         FROM pictures WHERE length(jpeg)>0
+                     ) WHERE bytes>?
+                 )",
+                [limit],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn enforce_limit(&self) -> rusqlite::Result<()> {
+        if self.0.join("remark-pictures.sqlite3").is_file() {
+            let mut db = self.open()?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            Self::trim(&tx, PICTURE_LIMIT)?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -94,7 +144,10 @@ impl Archive {
                 params![host, id, thread],
                 |row| {
                     Ok(Attachment {
-                        jpeg: format!("{JPEG}{}", STANDARD.encode(row.get::<_, Vec<u8>>(0)?)),
+                        jpeg: match row.get::<_, Vec<u8>>(0)? {
+                            bytes if bytes.is_empty() => String::new(),
+                            bytes => format!("{JPEG}{}", STANDARD.encode(bytes)),
+                        },
                         score: row.get(1)?,
                         threshold: row.get(2)?,
                     })
@@ -202,6 +255,61 @@ pub async fn forget_remarks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cap_keeps_the_newest_whole_images_across_hosts_and_preserves_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = Archive(dir.path().into());
+        let report = loki_core::slots::ScreenReport {
+            score: Some(6),
+            threshold: Some(4),
+            ..Default::default()
+        };
+        let manual = dir.path().join("manual.jpg");
+        std::fs::write(&manual, b"personal").unwrap();
+        archive.save("one", "first", b"abc", &report, 8).unwrap();
+        archive.save("two", "second", b"12345", &report, 8).unwrap();
+        let first = archive.pending("one").unwrap().remove(0);
+        archive.bind("one", &first.id, "remarks-a").unwrap();
+        assert!(
+            !archive
+                .picture("one", &first.id, "remarks-a")
+                .unwrap()
+                .unwrap()
+                .jpeg
+                .is_empty()
+        );
+        archive.save("one", "third", b"6789", &report, 8).unwrap();
+        let old = archive
+            .picture("one", &first.id, "remarks-a")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (old.jpeg.as_str(), old.score, old.threshold),
+            ("", Some(6), Some(4))
+        );
+        let second = archive.pending("two").unwrap().remove(0);
+        assert_eq!(second.text, "second");
+        archive.bind("two", &second.id, "remarks-b").unwrap();
+        assert!(
+            archive
+                .picture("two", &second.id, "remarks-b")
+                .unwrap()
+                .unwrap()
+                .jpeg
+                .is_empty()
+        );
+        let db = archive.open().unwrap();
+        assert_eq!(
+            db.query_row("SELECT sum(length(jpeg)) FROM pictures", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            4
+        );
+        Archive::trim(&db, 3).unwrap();
+        assert_eq!(archive.pending("one").unwrap()[0].text, "third");
+        assert_eq!(std::fs::read(manual).unwrap(), b"personal");
+    }
 
     #[test]
     fn photos_survive_restarts_and_only_the_deleted_thread_loses_them() {

@@ -508,6 +508,7 @@ pub fn read_commentary<'de, D: serde::Deserializer<'de>>(
 /// What is on the screen right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Glimpse {
+    pub game_title: String,
     pub lively: bool,
     pub threshold: Option<u32>,
     pub audience: Option<String>,

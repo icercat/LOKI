@@ -46,12 +46,12 @@ export function RemarkPicture({ turn }: { turn: TurnView }) {
   return (
     <div className="remark-attachment" ref={root}>
       <time className="said-at">主動搭話 · {clock(turn.created_at)}{photo?.score != null && ` · ${photo.score} / 10 分 · 門檻 ${photo.threshold ?? "未知"}`}</time>
-      {problem ? <span>無法讀取本機截圖</span> : photo === null ? <span>截圖保留在原本的電腦上</span> : (
+      {problem ? <span>無法讀取本機截圖</span> : photo === null ? <span>截圖保留在原本的電腦上</span> : photo?.jpeg === "" ? <span>截圖已依 1 GiB 容量上限清理</span> : (
         <button type="button" disabled={!photo} className="remark-photo" aria-label="放大當時的截圖" onClick={() => setLarge(true)}>
           {photo && <img alt="主動搭話時的截圖" src={photo.jpeg} />}
         </button>
       )}
-      {large && photo && (
+      {large && photo?.jpeg && (
         <Dialog label="主動搭話時的截圖" className="remark-dialog" onClose={() => setLarge(false)}>
           <button type="button" className="button button-small" onClick={() => setLarge(false)}>關閉</button>
           <img src={photo.jpeg} alt="當時的完整截圖" />

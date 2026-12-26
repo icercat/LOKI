@@ -125,6 +125,7 @@ export interface AvatarSettings {
   size: number;
   /** Whether it walks about by itself. */
   roams: boolean;
+  bounded?: boolean;
   pranks?: boolean;
 }
 
@@ -210,6 +211,7 @@ export interface FoundHost {
 }
 
 /** Takes a second and a half. Rejects with a message to show. */
+export const pickNotes = () => invoke<string[] | null>("pick_notes");
 export const findHosts = () => invoke<FoundHost[]>("find_hosts");
 export const serverCommand = (line: string) =>
   invoke<[string, Session | null]>("server_command", { line });
@@ -288,14 +290,15 @@ export const pickFolder = () => invoke<string | null>("pick_folder");
 export const examineReviewer = () =>
   invoke<{ exam: Exam; session: Session }>("examine_reviewer");
 export const previewPrank = () => invoke<void>("preview_prank");
-export const setAvatar = ({ shown, size, roams, pranks }: AvatarSettings) =>
-  invoke<AvatarSettings>("set_avatar", { shown, size, roams, pranks });
+export const setAvatar = ({ shown, size, roams, pranks, bounded }: AvatarSettings) =>
+  invoke<AvatarSettings>("set_avatar", { shown, size, roams, pranks, bounded });
 export const gameWindows = () => invoke<Array<[[number, number], string]>>("game_windows");
 export const setWatch = (watch: WatchSettings) => invoke<WatchSettings>("set_watch", { watch });
 export const lookNow = () => invoke<Look>("look_now");
 
 /** A picture of the screen for the model of a remote host. */
 export interface LookErrand {
+  game_title?: string;
   lively?: boolean;
   threshold?: number;
   commentary?: WatchSettings["commentary"];

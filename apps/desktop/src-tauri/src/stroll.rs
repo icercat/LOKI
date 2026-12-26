@@ -136,6 +136,7 @@ pub fn set_off(app: &AppHandle, share: f64) -> Option<Outing> {
     };
     let course = plan(foot, ground, height, share)?;
     let size = window.outer_size().ok()?;
+    let bounds = stand.bounded().then(|| avatar::Bounds::of(&monitor));
     let outing = stand.begin_outing();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -148,6 +149,8 @@ pub fn set_off(app: &AppHandle, share: f64) -> Option<Outing> {
             let foot = course.at(elapsed);
             let at =
                 PhysicalPosition::new(foot.0 - size.width as i32 / 2, foot.1 - size.height as i32);
+            let at = bounds.map_or(at, |area| area.constrain(at, size));
+            let foot = (at.x + size.width as i32 / 2, at.y + size.height as i32);
             // Somebody else has the say once the outing was called off.
             let is_on = stand.step(outing, foot, (at.x, at.y), || {
                 place::shift(&window, at, scale)

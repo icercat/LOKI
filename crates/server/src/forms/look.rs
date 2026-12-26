@@ -17,6 +17,8 @@ pub struct LookRequest {
     pub commentary: Vec<loki_core::slots::Commentary>,
     #[serde(default)]
     pub game: bool,
+    #[serde(default)]
+    pub game_title: String,
     /// A JPEG in Base64.
     pub picture: String,
     /// Legacy clients only. Used for output deduplication, never as model input.

@@ -12,6 +12,8 @@ vi.mock("./store", () => ({ request, useLoki: { getState: () => ({ session }) } 
 const { followErrands } = await import("./errands");
 const errand: LookErrand = {
   id: "e1",
+  game: true,
+  game_title: "genshin",
   url: "ws://one/v1/ws",
   picture: "abc",
   model: "",

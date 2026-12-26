@@ -418,6 +418,7 @@ async fn looks_at_pictures_and_does_side_jobs() {
         audience: None,
         commentary: Default::default(),
         game: false,
+        game_title: String::new(),
         jpeg: b"clip".to_vec(),
         said: Vec::new(),
     };

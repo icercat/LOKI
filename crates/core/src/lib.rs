@@ -5,6 +5,7 @@ pub mod attention;
 mod components;
 mod dream;
 pub mod engine;
+pub mod games;
 pub mod memory;
 mod once;
 mod review;

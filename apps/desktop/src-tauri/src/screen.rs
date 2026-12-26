@@ -325,7 +325,7 @@ pub fn game_frame(target: [u32; 2]) -> Result<Option<DynamicImage>, String> {
     }
 }
 
-pub fn recent(frames: &[DynamicImage]) -> Result<Option<Shot>, String> {
+pub fn recent(frames: &[DynamicImage], include_still: bool) -> Result<Option<Shot>, String> {
     if frames.len() != 7 {
         return Ok(None);
     }
@@ -337,7 +337,7 @@ pub fn recent(frames: &[DynamicImage]) -> Result<Option<Shot>, String> {
         return Ok(None);
     }
     let middle = key_moment(frames);
-    if a.is_like(&b) && a.is_like(&Sketch::of(&frames[middle], None)) {
+    if !include_still && a.is_like(&b) && a.is_like(&Sketch::of(&frames[middle], None)) {
         return Ok(None);
     }
     strip(&[frames[0].clone(), frames[middle].clone(), frames[6].clone()]).map(Some)
@@ -589,13 +589,16 @@ mod tests {
     fn only_an_active_sequence_yields_three_ordered_inputs() {
         let solid = |level| DynamicImage::ImageRgb8(RgbImage::from_pixel(80, 48, Rgb([level; 3])));
         let mut frames = vec![solid(100); 7];
-        assert!(recent(&frames[..6]).unwrap().is_none());
-        assert!(recent(&frames).unwrap().is_none());
+        assert!(recent(&frames[..6], false).unwrap().is_none());
+        assert!(recent(&frames, false).unwrap().is_none());
+        // A player can react after a result has already settled.
+        assert_eq!(recent(&frames, true).unwrap().unwrap().frames.len(), 3);
         frames[2] = solid(240);
         frames[6] = solid(0);
-        assert!(recent(&frames).unwrap().is_none());
+        assert!(recent(&frames, true).unwrap().is_none());
+        assert!(recent(&frames, false).unwrap().is_none());
         frames[6] = solid(125);
-        let shot = recent(&frames).unwrap().unwrap();
+        let shot = recent(&frames, false).unwrap().unwrap();
         assert_eq!(shot.frames.len(), 3);
         for (input, expected) in shot.frames.iter().zip([100, 240, 125]) {
             let decoded = image::load_from_memory(input).unwrap().to_luma8();

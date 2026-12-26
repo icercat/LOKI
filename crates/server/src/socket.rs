@@ -244,7 +244,8 @@ impl Connection {
                                 continue;
                             }
                             if let ClientMessage::SettingsForm { action, value } = envelope.message {
-                                let own_memory = action == "remark_memory" && peer.origin() == Origin::Host;
+                                let own_memory = matches!(action.as_str(), "remark_memory" | "game_memory" | "memory_import")
+                                    && peer.origin() == Origin::Host;
                                 if !own_memory && !peer.can_configure(&self.state) {
                                     self.send(id, error("forbidden", "settings access required")).await?;
                                     continue;

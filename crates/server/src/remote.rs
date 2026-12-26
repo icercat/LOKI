@@ -210,6 +210,7 @@ async fn look(state: &HostState, config: &HostConfig, value: Value) -> Result<Va
         audience: request.game.then(crate::audience::live).flatten(),
         commentary: request.commentary,
         game: request.game,
+        game_title: request.game_title,
         jpeg,
         said: request.said,
     };
@@ -254,6 +255,26 @@ pub(crate) async fn form(state: &HostState, action: &str, value: Value) -> Resul
     let config = HostConfig::load(folder).map_err(failed)?;
     match action {
         "read" => snapshot(folder, &config),
+        "game_memory" | "memory_import" => {
+            let memories = state.engine.memories().ok_or("請先開啟主機記憶功能")?;
+            let mut notes: Vec<String> = if action == "game_memory" {
+                let game = value.as_str().ok_or("請選擇遊戲")?;
+                loki_core::games::memory_notes(game).ok_or("找不到指定的遊戲筆記")?
+            } else {
+                decode(value)?
+            };
+            if !(1..=100).contains(&notes.len()) {
+                return Err("每次可匯入 1 到 100 則記憶".into());
+            }
+            for note in &mut notes {
+                *note = note.trim().to_owned();
+                if note.is_empty() || note.contains('\0') || note.chars().count() > 500 {
+                    return Err("每則記憶須為 1 到 500 字，請檢查內容".into());
+                }
+            }
+            let added = memories.import_facts(&notes).await.map_err(failed)?;
+            Ok(json!({"added": added, "skipped": notes.len() - added}))
+        }
         "remark_memory" => {
             let memories = state.engine.memories();
             let mut enabled = config.reply.remember_remarks;

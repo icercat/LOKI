@@ -11,6 +11,17 @@ Updated: 2026-12-26
 - Every reply keeps its trace: timing, the exact prompt, the response, or where and why it failed.
 - Several devices can share one conversation over the LAN, each with its own revocable token.
 
+## 4.0 規劃
+
+- [ ] 聊天訊息與桌面角色氣泡顯示自然的繁體中文，朗讀使用日文。兩者傳達相同的意思、情緒和笑點，保留角色口吻。先以日語母語者在當下會說的方式寫台詞，再用自然的繁中表達同一件事。兩種語言的語序與停頓可各自調整，取捨時優先讓日文說得流暢。
+
+## 0.3.13
+
+- 主動搭話在每台 Client 的專用資料庫保存截圖，啟動與寫入時把 JPEG 合計限制在 1 GiB 內。超過時從最舊的整張圖片開始移除，保留分數、門檻、待送文字與對話。
+- 桌面角色可切換「限制在螢幕內」，預設開啟。拖曳、走動與還原位置時依螢幕的工作範圍調整。
+- 主機管理裝置可將 Client 上的 TXT、Markdown 及 JSON 預覽並勾選後匯入主機記憶。安裝版桌面程式支援 CLI 查詢狀態、列出記憶和預覽或匯入檔案。
+- 《星穹鐵道》和《原神》遊戲畫面能參照主線和抽卡判讀筆記，另附星鐵近期角色外觀資料。實際辨識率仍取決於影像及選用的模型。
+
 ## 0.3.12 implementation notes
 
 - 「喂 Loki」可單獨安裝 Client 語音辨識元件並保留 ChatGPT 手動聽寫。暫時辨識失敗不改寫開關，麥克風離線可以重啟。

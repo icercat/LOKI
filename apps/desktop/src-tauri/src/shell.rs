@@ -37,11 +37,11 @@ const DEV_ORIGIN: &str = "http://localhost:1420";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Session {
-    mode: Mode,
-    url: String,
-    token: String,
-    device_name: String,
-    error: Option<String>,
+    pub mode: Mode,
+    pub url: String,
+    pub token: String,
+    pub device_name: String,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

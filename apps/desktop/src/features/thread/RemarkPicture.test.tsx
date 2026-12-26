@@ -32,3 +32,12 @@ it("loads only this device's attachment, showing the saved score and enlarged pi
   fireEvent.click(screen.getByText("關閉"));
   expect(screen.queryByAltText("當時的完整截圖")).toBeNull();
 });
+
+it("keeps the score when the oldest photo was cleared for space", async () => {
+  vi.stubGlobal("IntersectionObserver", undefined);
+  invoke.mockResolvedValueOnce({ jpeg: "", score: 5, threshold: 3 });
+  render(<RemarkPicture turn={turn} />);
+  await screen.findByText("截圖已依 1 GiB 容量上限清理");
+  expect(screen.getByText(/5 \/ 10 分/)).toBeTruthy();
+  expect(screen.queryByRole("button")).toBeNull();
+});

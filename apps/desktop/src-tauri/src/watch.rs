@@ -94,6 +94,7 @@ struct Errand {
     threshold: u32,
     commentary: Vec<loki_core::slots::Commentary>,
     game: bool,
+    game_title: String,
     model: String,
     /// `None` when the user asked for this look.
     service: Option<String>,
@@ -264,7 +265,14 @@ async fn follow_game(app: &AppHandle, prefs: WatchPrefs, target: [u32; 2]) {
                 cue = None;
                 next = now + Duration::from_secs(10);
                 let recent = frames.drain(..).collect::<Vec<_>>();
-                match tauri::async_runtime::spawn_blocking(move || screen::recent(&recent)).await {
+                // A shout can come after the player has paused on the results page.
+                let include_still =
+                    called && loki_core::games::draw_rules(&prefs.game_title).is_some();
+                match tauri::async_runtime::spawn_blocking(move || {
+                    screen::recent(&recent, include_still)
+                })
+                .await
+                {
                     Ok(Ok(None)) => continue,
                     Ok(result) => result,
                     Err(_) => Err("無法處理遊戲畫面".into()),
@@ -626,6 +634,7 @@ async fn glance(
                 said: Vec::new(),
                 commentary,
                 game: prefs.game,
+                game_title: prefs.game_title.clone(),
             };
             let remark = onlooker.observe(&glimpse).await;
             remark.map_err(|error| explain(&error))
@@ -643,6 +652,7 @@ async fn glance(
                 picture: encoded,
                 commentary,
                 game: prefs.game,
+                game_title: prefs.game_title.clone(),
                 model,
                 service: (!is_asked_for).then_some(service),
             };

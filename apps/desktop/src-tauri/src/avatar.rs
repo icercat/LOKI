@@ -41,6 +41,7 @@ struct Standing {
     /// Where this module last put the window. Any other place is a drag.
     put: Option<(i32, i32)>,
     has_bubble: bool,
+    bounded: bool,
     size: u32,
     /// The walk under way, if any, and how many there were.
     outing: Option<u64>,
@@ -56,6 +57,10 @@ impl Stand {
 
     pub fn place(&self) -> Option<(i32, i32)> {
         self.with(|standing| standing.foot)
+    }
+
+    pub fn bounded(&self) -> bool {
+        self.with(|standing| standing.bounded)
     }
 
     /// Its foot and its height, when it may go somewhere now.
@@ -167,6 +172,7 @@ pub fn show(app: &AppHandle, prefs: AvatarPrefs) -> tauri::Result<()> {
         let stand = app.state::<Stand>();
         stand.with(|standing| {
             standing.size = prefs.size;
+            standing.bounded = prefs.bounded;
             standing.outing = None;
         });
         fit(&window, &stand)?;
@@ -175,6 +181,7 @@ pub fn show(app: &AppHandle, prefs: AvatarPrefs) -> tauri::Result<()> {
     let standing = Standing {
         foot: prefs.place,
         size: prefs.size,
+        bounded: prefs.bounded,
         ..Standing::default()
     };
     let size = extent(standing);
@@ -253,12 +260,79 @@ pub fn set_bubble(app: &AppHandle, has_bubble: bool) -> tauri::Result<()> {
     }
 }
 
+/// Physical work area, excluding the taskbar or dock. A window too large
+/// for a dimension stays aligned with the start of that dimension.
+#[derive(Clone, Copy)]
+pub struct Bounds {
+    start: PhysicalPosition<i32>,
+    room: PhysicalSize<u32>,
+}
+
+impl Bounds {
+    pub fn of(monitor: &tauri::Monitor) -> Self {
+        let area = monitor.work_area();
+        Self {
+            start: area.position,
+            room: area.size,
+        }
+    }
+
+    pub fn constrain(
+        self,
+        at: PhysicalPosition<i32>,
+        size: PhysicalSize<u32>,
+    ) -> PhysicalPosition<i32> {
+        let limit = |value: i32, start: i32, room: u32, length: u32| {
+            value.clamp(
+                start,
+                start.saturating_add_unsigned(room.saturating_sub(length)),
+            )
+        };
+        PhysicalPosition::new(
+            limit(at.x, self.start.x, self.room.width, size.width),
+            limit(at.y, self.start.y, self.room.height, size.height),
+        )
+    }
+}
+
+/// Follow the pointer across displays, keeping the complete window on one of them.
+pub fn drag_inside(window: &WebviewWindow, x: f64, y: f64) -> tauri::Result<()> {
+    let app = window.app_handle();
+    let Some((monitor, cursor)) = place::monitor_and_pointer(app)? else {
+        return Ok(());
+    };
+    let scale = monitor.scale_factor();
+    let at = PhysicalPosition::new(
+        (cursor.0 - x * scale).round() as i32,
+        (cursor.1 - y * scale).round() as i32,
+    );
+    let stand = window.state::<Stand>();
+    let standing = stand.with(|standing| *standing);
+    let size: PhysicalSize<u32> = extent(standing).to_physical(scale);
+    let at = Bounds::of(&monitor).constrain(at, size);
+    stand.with(|standing| {
+        standing.dragged = Some(Instant::now());
+        standing.foot = Some((at.x + size.width as i32 / 2, at.y + size.height as i32));
+        standing.put = Some((at.x, at.y));
+    });
+    if window.scale_factor()? != scale {
+        return place::put(window, at, size, scale);
+    }
+    place::shift(window, at, scale)
+}
+
 /// Sizes the window around the character's foot, kept on its screen.
 fn fit(window: &WebviewWindow, stand: &Stand) -> tauri::Result<()> {
     let standing = stand.with(|standing| *standing);
-    let monitor = standing
+    let mut monitor = standing
         .foot
         .and_then(|(x, y)| place::monitor_at(window.app_handle(), x, y - 40));
+    if standing.bounded && monitor.is_none() {
+        monitor = window.current_monitor()?;
+        if monitor.is_none() {
+            monitor = window.primary_monitor()?;
+        }
+    }
     // The scale of the screen it is going to, not the one it is on.
     let scale = match &monitor {
         Some(monitor) => monitor.scale_factor(),
@@ -268,14 +342,24 @@ fn fit(window: &WebviewWindow, stand: &Stand) -> tauri::Result<()> {
     if let Some((x, y)) = standing.foot {
         let mut left = x - size.width as i32 / 2;
         let mut top = y - size.height as i32;
-        if let Some(monitor) = &monitor {
+        if let Some(monitor) = &monitor
+            && standing.bounded
+        {
+            let at = Bounds::of(monitor).constrain(PhysicalPosition::new(left, top), size);
+            (left, top) = (at.x, at.y);
+        } else if let Some(monitor) = &monitor {
             let start = monitor.position();
             let end = start.x + monitor.size().width as i32 - size.width as i32;
             left = left.min(end).max(start.x);
             // The bubble carries the buttons, so it must stay in sight.
             top = top.max(monitor.work_area().position.y);
         }
-        stand.with(|standing| standing.put = Some((left, top)));
+        stand.with(|standing| {
+            standing.put = Some((left, top));
+            if standing.bounded {
+                standing.foot = Some((left + size.width as i32 / 2, top + size.height as i32));
+            }
+        });
         return place::put(window, PhysicalPosition::new(left, top), size, scale);
     }
     window.set_size(size)
@@ -353,4 +437,27 @@ pub fn shade(app: &AppHandle) -> Option<[f32; 4]> {
         across(x + size.width / 2.0),
         down(y),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_entire_window_inside_a_secondary_work_area() {
+        let bounds = Bounds {
+            start: PhysicalPosition::new(-1920, -300),
+            room: PhysicalSize::new(1920, 1040),
+        };
+        let bubble = PhysicalSize::new(390, 423);
+        let point = PhysicalPosition::new;
+        assert_eq!(
+            bounds.constrain(point(-2200, -400), bubble),
+            point(-1920, -300)
+        );
+        assert_eq!(bounds.constrain(point(10, 880), bubble), point(-390, 317));
+        assert_eq!(bounds.constrain(point(-700, 50), bubble), point(-700, 50));
+        let huge = PhysicalSize::new(2000, 1100);
+        assert_eq!(bounds.constrain(point(-100, 10), huge), bounds.start);
+    }
 }

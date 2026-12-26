@@ -457,12 +457,14 @@ pub async fn set_avatar(
     size: u32,
     roams: bool,
     pranks: Option<bool>,
+    bounded: Option<bool>,
 ) -> Result<AvatarPrefs, String> {
     let mut shell = shell.lock().await;
     let place = app.state::<avatar::Stand>().place();
     let prefs = AvatarPrefs {
         shown,
         roams,
+        bounded: bounded.unwrap_or(shell.avatar().bounded),
         pranks: shown && pranks.unwrap_or(shell.avatar().pranks),
         size: size.clamp(*avatar::SIZES.start(), *avatar::SIZES.end()),
         place: place.or(shell.avatar().place),
@@ -497,7 +499,11 @@ pub async fn avatar_drag(window: tauri::WebviewWindow, x: f64, y: f64) -> Result
     if window.label() != "avatar" || !x.is_finite() || !y.is_finite() {
         return Err("invalid avatar drag".into());
     }
-    window.state::<avatar::Stand>().halt();
+    let stand = window.state::<avatar::Stand>();
+    stand.halt();
+    if stand.bounded() {
+        return avatar::drag_inside(&window, x, y).map_err(|error| error.to_string());
+    }
     let cursor = window
         .cursor_position()
         .map_err(|error| error.to_string())?;

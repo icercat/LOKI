@@ -21,13 +21,14 @@ interface Props {
   height: number;
   /** Whether it may walk about. */
   roams: boolean;
+  bounded?: boolean;
   isWatching: boolean;
   /** The last glance at the screen that led to a remark. */
   look: Look | null;
   onAnswer(allow: boolean): Promise<void>;
 }
 
-export function Avatar({ studio = false, activity, height, roams, isWatching, look, onAnswer }: Props) {
+export function Avatar({ studio = false, activity, height, roams, bounded = true, isWatching, look, onAnswer }: Props) {
   const { theme, character } = useTheme();
   const { turn, gesture, dream } = activity;
   const [played, setPlayed] = useState<Activity["gesture"]>(null);
@@ -62,7 +63,7 @@ export function Avatar({ studio = false, activity, height, roams, isWatching, lo
     if (!studio) void showAvatarBubble(hasBubble).catch(console.error);
   }, [studio, hasBubble]);
 
-  const drag = useAvatarDrag(() => void openQuick().catch(console.error));
+  const drag = useAvatarDrag(() => void openQuick().catch(console.error), bounded);
 
   const [mourned, setMourned] = useState<string | null>(null);
   const current = mood(activity);

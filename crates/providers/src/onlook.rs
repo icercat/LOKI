@@ -128,7 +128,19 @@ pub(crate) fn question_about(glimpse: &Glimpse) -> String {
         ask.push_str(stats);
     }
     if glimpse.game {
-        ask.push_str("\nThree game frames run top to bottom, oldest to newest. React to a visible change, a close call, a win or a mistake. Skip menus and loading. Never invent what happened between frames.");
+        let background = loki_core::games::screen_notes(&glimpse.game_title);
+        if let Some(notes) = background {
+            ask.push_str("\n以下是背景資料，僅供核對名詞。只談畫面可確認的事，避免劇透，角色或進度不明時省略。\n");
+            ask.push_str(notes);
+        }
+        ask.push_str("\nThree game frames run top to bottom, oldest to newest. React to a visible change, a close call, a win or a mistake. Never invent what happened between frames.");
+        if background.is_some() {
+            ask.push_str("\nSkip ordinary menus, loading, banner previews and purchase confirmations. Prioritize a new Wish/Warp reveal or results screen over combat. ");
+            ask.push_str(loki_core::games::DRAW_GUIDE);
+            loki_core::games::append_portraits(&mut ask, &glimpse.game_title);
+        } else {
+            ask.push_str(" Skip menus and loading.");
+        }
     }
     if glimpse.commentary.len() > 1 {
         ask.push_str("\nThe first approach is currently preferred if it fits the moment.");
@@ -415,11 +427,24 @@ mod tests {
                 loki_core::slots::Commentary::Helpful,
             ],
             game: true,
+            game_title: "hsr".into(),
             jpeg: Vec::new(),
             said: vec!["上一局".into()],
         };
         let prompt = question_about(&glimpse);
         assert!(prompt.contains("oldest to newest"));
+        assert!(prompt.contains("星穹列車"));
+        assert!(!prompt.contains("提瓦特"));
+        assert!(prompt.contains("光錐") && prompt.contains("十連"));
+        assert!(prompt.contains("耀嘉音") && prompt.contains("白色星星髮飾"));
+        glimpse.game_title = "genshin".into();
+        let wish = question_about(&glimpse);
+        assert!(wish.contains("祈願") && !wish.contains("光錐"));
+        assert!(!wish.contains("耀嘉音"));
+        assert!(wish.contains("金光") && wish.contains("保底"));
+        glimpse.game_title = "d2".into();
+        assert!(!question_about(&glimpse).contains("抽卡"));
+        glimpse.game_title = "hsr".into();
         assert!(prompt.contains("Tease"));
         assert!(prompt.contains("concrete next step"));
         assert!(!prompt.contains("funny observation"));
@@ -428,6 +453,7 @@ mod tests {
         glimpse.commentary = Default::default();
         let normal = question_about(&glimpse);
         assert!(!normal.contains("oldest to newest"));
+        assert!(!normal.contains("星穹列車"));
         assert!(!normal.contains("Tease"));
     }
 

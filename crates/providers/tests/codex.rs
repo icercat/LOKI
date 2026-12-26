@@ -262,6 +262,7 @@ async fn glances_at_a_picture() {
         audience: None,
         commentary: Default::default(),
         game: false,
+        game_title: String::new(),
         jpeg: vec![1, 2, 3],
         said: Vec::new(),
     };

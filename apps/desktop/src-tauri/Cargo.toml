@@ -13,6 +13,8 @@ workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+futures.workspace = true
+tokio-tungstenite = "0.28"
 loki-providers.workspace = true
 loki-core.workspace = true
 loki-helpers.workspace = true

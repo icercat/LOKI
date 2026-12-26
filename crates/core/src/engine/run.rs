@@ -258,8 +258,15 @@ impl Engine {
         } else {
             budget_tokens / 10 * WORK_TENTHS
         };
+        let mut system_prompt = self.system_prompt(!tools.is_empty(), budget_tokens);
+        for notes in crate::games::chat_notes(&turn.user_text) {
+            system_prompt
+                .push_str("\n\n遊戲背景供相關提問參考。版本代表資料範圍，玩家進度以本人說法為準。主動避開後續劇透。抽卡只依結算或玩家提供的紀錄判斷，別從卡池封面或動畫猜中獎者。\n");
+            system_prompt.push_str(notes);
+        }
+        crate::games::append_chat_portraits(&mut system_prompt, &turn.user_text);
         let input = ContextInput {
-            system_prompt: self.system_prompt(!tools.is_empty(), budget_tokens),
+            system_prompt,
             history: self.history(turn).await?,
             user_message: turn.user_text.clone(),
             memories: notes_for(&turn.conversation_id, &recalled),

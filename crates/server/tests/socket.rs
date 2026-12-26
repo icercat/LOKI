@@ -801,6 +801,51 @@ async fn the_screen_is_seen_only_as_the_user_shows_it() {
 }
 
 #[tokio::test]
+async fn game_chapters_are_fixed_and_imported_once() {
+    let folder = TempDir::new().unwrap();
+    let host = start(folder.path()).await.unwrap();
+    let (mut client, _) = Client::connect(&host, OWNER).await;
+    let new_device = client.ask("device.add", json!({"name": "guest"})).await;
+    let token = new_device["data"]["token"].as_str().unwrap();
+    let (mut guest, _) = Client::connect(&host, token).await;
+    let request = json!({"action":"game_memory","value":"hsr"});
+    let denied = guest.ask("settings.form", request).await;
+    assert_eq!(denied["data"]["code"], "forbidden");
+    let import = |notes: Value| json!({"action":"memory_import","value":notes});
+    let batch = import(json!([" 偏好中文 ", "偏好中文", "常玩星穹鐵道"]));
+    let denied = guest.ask("settings.form", batch.clone()).await;
+    assert_eq!(denied["data"]["code"], "forbidden");
+    for bad in [
+        json!([]),
+        json!(["不可部分寫入", " "]),
+        json!(["字".repeat(501)]),
+        json!(vec!["x"; 101]),
+    ] {
+        assert_eq!(
+            client.ask("settings.form", import(bad)).await["type"],
+            "error"
+        );
+    }
+    for expected in [2, 0] {
+        let result = client.ask("settings.form", batch.clone()).await;
+        assert_eq!(result["data"]["value"]["added"], expected, "{result}");
+    }
+    for (game, expected) in [("hsr", 3), ("genshin", 3), ("hsr-portraits", 5)] {
+        let selection = json!({"action":"game_memory","value":game});
+        for count in [expected, 0] {
+            let saved = client.ask("settings.form", selection.clone()).await;
+            assert_eq!(saved["data"]["value"]["added"], count, "{saved}");
+        }
+    }
+    let invalid = json!({"action":"game_memory","value":"../other"});
+    let rejected = client.ask("settings.form", invalid).await;
+    assert_eq!(rejected["type"], "error");
+    let list = client.ask("memory.list", Value::Null).await;
+    assert_eq!(list["data"]["items"].as_array().unwrap().len(), 13);
+    host.stop().await;
+}
+
+#[tokio::test]
 async fn owner_can_archive_a_remark_and_control_recall_across_restarts() {
     let folder = TempDir::new().unwrap();
     let host = start(folder.path()).await.unwrap();

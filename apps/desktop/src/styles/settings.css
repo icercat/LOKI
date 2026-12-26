@@ -246,6 +246,22 @@
   overflow-y: auto;
 }
 
+.memory-preview {
+  max-height: 240px;
+  overflow: auto;
+  margin-bottom: 12px;
+}
+
+.memory-preview .setting-row {
+  justify-content: flex-start;
+  cursor: pointer;
+}
+
+.memory-preview input {
+  flex: none;
+  accent-color: var(--accent);
+}
+
 .memory-text {
   color: var(--ink);
   overflow-wrap: anywhere;
