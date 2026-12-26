@@ -121,24 +121,26 @@ impl RecentRemarks {
     }
 
     pub(crate) fn contains(&self, line: &str) -> bool {
-        Self::key(line).is_some_and(|key| {
-            self.0
-                .iter()
-                .any(|(at, previous)| *previous == key && at.elapsed() < Duration::from_secs(600))
+        Self::key(line).is_some_and(|key| self.contains_at(key, Instant::now()))
+    }
+
+    fn contains_at(&self, key: u64, now: Instant) -> bool {
+        self.0.iter().any(|(at, previous)| {
+            *previous == key && now.duration_since(*at) < Duration::from_secs(600)
         })
     }
 
-    fn accept(&mut self, line: &str, manual: bool) -> bool {
+    fn accept(&mut self, line: &str, manual: bool, now: Instant) -> bool {
         if manual {
             return true;
         }
         let Some(key) = Self::key(line) else {
             return false;
         };
-        if self.contains(line) {
+        if self.contains_at(key, now) {
             return false;
         }
-        self.0.push_back((Instant::now(), key));
+        self.0.push_back((now, key));
         if self.0.len() > REMEMBERED {
             self.0.pop_front();
         }
@@ -420,7 +422,7 @@ async fn look(
         outcome = Outcome::Quiet;
     }
     if let Outcome::Said(text) = &outcome {
-        if !seen.recent.accept(text, is_asked_for) {
+        if !seen.recent.accept(text, is_asked_for, Instant::now()) {
             debug.report.decision = Decision::Duplicate;
             outcome = Outcome::Quiet;
         } else if !is_asked_for {
@@ -848,16 +850,22 @@ mod tests {
     #[test]
     fn only_auto_remarks_enter_the_short_lived_duplicate_filter() {
         let mut recent = RecentRemarks::default();
-        assert!(recent.accept("D 槽還有 150 GB", true));
+        let start = Instant::now();
+        assert!(recent.accept("D 槽還有 150 GB", true, start));
         assert!(recent.0.is_empty());
-        assert!(recent.accept("這次跳得真準！", false));
-        assert!(!recent.accept("這次跳得真準", false));
-        assert!(recent.accept("這次跳得真準", true));
-        assert!(!recent.accept(" ... ", false));
-        recent.0[0].0 -= Duration::from_secs(601);
-        assert!(recent.accept("這次跳得真準", false));
+        assert!(recent.accept("這次跳得真準！", false, start));
+        assert!(!recent.accept("這次跳得真準", false, start));
+        assert!(recent.accept("這次跳得真準", true, start));
+        assert!(!recent.accept(" ... ", false, start));
+
+        // A fresh Windows runner may have less than ten minutes of uptime.
+        // Move the observation forward instead of backdating the recorded instant.
+        let before = start + Duration::from_secs(599);
+        let expiry = start + Duration::from_secs(600);
+        assert!(!recent.accept("這次跳得真準", false, before));
+        assert!(recent.accept("這次跳得真準", false, expiry));
         for i in 0..10 {
-            assert!(recent.accept(&i.to_string(), false));
+            assert!(recent.accept(&i.to_string(), false, expiry));
         }
         assert_eq!(recent.0.len(), REMEMBERED);
         assert!(!recent.contains("這次跳得真準"));
