@@ -18,6 +18,7 @@ mod obs;
 mod pet;
 mod place;
 mod prefs;
+mod prompt_sync;
 mod quick;
 mod startup;
 use loki_server::forms::running;
@@ -284,6 +285,7 @@ fn main() {
             commands::codex_status,
             commands::codex_sign_in,
             commands::open_data_folder,
+            prompt_sync::prompt_profile,
             commands::apply_memory,
             commands::apply_voice,
             commands::local_transcript,

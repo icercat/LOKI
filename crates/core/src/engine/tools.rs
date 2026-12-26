@@ -1,12 +1,15 @@
 //! What a turn does besides talking to the model: recall and tools.
 
-use std::sync::{Arc, atomic::Ordering};
+use std::{
+    collections::HashSet,
+    sync::{Arc, PoisonError, RwLock, atomic::Ordering},
+};
 
 use futures::future::try_join_all;
 use loki_protocol::{RecalledMemory, StepDetail, ToolOutcome, ToolRequest, TurnStatus, TurnView};
 use serde_json::Value;
 
-use super::{Engine, EngineError, Event, permit::Decision, work::Work};
+use super::{Engine, EngineError, EngineSettings, Event, permit::Decision, work::Work};
 use crate::{
     components::guide_for,
     memory::{MemoryError, Recalled, day_of},
@@ -74,27 +77,150 @@ fn written(call: &ToolCall) -> &str {
     }
 }
 
-impl Engine {
-    pub(super) fn system_prompt(&self, has_tools: bool, budget: u32) -> String {
-        let mut prompt = self.shared.settings.system_prompt.clone();
+/// Prepare what the user sees and what the tool will receive before asking.
+fn prepare_call(
+    tool: &dyn Tool,
+    request: &mut ToolRequest,
+    arguments: Value,
+) -> Result<(Value, Permission), ToolError> {
+    let permission = tool.permission(&arguments)?;
+    let arguments = match &permission {
+        Permission::User => {
+            if let Some(details) = tool.approval_details(&arguments) {
+                request.arguments = details;
+            }
+            arguments
+        }
+        // What is shown, kept and run is what was checked.
+        Permission::Both(proposal) => {
+            request.arguments = proposal.arguments(arguments);
+            request.arguments.clone()
+        }
+        Permission::Change(change) => change.arguments.clone(),
+        _ => arguments,
+    };
+    Ok((arguments, permission))
+}
+
+pub(super) struct ChatPrompt {
+    base: RwLock<Arc<str>>,
+    components: bool,
+}
+
+impl ChatPrompt {
+    pub(super) fn new(settings: EngineSettings) -> Self {
+        Self {
+            base: RwLock::new(settings.system_prompt.into()),
+            components: settings.components,
+        }
+    }
+
+    pub(super) fn set_base(&self, text: String) {
+        let mut base = self.base.write().unwrap_or_else(PoisonError::into_inner);
+        if base.as_ref() != text {
+            *base = text.into();
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> Arc<str> {
+        self.base
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(super) fn system_prompt(&self, base: &str, has_tools: bool, budget: u32) -> String {
+        let mut prompt = base.to_owned();
         // Only the day: a prompt that changes every minute could not be cached.
         prompt.push_str(&format!("\n\nToday is {}.", day_of(now_ms())));
         if has_tools {
             prompt.push(' ');
             prompt.push_str(TOOL_RULES);
         }
-        if self.shared.settings.components {
+        if self.components {
             prompt.push_str(&guide_for(budget));
         }
         prompt
+    }
+}
+
+struct Tools<'a> {
+    built_in: &'a [Arc<dyn Tool>],
+    extra: &'a RwLock<Vec<Arc<dyn Tool>>>,
+}
+
+impl Tools<'_> {
+    fn replace_extra(&self, mut tools: Vec<Arc<dyn Tool>>) {
+        // Drop the old tools after releasing the lock.
+        let mut live = self.extra.write().unwrap_or_else(PoisonError::into_inner);
+        std::mem::swap(&mut *live, &mut tools);
+    }
+
+    fn extras(&self) -> Vec<Arc<dyn Tool>> {
+        // Even spec() runs outside the lock.
+        self.extra
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn offered(&self) -> Vec<ToolSpec> {
+        let extra = self.extras();
+        let mut names = HashSet::new();
+        self.built_in
+            .iter()
+            .chain(&extra)
+            .filter_map(|tool| tool.spec())
+            .filter(|spec| names.insert(spec.name.clone()))
+            .collect()
+    }
+
+    fn named(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        let matches = |tool: &Arc<dyn Tool>| tool.spec().is_some_and(|spec| spec.name == name);
+        self.built_in
+            .iter()
+            .find(|tool| matches(tool))
+            .cloned()
+            .or_else(|| self.extras().into_iter().find(matches))
+    }
+
+    /// An approval belongs to the exact tool that requested it, even if another
+    /// extension has since taken the same name.
+    fn still_enabled(&self, name: &str, tool: &Arc<dyn Tool>) -> bool {
+        let same = |live: &Arc<dyn Tool>| Arc::ptr_eq(live, tool);
+        if self.built_in.iter().any(same) {
+            return true;
+        }
+        // A replacement can also happen while spec() runs on a snapshot.
+        self.named(name).as_ref().is_some_and(same)
+            && self
+                .extra
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(same)
+    }
+}
+
+impl Engine {
+    fn tools(&self) -> Tools<'_> {
+        Tools {
+            built_in: &self.shared.parts.tools,
+            extra: &self.shared.extra_tools,
+        }
+    }
+
+    /// Replaces the extensions shared by all clones. Pass an empty list to disable them.
+    /// Built-in tools take precedence over extensions with the same name.
+    pub fn set_extra_tools(&self, tools: Vec<Arc<dyn Tool>>) {
+        self.tools().replace_extra(tools);
     }
 
     pub(super) fn offered_tools(&self) -> Vec<ToolSpec> {
         if self.shared.model_refuses_tools.load(Ordering::Relaxed) {
             return Vec::new();
         }
-        let tools = &self.shared.parts.tools;
-        tools.iter().filter_map(|tool| tool.spec()).collect()
+        self.tools().offered()
     }
 
     pub(super) async fn recall(&self, turn: &TurnView) -> Recall {
@@ -130,11 +256,8 @@ impl Engine {
         })
     }
 
-    fn tool_for(&self, call: &ToolCall) -> Option<&Arc<dyn Tool>> {
-        let tools = &self.shared.parts.tools;
-        tools
-            .iter()
-            .find(|tool| tool.spec().is_some_and(|spec| spec.name == call.name))
+    fn tool_for(&self, call: &ToolCall) -> Option<Arc<dyn Tool>> {
+        self.tools().named(&call.name)
     }
 
     /// Whether nobody has to be asked, so that it can go on beside others.
@@ -203,20 +326,10 @@ impl Engine {
             _ if refusal.is_some() => Err(refusal.unwrap_or_default().to_owned()),
             (None, _) => Err(format!("there is no tool called {}", call.name)),
             (_, Err(error)) => Err(format!("the arguments are not valid JSON: {error}")),
-            (Some(tool), Ok(arguments)) => match tool.permission(&arguments) {
-                Ok(permission) => Ok((tool, arguments, permission)),
-                Err(error) => Err(error.to_string()),
-            },
+            (Some(tool), Ok(arguments)) => prepare_call(tool.as_ref(), &mut request, arguments)
+                .map(|(arguments, permission)| (tool, arguments, permission))
+                .map_err(|error| error.to_string()),
         };
-        let permitted = permitted.map(|(tool, arguments, permission)| match &permission {
-            // What is shown, kept and run is what was checked.
-            Permission::Both(proposal) => {
-                request.arguments = proposal.arguments(arguments);
-                (tool, request.arguments.clone(), permission)
-            }
-            Permission::Change(change) => (tool, change.arguments.clone(), permission),
-            _ => (tool, arguments, permission),
-        });
         let change = match &permitted {
             Ok((_, _, Permission::Change(change))) => Some(change.shown.clone()),
             _ => None,
@@ -238,14 +351,20 @@ impl Engine {
         let (outcome, output) = match permitted {
             Err(problem) => (ToolOutcome::Failed, problem),
             Ok((tool, arguments, permission)) => {
-                match self.decide(turn, request, permission).await? {
-                    Decision::Run => {
+                let decision = self.decide(turn, request, permission).await?;
+                match decision {
+                    Decision::Run | Decision::Look(Some(_)) => {
                         self.advance(turn, TurnStatus::RunningTool).await?;
-                        self.finish_tool(tool.call(arguments).await)
-                    }
-                    Decision::Look(Some(picture)) => {
-                        self.advance(turn, TurnStatus::RunningTool).await?;
-                        self.finish_tool(tool.look(arguments, picture).await)
+                        if !self.tools().still_enabled(&call.name, &tool) {
+                            (
+                                ToolOutcome::Failed,
+                                format!("{} was disabled or replaced", call.name),
+                            )
+                        } else if let Decision::Look(Some(picture)) = decision {
+                            self.finish_tool(tool.look(arguments, picture).await)
+                        } else {
+                            self.finish_tool(tool.call(arguments).await)
+                        }
                     }
                     Decision::Look(None) => (ToolOutcome::Failed, NOT_SHOWN.to_owned()),
                     Decision::Declined => (
@@ -283,5 +402,127 @@ impl Engine {
             }
             Err(error) => (ToolOutcome::Failed, error.to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Example(&'static str, Permission);
+
+    #[async_trait::async_trait]
+    impl Tool for Example {
+        fn spec(&self) -> Option<ToolSpec> {
+            Some(ToolSpec {
+                name: self.0.into(),
+                description: format!("{:?}", self.1),
+                parameters: Value::Null,
+            })
+        }
+
+        fn permission(&self, _: &Value) -> Result<Permission, ToolError> {
+            Ok(self.1.clone())
+        }
+
+        fn approval_details(&self, arguments: &Value) -> Option<Value> {
+            assert_eq!(self.1, Permission::User);
+            Some(serde_json::json!({"target": "example", "arguments": arguments}))
+        }
+
+        async fn call(&self, _: Value) -> Result<ToolOutput, ToolError> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn extensions_never_shadow_built_ins_or_inherit_an_old_approval() {
+        let builtin: Arc<dyn Tool> = Arc::new(Example("clock", Permission::Free));
+        let tools = Tools {
+            built_in: std::slice::from_ref(&builtin),
+            extra: &RwLock::default(),
+        };
+        assert_eq!(tools.offered(), [builtin.spec().unwrap()]);
+        let extension: Arc<dyn Tool> = Arc::new(Example("skill_read", Permission::User));
+        tools.replace_extra(vec![
+            Arc::new(Example("clock", Permission::User)),
+            extension.clone(),
+        ]);
+        assert_eq!(
+            tools.offered(),
+            [builtin.spec().unwrap(), extension.spec().unwrap()]
+        );
+        assert!(Arc::ptr_eq(&tools.named("clock").unwrap(), &builtin));
+        let pending = tools.named("skill_read").unwrap();
+        tools.replace_extra(vec![extension]);
+        assert!(tools.still_enabled("skill_read", &pending));
+        tools.replace_extra(vec![Arc::new(Example("skill_read", Permission::User))]);
+        assert!(!tools.still_enabled("skill_read", &pending));
+        let replacement = tools.named("skill_read").unwrap();
+        tools.replace_extra(vec![]);
+        assert!(!tools.still_enabled("skill_read", &replacement));
+        assert!(tools.named("skill_read").is_none());
+        assert!(tools.still_enabled("clock", &builtin));
+    }
+
+    #[test]
+    fn approval_details_only_change_what_is_shown_for_user_permission() {
+        let original = serde_json::json!({"topic": "tools"});
+        let mut request = ToolRequest {
+            call_id: "id".into(),
+            name: "mcp_search".into(),
+            arguments: original.clone(),
+        };
+        let free = Example("mcp_search", Permission::Free);
+        prepare_call(&free, &mut request, original.clone()).unwrap();
+        assert_eq!(request.arguments, original);
+
+        let asks = Example("mcp_search", Permission::User);
+        let (actual, permission) = prepare_call(&asks, &mut request, original.clone()).unwrap();
+        assert_eq!(permission, Permission::User);
+        assert_eq!(actual, original);
+        assert_eq!(
+            request.arguments,
+            serde_json::json!({"target": "example", "arguments": original})
+        );
+    }
+
+    #[test]
+    fn reloading_the_base_leaves_a_running_turn_on_its_snapshot() {
+        let prompt = Arc::new(ChatPrompt::new(EngineSettings {
+            system_prompt: "first".into(),
+            components: false,
+        }));
+        let other = prompt.clone();
+        let running = prompt.snapshot();
+        other.set_base("second\n新設定".into());
+        let next = prompt.snapshot();
+
+        assert_eq!(&*running, "first");
+        assert_eq!(&*next, "second\n新設定");
+        let first = prompt.system_prompt(&running, false, 32_000);
+        assert!(first.starts_with("first\n\nToday is "));
+        assert!(!first.contains(TOOL_RULES));
+        assert!(!first.contains("```ui"));
+    }
+
+    #[test]
+    fn a_reloaded_base_still_gets_the_guidance_for_each_turn() {
+        let prompt = ChatPrompt::new(EngineSettings {
+            system_prompt: "first".into(),
+            components: true,
+        });
+        prompt.set_base("second".into());
+        let base = prompt.snapshot();
+        let full = prompt.system_prompt(&base, true, 32_000);
+        assert!(full.starts_with("second\n\nToday is "));
+        assert!(full.contains(TOOL_RULES));
+        assert!(full.contains("```ui"));
+
+        let small = prompt.system_prompt(&base, false, 100);
+        assert!(small.starts_with("second\n\nToday is "));
+        assert!(!small.contains(TOOL_RULES));
+        assert!(!small.contains("```ui"));
+        assert_eq!(&*prompt.snapshot(), "second");
     }
 }

@@ -1,6 +1,9 @@
 //! One turn from claimed to finished.
 
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
 use futures::StreamExt;
 use loki_protocol::{ErrorKind, Stage, StepDetail, TurnError, TurnStatus, TurnView, Usage};
@@ -171,9 +174,10 @@ impl Engine {
         cancel: &CancellationToken,
         progress: &mut Progress,
     ) -> Result<Ending, EngineError> {
+        let base = self.shared.prompt.snapshot();
         self.emit_status(turn, TurnStatus::BuildingContext);
         let mut tools = self.offered_tools();
-        let mut work = match self.begin(turn, cancel, &tools).await? {
+        let mut work = match self.begin(turn, cancel, &tools, base).await? {
             Ok(work) => work,
             Err(ending) => return Ok(ending),
         };
@@ -228,6 +232,7 @@ impl Engine {
         turn: &TurnView,
         cancel: &CancellationToken,
         tools: &[ToolSpec],
+        base: Arc<str>,
     ) -> Result<Result<Work, Ending>, EngineError> {
         let parts = &self.shared.parts;
         let descriptor = parts.model.descriptor();
@@ -236,7 +241,7 @@ impl Engine {
             .saturating_sub(descriptor.max_output_tokens)
             .saturating_sub(tools_cost(tools));
         if let Some(mut work) = self.take_over(turn).await
-            && work.hear(&turn.user_text)
+            && work.hear(&turn.user_text, base.clone())
         {
             let included = work.messages().len() as u32 - 2;
             let step = StepDetail::ContextBuilt {
@@ -258,7 +263,10 @@ impl Engine {
         } else {
             budget_tokens / 10 * WORK_TENTHS
         };
-        let mut system_prompt = self.system_prompt(!tools.is_empty(), budget_tokens);
+        let mut system_prompt =
+            self.shared
+                .prompt
+                .system_prompt(&base, !tools.is_empty(), budget_tokens);
         for notes in crate::games::chat_notes(&turn.user_text) {
             system_prompt
                 .push_str("\n\n遊戲背景供相關提問參考。版本代表資料範圍，玩家進度以本人說法為準。主動避開後續劇透。抽卡只依結算或玩家提供的紀錄判斷，別從卡池封面或動畫猜中獎者。\n");
@@ -291,7 +299,7 @@ impl Engine {
         };
         self.step(turn, step).await?;
         let room = budget_tokens.saturating_sub(built.estimated_tokens);
-        Ok(Ok(Work::new(built.messages, room)))
+        Ok(Ok(Work::new(built.messages, room, base)))
     }
 
     async fn history(&self, turn: &TurnView) -> Result<Vec<StoredMessage>, EngineError> {

@@ -6,7 +6,7 @@ use std::{collections::HashMap, time::Duration};
 use loki_protocol::{Answer, Question, StepDetail, ToolRequest, TurnStatus, TurnView, Verdict};
 use tokio::{sync::oneshot, time::Instant};
 
-use super::{Engine, EngineError, Event};
+use super::{Active, Engine, EngineError, Event};
 use crate::{
     now_ms,
     slots::{Case, Change, Opinion, Permission, Proposal, Role},
@@ -109,19 +109,56 @@ fn clip(text: &str) -> String {
     text.chars().take(SAID_CHARS).collect()
 }
 
+impl Active {
+    fn pending_extra_tool(&self, turn_id: &str, call_id: &str) -> bool {
+        let Some(waiting) = self
+            .running
+            .get(turn_id)
+            .and_then(|turn| turn.waiting.as_ref())
+        else {
+            return false;
+        };
+        let call = &waiting.question.call;
+        call.call_id == call_id
+            && (call.name.starts_with("mcp_") || call.name.starts_with("skill_"))
+    }
+}
+
 impl Engine {
+    /// Whether this exact call is awaiting approval for a skill or MCP tool.
+    /// Use [`Engine::answer_tool_checked`] to enforce access when answering.
+    pub async fn pending_extra_tool(&self, turn_id: &str, call_id: &str) -> bool {
+        self.active().await.pending_extra_tool(turn_id, call_id)
+    }
+
     /// The user's answer to a question. Does nothing when nobody waits for it.
     pub async fn answer_tool(&self, turn_id: &str, call_id: &str, reply: Reply) {
+        self.answer_tool_checked(turn_id, call_id, reply, true)
+            .await;
+    }
+
+    /// Check access and answer under one lock. Returns false only for a forbidden
+    /// approval, leaving the question pending. Stale replies remain harmless.
+    pub async fn answer_tool_checked(
+        &self,
+        turn_id: &str,
+        call_id: &str,
+        reply: Reply,
+        can_approve_extra: bool,
+    ) -> bool {
         let mut active = self.active().await;
+        if reply.allow && !can_approve_extra && active.pending_extra_tool(turn_id, call_id) {
+            return false;
+        }
         let Some(running) = active.running.get_mut(turn_id) else {
-            return;
+            return true;
         };
         let conversation_id = running.conversation_id.clone();
         let Some(waiting) = running
             .waiting
             .take_if(|waiting| waiting.question.call.call_id == call_id)
         else {
-            return;
+            return true;
         };
         // Only where it was offered, whatever the app asked for.
         let lasting = reply.allow && reply.lasting && waiting.question.may_last;
@@ -138,6 +175,7 @@ impl Engine {
             });
         }
         let _ = waiting.answer.send(Reply { lasting, ..reply });
+        true
     }
 
     /// Everything asks again from now on.
@@ -490,5 +528,49 @@ fn denied(opinion: Option<Result<Opinion, String>>) -> Option<String> {
             why,
         })) => Some(why),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Running;
+
+    #[test]
+    fn an_extra_tool_must_match_the_live_turn_and_call() {
+        let mut active = Active::default();
+        for name in ["skill_read", "mcp_search", "read_file", "other_mcp_search"] {
+            let (answer, _receiver) = oneshot::channel();
+            let question = plain(ToolRequest {
+                call_id: "call".into(),
+                name: name.into(),
+                arguments: serde_json::Value::Null,
+            });
+            active.running.insert(
+                "turn".into(),
+                Running {
+                    conversation_id: "chat".into(),
+                    cancel: tokio_util::sync::CancellationToken::new(),
+                    reply: String::new(),
+                    waiting: Some(Waiting { question, answer }),
+                },
+            );
+            assert!(!active.pending_extra_tool("other", "call"));
+            assert!(!active.pending_extra_tool("turn", "previous"));
+            assert_eq!(
+                active.pending_extra_tool("turn", "call"),
+                matches!(name, "skill_read" | "mcp_search")
+            );
+            assert!(
+                active
+                    .running
+                    .get_mut("turn")
+                    .unwrap()
+                    .waiting
+                    .take()
+                    .is_some()
+            );
+            assert!(!active.pending_extra_tool("turn", "call"));
+        }
     }
 }

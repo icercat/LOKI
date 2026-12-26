@@ -245,6 +245,189 @@ async fn only_the_designated_device_can_configure_a_standalone_server() {
     host.stop().await;
 }
 
+mod prompt_sync {
+    use super::*;
+    use std::fs;
+
+    const SERVER: [&str; 2] = ["fixture-server-personality", "fixture-server-system"];
+    const CLIENT: [&str; 2] = ["fixture-client-personality", "fixture-client-system"];
+    const FILES: [&str; 2] = ["personality.md", "system_prompt.md"];
+
+    async fn configured(path: &Path, owner: Option<String>) -> (Host, Client) {
+        for (file, text) in FILES.into_iter().zip(SERVER) {
+            fs::write(path.join(file), text).unwrap();
+        }
+        choose_storage(path);
+        let store = loki_server::open_configured_store(path).await.unwrap();
+        let (device, token) = store.add_device("manager").await.unwrap();
+        drop(store);
+        loki_server::set_setting(path, "server.settings_device", &device.id).unwrap();
+        let host = start_with_owner(path, "127.0.0.1:0", owner).await.unwrap();
+        let (admin, welcome) = Client::connect(&host, &token).await;
+        assert_eq!(welcome["data"]["can_configure"], true);
+        (host, admin)
+    }
+
+    fn assert_files(path: &Path, docs: [&str; 2]) {
+        for (file, text) in FILES.into_iter().zip(docs) {
+            assert_eq!(fs::read_to_string(path.join(file)).unwrap(), text, "{file}");
+        }
+    }
+
+    fn update(expected: &str, [personality, system_prompt]: [&str; 2]) -> Value {
+        json!({
+            "expected": expected,
+            "docs": {"personality": personality, "system_prompt": system_prompt}
+        })
+    }
+
+    async fn form(client: &mut Client, action: &str, value: Value) -> Value {
+        let request = json!({"action":action,"value":value});
+        let reply = client.ask("settings.form", request).await;
+        assert!(
+            !reply.to_string().contains("fixture-"),
+            "{action} leaked prompt text"
+        );
+        reply
+    }
+
+    async fn revision(admin: &mut Client) -> String {
+        let status = form(admin, "prompt_status", Value::Null).await;
+        assert_eq!(status["type"], "settings.form", "{status}");
+        let rev = status["data"]["value"]["revision"].as_str().unwrap();
+        assert_eq!(rev.len(), 64);
+        assert!(
+            rev.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
+        assert_eq!(status["data"], json!({"value":{"revision":rev}}));
+        rev.to_owned()
+    }
+
+    #[tokio::test]
+    async fn rejects_non_admins_and_extra_prompt_fields() {
+        let folder = TempDir::new().unwrap();
+        let path = folder.path();
+        let (host, mut admin) = configured(path, Some(OWNER.into())).await;
+        let (mut owner, welcome) = Client::connect(&host, OWNER).await;
+        assert_eq!(welcome["data"]["owner"], true);
+        assert_eq!(welcome["data"]["can_configure"], false);
+        let added = owner.ask("device.add", json!({"name":"guest"})).await;
+        let token = added["data"]["token"].as_str().unwrap();
+        let (mut guest, welcome) = Client::connect(&host, token).await;
+        assert_eq!(welcome["data"]["can_configure"], false);
+
+        let before = revision(&mut admin).await;
+        let change = update(&before, CLIENT);
+        for peer in [&mut guest, &mut owner] {
+            let requests = [
+                ("prompt_status", Value::Null),
+                ("prompt_sync", change.clone()),
+            ];
+            for (action, value) in requests {
+                let denied = form(peer, action, value).await;
+                assert_eq!(denied["type"], "error");
+                assert_eq!(denied["data"]["code"], "forbidden", "{denied}");
+            }
+        }
+
+        let denied = form(&mut admin, "prompt_status", json!({"path":"extra.md"})).await;
+        assert_eq!(denied["data"]["code"], "settings_failed", "{denied}");
+        let mut extra_field = change.clone();
+        extra_field["path"] = json!("extra.md");
+        let mut extra_file = change;
+        extra_file["docs"]["extra.md"] = json!("fixture-extra");
+        for invalid in [extra_field, extra_file] {
+            let denied = form(&mut admin, "prompt_sync", invalid).await;
+            assert_eq!(denied["data"]["code"], "settings_failed", "{denied}");
+        }
+        assert_eq!(revision(&mut admin).await, before);
+        assert_files(path, SERVER);
+        assert!(!path.join("extra.md").exists());
+        let backups = path.join("prompt-backups");
+        assert!(!backups.exists() || fs::read_dir(backups).unwrap().next().is_none());
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn sync_backs_up_the_originals_once_and_updates_the_next_turn() {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let folder = TempDir::new().unwrap();
+        let path = folder.path();
+        let (url, requests) = sharp_eyed_model().await;
+        let table = format!("kind = \"openai_compatible\"\nbase_url = \"{url}\"\nmodel = \"m\"");
+        HostConfig::replace_table(path, "model", &table.parse().unwrap()).unwrap();
+        let (host, mut admin) = configured(path, None).await;
+        let conversation = admin.new_conversation().await;
+        let system = || {
+            let requests = requests.lock().unwrap();
+            let last = requests.iter().rfind(|r| r["stream"] == true).unwrap();
+            let message = &last["messages"][0];
+            assert_eq!(message["role"], "system");
+            message["content"].as_str().unwrap().to_owned()
+        };
+        let before = revision(&mut admin).await;
+        admin.say(&conversation, "before", "first turn").await;
+        assert_eq!(admin.finished("before").await["status"], "completed");
+        let original = system();
+        assert!(SERVER.iter().all(|text| original.contains(*text)));
+
+        let saved = form(&mut admin, "prompt_sync", update(&before, CLIENT)).await;
+        assert_eq!(saved["type"], "settings.form", "{saved}");
+        assert_files(path, CLIENT);
+        let backups = path.join("prompt-backups");
+        let mut entries = fs::read_dir(&backups).unwrap();
+        let backup = entries.next().expect("one new prompt backup").unwrap();
+        assert!(entries.next().is_none());
+        let id = backup.file_name().into_string().unwrap();
+        assert!(backup.file_type().unwrap().is_dir());
+        assert_files(&backup.path(), SERVER);
+        assert_eq!(fs::read_dir(backup.path()).unwrap().count(), 2);
+
+        // Read the next turn before another status request can refresh the prompt.
+        admin.say(&conversation, "after", "second turn").await;
+        assert_eq!(admin.finished("after").await["status"], "completed");
+        let current = system();
+        assert!(CLIENT.iter().all(|text| current.contains(*text)));
+        assert!(SERVER.iter().all(|text| !current.contains(*text)));
+        let after = revision(&mut admin).await;
+        assert_ne!(after, before);
+        assert_eq!(
+            saved["data"],
+            json!({"value":{"revision":after,"backup":id}})
+        );
+
+        // A fixed timestamp detects even a same-byte rewrite without relying on sleeps.
+        let marker = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        for file in FILES {
+            fs::File::options()
+                .write(true)
+                .open(path.join(file))
+                .unwrap()
+                .set_modified(marker)
+                .unwrap();
+        }
+        let stale = form(&mut admin, "prompt_sync", update(&before, SERVER)).await;
+        assert_eq!(stale["data"]["code"], "settings_failed", "{stale}");
+        assert_files(path, CLIENT);
+        let same = form(&mut admin, "prompt_sync", update(&after, CLIENT)).await;
+        assert_eq!(same["type"], "settings.form", "{same}");
+        assert_eq!(
+            same["data"],
+            json!({"value":{"revision":after,"backup":null}})
+        );
+        assert_files(path, CLIENT);
+        for file in FILES {
+            let modified = fs::metadata(path.join(file)).unwrap().modified().unwrap();
+            assert_eq!(modified, marker, "{file} was rewritten");
+        }
+        assert_eq!(fs::read_dir(backups).unwrap().count(), 1);
+        assert_files(&backup.path(), SERVER);
+        host.stop().await;
+    }
+}
+
 #[tokio::test]
 async fn two_devices_share_one_conversation() {
     let folder = TempDir::new().unwrap();
@@ -726,8 +909,12 @@ async fn sharp_eyed_model() -> (String, std::sync::Arc<std::sync::Mutex<Vec<Valu
         }
         let last = body["messages"].as_array().unwrap().last().unwrap().clone();
         let can_look = body["tools"].to_string().contains("look_at_screen");
+        let has_skill = body["tools"].to_string().contains("skill_loki_demo");
         let delta = match last["role"] == "tool" {
             true => json!({"content": last["content"]}),
+            false if has_skill => json!({"tool_calls":[{"index":0,"id":"s","function":{
+                "name":"skill_loki_demo","arguments":"{}"
+            }}]}),
             false if can_look => json!({"tool_calls": [{"index": 0, "id": "a", "function": {
                 "name": "look_at_screen", "arguments": "{\"question\":\"what is it\"}"
             }}]}),
@@ -742,6 +929,88 @@ async fn sharp_eyed_model() -> (String, std::sync::Arc<std::sync::Mutex<Vec<Valu
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router).await });
     (format!("http://{address}/v1"), asked)
+}
+
+#[tokio::test]
+async fn installed_skills_need_explicit_approval_and_update_without_restart() {
+    let folder = TempDir::new().unwrap();
+    let (url, messages) = sharp_eyed_model().await;
+    let table = format!("kind = \"openai_compatible\"\nbase_url = \"{url}\"\nmodel = \"m\"");
+    HostConfig::load(folder.path()).unwrap();
+    HostConfig::replace_table(folder.path(), "model", &table.parse().unwrap()).unwrap();
+    let host = start(folder.path()).await.unwrap();
+    let (mut owner, _) = Client::connect(&host, OWNER).await;
+    let id = owner.new_conversation().await;
+    let paired = owner.ask("device.add", json!({"name":"guest"})).await;
+    let (mut guest, _) = Client::connect(&host, paired["data"]["token"].as_str().unwrap()).await;
+    let read = json!({"action":"tools_read","value":null});
+    let before = owner.ask("settings.form", read.clone()).await;
+    let rev = &before["data"]["value"]["revision"];
+    let change = |previous: &Value, enabled| {
+        json!({"action":"tools_save","value":{
+            "previous":previous,"catalog":{"skills":[{"name":"loki_demo","description":"test only",
+            "enabled":enabled,"body":"SYNTHETIC_SKILL_BODY"}],"servers":[]}
+        }})
+    };
+    for op in [
+        read,
+        change(rev, true),
+        json!({"action":"tools_discover","value":{"url":"http://127.0.0.1:1/mcp"}}),
+    ] {
+        assert_eq!(
+            guest.ask("settings.form", op).await["data"]["code"],
+            "forbidden"
+        );
+    }
+    let updated = owner.ask("settings.form", change(rev, true)).await;
+    assert_eq!(updated["type"], "settings.form", "{updated}");
+    assert_eq!(
+        owner.ask("settings.form", change(rev, false)).await["data"]["code"],
+        "settings_failed"
+    );
+    owner.say(&id, "skill-1", "use skill").await;
+    let question = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let message = owner.next().await.unwrap();
+            let pending = &message["data"]["turn"]["pending"];
+            if !pending.is_null() {
+                break pending.clone();
+            }
+        }
+    })
+    .await
+    .expect("a one-time approval");
+    assert_eq!(question["name"], "skill_loki_demo");
+    assert_eq!(question["may_last"], false);
+    assert!(
+        !messages
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m.to_string().contains("SYNTHETIC_SKILL_BODY"))
+    );
+    let approval = json!({"turn_id":"skill-1","call_id":question["call_id"],"allow":true});
+    assert_eq!(
+        guest.ask("turn.approve", approval.clone()).await["data"]["code"],
+        "forbidden"
+    );
+    assert_eq!(owner.ask("turn.approve", approval).await["type"], "ok");
+    assert!(
+        owner.finished("skill-1").await["reply_text"]
+            .to_string()
+            .contains("SYNTHETIC_SKILL_BODY")
+    );
+    let off = change(&updated["data"]["value"]["revision"], false);
+    assert_eq!(
+        owner.ask("settings.form", off).await["type"],
+        "settings.form"
+    );
+    owner.say(&id, "skill-2", "again").await;
+    assert_eq!(
+        owner.finished("skill-2").await["reply_text"],
+        "I cannot look"
+    );
+    host.stop().await;
 }
 
 #[tokio::test]

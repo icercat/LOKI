@@ -244,9 +244,9 @@ impl Connection {
                                 continue;
                             }
                             if let ClientMessage::SettingsForm { action, value } = envelope.message {
-                                let own_memory = matches!(action.as_str(), "remark_memory" | "game_memory" | "memory_import")
+                                let own_form = matches!(action.as_str(), "remark_memory" | "game_memory" | "memory_import" | "tools_read" | "tools_save" | "tools_discover")
                                     && peer.origin() == Origin::Host;
-                                if !own_memory && !peer.can_configure(&self.state) {
+                                if !own_form && !peer.can_configure(&self.state) {
                                     self.send(id, error("forbidden", "settings access required")).await?;
                                     continue;
                                 }
@@ -462,6 +462,12 @@ async fn handle(
     message: ClientMessage,
 ) -> Result<ServerMessage, EngineError> {
     let engine = &state.engine;
+    if matches!(
+        message,
+        ClientMessage::TurnStart { .. } | ClientMessage::TurnRetry { .. }
+    ) {
+        state.refresh_prompt();
+    }
     let is_device_message = matches!(
         message,
         ClientMessage::DeviceAdd { .. }
@@ -576,6 +582,13 @@ async fn handle(
         } => {
             if lasting && peer.origin() != Origin::Host {
                 return Ok(error("forbidden", "only the host's own app may say that"));
+            }
+            if allow
+                && peer.origin() != Origin::Host
+                && !peer.can_configure(state)
+                && engine.pending_extra_tool(&turn_id, &call_id).await
+            {
+                return Ok(error("forbidden", "外部工具須由主機或管理裝置確認"));
             }
             let Ok(picture) = picture.map(|picture| STANDARD.decode(picture)).transpose() else {
                 return Ok(error("bad_message", "not a picture"));

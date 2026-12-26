@@ -76,6 +76,12 @@ const TOOLS: Record<string, ToolWords> = {
 };
 
 export function explainTool({ name, arguments: values }: ToolRequest) {
+  if (name.startsWith("mcp_") || name.startsWith("skill_")) {
+    const mcp = name.startsWith("mcp_");
+    const doing = mcp ? "呼叫外部工具" : "讀取技能內容";
+    return { icon: "tool" as const, doing, ask: `允許這次${doing}「${name}」？`,
+      detail: JSON.stringify(values, null, 2), folder: "", reason: "" };
+  }
   const words = TOOLS[name] ?? { icon: "tool" as const, doing: name };
   const given = values && typeof values === "object" && !Array.isArray(values) ? values : {};
   const value = (words.shows && given[words.shows]) || (words.orElse && given[words.orElse]);

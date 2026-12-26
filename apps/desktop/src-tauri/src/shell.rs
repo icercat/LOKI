@@ -149,6 +149,30 @@ impl Shell {
         self.themes.get(theme::BUILT_IN)
     }
 
+    /// Synchronization must never silently substitute a fallback for a
+    /// selected character that is temporarily unreadable.
+    pub(crate) fn prompt_documents(&self) -> Result<loki_server::prompts::PromptDocs, String> {
+        let id = if self.prefs.theme.is_empty() {
+            theme::BUILT_IN
+        } else {
+            &self.prefs.theme
+        };
+        let selected = self
+            .themes
+            .get(id)
+            .map_err(|_| "目前的主題無法讀取，已暫停同步")?;
+        let source = self.themes.personality_file(id);
+        if selected.personality.is_some() && source.is_none() {
+            return Err("主題個性檔已變更，請重新同步".into());
+        }
+        if source.is_none()
+            && matches!(self.data_dir.join("personality.md").try_exists(), Ok(false))
+        {
+            load_personality(&self.data_dir, None).map_err(|_| "無法建立預設個性檔")?;
+        }
+        loki_server::prompts::read(&self.data_dir, source.as_deref())
+    }
+
     pub async fn use_theme(&mut self, id: &str) -> Result<(), String> {
         self.themes.get(id)?;
         self.save_prefs(Prefs {
@@ -317,8 +341,10 @@ impl Shell {
             .theme()
             .ok()
             .and_then(|theme| self.themes.personality_file(&theme.id));
-        let personality = load_personality(&self.data_dir, instead.as_deref())
+        let fallback = load_personality(&self.data_dir, instead.as_deref())
             .map_err(|error| error.to_string())?;
+        let personality = loki_server::prompts::read(&self.data_dir, instead.as_deref())
+            .map_or(fallback, |docs| docs.combined());
         let secret = |name: &str| {
             std::env::var(name)
                 .ok()

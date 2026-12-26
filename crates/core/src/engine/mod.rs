@@ -10,7 +10,7 @@ mod work;
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, RwLock, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -34,6 +34,7 @@ use crate::{
 pub use permit::{Reply, Trusts};
 use permit::{Trusted, Waiting};
 pub use sleep::{DreamError, Dreamer};
+use tools::ChatPrompt;
 use work::Work;
 
 const EVENT_BUFFER: usize = 4096;
@@ -94,6 +95,7 @@ pub enum EngineError {
 }
 
 pub struct EngineSettings {
+    /// Initial base prompt, replaceable with [`Engine::set_base_prompt`].
     pub system_prompt: String,
     /// Tells the model about the components an app can draw in a reply.
     pub components: bool,
@@ -161,7 +163,8 @@ struct Running {
 
 struct Shared {
     parts: Parts,
-    settings: EngineSettings,
+    prompt: ChatPrompt,
+    extra_tools: RwLock<Vec<Arc<dyn Tool>>>,
     events: broadcast::Sender<Event>,
     active: Mutex<Active>,
     /// Set once the model has refused tools, until the host restarts.
@@ -186,7 +189,8 @@ impl Engine {
         let engine = Self {
             shared: Arc::new(Shared {
                 parts,
-                settings,
+                prompt: ChatPrompt::new(settings),
+                extra_tools: RwLock::default(),
                 events,
                 active: Mutex::default(),
                 model_refuses_tools: AtomicBool::new(false),
@@ -195,6 +199,16 @@ impl Engine {
         };
         tokio::spawn(engine.clone().rest());
         engine
+    }
+
+    /// Replaces the base prompt for all clones. Turns already running keep their snapshot.
+    pub fn set_base_prompt(&self, text: String) {
+        self.shared.prompt.set_base(text);
+    }
+
+    /// The current base text without any guidance added for a particular turn.
+    pub fn base_prompt(&self) -> String {
+        self.shared.prompt.snapshot().to_string()
     }
 
     pub fn store(&self) -> &dyn Store {

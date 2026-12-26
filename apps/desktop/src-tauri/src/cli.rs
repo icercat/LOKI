@@ -8,6 +8,7 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 const HELP: &str = "Loki desktop CLI
   loki-desktop.exe --version
   loki-desktop.exe status
+  loki-desktop.exe status --versions
   loki-desktop.exe memory list
   loki-desktop.exe memory import FILE [--dry-run]
 UTF-8 .txt / .md / .json, up to 100 facts of 500 characters each.
@@ -42,6 +43,7 @@ pub fn run() -> Option<i32> {
 
 enum Command {
     Status,
+    Versions,
     List,
     Import(Vec<String>),
 }
@@ -51,6 +53,7 @@ fn dispatch(args: &[&str]) -> Result<String, String> {
         [] | ["--help" | "-h"] | ["memory", "--help"] => return Ok(HELP.into()),
         ["--version" | "-V"] => return Ok(format!("Loki {}", env!("CARGO_PKG_VERSION"))),
         ["status"] => Command::Status,
+        ["status", "--versions"] => Command::Versions,
         ["memory", "list"] => Command::List,
         ["memory", "import", file, "--dry-run"] | ["memory", "import", "--dry-run", file] => {
             let notes = notes::read(file.as_ref())?;
@@ -148,7 +151,11 @@ async fn ask(socket: &mut Socket, kind: &str, data: Value) -> Result<Value, Stri
             ));
         }
         if reply["request_id"] == kind {
-            let expected = if kind == "hello" { "welcome" } else { kind };
+            let expected = match kind {
+                "hello" => "welcome",
+                "status.get" => "status",
+                _ => kind,
+            };
             if reply["type"] != expected {
                 return Err("請更新主機並重新連線".into());
             }
@@ -171,6 +178,13 @@ async fn call(url: &str, token: &str, name: &str, command: Command) -> Result<Va
         .await?;
         let result = match command {
             Command::Status => hello,
+            Command::Versions => {
+                let status = ask(&mut socket, "status.get", Value::Null).await?;
+                let version = status["status"]["version"]
+                    .as_str()
+                    .ok_or("主機未提供版本號")?;
+                json!({"client": env!("CARGO_PKG_VERSION"), "server": version})
+            }
             Command::List => {
                 let list = ask(&mut socket, "memory.list", Value::Null).await?;
                 if !list["items"].is_array() {

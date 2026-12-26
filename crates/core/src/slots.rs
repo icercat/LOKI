@@ -324,6 +324,12 @@ pub trait Tool: Send + Sync {
         Ok(Permission::Free)
     }
 
+    /// Optional details shown and recorded for [`Permission::User`] requests.
+    /// [`Tool::call`] still receives the original arguments.
+    fn approval_details(&self, _arguments: &Value) -> Option<Value> {
+        None
+    }
+
     /// Dropping the future cancels the call.
     async fn call(&self, arguments: Value) -> Result<ToolOutput, ToolError>;
 

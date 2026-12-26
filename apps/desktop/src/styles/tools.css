@@ -1,0 +1,193 @@
+/* The catalog stays within the settings pane, even with long tool names. */
+.tools-panel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tools-panel .settings-headline {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+.tools-panel .settings-headline h4 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.tools-panel .settings-headline h4 span {
+  margin-left: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tools-content,
+.tools-editor,
+.tools-import {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.tools-content {
+  gap: 24px;
+}
+
+.tools-policy {
+  padding: 9px 12px;
+  border-left: 3px solid var(--accent-edge);
+  margin-bottom: 16px;
+  background: var(--wash);
+  font-size: 13px;
+}
+
+.tools-import {
+  gap: 8px;
+  padding: 14px;
+  border-radius: var(--r-card);
+  background: var(--tray);
+  box-shadow: var(--e-tray);
+}
+
+.tools-panel .area {
+  min-width: 0;
+  line-height: 1.6;
+}
+
+.tools-entry + .tools-entry {
+  border-top: 1px solid var(--line);
+}
+
+.tools-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 58px;
+}
+
+.tools-edit {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: 9px;
+  padding: 10px 0;
+  border-radius: var(--r-key);
+}
+
+.tools-edit svg {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.tools-edit:hover svg {
+  color: var(--ink);
+}
+
+.tools-edit > span {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.tools-edit .setting-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tools-line > .setting-note {
+  flex: none;
+}
+
+.tools-line > .setting-note:has(+ [aria-checked="true"]) {
+  color: var(--positive);
+}
+
+.tools-line .icon-button:hover {
+  color: var(--negative);
+  background: var(--negative-bg);
+}
+
+.tools-editor {
+  padding: 4px 0 14px;
+}
+
+.tools-issue {
+  padding-bottom: 12px;
+}
+
+.tools-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.tools-count + .rows {
+  margin-top: 12px;
+}
+
+.tools-choices {
+  max-height: 248px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.tools-choices legend {
+  padding: 0 0 6px;
+}
+
+.tools-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px;
+  border-radius: var(--r-key);
+  cursor: pointer;
+}
+
+.tools-choice:hover,
+.tools-choice:focus-within {
+  background: var(--wash);
+}
+
+.tools-choice input {
+  margin: 4px 0 0;
+  flex: none;
+  accent-color: var(--ink);
+}
+
+.tools-choice > span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tools-choice .data {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.tools-choice:has(input:disabled) {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.tools-save {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 18px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  background: var(--sheet);
+}
+
+.tools-feedback {
+  flex: 1 1 180px;
+}
+
+.tools-panel :is(input, textarea, button) {
+  scroll-margin-bottom: 96px;
+}

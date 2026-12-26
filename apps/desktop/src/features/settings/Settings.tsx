@@ -29,6 +29,7 @@ import { StartupSection } from "./StartupSection";
 import { RemoteSettings } from "./RemoteSettings";
 import { SearchSection } from "./SearchSection";
 import { ThemeSection } from "./ThemeSection";
+import { ToolsSection } from "./ToolsSection";
 import { UsageChoice } from "./UsageChoice";
 import { VoiceSection } from "./VoiceSection";
 import { WatchSection } from "./WatchSection";
@@ -41,6 +42,7 @@ type Page =
   | "search"
   | "files"
   | "commands"
+  | "tools"
   | "watch"
   | "audience"
   | "startup"
@@ -57,6 +59,7 @@ const PAGES: readonly { id: Page; name: string; icon: IconName; needsOwnHost?: b
   { id: "search", name: "搜尋", icon: "search", needsOwnHost: true },
   { id: "files", name: "檔案", icon: "file", needsOwnHost: true },
   { id: "commands", name: "執行指令", icon: "terminal", needsOwnHost: true },
+  { id: "tools", name: "工具 Tools", icon: "tool" },
   { id: "watch", name: "看螢幕", icon: "eye", needsOwnHost: true },
   { id: "audience", name: "直播聊天室", icon: "shield" },
   { id: "startup", name: "開機啟動", icon: "devices" },
@@ -122,6 +125,7 @@ export function Settings() {
 
   const pages = PAGES.filter(({ id, needsOwnHost }) => {
     if (id === "voice") return true;
+    if (id === "tools") return isDesktop && (isOwnHost || admin);
     if (id === "audience") return isDesktop;
     if (id === "remote") return admin;
     if (id === "startup") return isDesktop && /Win/i.test(navigator.platform || navigator.userAgent);
@@ -223,6 +227,7 @@ function PageBody({
   const isOwner = useLoki((state) => state.welcome?.owner === true);
   const manages = useLoki((state) => state.welcome?.can_configure === true);
   if (page === "startup") return <StartupSection />;
+  if (page === "tools") return <ToolsSection />;
   if (page === "audience") return <AudienceSection />;
   if (page === "remote") return <RemoteSettings />;
   if (values && page === "model") return <ModelSection saved={values.model} onApplied={adopt} />;

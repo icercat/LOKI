@@ -5,6 +5,7 @@ import { archiveHost, RemarkArchive } from "./remarks";
 import type { ServerMessage } from "../protocol/ServerMessage";
 import type { TurnView } from "../protocol/TurnView";
 import { EMPTY, NO_TRUST, patchyTurns, reduce, type Timeline } from "./reduce";
+import { syncPrompts } from "./promptSync";
 
 const LAST_OPEN = "loki.last-open";
 const DRAFT = "loki.draft.";
@@ -202,12 +203,18 @@ function reconnected(): Promise<void> {
  * never takes it twice.
  */
 async function delivered(message: Parameters<typeof ask>[0]): Promise<ServerMessage> {
+  const owner = link;
+  await syncPrompts("turn");
+  if (link !== owner) throw new RequestError("offline", "host changed");
   try {
     return await ask(message);
   } catch (error) {
     const isLost = error instanceof RequestError && ["offline", "timeout"].includes(error.code);
     if (!isLost) throw error;
     await reconnected();
+    if (link !== owner) throw error;
+    await syncPrompts("turn");
+    if (link !== owner) throw error;
     return ask(message);
   }
 }
@@ -282,7 +289,7 @@ export async function retryTurn(turn: TurnView): Promise<void> {
   // A second click repeats the first request, which the host accepts once.
   const id = retries.get(turn.id) ?? crypto.randomUUID();
   retries.set(turn.id, id);
-  await attempt(() => ask({ type: "turn.retry", data: { turn_id: id, retry_of: turn.id } }));
+  await attempt(() => delivered({ type: "turn.retry", data: { turn_id: id, retry_of: turn.id } }));
   if (get().inspecting === turn.id) set({ inspecting: id });
 }
 

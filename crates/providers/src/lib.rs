@@ -9,6 +9,7 @@ mod embed;
 mod events;
 mod exam;
 mod hearing;
+pub mod mcp;
 pub use capabilities::capabilities;
 mod onlook;
 mod openai;

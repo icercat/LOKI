@@ -77,6 +77,10 @@ const INLINE: &[&str] = &[
 const OWN_PLACES: &[&str] = &[
     "loki.db",
     "personality.md",
+    "system_prompt.md",
+    "prompt-sync.json",
+    "prompt-backups",
+    "custom-tools.json",
     "appdata/roaming",
     "appdat~",
     "roamin~",

@@ -199,7 +199,7 @@ async fn look(state: &HostState, config: &HostConfig, value: Value) -> Result<Va
     let onlooker = build_onlooker(
         &config.model,
         request.model.trim(),
-        &state.personality,
+        &state.engine.base_prompt(),
         &|name| secret_from(&secrets, name),
     )
     .map_err(|error| format!("設定不正確：{}", error.message))?
@@ -237,9 +237,42 @@ async fn look(state: &HostState, config: &HostConfig, value: Value) -> Result<Va
     Ok(json!(report))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PromptUpdate {
+    expected: String,
+    docs: crate::prompts::PromptDocs,
+}
+
+// Like all other settings writes, dispatch is restricted to settings_device
+// and serialized under settings_lock. The original documents stay on the host.
+fn prompt_form(state: &HostState, action: &str, value: Value) -> Result<Value, String> {
+    let path = state.personality_path.as_deref();
+    let (docs, backup) = match action {
+        "prompt_status" if value.is_null() => (crate::prompts::read(&state.data_dir, path)?, None),
+        "prompt_sync" => {
+            let update: PromptUpdate = decode(value)?;
+            let backup =
+                crate::prompts::replace(&state.data_dir, path, &update.expected, &update.docs)?;
+            (update.docs, backup)
+        }
+        _ => return Err("請檢查同步操作與格式".into()),
+    };
+    state.engine.set_base_prompt(docs.combined());
+    let revision = docs.revision();
+    if action == "prompt_status" {
+        Ok(json!({ "revision": revision }))
+    } else {
+        Ok(json!({ "revision": revision, "backup": backup }))
+    }
+}
+
 pub(crate) async fn form(state: &HostState, action: &str, value: Value) -> Result<Value, String> {
     if matches!(action, "install" | "pause" | "helper" | "remove") {
         return download(state, action, decode(value)?).await;
+    }
+    if action == "tools_discover" {
+        return crate::extensions::discover(state, value).await;
     }
     let folder = &state.data_dir;
     let _lock = if matches!(action, "models" | "capabilities" | "codex" | "look") {
@@ -252,8 +285,14 @@ pub(crate) async fn form(state: &HostState, action: &str, value: Value) -> Resul
                 .map_err(|_| "伺服器正在處理其他設定，請稍候")?,
         )
     };
+    if matches!(action, "prompt_status" | "prompt_sync") {
+        return prompt_form(state, action, value);
+    }
     let config = HostConfig::load(folder).map_err(failed)?;
     match action {
+        "tools_read" | "tools_save" => {
+            crate::extensions::settings(state, action, value, config.tools.enabled)
+        }
         "read" => snapshot(folder, &config),
         "game_memory" | "memory_import" => {
             let memories = state.engine.memories().ok_or("請先開啟主機記憶功能")?;

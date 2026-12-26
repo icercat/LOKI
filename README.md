@@ -105,6 +105,10 @@ Loki 會自己搜尋網路，再讀找到的網頁。到「設定 → 搜尋」�
 
 「設定 → 主題」可以換掉名稱、顏色、個性、聲音與角色。
 
+0.3.17 起，「設定 → 主題 → 個性與系統提示詞」可以將這台電腦的角色同步到已配對的 Server。開啟後每輪對話前比對一次，有變更才傳送。第一次以 Client 為主，Server 先備份再取代。詳細範圍和衝突處理請看[個性同步與工具管理](docs/tools.md)。
+
+「設定 → 工具 Tools」可以新增 Markdown 技能，匯入 OpenClaw 的 `SKILL.md`，或連接 MCP Streamable HTTP 服務。匯入後先檢查內容、選擇工具、啟用並儲存。可使用[直播回顧範例](examples/stream-recap/SKILL.md)測試。連線模式需要 0.3.17 以上的 Server 和管理裝置權限。
+
 想要自己的角色，寫下它的樣子，讓 Codex 畫。需要先安裝 Codex，會用到 ChatGPT 帳號的額度，畫好後先看過再決定要不要用。也可以複製提示詞，用其他產圖工具畫好後匯入，Loki 會自動去背並裁切。
 
 每個主題是資料夾 `themes/` 裡的一個子資料夾，可以直接分享。
@@ -274,7 +278,10 @@ macOS 在 `~/Library/Application Support/Loki`，Windows 在 `%APPDATA%\Loki`。
 |---|---|
 | `loki.db` | 對話與每則回覆的過程（使用 SQLite 時） |
 | `config.toml` | 模型、資料庫、監聽位址與插槽 |
-| `personality.md` | 內建主題的個性，修改後重新啟動生效 |
+| `personality.md` | 內建主題及沒有自訂個性的主題使用，下一輪重新讀取 |
+| `system_prompt.md` | 自訂的額外系統提示，可省略，接在角色個性後面 |
+| `prompt-backups/` | 每次透過同步取代前，Server 在這裡保存原文 |
+| `custom-tools.json` | 主機上已儲存的技能與 MCP 工具清單 |
 | `themes/` | 自己新增的主題 |
 | `voices/` | 依描述產生的聲音樣本 |
 | `inbox/` | 附加在對話裡的檔案 |

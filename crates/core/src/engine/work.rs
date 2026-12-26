@@ -1,6 +1,8 @@
 //! What a turn has gathered on its way, kept small enough for the model to
 //! read. Long work goes on for as long as it gets somewhere.
 
+use std::sync::Arc;
+
 use serde_json::Value;
 
 use crate::slots::{MAX_RESULT_CHARS, ModelMessage, Role, ToolCall};
@@ -96,6 +98,8 @@ fn shorten_arguments(arguments: &str) -> Option<String> {
 #[derive(Clone)]
 pub(super) struct Work {
     messages: Vec<ModelMessage>,
+    /// The prefix of the system message when this work began.
+    base: Arc<str>,
     /// Where the work begins; what lies before is the conversation.
     begin: usize,
     /// How much the work may take, and how much it takes. A long call can take
@@ -108,10 +112,11 @@ pub(super) struct Work {
 }
 
 impl Work {
-    pub fn new(messages: Vec<ModelMessage>, room_tokens: u32) -> Self {
+    pub fn new(messages: Vec<ModelMessage>, room_tokens: u32, base: Arc<str>) -> Self {
         Self {
             begin: messages.len(),
             messages,
+            base,
             limit: room_tokens as usize * PER_TOKEN,
             used: 0,
             rounds: 0,
@@ -177,9 +182,24 @@ impl Work {
         }
     }
 
-    /// The user went on while this was being worked on. `false` when there is
-    /// no room for what was said, and it has to be answered without this work.
-    pub fn hear(&mut self, text: &str) -> bool {
+    /// A new turn inherits the tool results and the rest of the system message.
+    /// Rebuild context if the builder changed the prefix or the new text won't fit.
+    pub fn hear(&mut self, text: &str, base: Arc<str>) -> bool {
+        if self.base != base {
+            let Some(system) = self.messages.first_mut() else {
+                return false;
+            };
+            if system.role != Role::System || !system.content.starts_with(self.base.as_ref()) {
+                return false;
+            }
+            system.content.replace_range(..self.base.len(), &base);
+            self.limit = self
+                .limit
+                .saturating_add(size(&self.base))
+                .saturating_sub(size(&base));
+            self.base = base;
+            self.drop_originals();
+        }
         let message = ModelMessage::new(Role::User, text);
         let needed = size_of_message(&message) + LEAST_ROOM;
         self.make_room(needed);
@@ -255,7 +275,7 @@ mod tests {
     }
 
     fn work(tokens: u32) -> Work {
-        Work::new(vec![ModelMessage::new(Role::User, "go")], tokens)
+        Work::new(vec![ModelMessage::new(Role::User, "go")], tokens, "".into())
     }
 
     fn round(work: &mut Work, arguments: &str, result: &str) {
@@ -344,9 +364,31 @@ mod tests {
         let mut work = work(1_000);
         round(&mut work, "{}", "found");
         let before = work.messages().len();
-        assert!(!work.hear(&"字".repeat(5_000)));
+        assert!(!work.hear(&"字".repeat(5_000), "".into()));
         assert_eq!(work.messages().len(), before);
-        assert!(work.hear("only one"));
+        assert!(work.hear("only one", "".into()));
+    }
+
+    #[test]
+    fn a_handoff_replaces_only_the_base_and_keeps_the_tool_results() {
+        let messages = vec![
+            ModelMessage::new(Role::System, "舊\n\nToday is Monday.\nMemory: 舊"),
+            ModelMessage::new(Role::User, "go"),
+        ];
+        let mut work = Work::new(messages, 1_000, "舊".into());
+        round(&mut work, "{}", "found");
+        let mut next = work.clone();
+        assert!(next.hear("keep going", "新設定".into()));
+        assert_eq!(
+            next.messages()[0].content,
+            "新設定\n\nToday is Monday.\nMemory: 舊"
+        );
+        assert_eq!(&next.messages()[1..4], &work.messages()[1..]);
+        assert_eq!(next.limit, work.limit + size("舊") - size("新設定"));
+        assert_eq!(next.used, taken(&next));
+
+        // A larger replacement may require rebuilding context with less history.
+        assert!(!work.hear("keep going", "新".repeat(1_000).into()));
     }
 
     #[test]

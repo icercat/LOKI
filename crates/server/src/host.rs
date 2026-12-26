@@ -78,8 +78,8 @@ pub(crate) struct HostState {
     pub embedded_restart: std::sync::OnceLock<Arc<tokio::sync::Notify>>,
     pub data_dir: PathBuf,
     pub settings_lock: tokio::sync::Mutex<()>,
-    /// The character that looks at a screen another device shows.
-    pub personality: String,
+    /// A trusted host-selected theme file, never a path supplied by a peer.
+    pub personality_path: Option<PathBuf>,
     pub downloads:
         tokio::sync::Mutex<HashMap<loki_helpers::Job, tokio::task::JoinHandle<Result<(), String>>>>,
     pub engine: Engine,
@@ -100,6 +100,17 @@ pub(crate) struct HostState {
 }
 
 impl HostState {
+    /// Read the two small source documents again for new turns. Never
+    /// replace a working prompt with partial or invalid edits.
+    pub fn refresh_prompt(&self) {
+        let Ok(_guard) = self.settings_lock.try_lock() else {
+            return;
+        };
+        if let Ok(docs) = crate::prompts::read(&self.data_dir, self.personality_path.as_deref()) {
+            self.engine.set_base_prompt(docs.combined());
+        }
+    }
+
     pub fn online(&self) -> std::sync::MutexGuard<'_, HashMap<String, usize>> {
         self.online.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -213,8 +224,10 @@ impl Host {
         let transcriber = build_hearing(&config.hearing, &secret)?;
         let searcher = build_search(&config.search, &secret)?;
         let slots = build_slots(&config.model, &config.context, &config.memory, &secret)?;
+        let original = load_personality(&data_dir, personality.as_deref())?;
         let settings = EngineSettings {
-            system_prompt: load_personality(&data_dir, personality.as_deref())?,
+            system_prompt: crate::prompts::read(&data_dir, personality.as_deref())
+                .map_or(original, |docs| docs.combined()),
             components: config.reply.components,
         };
 
@@ -283,14 +296,18 @@ impl Host {
         let listener = TcpListener::bind(address).await.map_err(listening)?;
         let address = listener.local_addr().map_err(listening)?;
 
+        let engine = Engine::new(parts, settings);
+        if config.tools.enabled {
+            crate::extensions::load(&data_dir, &engine);
+        }
         let state = Arc::new(HostState {
             settings_device: config.server.settings_device,
             embedded_restart: std::sync::OnceLock::new(),
             data_dir,
             settings_lock: tokio::sync::Mutex::new(()),
-            personality: settings.system_prompt.clone(),
+            personality_path: personality,
             downloads: Default::default(),
-            engine: Engine::new(parts, settings),
+            engine,
             stage,
             screens,
             transcriber,
