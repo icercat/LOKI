@@ -10,7 +10,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use loki_core::slots::Glimpse;
+use loki_core::slots::{Glimpse, ScreenDecision as Decision, ScreenReport};
 use loki_server::forms::look::explain;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -50,10 +50,22 @@ pub struct Look {
     /// The very picture the model got, as a data URL.
     picture: Option<String>,
     outcome: Outcome,
+    debug: DebugLook,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct DebugLook {
+    manual: bool,
+    route: &'static str,
+    model: String,
+    frames: usize,
+    capture_ms: u64,
+    request_ms: Option<u64>,
+    report: ScreenReport,
 }
 
 /// The remark, if there is one, or why nobody could look.
-type Answer = Result<Option<String>, String>;
+type Answer = Result<ScreenReport, String>;
 
 /// A picture for the model of a remote host. The main window hands it over,
 /// because it is the one with a connection.
@@ -65,6 +77,7 @@ struct Errand {
     /// A JPEG in Base64.
     picture: String,
     said: Vec<String>,
+    lively: bool,
     commentary: Vec<loki_core::slots::Commentary>,
     game: bool,
     model: String,
@@ -90,6 +103,7 @@ pub struct Watch {
     /// The errand the main window is on.
     errand: std::sync::Mutex<Option<(String, oneshot::Sender<Answer>)>>,
     changed: Notify,
+    cue: Notify,
 }
 
 async fn interval(app: &AppHandle) -> Option<Duration> {
@@ -111,6 +125,112 @@ fn next_delay(game: bool, cooldown: Duration, last: Option<&Outcome>) -> Duratio
     cooldown
 }
 
+type Buffered = (WatchPrefs, Result<Option<screen::Shot>, String>);
+
+/// A cue is only a timestamp. No audio crosses the webview boundary.
+#[tauri::command]
+pub fn game_cue(window: tauri::WebviewWindow, watch: State<'_, Watch>) {
+    if window.label() == "main" {
+        watch.cue.notify_one();
+    }
+}
+
+fn listen(app: &AppHandle, enabled: bool) {
+    let _ = app.emit_to("main", "game-listening", enabled);
+}
+
+async fn follow_game(app: &AppHandle, prefs: WatchPrefs, target: [u32; 2]) {
+    let watch = app.state::<Watch>();
+    let mut frames = VecDeque::with_capacity(7);
+    let mut last = Instant::now();
+    let mut cue = None;
+    let mut next = Instant::now() + Duration::from_secs(6);
+    let mut ready = Instant::now();
+    let mut listening = false;
+    let mut tick = tokio::time::interval(Duration::from_millis(400));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            ()=watch.changed.notified()=>break,
+            ()=watch.cue.notified()=>{
+                if listening && frames.len()>=5 && Instant::now()>=ready {cue=Some(Instant::now());}
+                continue
+            }
+            _=tick.tick()=>{}
+        }
+        let now = Instant::now();
+        if now < ready {
+            continue;
+        }
+        if now.duration_since(last) > Duration::from_millis(900) {
+            frames.clear();
+            cue = None;
+        }
+        last = now;
+        let frame = tauri::async_runtime::spawn_blocking(move || screen::game_frame(target))
+            .await
+            .unwrap_or_else(|_| Err("無法擷取遊戲視窗".into()));
+        let active = matches!(frame, Ok(Some(_))) && prefs.on_shout;
+        if active != listening {
+            listen(app, active);
+            listening = active;
+        }
+        let supplied = match frame {
+            Ok(None) => {
+                frames.clear();
+                cue = None;
+                continue;
+            }
+            Err(problem) => Err(problem),
+            Ok(Some(picture)) => {
+                if frames.back().is_some_and(|f: &image::DynamicImage| {
+                    f.width() != picture.width() || f.height() != picture.height()
+                }) {
+                    frames.clear();
+                    cue = None;
+                }
+                if frames.len() == 7 {
+                    frames.pop_front();
+                }
+                frames.push_back(picture);
+                let called =
+                    cue.is_some_and(|t: Instant| t.elapsed() >= Duration::from_millis(250));
+                if frames.len() < 7 || (!called && (!prefs.lively || now < next)) {
+                    continue;
+                }
+                cue = None;
+                next = now + Duration::from_secs(10);
+                let recent = frames.drain(..).collect::<Vec<_>>();
+                match tauri::async_runtime::spawn_blocking(move || screen::recent(&recent)).await {
+                    Ok(Ok(None)) => continue,
+                    Ok(result) => result,
+                    Err(_) => Err("無法處理遊戲畫面".into()),
+                }
+            }
+        };
+        if listening {
+            listen(app, false);
+            listening = false;
+        }
+        frames.clear();
+        cue = None;
+        if !is_allowed(app, false).await
+            || app.state::<Mutex<Shell>>().lock().await.watch() != &prefs
+        {
+            break;
+        }
+        let result = look(app, false, Some((prefs.clone(), supplied))).await;
+        let rest = match result.outcome {
+            Outcome::Said(_) => prefs.game_cooldown,
+            Outcome::Failed(_) => 30,
+            _ => 3,
+        };
+        ready = Instant::now() + Duration::from_secs(u64::from(rest));
+    }
+    listen(app, false);
+}
+
 /// Runs as long as the app.
 pub async fn run(app: AppHandle) {
     loop {
@@ -118,6 +238,17 @@ pub async fn run(app: AppHandle) {
         let every = {
             let shell = app.state::<Mutex<Shell>>();
             let shell = shell.lock().await;
+            let prefs = shell.watch();
+            if shell.watching().is_some()
+                && prefs.game
+                && (prefs.lively || prefs.on_shout)
+                && let Some(target) = prefs.target
+            {
+                let prefs = prefs.clone();
+                drop(shell);
+                follow_game(&app, prefs, target).await;
+                continue;
+            }
             shell.watching().map(|cooldown| {
                 let last = watch
                     .last
@@ -135,7 +266,7 @@ pub async fn run(app: AppHandle) {
             () = watch.changed.notified() => continue,
             () = tokio::time::sleep(every.unwrap_or_default()), if every.is_some() => {}
         }
-        look(&app, false).await;
+        look(&app, false, None).await;
     }
 }
 
@@ -144,20 +275,44 @@ pub fn refresh(app: &AppHandle) {
     app.state::<Watch>().changed.notify_one();
 }
 
-async fn look(app: &AppHandle, is_asked_for: bool) -> Look {
+async fn look(app: &AppHandle, is_asked_for: bool, buffered: Option<Buffered>) -> Look {
     let watch = app.state::<Watch>();
     let mut seen = watch.seen.lock().await;
     let started = Instant::now();
     let at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |time| time.as_millis() as u64);
-    let (picture, mut outcome) = glance(app, &mut seen, is_asked_for).await;
+    let mut debug = DebugLook {
+        manual: is_asked_for,
+        report: ScreenReport::quiet(Decision::Unfocused),
+        ..Default::default()
+    };
+    let (picture, mut outcome) = glance(app, &mut seen, is_asked_for, buffered, &mut debug).await;
+    if matches!(outcome, Outcome::Failed(_)) {
+        debug.report.decision = Decision::Failed;
+    }
+    if matches!(outcome, Outcome::Unchanged) {
+        debug.report.decision = Decision::Unchanged;
+    }
+    if is_asked_for && matches!(outcome, Outcome::Quiet | Outcome::Unchanged) {
+        outcome = Outcome::Failed(
+            match debug.report.decision {
+                Decision::Empty => "模型回傳了空白正文，請確認模型支援看圖。",
+                Decision::ThinkingOnly => "模型只回傳思考，請關閉思考或換用其他看圖模型。",
+                Decision::InvalidFormat => "模型沒有提供可用的描述，請重試或換用其他看圖模型。",
+                Decision::Changed => "查看期間設定已改變，請重新查看。",
+                _ => "未收到畫面描述。若連線至舊版伺服器，請將伺服器更新至 0.3.11。",
+            }
+            .into(),
+        );
+    }
     // Turned off while the model was thinking.
     if !is_allowed(app, is_asked_for).await {
+        debug.report.decision = Decision::Disabled;
         outcome = Outcome::Quiet;
     }
     // Do not repeat a recent line even if punctuation changed.
-    if let Outcome::Said(text) = &outcome {
+    if !is_asked_for && let Outcome::Said(text) = &outcome {
         let clean = |line: &str| {
             line.chars()
                 .filter(|c| c.is_alphanumeric())
@@ -166,6 +321,7 @@ async fn look(app: &AppHandle, is_asked_for: bool) -> Look {
         };
         let key = clean(text);
         if key.is_empty() || seen.said.iter().any(|previous| clean(previous) == key) {
+            debug.report.decision = Decision::Duplicate;
             outcome = Outcome::Quiet;
         }
     }
@@ -180,8 +336,13 @@ async fn look(app: &AppHandle, is_asked_for: bool) -> Look {
         at,
         took_ms: started.elapsed().as_millis() as u64,
         // An unchanged screen still looks like the last picture.
-        picture: picture.or_else(|| seen.look.take().and_then(|look| look.picture)),
+        picture: if matches!(outcome, Outcome::Unchanged) {
+            seen.look.take().and_then(|look| look.picture)
+        } else {
+            picture
+        },
         outcome,
+        debug,
     };
     seen.look = Some(look.clone());
     *watch
@@ -242,7 +403,13 @@ async fn still_current(app: &AppHandle, prefs: &WatchPrefs) -> bool {
     app.state::<Mutex<Shell>>().lock().await.watch() == prefs
 }
 
-async fn glance(app: &AppHandle, seen: &mut Seen, is_asked_for: bool) -> (Option<String>, Outcome) {
+async fn glance(
+    app: &AppHandle,
+    seen: &mut Seen,
+    is_asked_for: bool,
+    buffered: Option<Buffered>,
+    debug: &mut DebugLook,
+) -> (Option<String>, Outcome) {
     if !is_allowed(app, is_asked_for).await {
         return (None, Outcome::Quiet);
     }
@@ -254,6 +421,16 @@ async fn glance(app: &AppHandle, seen: &mut Seen, is_asked_for: bool) -> (Option
         Err(problem) => return (None, Outcome::Failed(problem)),
     };
     drop(shell);
+    debug.route = match &viewer {
+        Viewer::Here(_) => "embedded",
+        Viewer::Host { .. } => "server",
+        Viewer::LocalVision => "local",
+    };
+    debug.model = if prefs.local_vision {
+        "Qwen3-VL 4B Q4_K_M".into()
+    } else {
+        prefs.model.clone()
+    };
     if seen.source.as_ref() != Some(&prefs) {
         *seen = Seen {
             source: Some(prefs.clone()),
@@ -261,15 +438,26 @@ async fn glance(app: &AppHandle, seen: &mut Seen, is_asked_for: bool) -> (Option
         };
     }
     let (spot, shade) = (avatar::spot(app), avatar::shade(app));
-    let shot = tauri::async_runtime::spawn_blocking(move || {
-        if prefs.game {
-            let target = prefs.target.ok_or("請先選擇遊戲視窗")?;
-            screen::game_strip(target)
-        } else {
-            screen::capture(spot, shade).map(Some)
+    if is_asked_for && prefs.game {
+        return (None, Outcome::Failed("請切回已指定的遊戲視窗".into()));
+    }
+    let capture_start = Instant::now();
+    let shot = if let Some((source, shot)) = buffered {
+        if source != prefs {
+            return (None, Outcome::Quiet);
         }
-    })
-    .await;
+        Ok(shot)
+    } else {
+        tauri::async_runtime::spawn_blocking(move || {
+            if prefs.game {
+                let target = prefs.target.ok_or("請先選擇遊戲視窗")?;
+                screen::game_strip(target)
+            } else {
+                screen::capture(spot, shade).map(Some)
+            }
+        })
+        .await
+    };
     let shot = match shot {
         Ok(Ok(Some(shot))) => shot,
         Ok(Ok(None)) => return (None, Outcome::Quiet),
@@ -279,6 +467,12 @@ async fn glance(app: &AppHandle, seen: &mut Seen, is_asked_for: bool) -> (Option
             return (None, Outcome::Failed("無法截取畫面".into()));
         }
     };
+    debug.frames = if prefs.local_vision {
+        shot.frames.len().max(1)
+    } else {
+        1
+    };
+    debug.capture_ms = capture_start.elapsed().as_millis() as u64;
     let is_same = seen
         .sketch
         .as_ref()
@@ -291,6 +485,7 @@ async fn glance(app: &AppHandle, seen: &mut Seen, is_asked_for: bool) -> (Option
         return (None, Outcome::Quiet);
     }
     if !still_current(app, &prefs).await {
+        debug.report.decision = Decision::Changed;
         return (None, Outcome::Quiet);
     }
     let commentary = seen
@@ -298,18 +493,30 @@ async fn glance(app: &AppHandle, seen: &mut Seen, is_asked_for: bool) -> (Option
         .choose(&prefs.commentary, prefs.game, Instant::now());
     let encoded = STANDARD.encode(&shot.jpeg);
     let picture = format!("data:image/jpeg;base64,{encoded}");
-    let said = seen.said.iter().cloned().collect();
+    let said: Vec<String> = if is_asked_for {
+        vec![]
+    } else {
+        seen.said.iter().cloned().collect()
+    };
     let started_waiting = Instant::now();
     let answer = match viewer {
+        Viewer::LocalVision => {
+            crate::vision::look(&shot, &prefs, is_asked_for, &said, &commentary).await
+        }
+        Viewer::Here(onlooker) if is_asked_for => onlooker
+            .describe_screen(&shot.jpeg)
+            .await
+            .map_err(|error| explain(&error)),
         Viewer::Here(onlooker) => {
             let glimpse = Glimpse {
+                lively: prefs.lively,
                 audience: prefs.game.then(loki_server::audience::live).flatten(),
                 jpeg: shot.jpeg,
                 said,
                 commentary: commentary.clone(),
                 game: prefs.game,
             };
-            let remark = onlooker.remark(&glimpse).await;
+            let remark = onlooker.observe(&glimpse).await;
             remark.map_err(|error| explain(&error))
         }
         Viewer::Host {
@@ -318,6 +525,7 @@ async fn glance(app: &AppHandle, seen: &mut Seen, is_asked_for: bool) -> (Option
             service,
         } => {
             let errand = Errand {
+                lively: prefs.lively,
                 id: Uuid::new_v4().to_string(),
                 url,
                 picture: encoded,
@@ -331,10 +539,21 @@ async fn glance(app: &AppHandle, seen: &mut Seen, is_asked_for: bool) -> (Option
         }
     };
     if !still_current(app, &prefs).await {
+        debug.report.decision = Decision::Changed;
         return (None, Outcome::Quiet);
     }
+    debug.request_ms = Some(started_waiting.elapsed().as_millis() as u64);
+    let answer = answer.map(|mut report| {
+        let text = report.remark.take();
+        if text.is_some() && report.decision == Decision::Legacy {
+            report.characters = text.as_ref().map(|s| s.chars().count());
+        }
+        debug.report = report;
+        text
+    });
     // Late reactions to a past round are confusing.
     if prefs.game && started_waiting.elapsed() > Duration::from_secs(30) && answer.is_ok() {
+        debug.report.decision = Decision::Late;
         return (Some(picture), Outcome::Quiet);
     }
     let outcome = match answer {
@@ -360,6 +579,8 @@ pub async fn set_watch(
         return Err("請先選擇遊戲視窗".into());
     }
     let next = WatchPrefs {
+        game_cooldown: watch.game_cooldown.clamp(10, 120),
+        on_shout: watch.on_shout && watch.game,
         every_minutes: watch.every_minutes.clamp(*MINUTES.start(), *MINUTES.end()),
         model: watch.model.trim().to_owned(),
         ..watch
@@ -374,6 +595,9 @@ pub async fn set_watch(
         screen::ask_permission();
     }
     announce(&app, &next);
+    if !next.enabled || !next.local_vision {
+        crate::vision::release().await;
+    }
     Ok(next)
 }
 
@@ -381,7 +605,7 @@ pub async fn set_watch(
 #[tauri::command]
 pub async fn look_now(app: AppHandle) -> Result<Look, String> {
     screen::ask_permission();
-    Ok(look(&app, true).await)
+    Ok(look(&app, true, None).await)
 }
 
 #[tauri::command]
@@ -398,7 +622,7 @@ pub fn last_look(watch: State<'_, Watch>) -> Option<Look> {
 pub fn answer_look(
     watch: State<'_, Watch>,
     id: String,
-    remark: Option<String>,
+    report: Option<ScreenReport>,
     problem: Option<String>,
 ) {
     let mut errand = watch
@@ -406,7 +630,7 @@ pub fn answer_look(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((_, send)) = errand.take_if(|(known, _)| *known == id) {
-        let _ = send.send(problem.map_or(Ok(remark), Err));
+        let _ = send.send(problem.map_or_else(|| Ok(report.unwrap_or_default()), Err));
     }
 }
 

@@ -1,4 +1,4 @@
-import { answerLook, isDesktop, type LookErrand, onLookErrand } from "../lib/platform";
+import { answerLook, isDesktop, type LookErrand, type ScreenReport, onLookErrand } from "../lib/platform";
 import { RequestError } from "../lib/socket";
 import { request, useLoki } from "./store";
 
@@ -13,13 +13,13 @@ const explain = (error: unknown): string => {
   return error instanceof Error ? error.message : String(error);
 };
 
-async function lookThrough({ url, picture, said, model, service, game, commentary }: LookErrand): Promise<string | null> {
+async function lookThrough({ url, picture, said, model, service, game, commentary, lively }: LookErrand): Promise<ScreenReport> {
   // The picture is for the host that the user named, and for no other one.
   if (useLoki.getState().session?.url !== url) throw new Error("已改為連接其他主機");
-  const value = { picture, said, model, service, game, commentary };
+  const value = { picture, said, model, service, game, commentary, lively };
   const answer = await request({ type: "settings.form", data: { action: "look", value } }, LOOK_TIMEOUT_MS);
   if (answer.type !== "settings.form") throw new Error("請先更新伺服器，再重新連線");
-  return (answer.data.value as { remark: string | null }).remark;
+  return answer.data.value as ScreenReport;
 }
 
 /** Hands pictures of the screen to the model of a remote host. */
@@ -28,7 +28,7 @@ export async function followErrands(): Promise<void> {
   await onLookErrand((errand) => {
     void lookThrough(errand)
       .then(
-        (remark) => answerLook(errand.id, remark, null),
+        (report) => answerLook(errand.id, report, null),
         (error) => answerLook(errand.id, null, explain(error)),
       )
       .catch(console.error);

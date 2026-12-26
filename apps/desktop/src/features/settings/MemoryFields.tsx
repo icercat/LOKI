@@ -1,3 +1,5 @@
+import { modelLabel } from "./useModels";
+import { ProbeControls } from "./ProbeControls";
 import { EMBEDDING } from "../../lib/models";
 import { CopyButton } from "../../ui/CopyButton";
 import { HelperInstall } from "./HelperInstall";
@@ -89,12 +91,13 @@ function Models({ choice }: { choice: MemoryChoice }) {
   // One written by hand is not lost when the service does not list it.
   const names = model === "" || models.includes(model) ? models : [model, ...models];
   return (
+    <>
     <label className="field">
       <span className="field-label">模型</span>
       {models.length > 0 ? (
         <select className="input" value={model} onChange={(event) => setModel(event.target.value)}>
           {names.map((name) => (
-            <option key={name}>{name}</option>
+            <option key={name} value={name}>{modelLabel(choice.lookup, name)}</option>
           ))}
         </select>
       ) : (
@@ -108,5 +111,7 @@ function Models({ choice }: { choice: MemoryChoice }) {
       )}
       {/nomic/.test(model) && <span className="field-note">中文效果不佳，建議改用 {EMBEDDING}</span>}
     </label>
+    <ProbeControls lookup={choice.lookup} model={model} names={models} embedding />
+    </>
   );
 }

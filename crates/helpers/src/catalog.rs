@@ -235,11 +235,73 @@ fn memory(system: &str, processor: &str) -> Option<Helper> {
     })
 }
 
+fn vision(system: &str, processor: &str, has_nvidia: bool) -> Option<Helper> {
+    const QWEN: &str = "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/1cd86afb9a95c410a6038ab3b40d8b578c892266";
+    let (runtime, mut sources) = llama(system, processor, has_nvidia)?;
+    // The runtime may be removed while speech is running. Give vision its own
+    // directory and receipts, like the CPU memory helper.
+    let folder = match runtime {
+        CUDA => "vision-b13665-cuda",
+        "llama-b13665-vulkan" => "vision-b13665-vulkan",
+        _ => "vision-b13665-macos",
+    };
+    for item in &mut sources {
+        item.place = Place::Folder(folder);
+    }
+    let model = "Qwen3VL-4B-Instruct-Q4_K_M.gguf";
+    let projector = "mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf";
+    sources.push(source(
+        QWEN,
+        model,
+        "66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a",
+        2_497_281_664,
+        Place::File(model),
+    ));
+    sources.push(source(
+        QWEN,
+        projector,
+        "30ba2c7dd3127a4561b6cba9d13d0f711c91bdb38742e2f56d73c8cb596bd06d",
+        453_974_304,
+        Place::File(projector),
+    ));
+    Some(Helper {
+        job: Job::Vision,
+        sources,
+        folder,
+        program: "llama-server",
+        arguments: &[
+            "-m",
+            "{Qwen3VL-4B-Instruct-Q4_K_M.gguf}",
+            "-mm",
+            "{mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf}",
+            "-ngl",
+            "99",
+            "-np",
+            "1",
+            "-c",
+            "4096",
+            "--no-webui",
+            "--reasoning",
+            "off",
+            "--no-cache-prompt",
+            "-t",
+            "4",
+        ],
+        key_name: "LLAMA_API_KEY",
+        vram_mb: 4700,
+    })
+}
+
 impl Helper {
     /// `None` where there is none to offer.
     pub fn for_this_computer(job: Job) -> Option<Self> {
         let (system, processor) = (std::env::consts::OS, std::env::consts::ARCH);
         match job {
+            Job::Vision => {
+                let cached =
+                    default_folder().is_some_and(|dir| dir.join("vision-b13665-cuda").exists());
+                vision(system, processor, cached || vram().is_some())
+            }
             Job::Voice => {
                 // The driver may still be starting; what was fetched is right.
                 let has_cuda = || default_folder().is_some_and(|folder| folder.join(CUDA).exists());
@@ -262,6 +324,9 @@ mod tests {
     #[test]
     fn everything_offered_is_pinned_and_used() {
         let offered = [
+            vision("windows", "x86_64", true),
+            vision("windows", "x86_64", false),
+            vision("macos", "aarch64", false),
             voice("windows", "x86_64", true),
             voice("windows", "x86_64", false),
             voice("macos", "aarch64", false),

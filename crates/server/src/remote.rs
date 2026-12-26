@@ -126,6 +126,9 @@ async fn save(folder: &Path, config: HostConfig, name: &str, value: Value) -> Re
 }
 
 async fn download(state: &HostState, action: &str, job: Job) -> Result<Value, String> {
+    if job == Job::Vision {
+        return Err("請在用戶端管理看圖服務".into());
+    }
     if job == Job::Voice {
         return Err("請在用戶端管理朗讀服務".into());
     }
@@ -138,6 +141,7 @@ async fn download(state: &HostState, action: &str, job: Job) -> Result<Value, St
             .map_err(|_| "請稍候再移除服務")?;
         let config = HostConfig::load(&state.data_dir).map_err(failed)?;
         let table = match job {
+            Job::Vision => return Err("請在用戶端管理看圖服務".into()),
             Job::Voice => config.voice,
             Job::Hearing => config.hearing,
             Job::Memory => config.memory,
@@ -183,6 +187,7 @@ async fn download(state: &HostState, action: &str, job: Job) -> Result<Value, St
 /// The picture is looked at once and kept nowhere.
 async fn look(state: &HostState, config: &HostConfig, value: Value) -> Result<Value, String> {
     let request: LookRequest = decode(value)?;
+    let manual = request.service.is_none();
     let service = look::service(&config.model);
     if request.service.is_some_and(|agreed| agreed != service) {
         return Err("伺服器換了模型服務，請到「設定 → 看螢幕」重新開啟".into());
@@ -200,17 +205,33 @@ async fn look(state: &HostState, config: &HostConfig, value: Value) -> Result<Va
     .map_err(|error| format!("設定不正確：{}", error.message))?
     .ok_or("模擬模型看不到畫面，請先連接真正的模型")?;
     let glimpse = Glimpse {
+        lively: request.lively,
         audience: request.game.then(crate::audience::live).flatten(),
         commentary: request.commentary,
         game: request.game,
         jpeg,
         said: request.said,
     };
-    let remark = onlooker.remark(&glimpse).await.map_err(|error| {
+    let started = std::time::Instant::now();
+    let mut report = if manual {
+        onlooker.describe_screen(&glimpse.jpeg).await
+    } else {
+        onlooker.observe(&glimpse).await
+    }
+    .map_err(|error| {
         tracing::warn!(%error, "no remark");
         look::explain(&error)
     })?;
-    Ok(json!({ "remark": remark }))
+    report.receipt = Some(loki_core::slots::ScreenReceipt {
+        model: if request.model.trim().is_empty() {
+            model::describe(&config.model, None).model
+        } else {
+            request.model.trim().to_string()
+        },
+        jpeg_bytes: glimpse.jpeg.len(),
+        model_ms: started.elapsed().as_millis() as u64,
+    });
+    Ok(json!(report))
 }
 
 pub(crate) async fn form(state: &HostState, action: &str, value: Value) -> Result<Value, String> {
@@ -218,7 +239,7 @@ pub(crate) async fn form(state: &HostState, action: &str, value: Value) -> Resul
         return download(state, action, decode(value)?).await;
     }
     let folder = &state.data_dir;
-    let _lock = if matches!(action, "models" | "codex" | "look") {
+    let _lock = if matches!(action, "models" | "capabilities" | "codex" | "look") {
         None
     } else {
         Some(
@@ -232,7 +253,7 @@ pub(crate) async fn form(state: &HostState, action: &str, value: Value) -> Resul
     match action {
         "read" => snapshot(folder, &config),
         "look" => look(state, &config, value).await,
-        "models" => {
+        "models" | "capabilities" | "probe_model" => {
             let kind = value["kind"].as_str().ok_or("請選擇服務類型")?;
             let url = value["base_url"].as_str().ok_or("請填入服務位址")?;
             let secrets = load_secrets(folder).map_err(failed)?;
@@ -241,6 +262,18 @@ pub(crate) async fn form(state: &HostState, action: &str, value: Value) -> Resul
             let token = value["api_key"]
                 .as_str()
                 .or_else(|| key.as_ref().map(|key| key.value.as_str()));
+            if action == "probe_model" {
+                let name = value["model"].as_str().ok_or("請選擇模型")?;
+                let embedding = value["embedding"].as_bool().unwrap_or(false);
+                return loki_providers::probe_model(kind, url, token, name, embedding).await;
+            }
+            if action == "capabilities" {
+                let names: Vec<String> = decode(value["names"].clone())?;
+                if kind != "openai_compatible" {
+                    return Ok(json!({}));
+                }
+                return Ok(loki_providers::capabilities(url, token, &names).await);
+            }
             let models = loki_providers::list_models(kind, url, token)
                 .await
                 .map_err(failed)?;

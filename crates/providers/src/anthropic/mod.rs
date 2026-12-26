@@ -96,7 +96,7 @@ fn versioned(base_url: &str) -> Result<String, String> {
     })
 }
 
-struct Service {
+pub(super) struct Service {
     client: Client,
     base_url: String,
     key: Option<String>,
@@ -105,7 +105,11 @@ struct Service {
 }
 
 impl Service {
-    fn new(base_url: &str, key: Option<String>, connect: Duration) -> Result<Self, String> {
+    pub(super) fn new(
+        base_url: &str,
+        key: Option<String>,
+        connect: Duration,
+    ) -> Result<Self, String> {
         let base_url = versioned(base_url)?;
         Ok(Self {
             // The older header would follow to wherever the service points.
@@ -144,7 +148,7 @@ impl Service {
         }
     }
 
-    async fn post(&self, body: &Value) -> Result<Response, ModelError> {
+    pub(super) async fn post(&self, body: &Value) -> Result<Response, ModelError> {
         self.send(self.client.post(self.endpoint()).json(body))
             .await
     }

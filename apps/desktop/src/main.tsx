@@ -18,6 +18,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { followTheme } from "./lib/theme";
+import { followGameMic } from "./state/gameMic";
 import { followErrands } from "./state/errands";
 import { followRemarks } from "./state/speech";
 import { connect, start } from "./state/store";
@@ -27,6 +28,7 @@ import { followUsage } from "./state/usage";
 
 if (isDesktop) {
   followWake();
+  followGameMic();
   void listen<Session>("embedded-restarted", ({ payload }) => connect(payload)).catch(console.error);
 }
 void start();

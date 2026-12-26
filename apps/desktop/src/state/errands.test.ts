@@ -29,7 +29,7 @@ beforeEach(async () => {
 it("brings back what the host's model said", async () => {
   request.mockResolvedValue({ type: "settings.form", data: { value: { remark: "測試沒過喔" } } });
   send(errand);
-  await vi.waitFor(() => expect(answerLook).toHaveBeenCalledWith("e1", "測試沒過喔", null));
+  await vi.waitFor(() => expect(answerLook).toHaveBeenCalledWith("e1", { remark: "測試沒過喔" }, null));
   const { id: _, url: __, ...value } = errand;
   expect(request.mock.calls[0]?.[0]).toEqual({ type: "settings.form", data: { action: "look", value } });
 });
@@ -46,4 +46,18 @@ it("says why nobody could look", async () => {
   await vi.waitFor(() =>
     expect(answerLook).toHaveBeenCalledWith("e1", null, "這台裝置沒有伺服器的管理權限"),
   );
+});
+
+it("propagates the reason a host decided to stay quiet", async () => {
+  const report = { remark: null, decision: "below_threshold", score: 3, threshold: 7, characters: 14 };
+  request.mockResolvedValue({ type: "settings.form", data: { value: report } });
+  send(errand);
+  await vi.waitFor(() => expect(answerLook).toHaveBeenCalledWith("e1", report, null));
+});
+
+it("marks direct requests with a null service even when the user prefers fewer remarks", async () => {
+  request.mockResolvedValue({ type: "settings.form", data: { value: { remark: null } } });
+  send({ ...errand, service: null, lively: false });
+  await vi.waitFor(() => expect(answerLook).toHaveBeenCalledWith("e1", { remark: null }, null));
+  expect(request.mock.calls[0]?.[0].data.value.service).toBeNull();
 });

@@ -1,8 +1,6 @@
-import { type KeyboardEvent, useEffect, useState } from "react";
+import { type KeyboardEvent, useState } from "react";
 import { acceleratorFrom, DEFAULT_SHORTCUT, IS_MAC } from "../../lib/accelerator";
-import { invoke } from "@tauri-apps/api/core";
-import { SwitchRow } from "./SwitchRow";
-import { isDesktop, setShortcut } from "../../lib/platform";
+import { setShortcut } from "../../lib/platform";
 import { useTheme } from "../../lib/theme";
 import { Icon } from "../../ui/Icon";
 import { Keys } from "../../ui/Keys";
@@ -16,22 +14,6 @@ interface Props {
 }
 
 export function QuickSection({ saved, savedProblem, onSaved }: Props) {
-  const [mode, setMode] = useState("unsupported");
-  const [changing, setChanging] = useState(false);
-  useEffect(() => {
-    if (isDesktop) void invoke<string>("startup_mode").then(setMode).catch((error) => setProblem(String(error)));
-  }, []);
-  const startup = async (mode: string) => {
-    setChanging(true);
-    setProblem(null);
-    try {
-      setMode(await invoke<string>("set_startup", { mode }));
-    } catch (error) {
-      setProblem(String(error));
-    } finally {
-      setChanging(false);
-    }
-  };
   const name = useTheme((state) => state.theme.name);
   const [shortcut, setShown] = useState(saved);
   const [isRecording, setRecording] = useState(false);
@@ -96,15 +78,6 @@ export function QuickSection({ saved, savedProblem, onSaved }: Props) {
           </button>
         )}
       </div>
-      {mode !== "unsupported" && (
-        <div className="rows">
-          <SwitchRow name="開機時啟動 Loki" note="登入 Windows 後自動啟動" isOn={mode !== "off"}
-            isDisabled={changing} onToggle={() => void startup(mode === "off" ? "main" : "off")} />
-          <SwitchRow name="只顯示桌面角色" note="登入時隱藏主介面。從角色右鍵或系統匣開啟對話。"
-            isOn={mode === "avatar"} isDisabled={changing || mode === "off"}
-            onToggle={() => void startup(mode === "avatar" ? "main" : "avatar")} />
-        </div>
-      )}
       {problem && (
         <p className="settings-error" role="alert">
           {problem}

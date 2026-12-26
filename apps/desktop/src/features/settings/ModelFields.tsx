@@ -1,8 +1,9 @@
 import type { Dialect } from "../../lib/platform";
 import { Segments } from "../../ui/Segments";
+import { ProbeControls } from "./ProbeControls";
 import { CodexLogin } from "./CodexLogin";
 import type { ModelChoice, Source } from "./useModelChoice";
-import type { Lookup } from "./useModels";
+import { modelLabel, type Lookup } from "./useModels";
 
 const DIALECTS: readonly { value: Dialect; label: string }[] = [
   { value: "openai_compatible", label: "OpenAI 相容" },
@@ -76,7 +77,7 @@ export function ModelFields({ choice }: { choice: ModelChoice }) {
                 選擇模型
               </option>
               {models.map((name) => (
-                <option key={name}>{name}</option>
+                <option key={name} value={name}>{modelLabel(lookup, name)}</option>
               ))}
             </select>
           ) : (
@@ -91,6 +92,7 @@ export function ModelFields({ choice }: { choice: ModelChoice }) {
           <LookupNote lookup={lookup} source={source} />
         </label>
       )}
+      {hasModelField && source !== "codex" && <ProbeControls lookup={lookup} model={model} names={models} />}
     </>
   );
 }

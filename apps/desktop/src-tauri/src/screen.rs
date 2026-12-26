@@ -30,6 +30,7 @@ pub struct Sketch {
 }
 
 pub struct Shot {
+    pub frames: Vec<Vec<u8>>,
     pub jpeg: Vec<u8>,
     pub sketch: Sketch,
 }
@@ -102,6 +103,7 @@ fn jpeg(picture: &DynamicImage, quality: u8) -> Result<Vec<u8>, String> {
 fn shrink(picture: DynamicImage, shade: Option<[f32; 4]>) -> Result<Shot, String> {
     let picture = fitted(picture, LONGEST);
     Ok(Shot {
+        frames: vec![],
         sketch: Sketch::of(&picture, shade),
         jpeg: jpeg(&picture, QUALITY)?,
     })
@@ -202,6 +204,57 @@ pub fn game_active(target: [u32; 2]) -> bool {
     }
 }
 
+/// A single downscaled frame for the in-memory reaction window.
+pub fn game_frame(target: [u32; 2]) -> Result<Option<DynamicImage>, String> {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        check_permission()?;
+        let Some(window) = focused(target) else {
+            return Ok(None);
+        };
+        let raw = window.capture_image().map_err(failed)?;
+        if !game_active(target) {
+            return Ok(None);
+        }
+        let frame = fitted(raw.into(), 720);
+        let sketch = Sketch::of(&frame, None);
+        if sketch
+            .levels
+            .iter()
+            .max()
+            .unwrap_or(&0)
+            .saturating_sub(*sketch.levels.iter().min().unwrap_or(&0))
+            < 12
+        {
+            return Err("遊戲視窗沒有可用畫面，請試試無邊框視窗模式".into());
+        }
+        Ok(Some(frame))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = target;
+        Err("這個系統無法擷取遊戲視窗".into())
+    }
+}
+
+pub fn recent(frames: &[DynamicImage]) -> Result<Option<Shot>, String> {
+    if frames.len() != 7 {
+        return Ok(None);
+    }
+    let a = Sketch::of(&frames[0], None);
+    let b = Sketch::of(&frames[6], None);
+    let mean =
+        |s: &Sketch| s.levels.iter().map(|v| u32::from(*v)).sum::<u32>() / s.levels.len() as u32;
+    if mean(&b) < 20 && mean(&b) * 4 < mean(&a) {
+        return Ok(None);
+    }
+    let middle = key_moment(frames);
+    if a.is_like(&b) && a.is_like(&Sketch::of(&frames[middle], None)) {
+        return Ok(None);
+    }
+    strip(&[frames[0].clone(), frames[middle].clone(), frames[6].clone()]).map(Some)
+}
+
 /// One JPEG for image-only models. Never substitute the desktop for a game.
 #[cfg(any(target_os = "macos", windows))]
 pub fn game_strip(target: [u32; 2]) -> Result<Option<Shot>, String> {
@@ -235,7 +288,6 @@ pub fn game_strip(_: [u32; 2]) -> Result<Option<Shot>, String> {
     Err("這個系統無法擷取遊戲視窗".into())
 }
 
-#[cfg(any(target_os = "macos", windows, test))]
 fn key_moment(frames: &[DynamicImage]) -> usize {
     let tiny: Vec<_> = frames
         .iter()
@@ -261,7 +313,6 @@ fn key_moment(frames: &[DynamicImage]) -> usize {
         .unwrap_or(last / 2)
 }
 
-#[cfg(any(target_os = "macos", windows, test))]
 fn strip(frames: &[DynamicImage]) -> Result<Shot, String> {
     let width = frames.iter().map(DynamicImage::width).max().unwrap_or(0);
     let height = frames.iter().map(DynamicImage::height).sum();
@@ -271,7 +322,12 @@ fn strip(frames: &[DynamicImage]) -> Result<Shot, String> {
         image::imageops::replace(&mut sheet, frame, 0, y);
         y += i64::from(frame.height());
     }
-    shrink(sheet, None)
+    let mut shot = shrink(sheet, None)?;
+    shot.frames = frames
+        .iter()
+        .map(|frame| jpeg(frame, 82))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(shot)
 }
 
 /// Every screen, the one with this point on it first.
@@ -431,6 +487,24 @@ mod tests {
         frames[1] =
             DynamicImage::ImageRgb8(image::RgbImage::from_pixel(64, 36, image::Rgb([255, 0, 0])));
         assert_eq!(key_moment(&frames), 1);
+    }
+
+    #[test]
+    fn only_an_active_sequence_yields_three_ordered_inputs() {
+        let solid = |level| DynamicImage::ImageRgb8(RgbImage::from_pixel(80, 48, Rgb([level; 3])));
+        let mut frames = vec![solid(100); 7];
+        assert!(recent(&frames[..6]).unwrap().is_none());
+        assert!(recent(&frames).unwrap().is_none());
+        frames[2] = solid(240);
+        frames[6] = solid(0);
+        assert!(recent(&frames).unwrap().is_none());
+        frames[6] = solid(125);
+        let shot = recent(&frames).unwrap().unwrap();
+        assert_eq!(shot.frames.len(), 3);
+        for (input, expected) in shot.frames.iter().zip([100, 240, 125]) {
+            let decoded = image::load_from_memory(input).unwrap().to_luma8();
+            assert!(decoded.get_pixel(30, 20)[0].abs_diff(expected) <= 3);
+        }
     }
 
     #[test]

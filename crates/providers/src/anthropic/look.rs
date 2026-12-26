@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::{AnthropicConfig, Service};
 use crate::{
-    onlook::{Ask, Eyes, TIMEOUT, question_about, remark_in, rules, without_thinking},
+    onlook::{Ask, Eyes, TIMEOUT, question_about, report, rules, without_thinking},
     openai::describe,
 };
 
@@ -77,10 +77,21 @@ impl AnthropicOnlooker {
 
 #[async_trait]
 impl Onlooker for AnthropicOnlooker {
-    async fn remark(&self, glimpse: &Glimpse) -> Result<Option<String>, ModelError> {
+    async fn describe_screen(
+        &self,
+        jpeg: &[u8],
+    ) -> Result<loki_core::slots::ScreenReport, ModelError> {
+        let answer = self.look(jpeg, crate::onlook::DIRECT).await?;
+        Ok(crate::onlook::description(&answer))
+    }
+
+    async fn observe(
+        &self,
+        glimpse: &Glimpse,
+    ) -> Result<loki_core::slots::ScreenReport, ModelError> {
         let ask = question_about(glimpse);
         let answer = self.ask(&glimpse.jpeg, &self.system, &ask).await?;
-        Ok(remark_in(&answer).filter(|remark| !glimpse.said.contains(remark)))
+        Ok(report(&answer, glimpse))
     }
 }
 

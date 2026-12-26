@@ -123,6 +123,37 @@ pub async fn set_sharing(shell: Shared<'_>, sharing: bool) -> Result<Session, St
 }
 
 #[tauri::command]
+pub async fn probe_model(
+    shell: Shared<'_>,
+    kind: String,
+    base_url: String,
+    api_key: Option<String>,
+    model: String,
+    embedding: bool,
+) -> Result<serde_json::Value, String> {
+    let stored = shell.lock().await.key_for(&base_url);
+    loki_providers::probe_model(
+        &kind,
+        &base_url,
+        api_key.or(stored).as_deref(),
+        &model,
+        embedding,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn model_capabilities(
+    shell: Shared<'_>,
+    base_url: String,
+    api_key: Option<String>,
+    names: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    let stored = shell.lock().await.key_for(&base_url);
+    Ok(loki_providers::capabilities(&base_url, api_key.or(stored).as_deref(), &names).await)
+}
+
+#[tauri::command]
 pub async fn list_models(
     shell: Shared<'_>,
     kind: String,

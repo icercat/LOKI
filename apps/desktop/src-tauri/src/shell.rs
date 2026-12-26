@@ -100,6 +100,7 @@ fn explain(error: &HostError) -> String {
 
 /// Who looks at a picture of the screen.
 pub enum Viewer {
+    LocalVision,
     Here(Arc<dyn Onlooker>),
     /// The model of the host at this address, as far as the user agreed.
     Host {
@@ -230,6 +231,9 @@ impl Shell {
     /// knows which service it uses, so it compares that by itself.
     fn is_seeing_agreed(&self) -> bool {
         let watch = &self.prefs.watch;
+        if watch.local_vision {
+            return watch.service == "loki:local-vision" && watch.host.is_empty();
+        }
         let is_same_service = match self.prefs.mode {
             Mode::Embedded => self.seeing_service().as_ref() == Some(&watch.service),
             Mode::Remote => !watch.service.is_empty(),
@@ -249,6 +253,16 @@ impl Shell {
     }
 
     pub fn save_watch(&mut self, watch: WatchPrefs) -> Result<(), String> {
+        if watch.local_vision {
+            return self.save_prefs(Prefs {
+                watch: WatchPrefs {
+                    service: "loki:local-vision".into(),
+                    host: String::new(),
+                    ..watch
+                },
+                ..self.prefs.clone()
+            });
+        }
         let service = match self.prefs.mode {
             Mode::Embedded => self.seeing_service().unwrap_or_default(),
             // The settings page read it from the host and showed it.
@@ -281,6 +295,9 @@ impl Shell {
     }
 
     pub fn viewer(&self) -> Result<Viewer, String> {
+        if self.prefs.watch.local_vision {
+            return Ok(Viewer::LocalVision);
+        }
         match self.prefs.mode {
             Mode::Embedded => self.onlooker().map(Viewer::Here),
             Mode::Remote => Ok(Viewer::Host {
@@ -682,6 +699,12 @@ impl Shell {
             })
         };
         match job {
+            Job::Vision => {
+                if self.prefs.watch.local_vision && self.prefs.watch.enabled {
+                    return Err("請先關閉定時看螢幕再移除本機模型".into());
+                }
+                Ok(self.session().await)
+            }
             Job::Voice => match off(&config.voice) {
                 Some(change) => {
                     self.apply_voice(change).await?;

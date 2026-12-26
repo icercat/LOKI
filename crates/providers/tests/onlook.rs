@@ -12,6 +12,7 @@ fn table(base: &str) -> Table {
 
 fn glimpse(said: &[&str]) -> Glimpse {
     Glimpse {
+        lively: false,
         audience: None,
         commentary: Default::default(),
         game: false,
@@ -73,4 +74,88 @@ async fn a_model_without_eyes_says_so() {
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn a_direct_look_is_not_scored_or_deduplicated() {
+    let server = MockServer::start().await;
+    Mock::given(path("/v1/chat/completions"))
+        .and(body_partial_json(json!({ "model": "eyes" })))
+        .respond_with(answer(
+            "<think>private</think>設定頁選中了「看螢幕」，間隔是五分鐘。",
+        ))
+        .mount(&server)
+        .await;
+    let eyes = build_onlooker(&table(&server.uri()), "eyes", "", &|_| None)
+        .unwrap()
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            eyes.describe_screen(b"clip")
+                .await
+                .unwrap()
+                .remark
+                .as_deref(),
+            Some("設定頁選中了「看螢幕」，間隔是五分鐘。")
+        );
+    }
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    let body: serde_json::Value = requests[0].body_json().unwrap();
+    assert!(
+        !body["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("0 to 10")
+    );
+    assert!(
+        body["messages"][1]["content"][1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("具體")
+    );
+}
+
+#[tokio::test]
+async fn a_thinking_only_response_does_not_leak_or_turn_into_silence() {
+    let server = MockServer::start().await;
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(answer("<think>hidden"))
+        .mount(&server)
+        .await;
+    let eyes = build_onlooker(&table(&server.uri()), "eyes", "", &|_| None)
+        .unwrap()
+        .unwrap();
+    let report = eyes.describe_screen(b"clip").await.unwrap();
+    assert!(report.remark.is_none());
+    assert_eq!(
+        report.decision,
+        loki_core::slots::ScreenDecision::ThinkingOnly
+    );
+}
+
+#[tokio::test]
+async fn explains_each_silent_response_without_returning_the_filtered_text() {
+    use loki_core::slots::ScreenDecision as D;
+    for (reply, expected, score) in [
+        ("", D::Empty, None),
+        ("hello", D::InvalidFormat, None),
+        ("3\nprivate", D::BelowThreshold, Some(3)),
+        ("9\nprivate", D::Duplicate, Some(9)),
+        ("<think>private</think>", D::ThinkingOnly, None),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(answer(reply))
+            .mount(&server)
+            .await;
+        let eyes = build_onlooker(&table(&server.uri()), "eyes", "", &|_| None)
+            .unwrap()
+            .unwrap();
+        let report = eyes.observe(&glimpse(&["private"])).await.unwrap();
+        assert_eq!(report.decision, expected);
+        assert_eq!(report.score, score);
+        assert_eq!(report.threshold, Some(7));
+        assert!(!json!(report).to_string().contains("private"));
+    }
 }

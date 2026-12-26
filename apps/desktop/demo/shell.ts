@@ -79,7 +79,7 @@ const USAGE = {
   id: "4f0c2a9e-7d31-4b58-9a66-1e8d5c03b7f2",
   day: new Date().toISOString().slice(0, 10),
   about: {
-    version: "0.3.10",
+    version: "0.3.11",
     os: "windows",
     arch: "x86_64",
     graphics: { name: "NVIDIA GeForce RTX 5090", memory_gb: 32 },
@@ -146,6 +146,7 @@ export class DemoShell {
   private picked = 0;
 
   private helpers: Record<HelperJob, HelperView> = {
+    vision: helper(3_618_582_279, 4700),
     voice: helper(4_240_831_579, 4500),
     hearing: helper(514_555_811, 0),
     memory: helper(662_317_943, 0),

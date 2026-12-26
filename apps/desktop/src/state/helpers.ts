@@ -21,8 +21,8 @@ const LOOK_EVERY_MS = 500;
 /** What Loki can fetch for itself. Lives on while the settings are closed. */
 export const useHelpers = create<Partial<Record<HelperJob, HelperView>>>(() => ({}));
 
-const NAMES: Record<HelperJob, string> = { voice: "朗讀", hearing: "聽寫", memory: "記憶模型" };
-const APPLY: Record<Exclude<HelperJob, "voice">, () => Promise<Session>> = {
+const NAMES: Record<HelperJob, string> = { voice: "朗讀", hearing: "聽寫", memory: "記憶模型", vision: "本機看圖" };
+const APPLY: Record<Exclude<HelperJob, "voice" | "vision">, () => Promise<Session>> = {
   hearing: () => applyHearing({ kind: "built_in", base_url: "" }),
   memory: () => applyMemory({ kind: "built_in", base_url: "", model: "", api_key: null }),
 };
@@ -48,7 +48,7 @@ function quiet(): Promise<void> {
   });
 }
 
-const kindOf = async (job: HelperJob): Promise<string> => (await loadSettings())[job].kind;
+const kindOf = async (job: HelperJob): Promise<string> => job === "vision" ? "local" : (await loadSettings())[job].kind;
 
 const following = new Set<HelperJob>();
 
@@ -64,6 +64,7 @@ async function follow(job: HelperJob): Promise<void> {
       view = await lookAtHelper(job);
     }
     if (!view.installed) return;
+    if (job === "vision") { notify("本機看圖已裝好"); return; }
     await quiet();
     // Something else was chosen in the meantime, and that choice stands.
     if ((await kindOf(job)) !== before) {
@@ -98,7 +99,7 @@ export async function removeHelper(job: HelperJob): Promise<void> {
   try {
     const session = await helperRemove(job);
     if (job === "voice") localVoiceChanged((await loadSettings()).voice);
-    else connect(session);
+    else if (job !== "vision") connect(session);
   } finally {
     await lookAtHelper(job);
   }

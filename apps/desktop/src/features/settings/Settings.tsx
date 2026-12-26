@@ -21,6 +21,7 @@ import { HostSection } from "./HostSection";
 import { MemorySection } from "./MemorySection";
 import { ModelSection } from "./ModelSection";
 import { QuickSection } from "./QuickSection";
+import { StartupSection } from "./StartupSection";
 import { RemoteSettings } from "./RemoteSettings";
 import { SearchSection } from "./SearchSection";
 import { ThemeSection } from "./ThemeSection";
@@ -37,6 +38,7 @@ type Page =
   | "files"
   | "commands"
   | "watch"
+  | "startup"
   | "quick"
   | "remote"
   | "host";
@@ -51,6 +53,7 @@ const PAGES: readonly { id: Page; name: string; icon: IconName; needsOwnHost?: b
   { id: "files", name: "檔案", icon: "file", needsOwnHost: true },
   { id: "commands", name: "執行指令", icon: "terminal", needsOwnHost: true },
   { id: "watch", name: "看螢幕", icon: "eye", needsOwnHost: true },
+  { id: "startup", name: "開機啟動", icon: "devices" },
   { id: "quick", name: "快速對話", icon: "keys" },
   { id: "remote", name: "進階設定", icon: "devices" },
   { id: "host", name: "主機與裝置", icon: "devices" },
@@ -95,7 +98,8 @@ export function Settings() {
   const context = useMemo(() => saved && session ? {
     saved,
     deviceId: welcome?.device_id,
-    installed(job: Exclude<import("../../lib/platform").HelperJob, "voice">, ready: boolean) {
+    endpoint: session.url,
+    installed(job: Exclude<import("../../lib/platform").HelperJob, "voice" | "vision">, ready: boolean) {
       setSnapshot({ session, values: { ...saved, helpers: { ...saved.helpers, [job]: ready } } });
     },
     actions: serverForms(session, saved, (next, needsRestart) => {
@@ -107,7 +111,8 @@ export function Settings() {
   const pages = PAGES.filter(({ id, needsOwnHost }) => {
     if (id === "voice") return true;
     if (id === "remote") return admin;
-    if (id === "watch") return isOwnHost || admin;
+    if (id === "startup") return isDesktop && /Win/i.test(navigator.platform || navigator.userAgent);
+    if (id === "watch") return isOwnHost || admin || (isDesktop && !!values);
     return needsOwnHost ? isOwnHost || admin : id === "host" || values !== null;
   });
   const page = pages.find(({ id }) => id === chosen) ?? (isOwnHost || admin ? pages[0] : pages.at(-1));
@@ -201,6 +206,7 @@ function PageBody({
 }) {
   const isOwner = useLoki((state) => state.welcome?.owner === true);
   const manages = useLoki((state) => state.welcome?.can_configure === true);
+  if (page === "startup") return <StartupSection />;
   if (page === "remote") return <RemoteSettings />;
   if (values && page === "model") return <ModelSection saved={values.model} onApplied={adopt} />;
   if (values && page === "quick") {

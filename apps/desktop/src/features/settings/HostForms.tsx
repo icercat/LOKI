@@ -4,7 +4,7 @@ import { request } from "../../state/store";
 
 type Section = "model" | "memory" | "hearing" | "search" | "dream" | "commands" | "files";
 export type ServerValues = Pick<local.Settings, Section | "exam"> & {
-  helpers: Record<Exclude<local.HelperJob, "voice">, boolean>;
+  helpers: Record<Exclude<local.HelperJob, "voice" | "vision">, boolean>;
 };
 
 export async function serverCall<T>(action: string, value: unknown = null): Promise<T> {
@@ -14,7 +14,7 @@ export async function serverCall<T>(action: string, value: unknown = null): Prom
 }
 
 type Forms = Pick<typeof local, "applyModel" | "applyMemory" | "applyHearing" |
-  "applyFiles" | "applyCommands" | "applySearch" | "setDreaming" | "listModels" |
+  "applyFiles" | "applyCommands" | "applySearch" | "setDreaming" | "listModels" | "modelCapabilities" | "probeModel" |
   "codexStatus" | "codexSignIn" | "examineReviewer">;
 
 export function serverForms(
@@ -35,6 +35,10 @@ export function serverForms(
     applyFiles: (change) => save("files", change),
     applyCommands: (change) => save("commands", change),
     setDreaming: (enabled) => save("dream", enabled),
+    probeModel: (kind, baseUrl, apiKey, model, embedding) =>
+      serverCall<local.ModelProbe>("probe_model", { kind, base_url: baseUrl, api_key: apiKey, model, embedding }),
+    modelCapabilities: (baseUrl, apiKey, names) =>
+      serverCall<local.Capabilities>("capabilities", { kind: "openai_compatible", base_url: baseUrl, api_key: apiKey, names }),
     listModels: (kind, baseUrl, apiKey) =>
       serverCall<string[]>("models", { kind, base_url: baseUrl, api_key: apiKey }),
     codexStatus: () => serverCall<local.CodexState>("codex"),
@@ -48,6 +52,6 @@ export function serverForms(
   };
 }
 
-export const HostForms = createContext<{ actions: Forms; saved: ServerValues; deviceId?: string; installed(job: Exclude<local.HelperJob, "voice">, ready: boolean): void } | null>(null);
+export const HostForms = createContext<{ actions: Forms; saved: ServerValues; deviceId?: string; endpoint?: string; installed(job: Exclude<local.HelperJob, "voice" | "vision">, ready: boolean): void } | null>(null);
 export const useRemoteForms = () => useContext(HostForms);
 export const useHostForms = () => useRemoteForms()?.actions ?? local;

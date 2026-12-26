@@ -24,6 +24,7 @@ mod telemetry;
 mod theme;
 use loki_server::forms::voice;
 mod prank;
+mod vision;
 mod watch;
 
 use std::path::PathBuf;
@@ -250,6 +251,8 @@ fn main() {
             commands::apply_model,
             commands::set_sharing,
             commands::list_models,
+            commands::model_capabilities,
+            commands::probe_model,
             commands::codex_status,
             commands::codex_sign_in,
             commands::open_data_folder,
@@ -298,6 +301,7 @@ fn main() {
             quick::size_quick,
             screen::game_windows,
             watch::set_watch,
+            watch::game_cue,
             watch::look_now,
             watch::answer_look,
             watch::last_look,

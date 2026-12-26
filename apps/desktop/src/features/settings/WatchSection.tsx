@@ -13,6 +13,10 @@ import {
 } from "../../lib/platform";
 import { useLoki } from "../../state/store";
 import { Segments } from "../../ui/Segments";
+import { HelperInstall } from "./HelperInstall";
+import { SwitchRow } from "./SwitchRow";
+import { maySee, modelLabel, useModels } from "./useModels";
+import { useGameMic } from "../../state/gameMic";
 
 const INTERVALS = ["1", "5", "15", "30"].map((value) => ({ value, label: `${value} 分鐘` }));
 const TIME = new Intl.DateTimeFormat("zh-TW", { hour: "2-digit", minute: "2-digit" });
@@ -30,13 +34,64 @@ function receiver({ kind, base_url: url }: Settings["model"], server: string | n
   }
 }
 
-function outcomeOf({ outcome }: Look): string {
+const reasons: Record<string, string> = {
+  legacy: "舊版伺服器未提供診斷",
+  answered: "模型已回覆",
+  empty: "模型有回應，但正文是空白",
+  thinking_only: "模型只回傳思考，沒有正文",
+  invalid_format: "模型有回文字，但格式不符或沒有具體描述",
+  below_threshold: "模型回覆未達主動搭話門檻",
+  duplicate: "和剛才的回覆重複",
+  no_event: "沒有辨識出明確的遊戲事件",
+  unconfirmed: "無法確認事件，這次不插話",
+  changed: "設定或前景視窗已變更，已丟棄結果",
+  late: "回覆太晚，已略過過期的遊戲事件",
+  disabled: "定時查看已停止",
+  unfocused: "指定的遊戲不在前景",
+  unchanged: "畫面沒變化，未送模型",
+  failed: "查看失敗，請參考上方錯誤",
+};
+
+function Diagnostics({ look }: { look: Look }) {
+  const debug = look.debug;
+  if (!debug) return null;
+  const { report, manual, model, frames } = debug;
+  const route = debug.route === "local" ? "Client 本機" : debug.route === "server" ? "Server" : "內建主機";
+  return (
+    <details className="look-debug">
+      <summary>查看診斷 · {manual ? "手動" : "自動"} · {route}</summary>
+      <div>模型　{report.receipt?.model || model || "沿用聊天模型"}</div>
+      <div>截圖　{frames ? `已取得 · ${frames} 張輸入圖` : "未取得"} · {debug.capture_ms} ms</div>
+      <div>請求　{debug.request_ms == null ? "未完成或未發出" : `${debug.request_ms} ms（含傳輸和模型等待）`}</div>
+      {report.receipt && (
+        <div>Server 已收到 {report.receipt.jpeg_bytes.toLocaleString("zh-TW")} 位元組的截圖，模型服務在 {report.receipt.model_ms} ms 後回應。</div>
+      )}
+      <div>正文　{report.characters == null ? "長度未知" : `${report.characters} 字`}</div>
+      {report.threshold != null && <div>評分　{report.score ?? "無"} / 10　搭話門檻 {report.threshold}</div>}
+      <div>判定　{reasons[report.decision ?? "legacy"] ?? "未提供"}</div>
+      <p className="setting-note">收到服務回應不代表模型看懂圖片。只顯示最近一次結果，不記錄思考內容或被過濾的文字。</p>
+    </details>
+  );
+}
+
+const games = [
+  ["mc", "Minecraft"], ["apex", "Apex Legends"], ["d2", "Destiny 2"], ["hsr", "崩壞：星穹鐵道"],
+] as const;
+function titleFrom(name: string) {
+  if (/minecraft/i.test(name)) return "mc";
+  if (/apex legends/i.test(name)) return "apex";
+  if (/destiny 2|天命 ?2/i.test(name)) return "d2";
+  if (/star rail|星穹[鐵铁]道/i.test(name)) return "hsr";
+  return "";
+}
+
+function outcomeOf({ outcome, debug }: Look): string {
   switch (outcome.kind) {
     case "said":
     case "failed":
       return outcome.text;
     case "quiet":
-      return "沒有特別想說的";
+      return reasons[debug?.report.decision ?? "legacy"] ?? "未取得詳細原因";
     case "unchanged":
       return "畫面沒有變化";
   }
@@ -49,16 +104,29 @@ export function WatchSection({ values }: { values: Settings }) {
   const [look, setLook] = useState<Look | null>(null);
   const [isLooking, setLooking] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const isReal = values.model.kind !== "scripted";
+  const [seconds, setSeconds] = useState(0);
+  const micStatus = useGameMic((s) => s.status);
+  const local = !!watch.local_vision;
+  const lively = watch.lively !== false;
+  const managed = useLoki((state) => !!state.welcome?.can_configure);
+  const canUseHost = values.model?.kind !== "scripted" && (values.mode !== "remote" || managed);
+  const lookup = useModels(!local && canUseHost && values.model.kind === "openai_compatible" ? values.model.base_url : null, null);
+  const names = lookup.state === "found" ? lookup.models.filter((name) => maySee(lookup, name)) : [];
+  useEffect(() => {
+    if (!isLooking) return;
+    const start = Date.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now()-start)/1000)), 500);
+    return () => window.clearInterval(timer);
+  }, [isLooking]);
   const hostName = useLoki((state) => state.welcome?.host_name ?? "");
   const isRemote = values.mode === "remote";
   const receiving = {
-    service: values.model.kind === "codex" ? "codex" : values.model.base_url,
+    service: values.model?.kind === "codex" ? "codex" : values.model?.base_url ?? "",
     host: isRemote ? values.remote_url : "",
   };
   // A yes to one server and its service is no yes to another.
-  const isOnHere = ({ enabled, service, host }: WatchSettings) =>
-    enabled && (!isRemote || (service === receiving.service && host === receiving.host));
+  const isOnHere = ({ enabled, service, host, local_vision }: WatchSettings) =>
+    enabled && (local_vision === true || !isRemote || (service === receiving.service && host === receiving.host));
   const isOn = isOnHere(watch);
 
   useEffect(() => {
@@ -103,25 +171,16 @@ export function WatchSection({ values }: { values: Settings }) {
   const listGames = () => attempt(async () => setWindows(await gameWindows()));
   const toggleGame = async () => {
     const game = !watch.game;
-    await change({ game, target: null, enabled: false });
+    await change({ game, target: null, enabled: false, on_shout: false, game_title: "" });
     if (game) await listGames();
   };
   const lookOnce = async () => {
+    setSeconds(0);
     setLooking(true);
+    await saving.current;
     await attempt(async () => setLook(await lookNow()));
     setLooking(false);
   };
-
-  if (!isReal) {
-    return (
-      <section className="settings-section" aria-labelledby="watch-heading">
-        <h3 className="settings-heading" id="watch-heading">
-          看螢幕
-        </h3>
-        <p className="setting-note">模擬模型看不到畫面，請先到「模型」連接看得懂圖片的模型</p>
-      </section>
-    );
-  }
 
   return (
     <>
@@ -129,6 +188,15 @@ export function WatchSection({ values }: { values: Settings }) {
         <h3 className="settings-heading" id="watch-heading">
           看螢幕
         </h3>
+        <div className="field">
+          <span className="field-label">畫面交給誰看</span>
+          <Segments role="radio" label="畫面交給誰看"
+            options={[{ value: "host", label: isRemote ? "Server 模型" : "聊天服務" }, { value: "local", label: "本機 Qwen3-VL 4B" }]}
+            value={local ? "local" : "host"}
+            onChange={(value) => void change({ local_vision: value === "local", enabled: false })} />
+          {local ? <HelperInstall job="vision">只在本機處理截圖和遊戲連拍，約需 4.5 GiB 顯存。停止使用 90 秒後釋放。</HelperInstall>
+            : !canUseHost ? <p className="setting-note">目前無法使用主機看圖，可切換到本機模型。</p> : null}
+        </div>
         <div className="rows">
           <div className="setting-row">
             <div>
@@ -136,9 +204,9 @@ export function WatchSection({ values }: { values: Settings }) {
                 定時看螢幕，讓 Loki 主動搭話
               </p>
               <p className="setting-note">
-                截圖會傳給{receiver(values.model, isRemote ? hostName : null)}上的{" "}
-                {watch.model || values.model.model}
-                ，不會存檔
+                {local ? "截圖只交給這台電腦的模型，不會傳給伺服器。" : canUseHost ?
+                  <>截圖會傳給{receiver(values.model, isRemote ? hostName : null)}上的 {watch.model || values.model.model}，不會存檔</> :
+                  "請先確認主機權限與模型。"}
               </p>
             </div>
             <button
@@ -146,7 +214,7 @@ export function WatchSection({ values }: { values: Settings }) {
               className="switch"
               role="switch"
               aria-checked={isOn}
-              disabled={!!watch.game && !watch.target && !isOn}
+              disabled={!isOn && ((!local && !canUseHost) || (!!watch.game && !watch.target))}
               aria-labelledby="watch-enabled"
               onClick={() => void change({ enabled: !isOn })}
             />
@@ -156,6 +224,10 @@ export function WatchSection({ values }: { values: Settings }) {
           <p className="setting-note">桌面角色隱藏時不會看螢幕，請到「主題」開啟</p>
         )}
         <div className="settings-form">
+          <div className="rows">
+            <SwitchRow isDisabled={isLooking} name="主動一點" note={watch.game ? "即使沒有驚呼，也會約每 10 秒查看遊戲變化。" : local ? "畫面有變化時更常主動找話題。" : "畫面有變化就找話題，主動搭話門檻從 7 分降至 4 分。"}
+              isOn={lively} onToggle={() => void change({ lively: !lively })} />
+          </div>
           <div className="field">
             <span className="field-label" id="commentary-label">主動搭話</span>
             <div className="commentary-options" role="group" aria-labelledby="commentary-label">
@@ -181,7 +253,7 @@ export function WatchSection({ values }: { values: Settings }) {
           <div className="setting-row">
             <div>
               <p className="setting-name" id="game-mode">遊戲吐槽</p>
-              <p className="setting-note">每次只截取指定的前景視窗，在 1.3 秒內取樣七次，只傳送開頭、變化明顯的一刻與結尾組成的拼圖。切換視窗就暫停，重新啟動後需重新選擇。需要能看圖的模型。</p>
+              <p className="setting-note">只看選定的前景視窗，切走即暫停，重啟後需重新選擇。{lively || watch.on_shout ? "在記憶體保留約 2.4 秒的畫面，選三張分析。" : "每次在 1.3 秒內取樣，選三張分析。"}{local ? "本機分開看三張圖。" : "傳給主機的是一張連拍拼圖。"}</p>
             </div>
             <button type="button" className="switch" role="switch" aria-checked={!!watch.game}
               aria-labelledby="game-mode" onClick={() => void toggleGame()} />
@@ -197,7 +269,7 @@ export function WatchSection({ values }: { values: Settings }) {
                 value={watch.target?.join(":") ?? ""}
                 onChange={(event) => {
                   const selected = windows.find(([key]) => key.join(":") === event.target.value);
-                  void change({ target: selected?.[0] ?? null, enabled: false });
+                  void change({ target: selected?.[0] ?? null, game_title: titleFrom(selected?.[1] ?? ""), enabled: false });
                 }}>
                 <option value="">選擇後再開啟定時查看</option>
                 {watch.target && !windows.some(([key]) => key.join(":") === watch.target?.join(":")) && (
@@ -207,32 +279,50 @@ export function WatchSection({ values }: { values: Settings }) {
                   <option key={key.join(":")} value={key.join(":")}>{title}</option>
                 ))}
               </select>
-              <p className="setting-note">選取遊戲並開啟定時查看後切回遊戲。每 15 秒查看一次，吐槽後按下方間隔休息。</p>
+              {local && <>
+                <label className="field-label" htmlFor="game-title">辨識遊戲</label>
+                <select className="input" id="game-title" value={watch.game_title ?? ""}
+                  onChange={(e) => void change({ game_title: e.target.value })}>
+                  <option value="">通用遊戲</option>
+                  {games.map(([id,title]) => <option key={id} value={id}>{title}</option>)}
+                </select>
+              </>}
+              <div className="rows">
+                <SwitchRow isDisabled={isLooking} name="驚呼時查看" note="使用麥克風的音量和人聲特徵，聲音不會上傳或存檔。切離遊戲時停止。"
+                  isOn={!!watch.on_shout} onToggle={() => void change({ on_shout: !watch.on_shout })} />
+              </div>
+              <p className="setting-note">{watch.on_shout && micStatus ? micStatus :
+                "選取遊戲並開啟定時查看後切回遊戲。"}{!lively && (watch.on_shout ? "只在驚呼時分析。" : "每 15 秒查看一次。")}</p>
             </div>
           )}
-          <div className="field">
-            <span className="field-label">{watch.game ? "吐槽後休息" : "間隔"}</span>
-            <Segments
-              role="radio"
-              label="間隔"
-              options={INTERVALS}
-              value={String(watch.every_minutes)}
-              onChange={(value) => void change({ every_minutes: Number(value) })}
-            />
-          </div>
-          <label className="field">
+          {watch.game && (lively || watch.on_shout) ?
+            <div className="field">
+              <span className="field-label">吐槽後休息</span>
+              <Segments role="radio" label="吐槽後休息" options={[10,20,30,60,120].map((s) => ({ value: String(s), label: s + " 秒" }))}
+                value={String(watch.game_cooldown ?? 20)} onChange={(v) => void change({ game_cooldown: Number(v) })} />
+            </div> :
+            <div className="field">
+              <span className="field-label">{watch.game ? "吐槽後休息" : "間隔"}</span>
+              <Segments role="radio" label="間隔" options={INTERVALS} value={String(watch.every_minutes)}
+                onChange={(value) => void change({ every_minutes: Number(value) })} />
+            </div>}
+          {!local && canUseHost && <label className="field">
             <span className="field-label">看圖的模型</span>
-            <input
-              className="input data"
-              value={model}
-              placeholder={values.model.model}
-              spellCheck={false}
-              onChange={(event) => setModel(event.target.value)}
-              onBlur={() => {
-                if (model.trim() !== latest.current.model) void change({ model });
-              }}
-            />
-          </label>
+            {names.length > 0 ? (
+              <select className="input" value={watch.model} onChange={(e) => {
+                setModel(e.target.value); void change({ model: e.target.value });
+              }}>
+                <option value="">沿用聊天模型（{modelLabel(lookup, values.model.model)}）</option>
+                {watch.model && !names.includes(watch.model) && <option value={watch.model}>{watch.model} · 尚未確認</option>}
+                {names.map((name) => <option value={name} key={name}>{modelLabel(lookup, name)}</option>)}
+              </select>
+            ) : (
+              <input className="input data" value={model} placeholder={values.model.model} spellCheck={false}
+                onChange={(e) => setModel(e.target.value)}
+                onBlur={() => { if (model.trim() !== latest.current.model) void change({ model }); }} />
+            )}
+            <span className="field-note">留空沿用聊天模型。看圖可分析連拍，原生影片能力需另外確認。</span>
+          </label>}
         </div>
         {problem && (
           <p className="settings-error" role="alert">
@@ -248,14 +338,15 @@ export function WatchSection({ values }: { values: Settings }) {
           <button
             type="button"
             className="button button-small"
-            disabled={isLooking || !!watch.game}
+            disabled={isLooking || !!watch.game || (!local && !canUseHost)}
             title={watch.game ? "請切回遊戲，等待定時查看" : undefined}
             onClick={() => void lookOnce()}
           >
-            {isLooking ? "正在看" : "現在看一次"}
+            {isLooking ? `正在看 · ${seconds} 秒` : "現在看一次"}
           </button>
         </div>
-        {look && (
+        {isLooking && <p role="status" className="setting-note">正在等待{local ? "本機模型" : isRemote ? "伺服器" : "主機"}回覆，手動查看不受評分門檻限制。</p>}
+        {!isLooking && look && (
           <figure className="look">
             {look.picture && <img src={look.picture} alt="傳給模型的截圖" />}
             <figcaption>
@@ -266,6 +357,7 @@ export function WatchSection({ values }: { values: Settings }) {
                 {TIME.format(look.at)} · {(look.took_ms / 1000).toFixed(1)} 秒
               </span>
             </figcaption>
+            <Diagnostics look={look} />
           </figure>
         )}
       </section>

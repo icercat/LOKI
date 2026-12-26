@@ -2,7 +2,7 @@ import type { ModelSettings } from "../../lib/platform";
 import { isEmbedding } from "../../lib/models";
 import { useCodex } from "./useCodex";
 import { offeredBy, sourceOf } from "./useModelChoice";
-import { useModels } from "./useModels";
+import { modelLabel, useModels } from "./useModels";
 
 interface Props {
   chat: ModelSettings;
@@ -52,9 +52,9 @@ export function ReviewerField({ chat, reviewer, isDisabled, onEdit, onSave }: Pr
           disabled={isDisabled}
           onChange={(event) => onSave(event.target.value)}
         >
-          <option value="">與聊天模型相同（{chat.model}）</option>
+          <option value="">與聊天模型相同（{modelLabel(lookup, chat.model)}）</option>
           {names.map((name) => (
-            <option key={name}>{name}</option>
+            <option key={name} value={name}>{modelLabel(lookup, name)}</option>
           ))}
         </select>
       )}

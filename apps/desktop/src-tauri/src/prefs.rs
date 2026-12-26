@@ -61,6 +61,11 @@ pub struct WatchPrefs {
     /// Off until someone turns it on: the screen can show anything.
     pub enabled: bool,
     pub every_minutes: u32,
+    pub lively: bool,
+    pub local_vision: bool,
+    pub on_shout: bool,
+    pub game_title: String,
+    pub game_cooldown: u32,
     #[serde(default, deserialize_with = "loki_core::slots::read_commentary")]
     pub commentary: Vec<loki_core::slots::Commentary>,
     pub game: bool,
@@ -80,6 +85,11 @@ impl Default for WatchPrefs {
         Self {
             enabled: false,
             every_minutes: 5,
+            lively: true,
+            local_vision: false,
+            on_shout: false,
+            game_title: String::new(),
+            game_cooldown: 20,
             commentary: vec![loki_core::slots::Commentary::Normal],
             game: false,
             target: None,
@@ -192,6 +202,11 @@ mod tests {
             watch: WatchPrefs {
                 enabled: true,
                 every_minutes: 15,
+                lively: true,
+                local_vision: false,
+                on_shout: false,
+                game_title: String::new(),
+                game_cooldown: 20,
                 commentary: vec![loki_core::slots::Commentary::Normal],
                 game: false,
                 target: None,

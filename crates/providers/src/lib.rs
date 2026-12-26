@@ -2,15 +2,19 @@
 
 mod anthropic;
 mod built_in;
+mod capabilities;
 mod codex;
 mod counter;
 mod embed;
 mod events;
 mod exam;
 mod hearing;
+pub use capabilities::capabilities;
 mod onlook;
 mod openai;
 mod pictures;
+mod probe;
+pub use probe::probe_model;
 mod recent;
 mod registry;
 mod scripted;
@@ -31,7 +35,9 @@ pub use counter::HeuristicCounter;
 pub use embed::{Lexical, OpenAiEmbedder, OpenAiEmbedderConfig};
 pub use exam::{ExamReport, exam_edition, hold_exam};
 pub use hearing::{OpenAiTranscriber, OpenAiTranscriberConfig};
-pub use onlook::{Eyes, OpenAiOnlooker};
+pub use onlook::{
+    DIRECT as SCREEN_QUESTION, Eyes, OpenAiOnlooker, description as screen_description,
+};
 pub use openai::{OpenAiCompatible, OpenAiConfig};
 pub use pictures::{Picture, PictureError, Pictures, build_pictures, is_missing_from};
 pub use recent::RecentMessages;

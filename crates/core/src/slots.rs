@@ -508,6 +508,7 @@ pub fn read_commentary<'de, D: serde::Deserializer<'de>>(
 /// What is on the screen right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Glimpse {
+    pub lively: bool,
     pub audience: Option<String>,
     pub commentary: Vec<Commentary>,
     pub game: bool,
@@ -516,9 +517,74 @@ pub struct Glimpse {
     pub said: Vec<String>,
 }
 
+/// Structured diagnostics never contain an image, private reasoning or a discarded answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenDecision {
+    #[default]
+    Legacy,
+    Answered,
+    Empty,
+    ThinkingOnly,
+    InvalidFormat,
+    BelowThreshold,
+    Duplicate,
+    Unconfirmed,
+    NoEvent,
+    Changed,
+    Late,
+    Disabled,
+    Unchanged,
+    Failed,
+    Unfocused,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+#[serde(default)]
+pub struct ScreenReport {
+    /// Evidence returned by a paired host, only after its model service responded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<ScreenReceipt>,
+    pub remark: Option<String>,
+    pub decision: ScreenDecision,
+    pub score: Option<u32>,
+    pub threshold: Option<u32>,
+    pub characters: Option<usize>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ScreenReceipt {
+    pub model: String,
+    pub jpeg_bytes: usize,
+    pub model_ms: u64,
+}
+
+impl ScreenReport {
+    pub fn answered(text: String) -> Self {
+        Self {
+            characters: Some(text.chars().count()),
+            remark: Some(text),
+            decision: ScreenDecision::Answered,
+            ..Self::default()
+        }
+    }
+    pub fn quiet(decision: ScreenDecision) -> Self {
+        Self {
+            decision,
+            ..Self::default()
+        }
+    }
+}
+
 /// Looks at the screen now and then, and mostly keeps quiet.
 #[async_trait]
 pub trait Onlooker: Send + Sync {
-    /// `None` when there is nothing worth saying.
-    async fn remark(&self, glimpse: &Glimpse) -> Result<Option<String>, ModelError>;
+    /// A direct request always needs a visible answer, even on a familiar screen.
+    async fn describe_screen(&self, jpeg: &[u8]) -> Result<ScreenReport, ModelError>;
+
+    /// Explain a filtered reply without sharing the discarded text.
+    async fn observe(&self, glimpse: &Glimpse) -> Result<ScreenReport, ModelError>;
+    async fn remark(&self, glimpse: &Glimpse) -> Result<Option<String>, ModelError> {
+        Ok(self.observe(glimpse).await?.remark)
+    }
 }

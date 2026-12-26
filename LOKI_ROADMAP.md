@@ -11,6 +11,13 @@ Updated: 2026-12-26
 - Every reply keeps its trace: timing, the exact prompt, the response, or where and why it failed.
 - Several devices can share one conversation over the LAN, each with its own revocable token.
 
+## 0.3.11 implementation notes
+
+- 「現在看一次」要求模型指出畫面中看得見的細節。手動查看略過分數和去重規則。展開「查看診斷」可看截圖張數、請求耗時、正文長度和判定原因。自動搭話另列分數與門檻。舊版 Server 沒有提供的資料會標示未知。
+- 連線模式預設由 Server 的聊天模型看圖。本機 Qwen3-VL 4B 需另行選取、下載。Ollama 模型選單顯示服務宣告的能力和可取得的顯存用量。可在設定裡點選「實測這個模型」，選單會另外列出通過實測的能力。[測試內容與判讀方式](docs/model-checks.md)。
+- 「主動一點」降低自動搭話門檻。遊戲模式可以依畫面變化主動回應，也能選擇在本機偵測驚呼。只取選定的前景遊戲，Server 看三張連拍的拼圖，本機模型可分開讀三張。實際全螢幕遊戲與直播仍待驗證。
+- Windows 設定側欄新增「開機啟動」，保留只顯示角色的選項。
+
 ## 0.3.10 implementation notes
 
 - Windows login and tray controls live in Quick settings and the notification area. Character changes update the running windows and tray. The executable uses the default fox. The classic theme remains selectable.
@@ -22,6 +29,9 @@ Updated: 2026-12-26
 
 ### Desktop companion
 
+- [x] 本機與連線至 Server 的模式都能從 Windows 側欄開啟「開機啟動」。讀取失敗時顯示原因和重試按鈕。
+- [ ] 從舊版升級後驗證 Windows 實際登入，確認沿用原設定，測試只顯示角色與系統匣、手動開啟主介面及關閉自啟動。
+
 - [x] 開機自啟動。提供「開機時啟動 Loki」開關，啟用後可勾選「只顯示桌面角色」。勾選時，登入後直接顯示桌面角色，主介面保持隱藏，直到使用者主動開啟。
 
 - [ ] Local wake word. Validate 喂 Loki, 喂洛基 and 嘿 Loki offline against
@@ -29,7 +39,7 @@ Updated: 2026-12-26
   show when active, and open quick chat only on a match.
 - [x] Desktop prototype for proactive suggestions, jokes and playful roasts.
   Game mode samples three frames of one selected foreground window per look,
-  sends one composite through the existing image route and pauses off focus.
+  pauses off focus and uses either a composite on the host or separate local frames.
 - [x] Opt-in local desktop negative with a two-second lifetime, a preview
   and off switches in the avatar menu and theme settings.
 - [ ] Check real game capture, timing, protected windows and multiple displays

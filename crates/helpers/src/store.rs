@@ -133,6 +133,7 @@ impl Store {
 
     async fn turn(&self, job: Job) -> Result<Turn, HelperError> {
         let name = match job {
+            Job::Vision => "vision.lock",
             Job::Voice => "voice.lock",
             Job::Hearing => "hearing.lock",
             Job::Memory => "memory.lock",

@@ -132,6 +132,11 @@ export interface AvatarSettings {
 export type Commentary = "normal" | "helpful" | "playful" | "roast";
 
 export interface WatchSettings {
+  lively?: boolean;
+  local_vision?: boolean;
+  on_shout?: boolean;
+  game_title?: string;
+  game_cooldown?: number;
   commentary?: Commentary[];
   game?: boolean;
   target?: [number, number] | null;
@@ -146,7 +151,17 @@ export interface WatchSettings {
 }
 
 /** One glance: the picture the model got and what came of it. */
+export interface ScreenReport {
+  receipt?: { model: string; jpeg_bytes: number; model_ms: number };
+  remark?: string | null;
+  decision?: string;
+  score?: number | null;
+  threshold?: number | null;
+  characters?: number | null;
+}
 export interface Look {
+  debug?: { manual: boolean; route: string; model: string; frames: number;
+    capture_ms: number; request_ms: number | null; report: ScreenReport };
   at: number;
   took_ms: number;
   picture: string | null;
@@ -224,7 +239,20 @@ export const speakLocal = (text: string) =>
 export const applyHearing = (change: HearingSettings) =>
   invoke<Session>("apply_hearing", { change });
 
-export type HelperJob = "voice" | "hearing" | "memory";
+export type Capabilities = Record<string, {
+  capabilities: string[]; vram: number | null; digest?: string | null; error?: number;
+}>;
+export interface ModelProbe {
+  verified: string[];
+  issues: Record<string, string>;
+  elapsed_ms: number;
+}
+export const probeModel = (kind: Dialect, baseUrl: string, apiKey: string | null, model: string, embedding: boolean) =>
+  invoke<ModelProbe>("probe_model", { kind, baseUrl, apiKey, model, embedding });
+export const modelCapabilities = (baseUrl: string, apiKey: string | null, names: string[]) =>
+  invoke<Capabilities>("model_capabilities", { baseUrl, apiKey, names });
+
+export type HelperJob = "voice" | "hearing" | "memory" | "vision";
 
 /** A program and its model that Loki fetches and runs itself. */
 export interface HelperView {
@@ -265,6 +293,7 @@ export const lookNow = () => invoke<Look>("look_now");
 
 /** A picture of the screen for the model of a remote host. */
 export interface LookErrand {
+  lively?: boolean;
   commentary?: WatchSettings["commentary"];
   game?: boolean;
   id: string;
@@ -281,8 +310,8 @@ export interface LookErrand {
 export const onLookErrand = (follow: (errand: LookErrand) => void) =>
   listen<LookErrand>("watch-errand", ({ payload }) => follow(payload));
 /** What the model said, if anything, or why it could not look. */
-export const answerLook = (id: string, remark: string | null, problem: string | null) =>
-  invoke<void>("answer_look", { id, remark, problem });
+export const answerLook = (id: string, report: ScreenReport | null, problem: string | null) =>
+  invoke<void>("answer_look", { id, report, problem });
 /** Whether this app can take pictures of the screen. */
 export const canShowScreen = () =>
   isDesktop ? invoke<boolean>("can_show_screen") : Promise.resolve(false);

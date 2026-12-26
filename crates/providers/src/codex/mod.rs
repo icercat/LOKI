@@ -27,7 +27,7 @@ pub use login::{CodexProgram, KeptLogin, Login, LoginError, LoginSource};
 use crate::{
     events::decode,
     hearing::{Script, recording_part},
-    onlook::{Ask, Eyes, picture_address, question, remark_in, rules, without_thinking},
+    onlook::{Ask, Eyes, picture_address, question, report, rules, without_thinking},
     openai::{checked, describe, sending_failed},
 };
 
@@ -340,10 +340,21 @@ impl CodexOnlooker {
 
 #[async_trait]
 impl Onlooker for CodexOnlooker {
-    async fn remark(&self, glimpse: &Glimpse) -> Result<Option<String>, ModelError> {
+    async fn describe_screen(
+        &self,
+        jpeg: &[u8],
+    ) -> Result<loki_core::slots::ScreenReport, ModelError> {
+        let answer = self.look(jpeg, crate::onlook::DIRECT).await?;
+        Ok(crate::onlook::description(&answer))
+    }
+
+    async fn observe(
+        &self,
+        glimpse: &Glimpse,
+    ) -> Result<loki_core::slots::ScreenReport, ModelError> {
         let (picture, ask) = question(glimpse);
         let text = self.ask(&self.system, &picture, &ask).await?;
-        Ok(remark_in(&text).filter(|remark| !glimpse.said.contains(remark)))
+        Ok(report(&text, glimpse))
     }
 }
 
