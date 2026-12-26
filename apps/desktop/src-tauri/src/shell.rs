@@ -220,7 +220,7 @@ impl Shell {
     }
 
     /// The remote host pictures would go through now, or empty.
-    fn seeing_host(&self) -> &str {
+    pub(crate) fn seeing_host(&self) -> &str {
         match self.prefs.mode {
             Mode::Embedded => "",
             Mode::Remote => &self.prefs.remote_url,

@@ -94,6 +94,53 @@ fn save_reply(
 }
 
 impl Sqlite {
+    pub(super) fn append_remark(
+        &self,
+        id: &str,
+        device: &str,
+        line: &str,
+    ) -> Result<Accepted, Fail> {
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        if let Some(turn) = find_turn(&tx, id)? {
+            return Ok(Accepted {
+                turn,
+                is_new: false,
+            });
+        }
+        let now = now_ms();
+        let thread: String = tx
+            .query_row(
+                "SELECT id FROM conversations WHERE id LIKE 'remarks-%' LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| format!("remarks-{}", new_id()));
+        tx.execute(
+            "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?1, '主動搭話', ?2, ?2)
+             ON CONFLICT (id) DO UPDATE SET updated_at = excluded.updated_at",
+            params![thread, now],
+        )?;
+        tx.execute(
+            "INSERT INTO turns (id, conversation_id, position, attempt, device, status, created_at, finished_at)
+             SELECT ?1, ?2, coalesce(max(position) + 1, 0), 1, ?3, 'completed', ?4, ?4
+             FROM turns WHERE conversation_id = ?2",
+            params![id, thread, device, now],
+        )?;
+        // The history builder pairs each assistant reply with a user slot.
+        // This slot is empty because the user did not say anything.
+        tx.execute(
+            "INSERT INTO messages (id, conversation_id, turn_id, position, role, content, complete, created_at)
+             SELECT ?, conversation_id, id, position, 'user', '', 1, ? FROM turns WHERE id = ?",
+            params![new_id(), now, id],
+        )?;
+        save_reply(&tx, id, line, true)?;
+        let turn = find_turn(&tx, id)?.ok_or(StoreError::NotFound)?;
+        tx.commit()?;
+        Ok(Accepted { turn, is_new: true })
+    }
+
     pub(super) fn accept_turn(&self, new: &NewTurn<'_>) -> Result<Accepted, Fail> {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;

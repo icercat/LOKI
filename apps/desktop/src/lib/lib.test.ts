@@ -138,6 +138,11 @@ describe("the avatar", () => {
   const status = (over: Partial<TurnView>) =>
     ({ type: "turn.status", data: { turn: turn(over) } }) as const;
 
+  it("does not redisplay an archived desktop remark over the watch bubble", () => {
+    const archived = status({ id: "remark-abc", conversation_id: "remarks-a", user_text: "", status: "completed", reply_text: "好球" });
+    expect(follow(QUIET, archived)).toBe(QUIET);
+  });
+
   it("stays with the turn at hand while another one waits", () => {
     const busy = follow(QUIET, status({}));
     expect(follow(busy, status({ id: "b", status: "queued" })).turn?.id).toBe("a");

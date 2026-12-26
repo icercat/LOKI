@@ -54,7 +54,11 @@ glance at their screen. The picture is what is on it now.\n\
 Answer on two lines and nothing else.\n\
 Line 1: a number from 0 to 10, how much the user would want to hear about this right now. An \
 ordinary screen is 0 to 3. An error, something just finished, or something funny is 7 or more. \
-Something you already remarked on is 0.\n\
+Base every detail on this capture alone. Ignore old previews and past remarks visible in it. \
+In chats, transcripts, code and documents, examples and quotes are discussion, never proof of an \
+action, a current measurement or a completed task. Comment on the visible discussion or the UI. \
+Do not claim that the user just moved files, changed settings, finished a task or has a particular \
+amount of free space unless the application itself directly shows it.\n\
 Line 2: the one short, natural sentence you would say to the user, as a friend looking over \
 their shoulder would. Do not just read out or describe the screen.\n\
 Never repeat passwords, codes, account numbers or private messages.\n\
@@ -148,13 +152,7 @@ pub(crate) fn question_about(glimpse: &Glimpse) -> String {
             ask.push_str("\nA fresh opportunity for a selected approach counts as 7 or higher.");
         }
     }
-    if !glimpse.said.is_empty() {
-        ask.push_str("\nYour earlier remarks:");
-        for remark in &glimpse.said {
-            ask.push_str("\n- ");
-            ask.push_str(remark);
-        }
-    }
+    // Older clients may supply recent lines. Only compare them after inference.
     ask
 }
 
@@ -251,8 +249,25 @@ impl OpenAiOnlooker {
 
 /// Parse a score before applying a threshold, so the client can explain silence.
 pub(crate) fn report(answer: &str, glimpse: &Glimpse) -> loki_core::slots::ScreenReport {
+    let threshold = glimpse
+        .threshold
+        .unwrap_or(if glimpse.lively { 4 } else { WORTH_SAYING });
+    let mut result = score_screen(answer, threshold);
+    if result
+        .remark
+        .as_ref()
+        .is_some_and(|text| glimpse.said.contains(text))
+    {
+        result.remark = None;
+        result.decision = loki_core::slots::ScreenDecision::Duplicate;
+    }
+    result
+}
+
+/// Apply the same inclusive rating scale on the Client, embedded host and Server.
+pub fn score_screen(answer: &str, threshold: u32) -> loki_core::slots::ScreenReport {
     use loki_core::slots::{ScreenDecision as D, ScreenReport};
-    let threshold = if glimpse.lively { 4 } else { WORTH_SAYING };
+    let threshold = threshold.min(10);
     let visible = without_thinking(answer)
         .split("<think>")
         .next()
@@ -277,7 +292,14 @@ pub(crate) fn report(answer: &str, glimpse: &Glimpse) -> loki_core::slots::Scree
         result.decision = match line {
             _ if score < threshold => D::BelowThreshold,
             None => D::InvalidFormat,
-            Some(text) if glimpse.said.contains(&text) => D::Duplicate,
+            Some(text)
+                if matches!(
+                    text.trim_end_matches(['。', '.', '!']),
+                    "SKIP" | "略過" | "跳過" | "沒有特別想說的"
+                ) =>
+            {
+                D::InvalidFormat
+            }
             Some(text) => {
                 result.remark = Some(text);
                 D::Answered
@@ -368,9 +390,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn settings_apply_inclusively_and_never_invent_a_score() {
+        use loki_core::slots::ScreenDecision as D;
+        let quiet = score_screen("5/10\n有個更新", 6);
+        assert_eq!(quiet.decision, D::BelowThreshold);
+        assert_eq!(quiet.score, Some(5));
+        assert_eq!(quiet.threshold, Some(6));
+        assert!(quiet.remark.is_none());
+        assert_eq!(score_screen("5\n有個更新", 5).decision, D::Answered);
+        assert_eq!(score_screen("0\n新畫面", 0).decision, D::Answered);
+        assert_eq!(score_screen("10\n好球", 12).threshold, Some(10));
+        assert_eq!(score_screen("9\nSKIP", 0).decision, D::InvalidFormat);
+        assert_eq!(score_screen("這是沒有評分的回覆", 0).score, None);
+    }
+
+    #[test]
     fn a_game_has_ordered_frames_and_the_selected_voice() {
         let mut glimpse = Glimpse {
             lively: false,
+            threshold: None,
             audience: None,
             commentary: vec![
                 loki_core::slots::Commentary::Roast,
@@ -385,7 +423,7 @@ mod tests {
         assert!(prompt.contains("Tease"));
         assert!(prompt.contains("concrete next step"));
         assert!(!prompt.contains("funny observation"));
-        assert!(prompt.contains("上一局"));
+        assert!(!prompt.contains("上一局"));
         glimpse.game = false;
         glimpse.commentary = Default::default();
         let normal = question_about(&glimpse);

@@ -2,7 +2,7 @@ import { serverCall, useRemoteForms } from "./HostForms";
 import { useEffect, useState } from "react";
 import type { HelperJob, HelperView } from "../../lib/platform";
 import { cardMemory, gigabytes } from "../../lib/sizes";
-import { installHelper, lookAtHelper, pauseHelper, removeHelper, useHelpers } from "../../state/helpers";
+import { installHelper, installLocalEar, lookAtHelper, pauseHelper, removeHelper, useHelpers } from "../../state/helpers";
 import { useLoki } from "../../state/store";
 import { Meter } from "../../ui/Meter";
 
@@ -67,7 +67,16 @@ function ServerHelper({ job, installed }: { job: Exclude<HelperJob, "voice" | "v
   );
 }
 
-function LocalHelper({ job, children }: Props) {
+/** Always use the client store, including when the surrounding form manages a server. */
+export function LocalHearingDownload() {
+  return (
+    <LocalHelper job="hearing" wakeOnly>
+      喚醒詞需要本機辨識元件。安裝只使用這台電腦的 CPU，會保留原本的聽寫服務。
+    </LocalHelper>
+  );
+}
+
+function LocalHelper({ job, children, wakeOnly = false }: Props & { wakeOnly?: boolean }) {
   const view = useHelpers((state) => state[job]);
   const [problem, setProblem] = useState<string | null>(null);
   const [isBusy, setBusy] = useState(false);
@@ -84,10 +93,14 @@ function LocalHelper({ job, children }: Props) {
       .finally(() => setBusy(false));
   };
 
+  if (wakeOnly && view?.installed) return <p className="setting-note">本機語音辨識已就緒</p>;
   const trouble = problem ?? view?.problem;
   return (
     <div className="helper">
       <p className="setting-note">{children}</p>
+      {wakeOnly && !view && !problem && <p className="setting-note">正在檢查本機語音辨識元件…</p>}
+      {wakeOnly && problem && <button type="button" className="button button-small" disabled={isBusy}
+        onClick={() => run(async () => { await lookAtHelper(job); })}>重新檢查本機元件</button>}
       {view && !view.offered && <p className="setting-note">這台電腦無法使用內建服務</p>}
       {view?.offered && !view.installed && <Need view={view} />}
       {view?.installing && <Progress view={view} />}
@@ -111,12 +124,12 @@ function LocalHelper({ job, children }: Props) {
               type="button"
               className="button button-key"
               disabled={isBusy}
-              onClick={() => run(installHelper)}
+              onClick={() => run(wakeOnly ? installLocalEar : installHelper)}
             >
-              {view.bytes_here > 0 ? "繼續下載" : `下載並安裝（${gigabytes(view.bytes)}）`}
+              {view.bytes_here > 0 ? "繼續下載" : wakeOnly ? `下載本機喚醒元件（${gigabytes(view.bytes)}）` : `下載並安裝（${gigabytes(view.bytes)}）`}
             </button>
           )}
-          {!view.installed && !view.installing && view.bytes_here > 0 && (
+          {!wakeOnly && !view.installed && !view.installing && view.bytes_here > 0 && (
             <button type="button" className="button" disabled={isBusy} onClick={() => run(removeHelper)}>
               刪除已下載的 {gigabytes(view.bytes_here)}
             </button>

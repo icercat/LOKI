@@ -13,9 +13,23 @@ import {
 } from "../../state/store";
 import { useTheme } from "../../lib/theme";
 import { Dialog } from "../../ui/Dialog";
+import { isRemarkThread } from "../../state/remarks";
 import { Icon } from "../../ui/Icon";
 import { Sprite } from "../../ui/Sprite";
+import { ConversationTitle } from "../ConversationTitle";
 import { VramMeter } from "./VramMeter";
+
+const COLLAPSED_DAYS = "loki.sidebar.collapsed-days";
+
+function readCollapsed(): Set<DayGroup> {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(COLLAPSED_DAYS) ?? "[]");
+    const days: DayGroup[] = ["今天", "昨天", "本週", "更早"];
+    return new Set(days.filter((day) => Array.isArray(saved) && saved.includes(day)));
+  } catch {
+    return new Set();
+  }
+}
 
 export function Sidebar() {
   const conversations = useLoki((state) => state.conversations);
@@ -23,12 +37,28 @@ export function Sidebar() {
   const name = useTheme((state) => state.theme.name);
   const [deleting, setDeleting] = useState<Conversation | null>(null);
 
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+
+  function toggleDay(group: DayGroup) {
+    const next = new Set(collapsed);
+    if (next.has(group)) next.delete(group);
+    else next.add(group);
+    setCollapsed(next);
+    try {
+      localStorage.setItem(COLLAPSED_DAYS, JSON.stringify([...next]));
+    } catch {
+      // Still let the group collapse for this session if storage is unavailable.
+    }
+  }
+
   const groups = useMemo(() => {
     const now = Date.now();
     const byDay = new Map<DayGroup, Conversation[]>();
     for (const item of conversations) {
       const group = dayGroup(item.updated_at, now);
-      byDay.set(group, [...(byDay.get(group) ?? []), item]);
+      const items = byDay.get(group);
+      if (items) items.push(item);
+      else byDay.set(group, [item]);
     }
     return byDay;
   }, [conversations]);
@@ -46,8 +76,19 @@ export function Sidebar() {
       <div className="sidebar-list">
         {[...groups].map(([group, items]) => (
           <section key={group} aria-label={group}>
-            <h2 className="sidebar-group">{group}</h2>
-            <ul>
+            <h2 className="sidebar-group">
+              <button
+                type="button"
+                className="sidebar-day"
+                aria-expanded={!collapsed.has(group)}
+                aria-controls={`day-${group}`}
+                onClick={() => toggleDay(group)}
+              >
+                {group}
+                <Icon name={collapsed.has(group) ? "more" : "down"} size={14} />
+              </button>
+            </h2>
+            <ul id={`day-${group}`} hidden={collapsed.has(group)}>
               {items.map((item) => (
                 <li key={item.id} className="conversation">
                   <button
@@ -56,7 +97,7 @@ export function Sidebar() {
                     aria-current={item.id === openId}
                     onClick={() => openConversation(item.id)}
                   >
-                    {titleWords(item.title) || "新對話"}
+                    <ConversationTitle item={item} />
                   </button>
                   {item.title && (
                     <button
@@ -81,7 +122,9 @@ export function Sidebar() {
       {deleting && (
         <Dialog className="confirm" label="刪除對話" onClose={() => setDeleting(null)}>
           <h2 className="dialog-title">刪除這個對話？</h2>
-          <p>「{titleWords(deleting.title)}」的訊息與過程會一併刪除，無法復原</p>
+          <p>{isRemarkThread(deleting.id)
+            ? "這串主動搭話的所有訊息和對應的本機截圖都會刪除，無法復原。"
+            : <>「{titleWords(deleting.title)}」的訊息與過程會一併刪除，無法復原</>}</p>
           <div className="confirm-actions">
             <button type="button" className="button" autoFocus onClick={() => setDeleting(null)}>
               保留

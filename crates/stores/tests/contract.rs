@@ -131,6 +131,55 @@ async fn a_turn_is_kept_whole_and_survives_reopening() {
 }
 
 #[tokio::test]
+async fn proactive_remarks_are_indexed_only_by_request_and_never_treated_as_user_facts() {
+    for database in Database::each() {
+        let store = database.open().await;
+        let ordinary = store.create_conversation().await.unwrap();
+        let first = store
+            .append_remark("remark-a", "desk", "好球")
+            .await
+            .unwrap();
+        assert!(first.is_new);
+        let thread = first.turn.conversation_id;
+        assert_ne!(thread, ordinary.id);
+        assert_eq!(store.conversation(&thread).await.unwrap().title, "主動搭話");
+        let repeat = store
+            .append_remark("remark-a", "desk", "好球")
+            .await
+            .unwrap();
+        assert!(!repeat.is_new);
+        let second = store
+            .append_remark("remark-b", "desk", "又進了")
+            .await
+            .unwrap();
+        assert_eq!(second.turn.conversation_id, thread);
+        assert_eq!(second.turn.position, 1);
+        assert!(store.next_queued(&thread).await.unwrap().is_none());
+        drop(store);
+        let store = database.open().await;
+        assert_eq!(store.turns(&thread).await.unwrap().len(), 2);
+        let question = accept(&*store, &thread, "剛才怎麼了？").await;
+        let history = store
+            .history_before(&thread, question.position)
+            .await
+            .unwrap();
+        assert_eq!(history[1].content, "好球");
+        assert_eq!(history[3].content, "又進了");
+        finish(&*store, &question, TurnStatus::Completed, "進了兩球").await;
+        assert!(store.unremembered(10, false).await.unwrap().is_empty());
+        assert_eq!(store.unremembered(10, true).await.unwrap().len(), 3);
+        assert!(store.said_since(0, 10).await.unwrap().is_empty());
+        store.delete_conversation(&thread).await.unwrap();
+        let fresh = store
+            .append_remark("remark-c", "desk", "新的一局")
+            .await
+            .unwrap();
+        assert_ne!(fresh.turn.conversation_id, thread);
+        assert_eq!(fresh.turn.position, 0);
+    }
+}
+
+#[tokio::test]
 async fn only_finished_replies_are_remembered_in_order() {
     for database in Database::each() {
         let store = database.open().await;
@@ -352,11 +401,11 @@ async fn memories_keep_their_vectors_and_leave_with_their_conversation() {
         let conversation = store.create_conversation().await.unwrap();
         let turn = accept(&*store, &conversation.id, "帶傘").await;
         assert!(
-            store.unremembered(10).await.unwrap().is_empty(),
+            store.unremembered(10, false).await.unwrap().is_empty(),
             "not finished"
         );
         finish(&*store, &turn, TurnStatus::Completed, "好").await;
-        assert_eq!(store.unremembered(10).await.unwrap()[0].id, turn.id);
+        assert_eq!(store.unremembered(10, false).await.unwrap()[0].id, turn.id);
 
         let vector = Vector {
             embedder: "e",
@@ -371,7 +420,7 @@ async fn memories_keep_their_vectors_and_leave_with_their_conversation() {
         assert_eq!(saved.place, Some((conversation.id.clone(), 0)));
         assert_eq!(saved.created_at, turn.created_at);
         assert_eq!(store.add_memory(&exchange).await.unwrap(), None, "once");
-        assert!(store.unremembered(10).await.unwrap().is_empty());
+        assert!(store.unremembered(10, false).await.unwrap().is_empty());
 
         let fact = NewMemory {
             text: "事實",
@@ -429,7 +478,7 @@ async fn an_answer_found_with_a_tool_is_not_remembered() {
         // Talking about it is not the same as doing it.
         let other = accept(&*store, &id, r#""kind":"tool_requested""#).await;
         finish(&*store, &other, TurnStatus::Completed, "好").await;
-        let waiting = store.unremembered(10).await.unwrap();
+        let waiting = store.unremembered(10, false).await.unwrap();
         assert_eq!(waiting.len(), 1);
         assert_eq!(waiting[0].id, other.id);
     }

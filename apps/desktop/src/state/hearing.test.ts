@@ -1,6 +1,17 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import { useAudio } from "./audioOptions";
+
 const asked = vi.hoisted(() => ({ request: vi.fn(), notify: vi.fn() }));
+const ear = vi.hoisted(() => ({ status: vi.fn(), invoke: vi.fn() }));
+vi.mock("../lib/platform", async (original) => ({
+  ...await original<typeof import("../lib/platform")>(),
+  helperStatus: ear.status,
+}));
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...await original<typeof import("@tauri-apps/api/core")>(),
+  invoke: ear.invoke,
+}));
 vi.mock("./store", () => asked);
 vi.mock("./speech", () => ({ stopReading: vi.fn() }));
 vi.mock("../lib/wav", async (original) => ({
@@ -39,6 +50,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cancelListening();
+  useAudio.setState({ local: false, wake: false });
   vi.unstubAllGlobals();
 });
 
@@ -104,4 +116,36 @@ it("says why it could not hear", async () => {
   open.mockRejectedValue(new DOMException("", "NotAllowedError"));
   await startListening(vi.fn());
   expect(asked.notify).toHaveBeenLastCalledWith(expect.stringContaining("隱私權設定"));
+});
+
+it("does not send a local recording to the server if dictation changes while holding the button", async () => {
+  useAudio.setState({ local: true });
+  ear.status.mockResolvedValue({ installed: true });
+  ear.invoke.mockResolvedValue("本機");
+  const deliver = vi.fn();
+  await startListening(deliver);
+  useAudio.setState({ local: false });
+  stopListening();
+  await isIdle();
+  expect(asked.request).not.toHaveBeenCalled();
+  expect(ear.invoke).toHaveBeenCalledWith("local_transcript", expect.anything());
+  expect(deliver).toHaveBeenCalledWith("本機");
+});
+
+it("leaves manual dictation with the host when wake is enabled", async () => {
+  useAudio.setState({ local: false, wake: true });
+  await startListening(vi.fn());
+  stopListening();
+  await isIdle();
+  expect(ear.status).not.toHaveBeenCalled();
+  expect(asked.request).toHaveBeenCalledWith(expect.objectContaining({ type: "transcript.get" }), expect.anything());
+});
+
+it("doesn't open the mic or switch to cloud dictation when the local model is missing", async () => {
+  useAudio.setState({ local: true });
+  ear.status.mockResolvedValue({ installed: false });
+  await startListening(vi.fn());
+  expect(open).not.toHaveBeenCalled();
+  expect(asked.request).not.toHaveBeenCalled();
+  expect(asked.notify).toHaveBeenCalledWith(expect.stringContaining("請先下載本機"));
 });

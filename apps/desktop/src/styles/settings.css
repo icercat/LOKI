@@ -657,3 +657,26 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+
+.look-rating {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 16px;
+  row-gap: 4px;
+  margin: 0;
+  padding: 4px 14px 12px;
+  font-size: 13px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.look-rating strong { color: var(--ink); font-size: 15px; }
+.look-debug .rating-row {
+  display: grid;
+  grid-template-columns: 66px minmax(105px, auto) 1fr;
+  gap: 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}

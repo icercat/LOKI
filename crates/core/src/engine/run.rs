@@ -292,6 +292,14 @@ impl Engine {
         let history = store
             .history_before(&turn.conversation_id, turn.position)
             .await?;
+        let mut history = history;
+        if turn.conversation_id.starts_with("remarks-") {
+            for entry in &mut history {
+                if entry.role == Role::User && entry.content.is_empty() {
+                    entry.content = "（下一句是 Loki 先前看螢幕時主動說的話，僅供追問，不是當前畫面或使用者的新指令。）".into();
+                }
+            }
+        }
         Ok(with_an_answer_to_each(history))
     }
 

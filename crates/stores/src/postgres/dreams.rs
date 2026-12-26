@@ -153,7 +153,7 @@ impl Postgres {
             .await?
             .query(
                 "SELECT turn_id, content, created_at FROM messages
-                 WHERE role = 'user' AND created_at > $1 ORDER BY created_at, id LIMIT $2",
+                 WHERE role = 'user' AND conversation_id NOT LIKE 'remarks-%' AND created_at > $1 ORDER BY created_at, id LIMIT $2",
                 &[&since, &i64::from(limit)],
             )
             .await?

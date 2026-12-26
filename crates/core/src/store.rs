@@ -139,6 +139,13 @@ pub trait Store: Send + Sync {
 
     /// Returns the existing empty conversation, if any, instead of piling them up.
     async fn create_conversation(&self) -> Result<Conversation, StoreError>;
+    /// Append a completed desktop remark, atomically creating its own conversation if necessary.
+    async fn append_remark(
+        &self,
+        id: &str,
+        device: &str,
+        line: &str,
+    ) -> Result<Accepted, StoreError>;
     async fn conversation(&self, id: &str) -> Result<Conversation, StoreError>;
     /// Most recently used first.
     async fn conversations(&self) -> Result<Vec<Conversation>, StoreError>;
@@ -188,7 +195,11 @@ pub trait Store: Send + Sync {
     /// Finished exchanges that no memory retells yet, oldest first. Those that
     /// used a tool are left out: what a tool said then is looked up again, and
     /// an old time or web page would pass for the present one.
-    async fn unremembered(&self, limit: u32) -> Result<Vec<TurnView>, StoreError>;
+    async fn unremembered(
+        &self,
+        limit: u32,
+        include_remarks: bool,
+    ) -> Result<Vec<TurnView>, StoreError>;
 
     async fn last_dream(&self) -> Result<Option<LastDream>, StoreError>;
     /// What the user said after `since`, oldest first.

@@ -509,6 +509,7 @@ pub fn read_commentary<'de, D: serde::Deserializer<'de>>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Glimpse {
     pub lively: bool,
+    pub threshold: Option<u32>,
     pub audience: Option<String>,
     pub commentary: Vec<Commentary>,
     pub game: bool,
@@ -537,6 +538,7 @@ pub enum ScreenDecision {
     Unchanged,
     Failed,
     Unfocused,
+    QuotedText,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
@@ -552,8 +554,16 @@ pub struct ScreenReport {
     pub characters: Option<usize>,
 }
 
+/// A short content identifier for matching a capture to its server receipt.
+pub fn picture_id(jpeg: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(&Sha256::digest(jpeg)[..8])
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ScreenReceipt {
+    #[serde(default)]
+    pub picture_id: Option<String>,
     pub model: String,
     pub jpeg_bytes: usize,
     pub model_ms: u64,

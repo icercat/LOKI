@@ -8,6 +8,8 @@ const platform = vi.hoisted(() => ({
   helperPause: vi.fn(),
   helperRemove: vi.fn(),
   applyVoice: vi.fn(),
+  applyHearing: vi.fn(),
+  codexStatus: vi.fn(),
   previewLocalVoice: vi.fn(),
   loadSettings: vi.fn(),
 }));
@@ -16,6 +18,9 @@ vi.mock("../../lib/platform", async (original) => ({
   ...platform,
 }));
 const { VoiceSection } = await import("./VoiceSection");
+const { HearingSection } = await import("./HearingSection");
+const { HostForms } = await import("./HostForms");
+const { useAudio } = await import("../../state/audioOptions");
 const { useHelpers } = await import("../../state/helpers");
 const { useLoki } = await import("../../state/store");
 
@@ -119,4 +124,45 @@ it("tells whether it fits, and why a download ended", async () => {
   screen.getByText("執行時約占 4.5 GB 顯示記憶體，目前剩 2.0 GB");
   expect(screen.getByRole("alert").textContent).toBe("下載中斷");
   screen.getByRole("button", { name: "繼續下載" });
+});
+
+it.each(["embedded", "remote"])("installs wake detection on the %s client without switching ChatGPT dictation", async (mode) => {
+  const hearing = { kind: "codex" as const, base_url: "" };
+  const remoteInstall = vi.fn();
+  const applied = vi.fn();
+  const remote = mode === "remote" ? {
+    saved: { helpers: { hearing: true } },
+    installed: remoteInstall,
+    actions: { codexStatus: platform.codexStatus, applyHearing: applied },
+  } : null;
+  const missing = view({ bytes: 514555811, vram_mb: 0 });
+  platform.codexStatus.mockResolvedValue({ state: "ready", models: [] });
+  platform.helperStatus.mockResolvedValue(missing);
+  platform.helperInstall.mockResolvedValue({ ...missing, installing: true });
+  platform.loadSettings.mockResolvedValue({ hearing });
+  render(
+    <HostForms.Provider value={remote as React.ContextType<typeof HostForms>}>
+      <HearingSection saved={hearing} onApplied={applied} />
+    </HostForms.Provider>
+  );
+  await wait(0);
+  const wake = screen.getByRole<HTMLButtonElement>("switch", { name: "喂 Loki" });
+  expect(wake.disabled).toBe(true);
+  const download = screen.getByRole("button", { name: "下載本機喚醒元件（515 MB）" });
+  platform.helperStatus.mockResolvedValue({ ...missing, installing: true, bytes_here: 2e8 });
+  fireEvent.click(download);
+  await wait(0);
+  expect(platform.helperInstall).toHaveBeenCalledWith("hearing");
+  screen.getByText("已下載 200 MB，共 515 MB");
+  platform.helperStatus.mockResolvedValue({ ...missing, installed: true, bytes_here: missing.bytes });
+  await wait(600);
+  expect(wake.disabled).toBe(false);
+  screen.getByText("本機語音辨識已就緒");
+  expect(screen.getByRole("radio", { name: "ChatGPT" }).getAttribute("aria-checked")).toBe("true");
+  expect(useAudio.getState().wake).toBe(false);
+  expect(useAudio.getState().local).toBe(false);
+  expect(platform.applyHearing).not.toHaveBeenCalled();
+  expect(platform.loadSettings).not.toHaveBeenCalled();
+  expect(remoteInstall).not.toHaveBeenCalled();
+  expect(applied).not.toHaveBeenCalled();
 });

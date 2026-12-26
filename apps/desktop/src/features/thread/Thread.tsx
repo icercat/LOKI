@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { titleWords } from "../../lib/files";
+import { ConversationTitle } from "../ConversationTitle";
 import { isDesktop, loadSettings } from "../../lib/platform";
 import { attach } from "../../state/attachments";
 import { momentsOf } from "../../state/reduce";
@@ -117,8 +117,8 @@ function Start({ isScripted, openId }: { isScripted: boolean; openId: string }) 
 }
 
 function Header({ newest }: { newest: string | null }) {
-  const title = useLoki(
-    (state) => state.conversations.find(({ id }) => id === state.openId)?.title,
+  const item = useLoki(
+    (state) => state.conversations.find(({ id }) => id === state.openId),
   );
   const inspecting = useLoki((state) => state.inspecting);
   const canSpeak = useSpeech((state) => state.canSpeak);
@@ -126,7 +126,7 @@ function Header({ newest }: { newest: string | null }) {
   return (
     <header className="thread-bar" data-tauri-drag-region>
       <h1 className="thread-title" data-tauri-drag-region>
-        {titleWords(title ?? "") || "新對話"}
+        <ConversationTitle item={item} />
       </h1>
       <Trust />
       {canSpeak && (

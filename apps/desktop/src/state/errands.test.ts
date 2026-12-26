@@ -14,7 +14,6 @@ const errand: LookErrand = {
   id: "e1",
   url: "ws://one/v1/ws",
   picture: "abc",
-  said: ["嗨"],
   model: "",
   service: "http://127.0.0.1:11434/v1",
 };
@@ -31,7 +30,7 @@ it("brings back what the host's model said", async () => {
   send(errand);
   await vi.waitFor(() => expect(answerLook).toHaveBeenCalledWith("e1", { remark: "測試沒過喔" }, null));
   const { id: _, url: __, ...value } = errand;
-  expect(request.mock.calls[0]?.[0]).toEqual({ type: "settings.form", data: { action: "look", value } });
+  expect(request.mock.calls[0]?.[0]).toEqual({ type: "settings.form", data: { action: "look", value: { ...value, said: [] } } });
 });
 
 it("never sends a picture to another host", async () => {
@@ -60,4 +59,17 @@ it("marks direct requests with a null service even when the user prefers fewer r
   send({ ...errand, service: null, lively: false });
   await vi.waitFor(() => expect(answerLook).toHaveBeenCalledWith("e1", { remark: null }, null));
   expect(request.mock.calls[0]?.[0].data.value.service).toBeNull();
+});
+
+it("never forwards an earlier screen or remark, even from a legacy event", async () => {
+  request.mockResolvedValue({ type: "settings.form", data: { value: { remark: "新遊戲" } } });
+  send({ ...errand, picture: "old" });
+  const next = { ...errand, id: "e2", picture: "new", threshold: 0, said: ["D 槽剩 150 GB"] };
+  send(next);
+  await vi.waitFor(() => expect(answerLook).toHaveBeenCalledWith("e2", { remark: "新遊戲" }, null));
+  const payload = request.mock.calls[1]?.[0].data.value;
+  expect(payload.picture).toBe("new");
+  expect(payload.threshold).toBe(0);
+  expect(payload.said).toEqual([]);
+  expect(JSON.stringify(payload)).not.toContain("150 GB");
 });

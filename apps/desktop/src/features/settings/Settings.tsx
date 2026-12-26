@@ -16,6 +16,7 @@ import { CommandSection } from "./CommandSection";
 import { DeviceSection } from "./DeviceSection";
 import { FileSection } from "./FileSection";
 import { HearingSection } from "./HearingSection";
+import { DeviceAudio } from "./DeviceAudio";
 import { ServerConsole } from "./ServerConsole";
 import { HostSection } from "./HostSection";
 import { MemorySection } from "./MemorySection";
@@ -223,8 +224,13 @@ function PageBody({
         {values.mode === "remote" && <p className="setting-note">{manages
           ? "以下聽寫設定由伺服器負責，儲存後需重啟伺服器。"
           : "聽寫由伺服器處理，需管理權限才能修改。"}</p>}
-        {(values.mode === "embedded" || (manages && "helpers" in values)) && (
+        {values.mode === "embedded" || (manages && "helpers" in values) ? (
           <HearingSection saved={values.hearing} onApplied={adopt} />
+        ) : (
+          <section className="settings-section">
+            <h3 className="settings-heading">麥克風與喚醒 · 這台電腦</h3>
+            <DeviceAudio microphone />
+          </section>
         )}
       </>
     );

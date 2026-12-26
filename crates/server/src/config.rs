@@ -86,11 +86,16 @@ impl Default for DreamConfig {
 pub struct ReplyConfig {
     /// Charts, forms and the like. Describing them takes the model about 700 tokens.
     pub components: bool,
+    /// Let ordinary conversations recall the text of past screen remarks.
+    pub remember_remarks: bool,
 }
 
 impl Default for ReplyConfig {
     fn default() -> Self {
-        Self { components: true }
+        Self {
+            components: true,
+            remember_remarks: false,
+        }
     }
 }
 

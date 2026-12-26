@@ -2,6 +2,7 @@
 //! few things a web page cannot do for itself.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod archive;
 mod avatar;
 mod character_icon;
 mod commands;
@@ -119,6 +120,7 @@ fn main() {
                 .map(PathBuf::from)
                 .or_else(loki_server::default_data_dir)
                 .ok_or("this system has no folder for app data")?;
+            app.manage(archive::Archive(data_dir.clone()));
             app.manage(telemetry::Usage::new(data_dir.clone()));
             let mut shell = Shell::new(data_dir);
             let only_avatar = startup::avatar_only(std::env::args_os().skip(1));
@@ -305,6 +307,11 @@ fn main() {
             watch::look_now,
             watch::answer_look,
             watch::last_look,
+            archive::pending_remarks,
+            archive::bind_remark,
+            archive::remark_picture,
+            archive::remark_threads,
+            archive::forget_remarks,
             screen::can_show_screen,
             screen::capture_screens,
             telemetry::telemetry_status,

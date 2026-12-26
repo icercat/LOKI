@@ -23,6 +23,8 @@ export function follow(state: Activity, message: ServerMessage): Activity {
   switch (message.type) {
     case "turn.status": {
       const { turn } = message.data;
+      // The local watch event already raised this bubble.
+      if (turn.user_text === "" && turn.conversation_id.startsWith("remarks-")) return state;
       const { turn: known } = state;
       // A turn that waits behind the current one does not take over.
       const isOther = known !== null && known.id !== turn.id;

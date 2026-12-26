@@ -50,22 +50,29 @@ function quiet(): Promise<void> {
 
 const kindOf = async (job: HelperJob): Promise<string> => job === "vision" ? "local" : (await loadSettings())[job].kind;
 
-const following = new Set<HelperJob>();
+const following = new Map<HelperJob, symbol>();
 
 /** Watches a download to its end, then takes what came into use. */
-async function follow(job: HelperJob): Promise<void> {
-  if (following.has(job)) return;
-  following.add(job);
+async function follow(job: HelperJob, activate = true): Promise<void> {
+  const ticket = Symbol();
+  following.set(job, ticket);
+  const current = () => following.get(job) === ticket;
   try {
-    const [before, first] = await Promise.all([kindOf(job), lookAtHelper(job)]);
+    const [before, first] = await Promise.all([activate ? kindOf(job) : null, lookAtHelper(job)]);
     let view = first;
     while (view.installing) {
       await new Promise((resolve) => setTimeout(resolve, LOOK_EVERY_MS));
+      if (!current()) return;
       view = await lookAtHelper(job);
     }
-    if (!view.installed) return;
+    if (!current() || !view.installed) return;
+    if (!activate) {
+      notify("本機語音辨識已就緒，可開啟「喂 Loki」。聽寫設定保持不變。");
+      return;
+    }
     if (job === "vision") { notify("本機看圖已裝好"); return; }
     await quiet();
+    if (!current()) return;
     // Something else was chosen in the meantime, and that choice stands.
     if ((await kindOf(job)) !== before) {
       notify(`${NAMES[job]}已下載，可以在設定裡改用`);
@@ -82,7 +89,7 @@ async function follow(job: HelperJob): Promise<void> {
   } catch (error) {
     notify(`${NAMES[job]}沒有裝好：${String(error)}`);
   } finally {
-    following.delete(job);
+    if (current()) following.delete(job);
   }
 }
 
@@ -91,11 +98,19 @@ export async function installHelper(job: HelperJob): Promise<void> {
   void follow(job);
 }
 
+/** Install the local recognizer without adopting it as the dictation provider. */
+export async function installLocalEar(): Promise<void> {
+  keep("hearing", await helperInstall("hearing"));
+  void follow("hearing", false);
+}
+
 export async function pauseHelper(job: HelperJob): Promise<void> {
+  following.delete(job);
   keep(job, await helperPause(job));
 }
 
 export async function removeHelper(job: HelperJob): Promise<void> {
+  following.delete(job);
   try {
     const session = await helperRemove(job);
     if (job === "voice") localVoiceChanged((await loadSettings()).voice);

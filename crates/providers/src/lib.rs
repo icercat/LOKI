@@ -37,6 +37,7 @@ pub use exam::{ExamReport, exam_edition, hold_exam};
 pub use hearing::{OpenAiTranscriber, OpenAiTranscriberConfig};
 pub use onlook::{
     DIRECT as SCREEN_QUESTION, Eyes, OpenAiOnlooker, description as screen_description,
+    score_screen,
 };
 pub use openai::{OpenAiCompatible, OpenAiConfig};
 pub use pictures::{Picture, PictureError, Pictures, build_pictures, is_missing_from};

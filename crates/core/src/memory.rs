@@ -1,7 +1,14 @@
 //! What Loki remembers beyond the open conversation: facts it was asked to
 //! keep, and every finished exchange, found again by meaning.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use chrono::{Local, TimeZone};
 use loki_protocol::{Memory, TurnView};
@@ -54,6 +61,7 @@ pub struct Memories {
     loaded: OnceCell<()>,
     known: Mutex<HashMap<String, StoredMemory>>,
     more: Notify,
+    remember_remarks: AtomicBool,
 }
 
 /// The day something happened, where this computer is.
@@ -73,6 +81,12 @@ fn clip(text: &str, chars: usize) -> String {
 }
 
 fn retell(turn: &TurnView) -> String {
+    if turn.conversation_id.starts_with("remarks-") && turn.user_text.is_empty() {
+        return format!(
+            "Loki 先前看螢幕時的推測（未經使用者確認）：{}",
+            clip(&turn.reply_text, REPLY_CHARS)
+        );
+    }
     format!(
         "User: {}\nAssistant: {}",
         clip(&turn.user_text, USER_CHARS),
@@ -115,7 +129,29 @@ impl Memories {
             loaded: OnceCell::new(),
             known: Mutex::default(),
             more: Notify::new(),
+            remember_remarks: AtomicBool::new(false),
         }
+    }
+
+    /// Keep stored exchanges tied to their conversation. A disabled source is
+    /// also excluded from the live cache's results, even after a restart.
+    pub async fn set_remember_remarks(&self, enabled: bool) {
+        let _guard = self.known.lock().await;
+        self.remember_remarks.store(enabled, Ordering::Release);
+        if enabled {
+            self.more.notify_one();
+        }
+    }
+
+    pub fn remember_remarks(&self) -> bool {
+        self.remember_remarks.load(Ordering::Acquire)
+    }
+
+    fn included(&self, memory: &StoredMemory) -> bool {
+        memory
+            .place
+            .as_ref()
+            .is_none_or(|(id, _)| !id.starts_with("remarks-") || self.remember_remarks())
     }
 
     pub fn source(&self) -> String {
@@ -241,14 +277,24 @@ impl Memories {
             })
             .collect();
         facts.sort_by(|a, b| (b.created_at, &b.id).cmp(&(a.created_at, &a.id)));
-        let exchanges = known.len() - facts.len();
+        let exchanges = known
+            .values()
+            .filter(|memory| self.included(memory))
+            .count()
+            - facts.len();
         Ok((facts, exchanges))
     }
 
     /// Best match first.
     pub async fn recall(&self, query: &str) -> Result<Vec<Recalled>, MemoryError> {
         self.load().await?;
-        if self.known.lock().await.is_empty() {
+        if !self
+            .known
+            .lock()
+            .await
+            .values()
+            .any(|memory| self.included(memory))
+        {
             return Ok(Vec::new());
         }
         let texts = [query.to_owned()];
@@ -260,7 +306,7 @@ impl Memories {
         let known = self.known.lock().await;
         let mut found: Vec<_> = known
             .values()
-            .filter(|memory| memory.embedder == embedder)
+            .filter(|memory| memory.embedder == embedder && self.included(memory))
             .map(|memory| (similarity(query, &memory.vector), memory))
             .filter(|(score, _)| *score >= threshold)
             .collect();
@@ -347,7 +393,13 @@ impl Memories {
         self.load().await?;
         let embedder = self.embedder.id();
         loop {
-            let turns = self.store.unremembered(BATCH as u32).await?;
+            let mut turns = self
+                .store
+                .unremembered(BATCH as u32, self.remember_remarks())
+                .await?;
+            if !self.remember_remarks() {
+                turns.retain(|turn| !turn.conversation_id.starts_with("remarks-"));
+            }
             if turns.is_empty() {
                 break;
             }
@@ -356,6 +408,10 @@ impl Memories {
             for ((turn, text), values) in turns.iter().zip(&texts).zip(&vectors) {
                 // Held while saving, so deleting the conversation comes before or after.
                 let mut known = self.known.lock().await;
+                // The switch may have changed while the embedder was busy.
+                if turn.conversation_id.starts_with("remarks-") && !self.remember_remarks() {
+                    continue;
+                }
                 let new = NewMemory {
                     text,
                     turn_id: Some(&turn.id),
@@ -375,7 +431,7 @@ impl Memories {
                 .lock()
                 .await
                 .values()
-                .filter(|memory| memory.embedder != embedder)
+                .filter(|memory| memory.embedder != embedder && self.included(memory))
                 .take(BATCH)
                 .map(|memory| (memory.id.clone(), memory.text.clone()))
                 .collect();
@@ -389,8 +445,11 @@ impl Memories {
                     embedder: &embedder,
                     values: &values,
                 };
-                self.store.set_vector(&id, vector).await?;
-                if let Some(memory) = self.known.lock().await.get_mut(&id) {
+                let mut known = self.known.lock().await;
+                if let Some(memory) = known.get_mut(&id)
+                    && self.included(memory)
+                {
+                    self.store.set_vector(&id, vector).await?;
                     memory.embedder.clone_from(&embedder);
                     memory.vector = values;
                 }

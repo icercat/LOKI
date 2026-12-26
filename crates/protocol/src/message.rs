@@ -30,6 +30,9 @@ pub enum ClientMessage {
     ConversationOpen { id: String },
     #[serde(rename = "conversation.create")]
     ConversationCreate,
+    /// An already spoken line, not a prompt. Its screenshot stays on the Client.
+    #[serde(rename = "conversation.remark")]
+    ConversationRemark { turn_id: String, text: String },
     #[serde(rename = "conversation.delete")]
     ConversationDelete { id: String },
     /// `turn_id` is chosen by the app, so sending twice is harmless.

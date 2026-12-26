@@ -56,6 +56,7 @@ export class DemoHost {
   /** Until when something goes on without asking, by conversation and scope. */
   private readonly trusted = new Map<string, number>();
   private kept: Kept;
+  private rememberRemarks = false;
   private devices: Device[] = [];
 
   constructor(isNew = false) {
@@ -99,6 +100,12 @@ export class DemoHost {
     switch (message.type) {
       case "hello":
         return { type: "welcome", data: { host_name: "這台電腦", device_name: "這台電腦", owner: true, can_configure: false } };
+      case "settings.form": {
+        if (message.data.action !== "remark_memory") return missing();
+        const value = message.data.value as { enabled: boolean } | null;
+        if (value) this.rememberRemarks = value.enabled;
+        return { type: "settings.form", data: { value: { enabled: this.rememberRemarks, available: true } } };
+      }
       case "conversation.list":
         return { type: "conversation.list", data: { items: this.conversations } };
       case "conversation.open": {
@@ -504,7 +511,7 @@ const status = (): ServerMessage => ({
   data: {
     status: {
       host_name: "這台電腦",
-      version: "0.3.11",
+      version: "0.3.12",
       model_slot: "openai_compatible",
       model: MODEL,
       model_state: "ready",

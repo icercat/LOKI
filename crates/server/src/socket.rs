@@ -244,7 +244,8 @@ impl Connection {
                                 continue;
                             }
                             if let ClientMessage::SettingsForm { action, value } = envelope.message {
-                                if !peer.can_configure(&self.state) {
+                                let own_memory = action == "remark_memory" && peer.origin() == Origin::Host;
+                                if !own_memory && !peer.can_configure(&self.state) {
                                     self.send(id, error("forbidden", "settings access required")).await?;
                                     continue;
                                 }
@@ -515,6 +516,22 @@ async fn handle(
         ClientMessage::ConversationCreate => ServerMessage::ConversationChanged {
             conversation: engine.create_conversation().await?,
         },
+        ClientMessage::ConversationRemark { turn_id, text } => {
+            if peer.origin() != Origin::Host && !peer.can_configure(state) {
+                return Ok(error("forbidden", "settings access required"));
+            }
+            let text = text.trim();
+            if !turn_id.strip_prefix("remark-").is_some_and(|value| {
+                value.len() == 32 && value.bytes().all(|n| n.is_ascii_hexdigit())
+            }) || text.is_empty()
+                || text.chars().count() > 240
+            {
+                return Ok(error("bad_message", "invalid screen remark"));
+            }
+            ServerMessage::TurnStatus {
+                turn: engine.append_remark(&turn_id, &peer.name, text).await?,
+            }
+        }
         ClientMessage::ConversationDelete { id } => {
             inbox::delete_conversation(state, &id).await?;
             ServerMessage::Ok

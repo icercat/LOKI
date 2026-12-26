@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Settings } from "./Settings";
 
@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
 }));
 const request = vi.hoisted(() => vi.fn());
 const lookNow = vi.hoisted(() => vi.fn());
+const onLooked = vi.hoisted(() => vi.fn(async (_handler: (look: unknown) => void) => () => undefined));
 const loadLastLook = vi.hoisted(() => vi.fn(async (): Promise<unknown> => null));
 const setWatch = vi.hoisted(() => vi.fn(async (watch: object) => ({ ...watch, host: "wss://example.test" })));
 vi.mock("../../state/store", async (original) => ({
@@ -22,11 +23,13 @@ vi.mock("../../lib/platform", async (original) => ({
     mode: "remote",
     remote_url: "wss://example.test",
     avatar: { shown: true, size: 150, roams: true },
+    voice: { kind: "off", base_url: "" },
     watch: { enabled: false, every_minutes: 5, model: "", service: "", host: "" },
   }),
+  helperStatus: async () => ({ offered: true, installed: false, bytes: 514555811, bytes_here: 0, installing: false, vram_mb: 0, problem: null }),
   loadLastLook,
   lookNow,
-  onLooked: async () => () => undefined,
+  onLooked,
   onWatchChanged: async () => () => undefined,
   gameWindows: async () => [[[42, 7], "Trial Game"]],
   setWatch,
@@ -36,6 +39,7 @@ afterEach(() => {
   cleanup();
   setWatch.mockClear();
   lookNow.mockReset();
+  onLooked.mockClear();
   loadLastLook.mockClear();
   request.mockReset();
   state.welcome.can_configure = true;
@@ -116,14 +120,14 @@ it("separates an empty manual reply from an automatic reply below the threshold"
   const model = { kind: "openai_compatible", model: "eyes", base_url: "http://127.0.0.1:11434/v1", key_url: null };
   request.mockResolvedValue({ type: "settings.form", data: { value: { model } } });
   const look = { at: Date.now(), took_ms: 24300, picture: null };
-  const debug = { route: "server", model: "eyes", frames: 1, capture_ms: 32, request_ms: 24268 };
+  const debug = { route: "server", model: "eyes", frames: 1, capture_ms: 32, request_ms: 24268, captured_at: look.at, picture_id: "75abc", previous_picture_id: "887bc" };
   loadLastLook.mockResolvedValueOnce({
     ...look, outcome: { kind: "quiet" },
     debug: { ...debug, manual: false, report: { decision: "below_threshold", characters: 14, score: 2, threshold: 4 } },
   });
   lookNow.mockResolvedValueOnce({
     ...look, outcome: { kind: "failed", text: "模型回傳了空白正文，請確認模型支援看圖。" },
-    debug: { ...debug, manual: true, report: { decision: "empty", characters: 0, receipt: { model: "eyes", jpeg_bytes: 3000, model_ms: 24040 } } },
+    debug: { ...debug, manual: true, report: { decision: "empty", characters: 0, receipt: { model: "eyes", jpeg_bytes: 3000, picture_id: "75abc", model_ms: 24040 } } },
   });
   render(<Settings />);
   await screen.findByText("伺服器 · 書房");
@@ -131,6 +135,15 @@ it("separates an empty manual reply from an automatic reply below the threshold"
   fireEvent.click(await screen.findByText("查看診斷 · 自動 · Server"));
   expect(screen.getByText("模型回覆未達主動搭話門檻")).toBeTruthy();
   expect(screen.getByText(/2 \/ 10\s+搭話門檻 4/)).toBeTruthy();
+  expect(screen.getByText("2 / 10 分")).toBeTruthy();
+  expect(screen.getByText("本次門檻 4 分")).toBeTruthy();
+  const cutoff = screen.getByRole("combobox", { name: "主動搭話門檻" });
+  fireEvent.change(cutoff, { target: { value: "0" } });
+  await waitFor(() => expect(setWatch).toHaveBeenCalledWith(expect.objectContaining({ threshold: 0 })));
+  fireEvent.change(cutoff, { target: { value: "10" } });
+  await waitFor(() => expect(setWatch).toHaveBeenCalledWith(expect.objectContaining({ threshold: 10 })));
+  fireEvent.change(cutoff, { target: { value: "auto" } });
+  await waitFor(() => expect(setWatch).toHaveBeenCalledWith(expect.objectContaining({ threshold: null })));
   fireEvent.click(screen.getByRole("button", { name: "現在看一次" }));
   expect(await screen.findByText(/模型回傳了空白正文/)).toBeTruthy();
   expect(screen.getByText("查看診斷 · 手動 · Server")).toBeTruthy();
@@ -138,6 +151,8 @@ it("separates an empty manual reply from an automatic reply below the threshold"
   expect(screen.getByText(/24268 ms/)).toBeTruthy();
   expect(screen.getByText(/Server 已收到 3,000 位元組的截圖，模型服務在 24040 ms 後回應/)).toBeTruthy();
   expect(screen.getByText(/正文\s+0 字/)).toBeTruthy();
+  expect(screen.getByText(/Server 圖片.*與本次截圖一致/)).toBeTruthy();
+  expect(screen.getByText(/上次圖片.*兩張內容不同/)).toBeTruthy();
   expect(screen.queryByText(/搭話門檻 4/)).toBeNull();
 });
 
@@ -169,3 +184,67 @@ it("probes a model only on request and reuses the verified labels in the screen 
   expect(await screen.findByText(/沿用聊天模型.*eyes.*實測 看圖 · 工具/, {}, { timeout: 4000 })).toBeTruthy();
   expect(measured).toHaveBeenCalledTimes(1);
 }, 12000);
+
+it("offers the local wake model on remote clients without settings access", async () => {
+  state.welcome.can_configure = false;
+  render(<Settings />);
+  fireEvent.click(await screen.findByRole("button", { name: "語音" }));
+  expect(await screen.findByRole("button", { name: "下載本機喚醒元件（515 MB）" })).toBeTruthy();
+  expect(screen.getByRole<HTMLButtonElement>("switch", { name: "喂 Loki" }).disabled).toBe(true);
+  expect(screen.queryByRole("radio", { name: "ChatGPT" })).toBeNull();
+  expect(request).not.toHaveBeenCalledWith(expect.objectContaining({ type: "settings.form" }), expect.anything());
+});
+
+it("keeps the current preview when the previous D drive result loads late", async () => {
+  const model = { kind: "openai_compatible", model: "eyes", base_url: "http://127.0.0.1:11434/v1" };
+  request.mockResolvedValue({ type: "settings.form", data: { value: { model } } });
+  let finish = () => {};
+  loadLastLook.mockImplementationOnce(() => new Promise((resolve) => {
+    finish = () => resolve({ at: 1000, took_ms: 5, picture: "old", outcome: { kind: "said", text: "D 槽還有 150 GB" } });
+  }));
+  render(<Settings />);
+  await screen.findByText("伺服器 · 書房");
+  fireEvent.click(screen.getByRole("button", { name: "看螢幕" }));
+  await waitFor(() => expect(onLooked).toHaveBeenCalled());
+  const receive = onLooked.mock.calls[0]![0];
+  act(() => receive({ at: 2000, took_ms: 2, picture: "new", outcome: { kind: "unchanged" } }));
+  await act(async () => { finish(); });
+  expect(screen.getByAltText("本次擷取的畫面，未送模型").getAttribute("src")).toBe("new");
+  expect(screen.queryByText(/150 GB/)).toBeNull();
+  expect(screen.getByText(/已更新預覽，未送模型/)).toBeTruthy();
+});
+
+it("saves the host's screen memory preference separately from device capture", async () => {
+  const model = { kind: "scripted", model: "", base_url: "" };
+  let enabled = false;
+  request.mockImplementation(async ({ data }) => {
+    if (data.action !== "remark_memory") return { type: "settings.form", data: { value: { model } } };
+    if (data.value) {
+      expect(data.value.previous).toBe(enabled);
+      enabled = data.value.enabled;
+    }
+    return { type: "settings.form", data: { value: { available: true, enabled } } };
+  });
+  render(<Settings />);
+  await screen.findByText("伺服器 · 書房");
+  fireEvent.click(screen.getByRole("button", { name: "看螢幕" }));
+  const toggle = await screen.findByRole<HTMLButtonElement>("switch", { name: "將主動搭話寫入長期記憶" });
+  await waitFor(() => expect(toggle.disabled).toBe(false));
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  expect(enabled).toBe(true);
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+  expect(enabled).toBe(false);
+  expect(setWatch).not.toHaveBeenCalled();
+});
+
+it("keeps screen memory read-only without permission and never requests protected data", async () => {
+  state.welcome.can_configure = false;
+  render(<Settings />);
+  fireEvent.click(await screen.findByRole("button", { name: "看螢幕" }));
+  const toggle = await screen.findByRole<HTMLButtonElement>("switch", { name: "將主動搭話寫入長期記憶" });
+  expect(toggle.disabled).toBe(true);
+  expect(request).not.toHaveBeenCalledWith(expect.objectContaining({ type: "settings.form" }), expect.anything());
+});

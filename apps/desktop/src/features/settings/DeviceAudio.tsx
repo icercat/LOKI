@@ -2,10 +2,12 @@ import { useReplay, eraseReplay } from "../../state/hearing";
 import { synthesisMs } from "../../state/speech";
 import { useEffect, useState } from "react";
 import { audioOptions, deviceVoiceList, useAudio } from "../../state/audioOptions";
-import { useWake } from "../../state/wake";
+import { MISSING_EAR, retryWake, useWake } from "../../state/wake";
+import { useHelpers } from "../../state/helpers";
+import { LocalHearingDownload } from "./HelperInstall";
 import { SwitchRow } from "./SwitchRow";
 
-export function DeviceAudio({ microphone = false }: { microphone?: boolean }) {
+export function DeviceAudio({ microphone = false, hasInstaller = false }: { microphone?: boolean; hasInstaller?: boolean }) {
   const recent = useReplay();
   const [recording, setRecording] = useState("");
   const [bench, setBench] = useState("");
@@ -17,7 +19,8 @@ export function DeviceAudio({ microphone = false }: { microphone?: boolean }) {
     return () => URL.revokeObjectURL(url);
   }, [microphone, recent.clip]);
   const audio = useAudio();
-  const status = useWake((state) => state.status);
+  const { status, paused } = useWake();
+  const ready = useHelpers((state) => state.hearing?.installed === true);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [voices, setVoices] = useState(deviceVoiceList);
   const [issue, setIssue] = useState("");
@@ -69,11 +72,15 @@ export function DeviceAudio({ microphone = false }: { microphone?: boolean }) {
             </div>
           )}
           <p className="setting-note">選擇虛擬音訊裝置可接收串流。來源標籤只標記錄音，不做聲紋比對。</p>
-          <SwitchRow name="在這台電腦聽寫" note="需安裝內建聽寫。只將文字交給聊天主機。" isOn={audio.local}
-            isDisabled={false} onToggle={() => audioOptions({ local: !audio.local })} />
-          <SwitchRow name="喂 Loki" note="持續使用本機麥克風與內建聽寫。說「喂洛基」或「嘿 Loki」開啟快速對話。"
-            isOn={audio.wake} isDisabled={false} onToggle={() => audioOptions({ wake: !audio.wake })} />
-          {status && <p role="status" className="setting-note">{status}</p>}
+          <SwitchRow name="在這台電腦聽寫" note="僅適用於手動錄音。要使用 ChatGPT 聽寫，請保持關閉。" isOn={audio.local}
+            isDisabled={!ready && !audio.local} onToggle={() => audioOptions({ local: !audio.local })} />
+          <SwitchRow name="喂 Loki" note="持續使用本機麥克風辨識「喂洛基」或「嘿 Loki」並開啟快速對話。待機錄音不會傳給 ChatGPT 或伺服器。"
+            isOn={audio.wake} isDisabled={!ready && !audio.wake} onToggle={() => audioOptions({ wake: !audio.wake })} />
+          {!hasInstaller && <LocalHearingDownload />}
+          {status && !(ready && status.includes(MISSING_EAR)) && <p role="status" className="setting-note">{status}</p>}
+          {audio.wake && paused && ready && (
+            <button type="button" className="button button-small" onClick={retryWake}>重新啟動語音喚醒</button>
+          )}
           <label className="field">
             <span className="field-label">語音偵測門檻 · {Math.round(audio.threshold * 1000) / 10}%</span>
             <input type="range" min="0.005" max="0.12" step="0.005" value={audio.threshold}

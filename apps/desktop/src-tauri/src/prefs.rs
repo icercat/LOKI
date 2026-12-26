@@ -62,6 +62,7 @@ pub struct WatchPrefs {
     pub enabled: bool,
     pub every_minutes: u32,
     pub lively: bool,
+    pub threshold: Option<u32>,
     pub local_vision: bool,
     pub on_shout: bool,
     pub game_title: String,
@@ -80,12 +81,21 @@ pub struct WatchPrefs {
     pub host: String,
 }
 
+impl WatchPrefs {
+    pub fn minimum_score(&self) -> u32 {
+        self.threshold
+            .unwrap_or(if self.lively { 4 } else { 7 })
+            .min(10)
+    }
+}
+
 impl Default for WatchPrefs {
     fn default() -> Self {
         Self {
             enabled: false,
             every_minutes: 5,
             lively: true,
+            threshold: None,
             local_vision: false,
             on_shout: false,
             game_title: String::new(),
@@ -203,6 +213,7 @@ mod tests {
                 enabled: true,
                 every_minutes: 15,
                 lively: true,
+                threshold: Some(3),
                 local_vision: false,
                 on_shout: false,
                 game_title: String::new(),

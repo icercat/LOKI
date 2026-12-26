@@ -206,6 +206,7 @@ async fn look(state: &HostState, config: &HostConfig, value: Value) -> Result<Va
     .ok_or("模擬模型看不到畫面，請先連接真正的模型")?;
     let glimpse = Glimpse {
         lively: request.lively,
+        threshold: request.threshold,
         audience: request.game.then(crate::audience::live).flatten(),
         commentary: request.commentary,
         game: request.game,
@@ -229,6 +230,7 @@ async fn look(state: &HostState, config: &HostConfig, value: Value) -> Result<Va
             request.model.trim().to_string()
         },
         jpeg_bytes: glimpse.jpeg.len(),
+        picture_id: Some(loki_core::slots::picture_id(&glimpse.jpeg)),
         model_ms: started.elapsed().as_millis() as u64,
     });
     Ok(json!(report))
@@ -252,6 +254,25 @@ pub(crate) async fn form(state: &HostState, action: &str, value: Value) -> Resul
     let config = HostConfig::load(folder).map_err(failed)?;
     match action {
         "read" => snapshot(folder, &config),
+        "remark_memory" => {
+            let memories = state.engine.memories();
+            let mut enabled = config.reply.remember_remarks;
+            if !value.is_null() {
+                if value["previous"].as_bool() != Some(enabled) {
+                    return Err("主機的設定已變更，請重新讀取後再試".into());
+                }
+                enabled = decode(value["enabled"].clone())?;
+                if enabled && memories.is_none() {
+                    return Err("請先開啟主機的記憶功能".into());
+                }
+                crate::set_setting(folder, "reply.remember_remarks", &enabled.to_string())
+                    .map_err(failed)?;
+                if let Some(memories) = memories {
+                    memories.set_remember_remarks(enabled).await;
+                }
+            }
+            Ok(json!({"enabled": enabled, "available": memories.is_some()}))
+        }
         "look" => look(state, &config, value).await,
         "models" | "capabilities" | "probe_model" => {
             let kind = value["kind"].as_str().ok_or("請選擇服務類型")?;

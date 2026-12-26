@@ -145,7 +145,7 @@ impl Sqlite {
         let connection = self.lock();
         let mut statement = connection.prepare(
             "SELECT turn_id, content, created_at FROM messages
-             WHERE role = 'user' AND created_at > ? ORDER BY created_at, id LIMIT ?",
+             WHERE role = 'user' AND conversation_id NOT LIKE 'remarks-%' AND created_at > ? ORDER BY created_at, id LIMIT ?",
         )?;
         let rows = statement.query_map(params![since, limit], |row| {
             Ok(Said {

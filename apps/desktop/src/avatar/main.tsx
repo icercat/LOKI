@@ -97,8 +97,11 @@ function useWatch(): { isWatching: boolean; look: Look | null } {
   useEffect(() => {
     void loadSettings().then(({ watch }) => setWatching(watch.enabled));
     const following = [
-      onWatchChanged(({ enabled }) => setWatching(enabled)),
-      onLooked((next) => next.outcome.kind === "said" && setLook(next)),
+      onWatchChanged(({ enabled }) => {
+        setWatching(enabled);
+        if (!enabled) setLook(null);
+      }),
+      onLooked((next) => setLook(next.outcome.kind === "said" ? { ...next, picture: null } : null)),
     ];
     return () => {
       for (const each of following) void each.then((stop) => stop());

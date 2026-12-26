@@ -1,11 +1,12 @@
 //! Now and then the character glances at the screen and may say something.
 //!
 //! It happens only while the character is on the desktop and the user turned it
-//! on. A picture goes to the model and is then kept in memory, until the next
-//! one, so the settings can show what was sent. It is never written down.
+//! on. Only a delivered automatic remark keeps its capture as an attachment.
+//! Manual, quiet and skipped previews stay in memory.
 
 use std::{
     collections::VecDeque,
+    hash::{DefaultHasher, Hash, Hasher},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -47,14 +48,23 @@ pub struct Look {
     /// Milliseconds since 1970.
     at: u64,
     took_ms: u64,
-    /// The very picture the model got, as a data URL.
+    /// The current capture, even when too similar to send for inference.
     picture: Option<String>,
     outcome: Outcome,
     debug: DebugLook,
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct Rating {
+    at: i64,
+    score: Option<u32>,
+    threshold: Option<u32>,
+    decision: Decision,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct DebugLook {
+    ratings: VecDeque<Rating>,
     manual: bool,
     route: &'static str,
     model: String,
@@ -62,6 +72,10 @@ pub struct DebugLook {
     capture_ms: u64,
     request_ms: Option<u64>,
     report: ScreenReport,
+    archive_error: Option<String>,
+    picture_id: Option<String>,
+    previous_picture_id: Option<String>,
+    captured_at: Option<i64>,
 }
 
 /// The remark, if there is one, or why nobody could look.
@@ -76,8 +90,8 @@ struct Errand {
     url: String,
     /// A JPEG in Base64.
     picture: String,
-    said: Vec<String>,
     lively: bool,
+    threshold: u32,
     commentary: Vec<loki_core::slots::Commentary>,
     game: bool,
     model: String,
@@ -85,13 +99,61 @@ struct Errand {
     service: Option<String>,
 }
 
+/// Only the Client needs to recognize a repeated line. Never put old text into
+/// a new prompt or a remote request, even if the user is on an older Server.
+#[derive(Default)]
+pub(crate) struct RecentRemarks(VecDeque<(Instant, u64)>);
+
+impl RecentRemarks {
+    fn key(line: &str) -> Option<u64> {
+        let normalized: String = line
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect();
+        if normalized.is_empty() {
+            return None;
+        }
+        let mut hash = DefaultHasher::new();
+        normalized.hash(&mut hash);
+        Some(hash.finish())
+    }
+
+    pub(crate) fn contains(&self, line: &str) -> bool {
+        Self::key(line).is_some_and(|key| {
+            self.0
+                .iter()
+                .any(|(at, previous)| *previous == key && at.elapsed() < Duration::from_secs(600))
+        })
+    }
+
+    fn accept(&mut self, line: &str, manual: bool) -> bool {
+        if manual {
+            return true;
+        }
+        let Some(key) = Self::key(line) else {
+            return false;
+        };
+        if self.contains(line) {
+            return false;
+        }
+        self.0.push_back((Instant::now(), key));
+        if self.0.len() > REMEMBERED {
+            self.0.pop_front();
+        }
+        true
+    }
+}
+
 #[derive(Default)]
 struct Seen {
     attention: loki_core::attention::Attention,
-    look: Option<Look>,
     source: Option<WatchPrefs>,
+    host: String,
+    last_picture_id: Option<String>,
+    ratings: VecDeque<Rating>,
     sketch: Option<Sketch>,
-    said: VecDeque<String>,
+    recent: RecentRemarks,
 }
 
 #[derive(Default)]
@@ -311,40 +373,42 @@ async fn look(app: &AppHandle, is_asked_for: bool, buffered: Option<Buffered>) -
         debug.report.decision = Decision::Disabled;
         outcome = Outcome::Quiet;
     }
-    // Do not repeat a recent line even if punctuation changed.
-    if !is_asked_for && let Outcome::Said(text) = &outcome {
-        let clean = |line: &str| {
-            line.chars()
-                .filter(|c| c.is_alphanumeric())
-                .flat_map(char::to_lowercase)
-                .collect::<String>()
-        };
-        let key = clean(text);
-        if key.is_empty() || seen.said.iter().any(|previous| clean(previous) == key) {
+    if let Outcome::Said(text) = &outcome {
+        if !seen.recent.accept(text, is_asked_for) {
             debug.report.decision = Decision::Duplicate;
             outcome = Outcome::Quiet;
+        } else if !is_asked_for {
+            seen.attention.reacted(Instant::now());
         }
     }
-    if let Outcome::Said(remark) = &outcome {
-        seen.attention.reacted(Instant::now());
-        seen.said.push_back(remark.clone());
-        if seen.said.len() > REMEMBERED {
-            seen.said.pop_front();
+    if !is_asked_for && let (Outcome::Said(text), Some(photo)) = (&outcome, &picture) {
+        if app.state::<Mutex<Shell>>().lock().await.seeing_host() != seen.host {
+            debug.report.decision = Decision::Changed;
+            outcome = Outcome::Quiet;
+        } else if let Err(problem) =
+            app.state::<crate::archive::Archive>()
+                .keep(&seen.host, text, photo, &debug.report)
+        {
+            debug.archive_error = Some(problem);
         }
     }
+    if !is_asked_for && let Some(at) = debug.captured_at {
+        seen.ratings.push_front(Rating {
+            at,
+            score: debug.report.score,
+            threshold: debug.report.threshold,
+            decision: debug.report.decision,
+        });
+        seen.ratings.truncate(12);
+    }
+    debug.ratings.clone_from(&seen.ratings);
     let look = Look {
         at,
         took_ms: started.elapsed().as_millis() as u64,
-        // An unchanged screen still looks like the last picture.
-        picture: if matches!(outcome, Outcome::Unchanged) {
-            seen.look.take().and_then(|look| look.picture)
-        } else {
-            picture
-        },
+        picture,
         outcome,
         debug,
     };
-    seen.look = Some(look.clone());
     *watch
         .last
         .lock()
@@ -403,6 +467,38 @@ async fn still_current(app: &AppHandle, prefs: &WatchPrefs) -> bool {
     app.state::<Mutex<Shell>>().lock().await.watch() == prefs
 }
 
+/// A figure in a chat transcript is not a live disk reading. Catch strong
+/// claims even when a small model ignores the grounding instructions.
+fn ungrounded_in_chat(text: &str) -> bool {
+    let words: String = text
+        .to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let disk = words.contains("槽")
+        || words.contains("磁碟")
+        || words.contains("硬碟")
+        || words.contains("硬盘")
+        || words.contains("硬碟空間");
+    let quantity = words
+        .as_bytes()
+        .windows(2)
+        .any(|pair| pair[0].is_ascii_digit() && matches!(pair[1], b'g' | b't' | b'm'));
+    (disk && quantity)
+        || [
+            "你剛把",
+            "你剛剛把",
+            "你已經把",
+            "你刚把",
+            "你刚刚把",
+            "你已经把",
+            "youjustmoved",
+            "youjustdeleted",
+        ]
+        .iter()
+        .any(|phrase| words.contains(phrase))
+}
+
 async fn glance(
     app: &AppHandle,
     seen: &mut Seen,
@@ -416,6 +512,7 @@ async fn glance(
     let shell = app.state::<Mutex<Shell>>();
     let shell = shell.lock().await;
     let prefs = shell.watch().clone();
+    let host = shell.seeing_host().to_owned();
     let viewer = match shell.viewer() {
         Ok(viewer) => viewer,
         Err(problem) => return (None, Outcome::Failed(problem)),
@@ -431,9 +528,10 @@ async fn glance(
     } else {
         prefs.model.clone()
     };
-    if seen.source.as_ref() != Some(&prefs) {
+    if seen.source.as_ref() != Some(&prefs) || seen.host != host {
         *seen = Seen {
             source: Some(prefs.clone()),
+            host,
             ..Seen::default()
         };
     }
@@ -442,6 +540,19 @@ async fn glance(
         return (None, Outcome::Failed("請切回已指定的遊戲視窗".into()));
     }
     let capture_start = Instant::now();
+    let focus = if !is_asked_for && !prefs.game {
+        tauri::async_runtime::spawn_blocking(screen::foreground)
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let masks = if !prefs.game && !is_asked_for {
+        screen::own_windows(app, spot)
+    } else {
+        Vec::new()
+    };
     let shot = if let Some((source, shot)) = buffered {
         if source != prefs {
             return (None, Outcome::Quiet);
@@ -453,7 +564,7 @@ async fn glance(
                 let target = prefs.target.ok_or("請先選擇遊戲視窗")?;
                 screen::game_strip(target)
             } else {
-                screen::capture(spot, shade).map(Some)
+                screen::capture(spot, shade, &masks).map(Some)
             }
         })
         .await
@@ -467,6 +578,10 @@ async fn glance(
             return (None, Outcome::Failed("無法截取畫面".into()));
         }
     };
+    debug.captured_at = Some(loki_core::now_ms());
+    let id = loki_core::slots::picture_id(&shot.jpeg);
+    debug.previous_picture_id = seen.last_picture_id.replace(id.clone());
+    debug.picture_id = Some(id);
     debug.frames = if prefs.local_vision {
         shot.frames.len().max(1)
     } else {
@@ -477,10 +592,6 @@ async fn glance(
         .sketch
         .as_ref()
         .is_some_and(|sketch| sketch.is_like(&shot.sketch));
-    if is_same && !is_asked_for {
-        seen.attention.unchanged();
-        return (None, Outcome::Unchanged);
-    }
     if !is_allowed(app, is_asked_for).await {
         return (None, Outcome::Quiet);
     }
@@ -488,20 +599,19 @@ async fn glance(
         debug.report.decision = Decision::Changed;
         return (None, Outcome::Quiet);
     }
+    let encoded = STANDARD.encode(&shot.jpeg);
+    let picture = format!("data:image/jpeg;base64,{encoded}");
+    if is_same && !is_asked_for {
+        seen.attention.unchanged();
+        return (Some(picture), Outcome::Unchanged);
+    }
     let commentary = seen
         .attention
         .choose(&prefs.commentary, prefs.game, Instant::now());
-    let encoded = STANDARD.encode(&shot.jpeg);
-    let picture = format!("data:image/jpeg;base64,{encoded}");
-    let said: Vec<String> = if is_asked_for {
-        vec![]
-    } else {
-        seen.said.iter().cloned().collect()
-    };
     let started_waiting = Instant::now();
     let answer = match viewer {
         Viewer::LocalVision => {
-            crate::vision::look(&shot, &prefs, is_asked_for, &said, &commentary).await
+            crate::vision::look(&shot, &prefs, is_asked_for, &seen.recent, &commentary).await
         }
         Viewer::Here(onlooker) if is_asked_for => onlooker
             .describe_screen(&shot.jpeg)
@@ -510,10 +620,11 @@ async fn glance(
         Viewer::Here(onlooker) => {
             let glimpse = Glimpse {
                 lively: prefs.lively,
+                threshold: Some(prefs.minimum_score()),
                 audience: prefs.game.then(loki_server::audience::live).flatten(),
                 jpeg: shot.jpeg,
-                said,
-                commentary: commentary.clone(),
+                said: Vec::new(),
+                commentary,
                 game: prefs.game,
             };
             let remark = onlooker.observe(&glimpse).await;
@@ -526,10 +637,10 @@ async fn glance(
         } => {
             let errand = Errand {
                 lively: prefs.lively,
+                threshold: prefs.minimum_score(),
                 id: Uuid::new_v4().to_string(),
                 url,
                 picture: encoded,
-                said,
                 commentary,
                 game: prefs.game,
                 model,
@@ -538,13 +649,34 @@ async fn glance(
             ask_host(app, errand).await
         }
     };
-    if !still_current(app, &prefs).await {
+    debug.request_ms = Some(started_waiting.elapsed().as_millis() as u64);
+    // Even an obsolete reply may have a useful score. Never log its text.
+    if let Ok(report) = &answer {
+        debug.report.score = report.score;
+        debug.report.threshold = report.threshold;
+    }
+    if !still_current(app, &prefs).await
+        || (focus.is_some()
+            && tauri::async_runtime::spawn_blocking(screen::foreground)
+                .await
+                .ok()
+                .flatten()
+                != focus)
+    {
         debug.report.decision = Decision::Changed;
         return (None, Outcome::Quiet);
     }
-    debug.request_ms = Some(started_waiting.elapsed().as_millis() as u64);
     let answer = answer.map(|mut report| {
-        let text = report.remark.take();
+        let mut text = report.remark.take();
+        if !is_asked_for && let Some(score) = report.score {
+            // A previous server can supply its old cutoff. Enforce a stricter
+            // local preference too, but never resurrect text it discarded.
+            if score < prefs.minimum_score() {
+                report.threshold = Some(prefs.minimum_score());
+                report.decision = Decision::BelowThreshold;
+                text = None;
+            }
+        }
         if text.is_some() && report.decision == Decision::Legacy {
             report.characters = text.as_ref().map(|s| s.chars().count());
         }
@@ -552,11 +684,15 @@ async fn glance(
         text
     });
     // Late reactions to a past round are confusing.
-    if prefs.game && started_waiting.elapsed() > Duration::from_secs(30) && answer.is_ok() {
+    if !is_asked_for && started_waiting.elapsed() > Duration::from_secs(30) && answer.is_ok() {
         debug.report.decision = Decision::Late;
         return (Some(picture), Outcome::Quiet);
     }
     let outcome = match answer {
+        Ok(Some(remark)) if focus.is_some_and(|w| w.discussion) && ungrounded_in_chat(&remark) => {
+            debug.report.decision = Decision::QuotedText;
+            Outcome::Quiet
+        }
         Ok(Some(remark)) => Outcome::Said(remark),
         Ok(None) => Outcome::Quiet,
         Err(problem) => {
@@ -580,6 +716,7 @@ pub async fn set_watch(
     }
     let next = WatchPrefs {
         game_cooldown: watch.game_cooldown.clamp(10, 120),
+        threshold: watch.threshold.map(|score| score.min(10)),
         on_shout: watch.on_shout && watch.game,
         every_minutes: watch.every_minutes.clamp(*MINUTES.start(), *MINUTES.end()),
         model: watch.model.trim().to_owned(),
@@ -606,6 +743,15 @@ pub async fn set_watch(
 pub async fn look_now(app: AppHandle) -> Result<Look, String> {
     screen::ask_permission();
     Ok(look(&app, true, None).await)
+}
+
+impl Watch {
+    pub(crate) fn clear_archived_preview(&self) {
+        self.last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take_if(|look| !look.debug.manual && matches!(look.outcome, Outcome::Said(_)));
+    }
 }
 
 #[tauri::command]
@@ -637,6 +783,31 @@ pub fn answer_look(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chat_example_does_not_prove_a_disk_operation() {
+        assert!(ungrounded_in_chat("你剛把 H 槽模型補齊"));
+        assert!(ungrounded_in_chat("D 槽的 150 GB 夠你用了！"));
+        assert!(!ungrounded_in_chat("看起來你們在討論要怎麼保留截圖。"));
+    }
+
+    #[test]
+    fn only_auto_remarks_enter_the_short_lived_duplicate_filter() {
+        let mut recent = RecentRemarks::default();
+        assert!(recent.accept("D 槽還有 150 GB", true));
+        assert!(recent.0.is_empty());
+        assert!(recent.accept("這次跳得真準！", false));
+        assert!(!recent.accept("這次跳得真準", false));
+        assert!(recent.accept("這次跳得真準", true));
+        assert!(!recent.accept(" ... ", false));
+        recent.0[0].0 -= Duration::from_secs(601);
+        assert!(recent.accept("這次跳得真準", false));
+        for i in 0..10 {
+            assert!(recent.accept(&i.to_string(), false));
+        }
+        assert_eq!(recent.0.len(), REMEMBERED);
+        assert!(!recent.contains("這次跳得真準"));
+    }
 
     #[test]
     fn game_checks_slow_down_after_remarks_and_errors() {

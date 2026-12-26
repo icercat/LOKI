@@ -82,16 +82,20 @@ impl Sqlite {
         }
     }
 
-    pub(super) fn unremembered(&self, limit: u32) -> Result<Vec<TurnView>, Fail> {
+    pub(super) fn unremembered(
+        &self,
+        limit: u32,
+        include_remarks: bool,
+    ) -> Result<Vec<TurnView>, Fail> {
         let connection = self.lock();
         let mut statement = connection.prepare(&format!(
-            "{SELECT_TURN} WHERE t.status = 'completed'
+            "{SELECT_TURN} WHERE t.status = 'completed' AND (? OR t.conversation_id NOT LIKE 'remarks-%')
                 AND NOT EXISTS (SELECT 1 FROM memories m WHERE m.turn_id = t.id)
                 AND NOT EXISTS (SELECT 1 FROM trace_steps s WHERE s.turn_id = t.id
                     AND s.payload LIKE '%\"kind\":\"tool_requested\"%')
              ORDER BY t.created_at, t.id LIMIT ?"
         ))?;
-        let rows = statement.query_map([limit], read_raw)?;
+        let rows = statement.query_map(params![include_remarks, limit], read_raw)?;
         rows.map(|row| TurnView::try_from(row?)).collect()
     }
 }

@@ -141,6 +141,53 @@ async fn finish_accept(
 }
 
 impl Postgres {
+    pub(super) async fn append_remark(
+        &self,
+        id: &str,
+        device: &str,
+        line: &str,
+    ) -> Result<Accepted, Fail> {
+        let mut client = self.client().await?;
+        let tx = client.transaction().await?;
+        if let Some(turn) = find_turn(&tx, id).await? {
+            return Ok(Accepted {
+                turn,
+                is_new: false,
+            });
+        }
+        let now = now_ms();
+        let thread: String = match tx
+            .query_opt(
+                "SELECT id FROM conversations WHERE id LIKE 'remarks-%' LIMIT 1 FOR UPDATE",
+                &[],
+            )
+            .await?
+        {
+            Some(row) => row.try_get(0)?,
+            None => format!("remarks-{}", new_id()),
+        };
+        tx.execute(
+            "INSERT INTO conversations (id, title, created_at, updated_at) VALUES ($1, '主動搭話', $2, $2)
+             ON CONFLICT (id) DO UPDATE SET updated_at = excluded.updated_at",
+            &[&thread, &now],
+        ).await?;
+        tx.execute(
+            "INSERT INTO turns (id, conversation_id, position, attempt, device, status, created_at, finished_at)
+             SELECT $1::text, $2::text, coalesce(max(position) + 1, 0), 1, $3::text, 'completed', $4::bigint, $4::bigint
+             FROM turns WHERE conversation_id = $2",
+            &[&id, &thread, &clean(device), &now],
+        ).await?;
+        tx.execute(
+            "INSERT INTO messages (id, conversation_id, turn_id, position, role, content, complete, created_at)
+             SELECT $1::text, conversation_id, id, position, 'user', '', true, $2::bigint FROM turns WHERE id = $3",
+            &[&new_id(), &now, &id],
+        ).await?;
+        save_reply(&tx, id, line, true).await?;
+        let turn = find_turn(&tx, id).await?.ok_or(StoreError::NotFound)?;
+        tx.commit().await?;
+        Ok(Accepted { turn, is_new: true })
+    }
+
     pub(super) async fn accept_turn(&self, new: &NewTurn<'_>) -> Result<Accepted, Fail> {
         let mut client = self.client().await?;
         let transaction = client.transaction().await?;

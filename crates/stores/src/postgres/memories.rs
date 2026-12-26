@@ -100,18 +100,22 @@ impl Postgres {
         }
     }
 
-    pub(super) async fn unremembered(&self, limit: u32) -> Result<Vec<TurnView>, Fail> {
+    pub(super) async fn unremembered(
+        &self,
+        limit: u32,
+        include_remarks: bool,
+    ) -> Result<Vec<TurnView>, Fail> {
         self.client()
             .await?
             .query(
                 &format!(
-                    "{SELECT_TURN} WHERE t.status = 'completed'
+                    "{SELECT_TURN} WHERE t.status = 'completed' AND ($2 OR t.conversation_id NOT LIKE 'remarks-%')
                 AND NOT EXISTS (SELECT 1 FROM memories m WHERE m.turn_id = t.id)
                 AND NOT EXISTS (SELECT 1 FROM trace_steps s WHERE s.turn_id = t.id
                     AND s.payload LIKE '%\"kind\":\"tool_requested\"%')
              ORDER BY t.created_at, t.id LIMIT $1"
                 ),
-                &[&i64::from(limit)],
+                &[&i64::from(limit), &include_remarks],
             )
             .await?
             .iter()

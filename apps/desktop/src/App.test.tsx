@@ -333,3 +333,42 @@ it("adds a folder for commands, and says when there is none", async () => {
   await screen.findByText("/code");
   expect(shell.applyCommands).toHaveBeenCalledWith({ enabled: true, folders: ["/code"], reviewer: "" });
 });
+
+it("lists screen and ordinary chats together and remembers which days are folded", () => {
+  const today = Date.now();
+  const item = (id: string, title: string, time: number) => ({
+    id, title, created_at: time, updated_at: time,
+  });
+  useLoki.setState({
+    conversations: [
+      item("remarks-1", "主動搭話", today),
+      item("c1", "一般聊天", today),
+      item("c2", "主動搭話", today - 86400000),
+    ],
+    openId: "remarks-1",
+  });
+  const first = render(<App />);
+  const group = () => screen.getByRole("button", { name: "今天" });
+  const chats = () => within(screen.getByRole("region", { name: "今天" }));
+  const screenChat = () => chats().getByRole("button", { name: /看螢幕.*主動搭話/ });
+  try {
+    expect(screenChat().getAttribute("aria-current")).toBe("true");
+    expect(chats().getByRole("button", { name: "一般聊天" })).toBeTruthy();
+    expect(chats().getAllByRole("img", { name: "看螢幕" })).toHaveLength(1);
+    expect(screen.getByRole("heading", { name: /看螢幕.*主動搭話/ })).toBeTruthy();
+    fireEvent.click(group());
+    expect(group().getAttribute("aria-expanded")).toBe("false");
+    expect(chats().queryByRole("list")).toBeNull();
+    const yesterday = within(screen.getByRole("region", { name: "昨天" }));
+    expect(yesterday.getByRole("button", { name: "主動搭話" })).toBeTruthy();
+    expect(yesterday.queryByRole("img")).toBeNull();
+    expect(useLoki.getState().openId).toBe("remarks-1");
+    first.unmount();
+    render(<App />);
+    expect(group().getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(group());
+    expect(screenChat()).toBeTruthy();
+  } finally {
+    localStorage.removeItem("loki.sidebar.collapsed-days");
+  }
+});

@@ -80,10 +80,37 @@
 }
 
 .sidebar-group {
-  padding: 16px 11px 5px;
+  padding-top: 8px;
   font-size: 12px;
   font-weight: 500;
   color: var(--ink-3);
+}
+
+.sidebar-day {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 11px;
+  border-radius: 9px;
+}
+
+.sidebar-day:hover,
+.sidebar-day:focus-visible {
+  color: var(--ink);
+  background: var(--wash);
+}
+
+.conversation-eye {
+  display: inline-flex;
+  margin-right: 6px;
+  vertical-align: -0.18em;
+  color: var(--ink-2);
+}
+
+.thread-title .conversation-eye {
+  pointer-events: none;
 }
 
 .conversation {

@@ -14,6 +14,9 @@ macro_rules! adapter {
             async fn create_conversation(&self) -> Result<loki_protocol::Conversation, loki_core::StoreError> {
                 Ok(<$adapter>::create_conversation(self)$($wait)*?)
             }
+            async fn append_remark(&self, id: &str, device: &str, line: &str) -> Result<loki_core::store::Accepted, loki_core::StoreError> {
+                Ok(<$adapter>::append_remark(self, id, device, line)$($wait)*?)
+            }
             async fn conversation(&self, id: &str) -> Result<loki_protocol::Conversation, loki_core::StoreError> {
                 Ok(<$adapter>::conversation(self, id)$($wait)*?)
             }
@@ -71,8 +74,8 @@ macro_rules! adapter {
             async fn delete_memory(&self, id: &str) -> Result<(), loki_core::StoreError> {
                 Ok(<$adapter>::delete_memory(self, id)$($wait)*?)
             }
-            async fn unremembered(&self, limit: u32) -> Result<Vec<loki_protocol::TurnView>, loki_core::StoreError> {
-                Ok(<$adapter>::unremembered(self, limit)$($wait)*?)
+            async fn unremembered(&self, limit: u32, include_remarks: bool) -> Result<Vec<loki_protocol::TurnView>, loki_core::StoreError> {
+                Ok(<$adapter>::unremembered(self, limit, include_remarks)$($wait)*?)
             }
             async fn last_dream(&self) -> Result<Option<loki_core::store::LastDream>, loki_core::StoreError> {
                 Ok(<$adapter>::last_dream(self)$($wait)*?)

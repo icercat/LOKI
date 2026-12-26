@@ -8,10 +8,10 @@ vi.mock("../lib/platform", async (original) => ({
 
 describe("hands-free local listening", () => {
   it("opens only for a complete wake phrase", () => {
-    for (const phrase of ["喂，洛基！", "嘿 Loki", "Hey, Loki!", "喂洛姬"]) {
+    for (const phrase of ["喂，洛基！", "嘿 Loki", "Hey, Loki!", "喂洛姬", "黑落基", "黑洛基", "黑 Loki", "魏洛基", "喂落基"]) {
       expect(isWake(phrase), phrase).toBe(true);
     }
-    for (const phrase of ["", "Loki", "洛基", "你剛剛說喂洛基嗎", "hey look", "嘿", "Hey Loki, stop"]) {
+    for (const phrase of ["", "Loki", "洛基", "你剛剛說喂洛基嗎", "hey look", "嘿", "Hey Loki, stop", "落基", "黑落基山脈", "魏洛基你好"]) {
       expect(isWake(phrase), phrase).toBe(false);
     }
   });

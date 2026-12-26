@@ -258,6 +258,7 @@ async fn glances_at_a_picture() {
     let onlooker = CodexOnlooker::new(codex(&server), "You are Loki.");
     let glimpse = Glimpse {
         lively: false,
+        threshold: None,
         audience: None,
         commentary: Default::default(),
         game: false,

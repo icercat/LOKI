@@ -79,7 +79,7 @@ const USAGE = {
   id: "4f0c2a9e-7d31-4b58-9a66-1e8d5c03b7f2",
   day: new Date().toISOString().slice(0, 10),
   about: {
-    version: "0.3.11",
+    version: "0.3.12",
     os: "windows",
     arch: "x86_64",
     graphics: { name: "NVIDIA GeForce RTX 5090", memory_gb: 32 },
@@ -199,6 +199,9 @@ export class DemoShell {
         return true;
       case "capture_screens":
         return screens();
+      case "pending_remarks":
+      case "remark_threads":
+        return [];
       case "look_now":
       case "last_look":
         return this.look(command === "look_now");

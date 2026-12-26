@@ -11,6 +11,13 @@ Updated: 2026-12-26
 - Every reply keeps its trace: timing, the exact prompt, the response, or where and why it failed.
 - Several devices can share one conversation over the LAN, each with its own revocable token.
 
+## 0.3.12 implementation notes
+
+- 「喂 Loki」可單獨安裝 Client 語音辨識元件並保留 ChatGPT 手動聽寫。暫時辨識失敗不改寫開關，麥克風離線可以重啟。
+- 定時看螢幕不再傳入舊發言。只在 Client 比對近期發言的指紋，畫面相似也會更新預覽。診斷可比較圖片識別碼、擷取時間和 Server 回執。
+- 自動搭話門檻可選 0 到 10 分，保留最近 12 筆評分或未評分原因。主動搭話的文字另成一串，可在串內追問。只有發話時會把當時的截圖及評分存在 Client，刪除對話時清理。側欄用眼睛圖示標記，和一般對話共用可收合的日期群組。主機可切換是否讓一般聊天從長期記憶搜尋搭話與追問文字，預設關閉。自動看圖不使用歷史記憶。
+- 合成語音、模擬視覺模型和本機資料庫已納入測試。真人語音、遊戲回音及實際視覺模型的誤判率仍待實測。
+
 ## 0.3.11 implementation notes
 
 - 「現在看一次」要求模型指出畫面中看得見的細節。手動查看略過分數和去重規則。展開「查看診斷」可看截圖張數、請求耗時、正文長度和判定原因。自動搭話另列分數與門檻。舊版 Server 沒有提供的資料會標示未知。

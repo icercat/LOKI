@@ -11,13 +11,16 @@ use super::model::{self, CODEX};
 pub struct LookRequest {
     #[serde(default)]
     pub lively: bool,
+    #[serde(default)]
+    pub threshold: Option<u32>,
     #[serde(default, deserialize_with = "loki_core::slots::read_commentary")]
     pub commentary: Vec<loki_core::slots::Commentary>,
     #[serde(default)]
     pub game: bool,
     /// A JPEG in Base64.
     pub picture: String,
-    /// Recent remarks, oldest first.
+    /// Legacy clients only. Used for output deduplication, never as model input.
+    #[serde(default)]
     pub said: Vec<String>,
     /// A model that sees pictures, or empty for the one that chats.
     pub model: String,

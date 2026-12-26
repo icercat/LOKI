@@ -13,6 +13,7 @@ fn table(base: &str) -> Table {
 fn glimpse(said: &[&str]) -> Glimpse {
     Glimpse {
         lively: false,
+        threshold: None,
         audience: None,
         commentary: Default::default(),
         game: false,
@@ -51,7 +52,35 @@ async fn sends_the_picture_to_the_named_model_and_never_repeats_itself() {
         content[0]["image_url"]["url"],
         "data:image/jpeg;base64,Y2xpcA=="
     );
-    assert!(content[1]["text"].as_str().unwrap().contains("測試過了"));
+    assert!(!content[1]["text"].as_str().unwrap().contains("測試過了"));
+}
+
+#[tokio::test]
+async fn each_remark_uses_only_the_current_picture_even_with_a_legacy_client() {
+    let server = MockServer::start().await;
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(answer("8\n來看看下一步"))
+        .mount(&server)
+        .await;
+    let eyes = build_onlooker(&table(&server.uri()), "", "", &|_| None)
+        .unwrap()
+        .unwrap();
+    let old = glimpse(&[]);
+    let mut current = glimpse(&["D 槽只剩 150 GB", "上次的私人訊息"]);
+    current.jpeg = b"game".to_vec();
+    eyes.observe(&old).await.unwrap();
+    eyes.observe(&current).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    let body: serde_json::Value = requests[1].body_json().unwrap();
+    let sent = body.to_string();
+    assert!(!sent.contains("150 GB"));
+    assert!(!sent.contains("上次的私人訊息"));
+    assert!(!sent.contains("Y2xpcA=="));
+    assert_eq!(
+        body["messages"][1]["content"][0]["image_url"]["url"],
+        "data:image/jpeg;base64,Z2FtZQ=="
+    );
 }
 
 #[tokio::test]

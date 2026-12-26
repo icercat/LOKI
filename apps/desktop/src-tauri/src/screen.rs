@@ -125,10 +125,66 @@ fn check_permission() -> Result<(), String> {
     Ok(())
 }
 
+/// Mask our own visible windows rather than exposing whatever is underneath.
+/// Applies to periodic desktop captures only, before encoding or storing.
+pub fn own_windows(app: &tauri::AppHandle, spot: Option<(i32, i32)>) -> Vec<[f32; 4]> {
+    use tauri::Manager;
+    let Some(monitor) = spot
+        .and_then(|(x, y)| crate::place::monitor_at(app, x, y))
+        .or_else(|| app.primary_monitor().ok().flatten())
+    else {
+        return vec![];
+    };
+    let origin = monitor.position();
+    let size = monitor.size();
+    app.webview_windows()
+        .into_values()
+        .filter_map(|window| {
+            if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+                return None;
+            }
+            if window.label() != "avatar"
+                && !window.is_focused().unwrap_or(false)
+                && !window.is_always_on_top().unwrap_or(false)
+            {
+                return None;
+            }
+            let p = window.outer_position().ok()?;
+            let s = window.outer_size().ok()?;
+            let left = (p.x - origin.x) as f32;
+            let top = (p.y - origin.y) as f32;
+            Some([
+                left / size.width as f32,
+                top / size.height as f32,
+                (left + s.width as f32) / size.width as f32,
+                (top + s.height as f32) / size.height as f32,
+            ])
+        })
+        .collect()
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn mask_windows(pixels: &mut image::RgbaImage, masks: &[[f32; 4]]) {
+    let (w, h) = pixels.dimensions();
+    for &[left, top, right, bottom] in masks {
+        let from = (left * w as f32).floor() as u32;
+        let to = ((right * w as f32).ceil() as u32).min(w);
+        for y in (top * h as f32).floor() as u32..((bottom * h as f32).ceil() as u32).min(h) {
+            for x in from..to {
+                pixels.put_pixel(x, y, image::Rgba([32, 32, 32, 255]));
+            }
+        }
+    }
+}
+
 /// The screen with this point on it, or the main one. `shade` is the part of it
 /// where a change does not count.
 #[cfg(any(target_os = "macos", windows))]
-pub fn capture(spot: Option<(i32, i32)>, shade: Option<[f32; 4]>) -> Result<Shot, String> {
+pub fn capture(
+    spot: Option<(i32, i32)>,
+    shade: Option<[f32; 4]>,
+    masks: &[[f32; 4]],
+) -> Result<Shot, String> {
     use xcap::Monitor;
 
     check_permission()?;
@@ -143,11 +199,13 @@ pub fn capture(spot: Option<(i32, i32)>, shade: Option<[f32; 4]>) -> Result<Shot
         })
         .or_else(|| monitors.first().cloned())
         .ok_or("找不到螢幕")?;
-    shrink(monitor.capture_image().map_err(failed)?.into(), shade)
+    let mut pixels = monitor.capture_image().map_err(failed)?;
+    mask_windows(&mut pixels, masks);
+    shrink(pixels.into(), shade)
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-pub fn capture(_: Option<(i32, i32)>, _: Option<[f32; 4]>) -> Result<Shot, String> {
+pub fn capture(_: Option<(i32, i32)>, _: Option<[f32; 4]>, _: &[[f32; 4]]) -> Result<Shot, String> {
     Err("這個系統還不能截取畫面".into())
 }
 
@@ -192,6 +250,36 @@ fn focused([id, pid]: [u32; 2]) -> Option<xcap::Window> {
             && window.pid().ok() == Some(pid)
             && window.is_focused().unwrap_or(false)
     })
+}
+
+/// Only keep a window id and process id in memory while a desktop remark is
+/// pending. Do not take another screenshot or save window titles.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Foreground {
+    window: [u32; 2],
+    pub discussion: bool,
+}
+
+pub fn foreground() -> Option<Foreground> {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let active = xcap::Window::all()
+            .ok()?
+            .into_iter()
+            .find(|window| window.is_focused().unwrap_or(false))?;
+        let app = active.app_name().unwrap_or_default().to_ascii_lowercase();
+        let discussion = [
+            "codex", "chatgpt", "discord", "slack", "telegram", "claude", "teams", "loki",
+        ]
+        .iter()
+        .any(|name| app.contains(name));
+        Some(Foreground {
+            window: [active.id().ok()?, active.pid().ok()?],
+            discussion,
+        })
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    None
 }
 
 pub fn game_active(target: [u32; 2]) -> bool {
@@ -449,6 +537,14 @@ mod tests {
             }
         }
         picture.into()
+    }
+
+    #[test]
+    fn masks_only_the_client_area_even_across_monitor_edges() {
+        let mut pixels = image::RgbaImage::new(100, 100);
+        mask_windows(&mut pixels, &[[-0.1, 0.5, 0.25, 1.2]]);
+        assert_eq!(pixels.get_pixel(4, 90).0, [32, 32, 32, 255]);
+        assert_eq!(pixels.get_pixel(70, 90).0, [0, 0, 0, 0]);
     }
 
     #[test]

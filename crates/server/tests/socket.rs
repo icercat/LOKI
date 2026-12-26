@@ -187,6 +187,14 @@ async fn only_the_designated_device_can_configure_a_standalone_server() {
     let read = json!({"action":"read","value":null});
     let denied = guest.ask("settings.form", read.clone()).await;
     assert_eq!(denied["data"]["code"], "forbidden");
+    let enable = json!({"action":"remark_memory","value":{"previous":false,"enabled":true}});
+    let denied = guest.ask("settings.form", enable.clone()).await;
+    assert_eq!(denied["data"]["code"], "forbidden");
+    let updated = admin.ask("settings.form", enable.clone()).await;
+    assert_eq!(updated["data"]["value"]["enabled"], true, "{updated}");
+    assert!(!HostConfig::look(path).unwrap().reply.components);
+    let stale = admin.ask("settings.form", enable).await;
+    assert_eq!(stale["data"]["code"], "settings_failed");
     let forms = admin.ask("settings.form", read).await;
     assert_eq!(forms["type"], "settings.form", "{forms}");
     let settings = &forms["data"]["value"];
@@ -789,5 +797,50 @@ async fn the_screen_is_seen_only_as_the_user_shows_it() {
         assert!(!trace.to_string().contains("/9j/"), "the picture was kept");
     }
     drop(owner);
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn owner_can_archive_a_remark_and_control_recall_across_restarts() {
+    let folder = TempDir::new().unwrap();
+    let host = start(folder.path()).await.unwrap();
+    let (mut client, _) = Client::connect(&host, OWNER).await;
+    let read = json!({"action":"remark_memory","value":null});
+    let change = |on: bool| json!({"action":"remark_memory","value":{"previous":!on,"enabled":on}});
+    let initial = client.ask("settings.form", read.clone()).await;
+    assert_eq!(initial["data"]["value"]["enabled"], false);
+    let said = client
+        .ask(
+            "conversation.remark",
+            json!({
+                "turn_id":"remark-1234567890abcdef1234567890abcdef","text":"看見熱氣球"
+            }),
+        )
+        .await;
+    assert_eq!(said["type"], "turn.status", "{said}");
+    let saved = client.ask("settings.form", change(true)).await;
+    assert_eq!(saved["data"]["value"]["enabled"], true);
+    host.stop().await;
+
+    let host = start(folder.path()).await.unwrap();
+    let (mut client, _) = Client::connect(&host, OWNER).await;
+    let current = client.ask("settings.form", read).await;
+    assert_eq!(current["data"]["value"]["enabled"], true);
+    let off = client.ask("settings.form", change(false)).await;
+    assert_eq!(off["data"]["value"]["enabled"], false);
+    assert!(
+        !HostConfig::look(folder.path())
+            .unwrap()
+            .reply
+            .remember_remarks
+    );
+    let list = client.ask("conversation.list", Value::Null).await;
+    assert!(
+        list["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["title"] == "主動搭話")
+    );
     host.stop().await;
 }

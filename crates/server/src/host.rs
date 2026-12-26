@@ -239,6 +239,11 @@ impl Host {
                 memory.limit,
             ))
         });
+        if let Some(memories) = &memories {
+            memories
+                .set_remember_remarks(config.reply.remember_remarks)
+                .await;
+        }
         let key_names: Vec<_> = config
             .key_names()
             .into_iter()

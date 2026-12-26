@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { HostLink, type LinkState, RequestError, type Welcome } from "../lib/socket";
-import { canShowScreen, loadSession, type Session } from "../lib/platform";
+import { canShowScreen, isDesktop, loadSession, onLooked, type Session } from "../lib/platform";
+import { archiveHost, RemarkArchive } from "./remarks";
 import type { ServerMessage } from "../protocol/ServerMessage";
 import type { TurnView } from "../protocol/TurnView";
 import { EMPTY, NO_TRUST, patchyTurns, reduce, type Timeline } from "./reduce";
@@ -45,10 +46,12 @@ export interface Home {
 }
 
 let link: HostLink | null = null;
+let archive: RemarkArchive | null = null;
 let polling: ReturnType<typeof setInterval> | null = null;
 
 function receive(message: ServerMessage): void {
   const before = get();
+  void archive?.received(message);
   set(reduce(before, message));
   const after = get();
   if (after.stale && !before.stale && after.openId) void openConversation(after.openId);
@@ -97,6 +100,7 @@ async function offerScreen(): Promise<void> {
 export function connect(session: Session): void {
   link?.close();
   link = null;
+  archive = null;
   if (polling) clearInterval(polling);
   // A new link is no news of a dream.
   const { dreams } = get();
@@ -113,10 +117,18 @@ export function connect(session: Session): void {
     },
     onMessage: receive,
   });
+  if (home.remembers && isDesktop) {
+    const owner = link;
+    archive = new RemarkArchive(archiveHost(session), owner.request.bind(owner),
+      () => link === owner && get().link === "online", (notice) => set({ notice }));
+  }
   polling = setInterval(refreshStatus, STATUS_EVERY_MS);
 }
 
 export async function start(): Promise<void> {
+  if (home.remembers && isDesktop) {
+    void onLooked((look) => { void archive?.observed(look); }).catch(console.error);
+  }
   connect(await loadSession());
 }
 

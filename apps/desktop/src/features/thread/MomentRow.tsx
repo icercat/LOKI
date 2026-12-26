@@ -11,6 +11,8 @@ import { Icon } from "../../ui/Icon";
 import { Answer, Waiting } from "./Answer";
 import { Now, Rail } from "./Rail";
 import { Said } from "./Said";
+import { isRemarkThread } from "../../state/remarks";
+import { RemarkPicture } from "./RemarkPicture";
 
 interface Props {
   moment: Moment;
@@ -19,6 +21,14 @@ interface Props {
 
 export const MomentRow = memo(function MomentRow({ moment, isLast }: Props) {
   const { current } = moment;
+  if (isRemarkThread(current.conversation_id) && !current.user_text) {
+    return (
+      <li className="moment" data-turn={current.id}>
+        <RemarkPicture turn={current} />
+        <div className="remark-line">{current.reply_text}</div>
+      </li>
+    );
+  }
   const isCut = current.status === "failed" || current.status === "cancelled";
 
   return (

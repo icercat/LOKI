@@ -15,6 +15,7 @@ import { useLoki } from "../../state/store";
 import { Segments } from "../../ui/Segments";
 import { HelperInstall } from "./HelperInstall";
 import { SwitchRow } from "./SwitchRow";
+import { RemarkMemory } from "./RemarkMemory";
 import { maySee, modelLabel, useModels } from "./useModels";
 import { useGameMic } from "../../state/gameMic";
 
@@ -45,12 +46,36 @@ const reasons: Record<string, string> = {
   no_event: "沒有辨識出明確的遊戲事件",
   unconfirmed: "無法確認事件，這次不插話",
   changed: "設定或前景視窗已變更，已丟棄結果",
-  late: "回覆太晚，已略過過期的遊戲事件",
+  quoted_text: "可能把聊天引文誤認為實際操作，已略過",
+  late: "回覆超過 30 秒，已略過這次主動搭話",
   disabled: "定時查看已停止",
   unfocused: "指定的遊戲不在前景",
-  unchanged: "畫面沒變化，未送模型",
+  unchanged: "畫面變化很小，本次截圖未送模型",
   failed: "查看失敗，請參考上方錯誤",
 };
+
+function Rating({ look }: { look: Look }) {
+  const debug = look.debug;
+  if (!debug) return null;
+  const { score, threshold, decision } = debug.report;
+  if (debug.manual) return <p className="look-rating">手動查看 · 直接回覆，不評分</p>;
+  if (score == null) {
+    const why = look.outcome.kind === "unchanged" ? "畫面相似，未送出"
+      : !debug.frames ? "未取得畫面"
+      : decision === "failed" ? "請求失敗"
+      : decision === "no_event" || decision === "unconfirmed" ? "遊戲事件未確認"
+      : decision === "changed" ? "視窗或設定已變更"
+      : decision === "legacy" ? "伺服器未提供評分" : "模型未給出有效分數";
+    return <p className="look-rating">未評分 · {why}</p>;
+  }
+  return (
+    <p className="look-rating">
+      <strong>{score} / 10 分</strong>
+      <span>本次門檻 {threshold ?? "未知"} 分</span>
+      {threshold != null && <span>{score >= threshold ? "達到門檻" : "未達門檻"}</span>}
+    </p>
+  );
+}
 
 function Diagnostics({ look }: { look: Look }) {
   const debug = look.debug;
@@ -61,7 +86,14 @@ function Diagnostics({ look }: { look: Look }) {
     <details className="look-debug">
       <summary>查看診斷 · {manual ? "手動" : "自動"} · {route}</summary>
       <div>模型　{report.receipt?.model || model || "沿用聊天模型"}</div>
+      {!manual && <div>主動搭話只使用本次擷取的畫面，不附上先前的發言。</div>}
       <div>截圖　{frames ? `已取得 · ${frames} 張輸入圖` : "未取得"} · {debug.capture_ms} ms</div>
+      {debug.captured_at && <div>擷取時間　{new Date(debug.captured_at).toLocaleTimeString("zh-TW", { hour12: false })}</div>}
+      {debug.picture_id && <div>本次圖片　{debug.picture_id}</div>}
+      {debug.previous_picture_id && <div>上次圖片　{debug.previous_picture_id}（{debug.picture_id === debug.previous_picture_id ? "兩張內容相同" : "兩張內容不同"}）</div>}
+      {look.outcome.kind === "unchanged" && <div>已重新擷取，因畫面相似未發送。</div>}
+      {report.receipt?.picture_id && <div>Server 圖片　{report.receipt.picture_id}（{report.receipt.picture_id === debug.picture_id ? "與本次截圖一致" : "與本次截圖不符"}）</div>}
+      {debug.archive_error && <p className="settings-error">無法保留這次截圖。{debug.archive_error}</p>}
       <div>請求　{debug.request_ms == null ? "未完成或未發出" : `${debug.request_ms} ms（含傳輸和模型等待）`}</div>
       {report.receipt && (
         <div>Server 已收到 {report.receipt.jpeg_bytes.toLocaleString("zh-TW")} 位元組的截圖，模型服務在 {report.receipt.model_ms} ms 後回應。</div>
@@ -69,7 +101,7 @@ function Diagnostics({ look }: { look: Look }) {
       <div>正文　{report.characters == null ? "長度未知" : `${report.characters} 字`}</div>
       {report.threshold != null && <div>評分　{report.score ?? "無"} / 10　搭話門檻 {report.threshold}</div>}
       <div>判定　{reasons[report.decision ?? "legacy"] ?? "未提供"}</div>
-      <p className="setting-note">收到服務回應不代表模型看懂圖片。只顯示最近一次結果，不記錄思考內容或被過濾的文字。</p>
+      <p className="setting-note">收到服務回應不代表模型看懂圖片。此處只顯示最近一次結果，不記錄思考內容或被過濾的文字。</p>
     </details>
   );
 }
@@ -93,7 +125,7 @@ function outcomeOf({ outcome, debug }: Look): string {
     case "quiet":
       return reasons[debug?.report.decision ?? "legacy"] ?? "未取得詳細原因";
     case "unchanged":
-      return "畫面沒有變化";
+      return "畫面變化很小，已更新預覽，未送模型";
   }
 }
 
@@ -102,6 +134,9 @@ export function WatchSection({ values }: { values: Settings }) {
   const [watch, setSaved] = useState(values.watch);
   const [model, setModel] = useState(values.watch.model);
   const [look, setLook] = useState<Look | null>(null);
+  const showLatest = (next: Look | null) => {
+    setLook((previous) => (previous && (!next || previous.at > next.at)) ? previous : next);
+  };
   const [isLooking, setLooking] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [seconds, setSeconds] = useState(0);
@@ -130,8 +165,8 @@ export function WatchSection({ values }: { values: Settings }) {
   const isOn = isOnHere(watch);
 
   useEffect(() => {
-    void loadLastLook().then(setLook);
-    const following = [onLooked(setLook), onWatchChanged((saved) => {
+    void loadLastLook().then(showLatest);
+    const following = [onLooked(showLatest), onWatchChanged((saved) => {
         latest.current = saved;
         setSaved(saved);
       })];
@@ -178,7 +213,7 @@ export function WatchSection({ values }: { values: Settings }) {
     setSeconds(0);
     setLooking(true);
     await saving.current;
-    await attempt(async () => setLook(await lookNow()));
+    await attempt(async () => showLatest(await lookNow()));
     setLooking(false);
   };
 
@@ -205,9 +240,10 @@ export function WatchSection({ values }: { values: Settings }) {
               </p>
               <p className="setting-note">
                 {local ? "截圖只交給這台電腦的模型，不會傳給伺服器。" : canUseHost ?
-                  <>截圖會傳給{receiver(values.model, isRemote ? hostName : null)}上的 {watch.model || values.model.model}，不會存檔</> :
+                  <>截圖會傳給{receiver(values.model, isRemote ? hostName : null)}上的 {watch.model || values.model.model}。</> :
                   "請先確認主機權限與模型。"}
               </p>
+              <p className="setting-note">主動發話會存入側欄中有眼睛圖示的「主動搭話」。文字由主機保存，截圖只存在這台電腦，刪除對話時一起移除。手動查看及未發話的畫面不會存入對話。</p>
             </div>
             <button
               type="button"
@@ -225,9 +261,22 @@ export function WatchSection({ values }: { values: Settings }) {
         )}
         <div className="settings-form">
           <div className="rows">
-            <SwitchRow isDisabled={isLooking} name="主動一點" note={watch.game ? "即使沒有驚呼，也會約每 10 秒查看遊戲變化。" : local ? "畫面有變化時更常主動找話題。" : "畫面有變化就找話題，主動搭話門檻從 7 分降至 4 分。"}
+            <SwitchRow isDisabled={isLooking} name="主動一點" note={watch.game ? "即使沒有驚呼，也會約每 10 秒查看遊戲變化。" : local ? "畫面有變化時更常主動找話題。" : "主動留意進展和能幫忙的地方。"}
               isOn={lively} onToggle={() => void change({ lively: !lively })} />
+            <RemarkMemory canManage={!isRemote || managed} />
           </div>
+          <label className="field">
+            <span className="field-label">主動搭話門檻</span>
+            <select aria-label="主動搭話門檻" className="input" value={watch.threshold ?? "auto"}
+              disabled={isLooking}
+              onChange={(e) => void change({ threshold: e.target.value === "auto" ? null : Number(e.target.value) })}>
+              <option value="auto">跟隨「主動一點」 · 目前 {lively ? 4 : 7} 分</option>
+              {Array.from({ length: 11 }, (_, score) => (
+                <option key={score} value={score}>{score} 分{score === 0 ? " · 最常開口" : score === 10 ? " · 只說滿分" : ""}</option>
+              ))}
+            </select>
+            <span className="field-note">分數達到門檻就能搭話。分數愈低愈常開口，重複、過期或不確定的內容仍會略過。連線模式請同步更新 Server。</span>
+          </label>
           <div className="field">
             <span className="field-label" id="commentary-label">主動搭話</span>
             <div className="commentary-options" role="group" aria-labelledby="commentary-label">
@@ -348,7 +397,7 @@ export function WatchSection({ values }: { values: Settings }) {
         {isLooking && <p role="status" className="setting-note">正在等待{local ? "本機模型" : isRemote ? "伺服器" : "主機"}回覆，手動查看不受評分門檻限制。</p>}
         {!isLooking && look && (
           <figure className="look">
-            {look.picture && <img src={look.picture} alt="傳給模型的截圖" />}
+            {look.picture && <img src={look.picture} alt={look.outcome.kind === "unchanged" ? "本次擷取的畫面，未送模型" : "傳給模型的截圖"} />}
             <figcaption>
               <span className={look.outcome.kind === "failed" ? "settings-error" : undefined}>
                 {outcomeOf(look)}
@@ -357,7 +406,18 @@ export function WatchSection({ values }: { values: Settings }) {
                 {TIME.format(look.at)} · {(look.took_ms / 1000).toFixed(1)} 秒
               </span>
             </figcaption>
+            <Rating look={look} />
             <Diagnostics look={look} />
+            {!!look.debug?.ratings?.length && <details className="look-debug">
+              <summary>近期自動評分 · 最近 {look.debug.ratings.length} 次</summary>
+              {look.debug.ratings.map((entry) => (
+                <div key={entry.at} className="rating-row">
+                  <time>{new Date(entry.at).toLocaleTimeString("zh-TW", { hour12: false })}</time>
+                  <span>{entry.score == null ? "未評分" : `${entry.score}/10 · 門檻 ${entry.threshold ?? "未知"}`}</span>
+                  <span>{reasons[entry.decision] ?? "無判定"}</span>
+                </div>
+              ))}
+            </details>}
           </figure>
         )}
       </section>

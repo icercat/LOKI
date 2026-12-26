@@ -109,7 +109,7 @@ export function HearingSection({ saved, onApplied }: Props) {
           />
         )}
       </form>
-      <DeviceAudio microphone />
+      <DeviceAudio microphone hasInstaller={!remote && kind === "built_in"} />
     </section>
   );
 }

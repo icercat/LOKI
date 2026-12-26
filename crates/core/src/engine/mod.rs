@@ -219,6 +219,31 @@ impl Engine {
         Ok(conversation)
     }
 
+    /// Speech that has already happened should not start a second model call.
+    pub async fn append_remark(
+        &self,
+        id: &str,
+        device: &str,
+        text: &str,
+    ) -> Result<TurnView, EngineError> {
+        let _guard = self.active().await;
+        let store = &self.shared.parts.store;
+        let accepted = store.append_remark(id, device, text).await?;
+        let turn = accepted.turn;
+        if accepted.is_new {
+            self.emit(Event::ConversationChanged(
+                store.conversation(&turn.conversation_id).await?,
+            ));
+            self.emit(Event::TurnStatus(turn.clone()));
+            if let Some(memories) = self.memories()
+                && memories.remember_remarks()
+            {
+                memories.exchange_finished();
+            }
+        }
+        Ok(turn)
+    }
+
     pub async fn delete_conversation(&self, id: &str) -> Result<(), EngineError> {
         {
             let mut active = self.active().await;

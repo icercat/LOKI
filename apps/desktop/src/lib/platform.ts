@@ -134,6 +134,7 @@ export type Commentary = "normal" | "helpful" | "playful" | "roast";
 export interface WatchSettings {
   lively?: boolean;
   local_vision?: boolean;
+  threshold?: number | null;
   on_shout?: boolean;
   game_title?: string;
   game_cooldown?: number;
@@ -152,7 +153,7 @@ export interface WatchSettings {
 
 /** One glance: the picture the model got and what came of it. */
 export interface ScreenReport {
-  receipt?: { model: string; jpeg_bytes: number; model_ms: number };
+  receipt?: { model: string; jpeg_bytes: number; model_ms: number; picture_id?: string | null };
   remark?: string | null;
   decision?: string;
   score?: number | null;
@@ -161,6 +162,8 @@ export interface ScreenReport {
 }
 export interface Look {
   debug?: { manual: boolean; route: string; model: string; frames: number;
+    ratings?: { at: number; score: number | null; threshold: number | null; decision: string }[];
+    picture_id?: string | null; previous_picture_id?: string | null; captured_at?: number | null; archive_error?: string | null;
     capture_ms: number; request_ms: number | null; report: ScreenReport };
   at: number;
   took_ms: number;
@@ -294,6 +297,7 @@ export const lookNow = () => invoke<Look>("look_now");
 /** A picture of the screen for the model of a remote host. */
 export interface LookErrand {
   lively?: boolean;
+  threshold?: number;
   commentary?: WatchSettings["commentary"];
   game?: boolean;
   id: string;
@@ -301,7 +305,6 @@ export interface LookErrand {
   url: string;
   /** A JPEG in Base64. */
   picture: string;
-  said: string[];
   model: string;
   /** The service the user agreed to; `null` when they asked for this look. */
   service: string | null;

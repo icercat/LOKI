@@ -3,7 +3,7 @@ import { announceCharacter } from "../lib/companion";
 import { invoke } from "@tauri-apps/api/core";
 import { useAudio } from "./audioOptions";
 import { create } from "zustand";
-import { noteUsage } from "../lib/platform";
+import { helperStatus, noteUsage } from "../lib/platform";
 import { RequestError } from "../lib/socket";
 import { encodeWav, SAMPLE_RATE, samplesOf, toBase64 } from "../lib/wav";
 import { stopReading } from "./speech";
@@ -14,6 +14,7 @@ export const LONGEST_MS = 60_000;
 /** Shorter than this is a slip of the finger. */
 const SHORTEST_S = 0.3;
 const TRANSCRIPT_TIMEOUT_MS = 70_000;
+const MISSING_LOCAL = "請先下載本機語音辨識元件，或關閉「在這台電腦聽寫」以使用原本的聽寫服務。";
 
 type Phase = "idle" | "opening" | "listening" | "writing";
 
@@ -24,6 +25,7 @@ const enter = (phase: Phase) => {
 };
 
 interface Session {
+  local: boolean;
   isOver: boolean;
   stream: MediaStream | null;
   recorder: MediaRecorder | null;
@@ -36,6 +38,7 @@ let session: Session | null = null;
 let unwritten: Session | null = null;
 
 const reasonOf = (error: unknown): string => {
+  if (error === MISSING_LOCAL || String(error).includes("not downloaded yet")) return MISSING_LOCAL;
   const name = error instanceof Error ? error.name : "";
   if (name === "NotAllowedError") return "麥克風沒有開放給 Loki，可在系統的隱私權設定開啟";
   if (name === "NotFoundError") return "找不到麥克風";
@@ -98,7 +101,7 @@ async function write(recorded: Blob, owner: Session): Promise<string> {
   if (samples.length < SHORTEST_S * SAMPLE_RATE) return "";
   if (useAudio.getState().replay) keepTail(samples);
   const audio = toBase64(encodeWav(samples.subarray(0, (LONGEST_MS / 1000) * SAMPLE_RATE)));
-  if (useAudio.getState().local) return invoke<string>("local_transcript", { audio });
+  if (owner.local) return invoke<string>("local_transcript", { audio });
   const answer = await request(
     { type: "transcript.get", data: { audio, media_type: "audio/wav" } },
     TRANSCRIPT_TIMEOUT_MS,
@@ -113,6 +116,7 @@ export async function startListening(deliver: (text: string) => unknown): Promis
   stopReading();
   enter("opening");
   const current: Session = {
+    local: useAudio.getState().local,
     isOver: false,
     stream: null,
     recorder: null,
@@ -121,6 +125,11 @@ export async function startListening(deliver: (text: string) => unknown): Promis
   };
   session = current;
   try {
+    if (current.local) {
+      const ear = await helperStatus("hearing");
+      if (current.isOver) return;
+      if (!ear.installed) throw MISSING_LOCAL;
+    }
     if (!navigator.mediaDevices) throw new DOMException("", "NotFoundError");
     current.stream = await navigator.mediaDevices.getUserMedia({
       audio: {

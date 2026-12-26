@@ -414,6 +414,7 @@ async fn looks_at_pictures_and_does_side_jobs() {
         .unwrap();
     let glimpse = Glimpse {
         lively: false,
+        threshold: None,
         audience: None,
         commentary: Default::default(),
         game: false,

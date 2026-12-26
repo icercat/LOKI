@@ -646,3 +646,51 @@ async fn another_conversation_remembers_until_the_first_is_deleted() {
     assert!(memories.recall("麻糬").await.unwrap().is_empty());
     assert_eq!(memories.list().await.unwrap().0.len(), 1, "facts stay");
 }
+
+#[tokio::test]
+async fn opting_out_hides_indexed_remarks_and_stops_new_writes_until_opt_in() {
+    let engine = engine_with(Sqlite::in_memory().unwrap(), "", Some(Arc::new(Lexical)));
+    let memories = engine.memories().unwrap();
+    let first = engine
+        .append_remark("remark-a", "desk", "穿山甲爬上樹")
+        .await
+        .unwrap();
+    memories.catch_up().await.unwrap();
+    assert!(engine.store().memories().await.unwrap().is_empty());
+    memories.set_remember_remarks(true).await;
+    memories.catch_up().await.unwrap();
+    let found = memories.bring_up("穿山甲爬上樹").await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(found[0].text.contains("未經使用者確認"));
+    assert_eq!(memories.list().await.unwrap().1, 1);
+
+    memories.set_remember_remarks(false).await;
+    engine
+        .append_remark("remark-b", "desk", "熊貓吃竹子")
+        .await
+        .unwrap();
+    memories.catch_up().await.unwrap();
+    memories.refresh().await.unwrap();
+    assert!(memories.recall("穿山甲爬上樹").await.unwrap().is_empty());
+    assert_eq!(memories.list().await.unwrap().1, 0);
+    assert_eq!(engine.store().memories().await.unwrap().len(), 1);
+    assert_eq!(
+        engine
+            .store()
+            .turns(&first.conversation_id)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+
+    memories.set_remember_remarks(true).await;
+    memories.catch_up().await.unwrap();
+    assert_eq!(memories.list().await.unwrap().1, 2);
+    engine
+        .delete_conversation(&first.conversation_id)
+        .await
+        .unwrap();
+    assert!(memories.recall("穿山甲爬上樹").await.unwrap().is_empty());
+    assert!(engine.store().memories().await.unwrap().is_empty());
+}
