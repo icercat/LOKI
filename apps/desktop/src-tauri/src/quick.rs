@@ -7,7 +7,7 @@ use std::{
         Mutex as SyncMutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use tauri::{
@@ -26,6 +26,7 @@ const TALK: &str = "quick-talk";
 const HOLD: Duration = Duration::from_millis(350);
 const SHOWN: &str = "quick-shown";
 const HIDDEN: &str = "quick-hidden";
+const WAKE_LIFETIME: Duration = Duration::from_secs(4);
 const WIDTH: f64 = 640.0;
 const HEIGHTS: std::ops::RangeInclusive<f64> = 64.0..=560.0;
 /// From the bottom of the usable screen.
@@ -38,11 +39,27 @@ pub struct Quick {
     problem: SyncMutex<Option<String>>,
     changing: Mutex<()>,
     hold: SyncMutex<Hold>,
+    /// A cold page can miss SHOWN. Keep just the local reply index for this opening.
+    pending: SyncMutex<Option<(u8, Instant)>>,
 }
 
 impl Quick {
     fn hold(&self) -> MutexGuard<'_, Hold> {
         self.hold.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set_wake(&self, wake: Option<u8>) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        *pending = wake
+            .filter(|&index| index < 8)
+            .map(|index| (index, Instant::now()));
+    }
+
+    // Mounting and SHOWN can overlap. Neither read consumes the other's reply.
+    fn wake(&self) -> Option<u8> {
+        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let (index, at) = (*pending)?;
+        (at.elapsed() < WAKE_LIFETIME).then_some(index)
     }
 
     fn note(&self, problem: Option<String>) {
@@ -96,6 +113,7 @@ fn prepare(app: &AppHandle) -> tauri::Result<()> {
 
 /// Its page is told, so that it does not go on listening unseen.
 fn hide(app: &AppHandle) -> tauri::Result<()> {
+    app.state::<Quick>().set_wake(None);
     let Some(window) = window(app) else {
         return Ok(());
     };
@@ -171,7 +189,7 @@ fn on_press(app: &AppHandle) -> tauri::Result<()> {
     let was_open = quick.has_focus.load(Relaxed) && window.is_visible()?;
     let press = quick.hold().press(was_open);
     if !was_open {
-        show(app, &window)?;
+        show(app, &window, None)?;
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -195,15 +213,17 @@ fn on_release(app: &AppHandle) -> tauri::Result<()> {
     }
 }
 
-fn show(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
+fn show(app: &AppHandle, window: &WebviewWindow, wake: Option<u8>) -> tauri::Result<()> {
     place(app, window)?;
     window.show()?;
     window.set_focus()?;
+    app.state::<Quick>().set_wake(wake);
     app.emit_to(LABEL, SHOWN, ())
 }
 
 /// A hidden window would keep the app alive with nothing to click.
 pub fn close(app: &AppHandle) {
+    app.state::<Quick>().set_wake(None);
     if let Some(window) = window(app)
         && let Err(problem) = window.destroy()
     {
@@ -294,16 +314,23 @@ pub async fn set_shortcut(
 }
 
 /// Without a shortcut there is no window yet.
-fn open(app: &AppHandle) -> tauri::Result<()> {
+fn open(app: &AppHandle, wake: Option<u8>) -> tauri::Result<()> {
     prepare(app)?;
-    window(app).map_or(Ok(()), |window| show(app, &window))
+    window(app).map_or(Ok(()), |window| show(app, &window, wake))
 }
 
-/// For the character on the desktop. Not on the main thread, where Windows
-/// cannot build a window while it is handling a click.
+/// Off the main thread because Windows cannot build a window during a click.
 #[tauri::command]
-pub async fn open_quick(app: AppHandle) -> Result<(), String> {
-    open(&app).map_err(|error| format!("無法開啟快速對話：{error}"))
+pub async fn open_quick(app: AppHandle, wake: Option<u8>) -> Result<(), String> {
+    open(&app, wake).map_err(|error| format!("無法開啟快速對話：{error}"))
+}
+
+#[tauri::command]
+pub fn get_quick_wake(window: WebviewWindow, quick: State<'_, Quick>) -> Option<u8> {
+    if window.label() != LABEL {
+        return None;
+    }
+    quick.wake()
 }
 
 #[tauri::command]
@@ -334,6 +361,22 @@ pub fn size_quick(app: AppHandle, height: f64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wake_is_repeatable_only_for_the_current_recent_opening() {
+        let quick = Quick::default();
+        quick.set_wake(Some(0));
+        assert_eq!(quick.wake(), Some(0));
+        assert_eq!(quick.wake(), Some(0));
+        quick.set_wake(None);
+        assert_eq!(quick.wake(), None);
+        quick.set_wake(Some(7));
+        assert_eq!(quick.wake(), Some(7));
+        quick.set_wake(Some(8));
+        assert_eq!(quick.wake(), None);
+        *quick.pending.lock().unwrap() = Some((1, Instant::now() - WAKE_LIFETIME));
+        assert_eq!(quick.wake(), None);
+    }
 
     #[test]
     fn a_short_press_opens_or_closes_and_a_long_one_listens() {

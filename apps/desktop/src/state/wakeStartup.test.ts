@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { audioOptions, useAudio } from "./audioOptions";
 import { followWake, retryWake, useWake } from "./wake";
+import { beginTraining, cancelTraining, useWakeTraining } from "./wakeTraining";
 
 const mocks = vi.hoisted(() => ({ status: vi.fn(), mic: vi.fn(), invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", async (original) => ({
@@ -13,7 +14,7 @@ let stop: () => void;
 beforeEach(() => {
   mocks.invoke.mockResolvedValue(null);
   vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: mocks.mic } });
-  useAudio.setState({ wake: false, local: false });
+  useAudio.setState({ wake: false, local: false, wakeAliases: [], wakeFeedback: "voice", wakeReply: -1 });
   useWake.setState({ status: "", active: false });
   stop = followWake();
 });
@@ -86,8 +87,54 @@ async function listening() {
     level = 0;
     await vi.advanceTimersByTimeAsync(600);
   };
-  return { track, say };
+  const continuous = async () => {
+    level = 0.15;
+    await vi.advanceTimersByTimeAsync(11000);
+    level = 0;
+    await vi.advanceTimersByTimeAsync(600);
+  };
+  return { track, say, continuous };
 }
+
+it("opens once per long repeated call, never for a single word in a long recording", async () => {
+  const { continuous } = await listening();
+  mocks.invoke.mockImplementation(async cmd => cmd === "local_transcript" ? "快樂KeyHello Key快樂Key" : null);
+  await continuous();
+  expect(mocks.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(["local_transcript", "open_quick"]);
+  mocks.invoke.mockResolvedValue("hey loki");
+  await continuous();
+  expect(mocks.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(["local_transcript", "open_quick", "local_transcript"]);
+});
+
+it("requires a second weak call within four seconds, forgetting misses", async () => {
+  const { say } = await listening();
+  mocks.invoke.mockResolvedValue("快樂琪");
+  await say();
+  expect(useWake.getState().status).toContain("4 秒");
+  await vi.advanceTimersByTimeAsync(4500);
+  expect(useWake.getState().status).toContain("聆聽");
+  await say();
+  mocks.invoke.mockResolvedValueOnce("Hello Kitty");
+  await say();
+  await say();
+  expect(mocks.invoke.mock.calls.some(([cmd]) => cmd === "open_quick")).toBe(false);
+  await say();
+  expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === "open_quick")).toHaveLength(1);
+});
+
+it("keeps enrollment audio and stale transcriptions out of Quick", async () => {
+  const { say } = await listening();
+  let deliver = () => {};
+  mocks.invoke.mockImplementationOnce(() => new Promise(resolve => { deliver = () => resolve("Hey Loki"); }));
+  await say();
+  beginTraining();
+  deliver();
+  await say();
+  expect(useWakeTraining.getState().training).toBe(true);
+  expect(mocks.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(["local_transcript"]);
+  cancelTraining();
+  expect(useWakeTraining.getState().training).toBe(false);
+});
 
 it.each(["local_transcript", "open_quick"])("continues to wake twice after one failed %s", async (failure) => {
   const { track, say } = await listening();
@@ -132,6 +179,30 @@ it("pauses on mic disconnect, retaining the preference until a manual retry", as
   await vi.advanceTimersByTimeAsync(0);
   expect(mocks.mic).toHaveBeenCalledTimes(2);
   expect(useWake.getState().active).toBe(true);
+});
+
+it("sends only a fixed reply index to Quick and applies aliases without restarting the mic", async () => {
+  const { say } = await listening();
+  audioOptions({ wakeAliases: ["小奇"], wakeFeedback: "silent", wakeReply: 1 });
+  mocks.invoke.mockImplementation(async cmd => cmd === "local_transcript" ? "嘿！小奇～" : null);
+  await say();
+  expect(mocks.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(["local_transcript", "open_quick"]);
+  expect(mocks.invoke).toHaveBeenCalledWith("open_quick", { wake: 1 });
+  expect(useWake.getState().status).toContain("嗯？找我嗎？");
+  expect(useWake.getState().status).not.toContain("小奇");
+  expect(mocks.mic).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(3100);
+  expect(useWake.getState().status).toContain("正在本機聆聽");
+  audioOptions({ wakeAliases: [] });
+  await say();
+  expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === "open_quick")).toHaveLength(1);
+});
+
+it("does nothing with a longer utterance or a command following the call", async () => {
+  const { say } = await listening();
+  mocks.invoke.mockResolvedValue("喂，洛奇！幫我打開檔案。");
+  await say();
+  expect(mocks.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(["local_transcript"]);
 });
 
 it("ignores an in-flight result after the user switches wake off", async () => {

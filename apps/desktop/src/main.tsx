@@ -14,6 +14,7 @@ import "./styles/trace.css";
 import "./styles/settings.css";
 import "./styles/welcome.css";
 import { followWake } from "./state/wake";
+import { resetAudiencePanel } from "./features/settings/AudienceSection";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
@@ -28,6 +29,7 @@ import { listen } from "@tauri-apps/api/event";
 import { followUsage } from "./state/usage";
 
 if (isDesktop) {
+  void resetAudiencePanel().catch(() => undefined);
   followWake();
   followGameMic();
   void listen<Session>("embedded-restarted", ({ payload }) => connect(payload)).catch(console.error);

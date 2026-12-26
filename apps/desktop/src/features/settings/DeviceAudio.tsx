@@ -6,6 +6,7 @@ import { MISSING_EAR, retryWake, useWake } from "../../state/wake";
 import { useHelpers } from "../../state/helpers";
 import { LocalHearingDownload } from "./HelperInstall";
 import { SwitchRow } from "./SwitchRow";
+import { WakeOptions } from "./WakeOptions";
 
 export function DeviceAudio({ microphone = false, hasInstaller = false }: { microphone?: boolean; hasInstaller?: boolean }) {
   const recent = useReplay();
@@ -74,13 +75,14 @@ export function DeviceAudio({ microphone = false, hasInstaller = false }: { micr
           <p className="setting-note">選擇虛擬音訊裝置可接收串流。來源標籤只標記錄音，不做聲紋比對。</p>
           <SwitchRow name="在這台電腦聽寫" note="僅適用於手動錄音。要使用 ChatGPT 聽寫，請保持關閉。" isOn={audio.local}
             isDisabled={!ready && !audio.local} onToggle={() => audioOptions({ local: !audio.local })} />
-          <SwitchRow name="喂 Loki" note="持續使用本機麥克風辨識「喂洛基」或「嘿 Loki」並開啟快速對話。待機錄音不會傳給 ChatGPT 或伺服器。"
+          <SwitchRow name="喂 Loki" note="說「喂，洛奇！」或「嘿 Loki」後稍停一下。Loki 會回應並開啟快速對話。待機錄音只在本機辨識，不傳給 ChatGPT 或伺服器。"
             isOn={audio.wake} isDisabled={!ready && !audio.wake} onToggle={() => audioOptions({ wake: !audio.wake })} />
           {!hasInstaller && <LocalHearingDownload />}
           {status && !(ready && status.includes(MISSING_EAR)) && <p role="status" className="setting-note">{status}</p>}
           {audio.wake && paused && ready && (
             <button type="button" className="button button-small" onClick={retryWake}>重新啟動語音喚醒</button>
           )}
+          <WakeOptions />
           <label className="field">
             <span className="field-label">語音偵測門檻 · {Math.round(audio.threshold * 1000) / 10}%</span>
             <input type="range" min="0.005" max="0.12" step="0.005" value={audio.threshold}

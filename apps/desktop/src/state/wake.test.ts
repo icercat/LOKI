@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { isWake, VoiceGate } from "./wake";
+import { nextWakeReply, wakeReplies } from "../lib/wakeReplies";
 
 vi.mock("../lib/platform", async (original) => ({
   ...await original<typeof import("../lib/platform")>(),
@@ -7,6 +8,22 @@ vi.mock("../lib/platform", async (original) => ({
 }));
 
 describe("hands-free local listening", () => {
+  it("varies greetings without repeating or using a transcript", () => {
+    let last = -1;
+    for (let i = 0; i < 100; ++i) {
+      const next = nextWakeReply(last);
+      expect(wakeReplies[next]).toBeTruthy();
+      expect(next).not.toBe(last);
+      last = next;
+    }
+  });
+  it("does not mistake the tail of a long conversation for a short call", () => {
+    const gate = new VoiceGate();
+    for (let i = 0; i < 53; ++i) gate.take(new Float32Array([1]), 0.03);
+    for (let i = 0; i < 6; ++i) expect(gate.take(new Float32Array([0]), 0.03)).toBeUndefined();
+    for (const level of [1, 1, 0, 0, 0, 0]) gate.take(new Float32Array([level]), 0.03);
+    expect(gate.take(new Float32Array([0]), 0.03)).toBeTruthy();
+  });
   it("opens only for a complete wake phrase", () => {
     for (const phrase of ["喂，洛基！", "嘿 Loki", "Hey, Loki!", "喂洛姬", "黑落基", "黑洛基", "黑 Loki", "魏洛基", "喂落基"]) {
       expect(isWake(phrase), phrase).toBe(true);

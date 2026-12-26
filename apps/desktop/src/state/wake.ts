@@ -1,19 +1,56 @@
 import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import { openQuick } from "../lib/platform";
+import { nextWakeReply, wakeReplies } from "../lib/wakeReplies";
 import { encodeWav, SAMPLE_RATE, toBase64 } from "../lib/wav";
 import { useAudio } from "./audioOptions";
 import { useHearing } from "./hearing";
 import { lookAtHelper } from "./helpers";
-import { useSpeech } from "./speech";
+import { acknowledgeWake, useSpeech } from "./speech";
+import { wakeMatch } from "./wakePhrases";
+import { cancelTraining, matchesTraining, trainClip, useWakeTraining } from "./wakeTraining";
+export { isWake } from "./wakePhrases";
 
 export const useWake = create<{ status: string; active: boolean; paused: boolean }>(() => ({ status: "", active: false, paused: false }));
 
-export function isWake(text: string) {
-  const phrase = text.normalize("NFKC").trim().replace(/[\s，,。.！!？?、~～]+/gu, "");
-  // Accept common homophones only as a complete short utterance.
-  if (/^(?:黑|魏)(?:洛基|落基|loki)$/iu.test(phrase)) return true;
-  return /^(?:hey|hi|喂|嘿|嗨|餵|哈囉)(?:loki|洛基|落基|洛奇|洛琪|洛吉|洛姬|洛克)$/iu.test(phrase);
+// A single short confirmation sound, independent of dictation, TTS and the host.
+function ping(mic?: AudioContext) {
+  const { volume } = useAudio.getState();
+  if (!volume || typeof AudioContext === "undefined") return;
+  let output: AudioContext | undefined;
+  try {
+    output = mic ?? new AudioContext();
+    const source = output.createOscillator();
+    const gain = output.createGain();
+    const at = output.currentTime;
+    source.frequency.value = 740;
+    gain.gain.setValueAtTime(0, at);
+    gain.gain.linearRampToValueAtTime(0.09 * volume, at + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.18);
+    source.connect(gain).connect(output.destination);
+    source.onended = () => {
+      source.disconnect();
+      gain.disconnect();
+      if (!mic) void output?.close().catch(() => {});
+    };
+    source.start(at);
+    source.stop(at + 0.19);
+  } catch {
+    if (!mic) void output?.close().catch(() => {});
+  }
+}
+
+let previousReply = -1;
+function chooseReply(): number {
+  const { wakeReply } = useAudio.getState();
+  return Number.isInteger(wakeReply) && wakeReply >= 0 && wakeReply < wakeReplies.length
+    ? wakeReply : nextWakeReply(previousReply);
+}
+
+export function previewWake() {
+  if (useHearing.getState().phase !== "idle" || useSpeech.getState().turnId) return;
+  previousReply = chooseReply();
+  acknowledgeWake(previousReply, () => ping());
 }
 
 export class VoiceGate {
@@ -21,16 +58,25 @@ export class VoiceGate {
   private speech: Float32Array[] = [];
   private quiet = 0;
   private voiced = 0;
+  private discarding = false;
+  get needsRepeat() { return this.discarding; }
   reset() {
     this.prelude = [];
     this.speech = [];
     this.quiet = this.voiced = 0;
+    this.discarding = false;
   }
-  // Blocks are about 100ms each. Keep a brief pre-roll; discard long speech.
+  // Blocks are about 100ms each. A continuous utterance gets a single
+  // bounded check for repeated calls. Never interpret a trailing fragment.
   take(samples: Float32Array, threshold: number) {
     let energy = 0;
     for (const sample of samples) energy += sample * sample;
     const loud = Math.sqrt(energy / samples.length) >= threshold;
+    if (this.discarding) {
+      this.quiet = loud ? 0 : this.quiet + 1;
+      if (this.quiet >= 5) this.reset();
+      return;
+    }
     if (!this.speech.length && !loud) {
       this.prelude.push(samples);
       if (this.prelude.length > 3) this.prelude.shift();
@@ -41,8 +87,10 @@ export class VoiceGate {
     if (loud) this.voiced++;
     this.quiet = loud ? 0 : this.quiet + 1;
     if (this.speech.length > 45) {
+      const repeated = this.speech;
       this.reset();
-      return;
+      this.discarding = true;
+      return repeated;
     }
     if (this.quiet < 5) return;
     const clip = this.voiced >= 2 ? this.speech : undefined;
@@ -62,6 +110,7 @@ function wakeError(error: unknown) {
 }
 
 const LISTENING = "正在本機聆聽「喂 Loki」";
+const SECOND_CHANCE = "聽起來像在叫我，請在 4 秒內再喊一次 Hey Loki。";
 let close = () => {};
 export function retryWake() {
   if (useAudio.getState().wake && useWake.getState().paused) void begin();
@@ -74,7 +123,19 @@ async function begin() {
   let stream: MediaStream | undefined;
   let timer = 0;
   const gate = new VoiceGate();
+  let generation = 0;
+  let retryUntil = 0;
+  const unsubscribeTraining = useWakeTraining.subscribe((next, before) => {
+    if (next.training === before.training && next.enrolled === before.enrolled) return;
+    // A clip begun before enrollment cannot become a sample or open Quick.
+    generation++;
+    gate.reset();
+    retryUntil = 0;
+    useWake.setState({ status: LISTENING });
+  });
   close = () => {
+    unsubscribeTraining();
+    cancelTraining();
     useWake.setState({ active: false, status: "", paused: false });
     if (done) return;
     done = true;
@@ -125,37 +186,70 @@ async function begin() {
       const now = performance.now();
       const elapsed = Math.min(2048, Math.round((now - previous) * SAMPLE_RATE / 1000));
       previous = now;
-      if (suppressed()) pauseUntil = now + 800;
+      if (suppressed()) {
+        pauseUntil = Math.max(pauseUntil, now + 800);
+        retryUntil = 0;
+      }
+      const status = useWake.getState().status;
+      if (now >= pauseUntil && !busy && (status.startsWith("聽到了") ||
+          (status === SECOND_CHANCE && now >= retryUntil))) {
+        useWake.setState({ status: LISTENING });
+      }
       if (busy || now < pauseUntil || elapsed < 1 || mic.state !== "running") {
-        gate.reset();
+        if (!gate.needsRepeat) gate.reset();
         return;
       }
       const block = new Float32Array(analyser.fftSize);
       analyser.getFloatTimeDomainData(block);
       const clip = gate.take(block.slice(-elapsed), useAudio.getState().threshold);
       if (!clip) return;
-      busy = true;
       const samples = new Float32Array(clip.reduce((sum, part) => sum + part.length, 0));
       let at = 0;
       for (const part of clip) {
         samples.set(part, at);
         at += part.length;
       }
-      const audio = toBase64(encodeWav(samples));
-      void invoke<string>("local_transcript", { audio })
-        .then(async (text) => {
-          if (done) return;
+      if (useWakeTraining.getState().training) {
+        trainClip(samples);
+        return;
+      }
+      busy = true;
+      const current = generation;
+      const requireRepeat = gate.needsRepeat;
+      const match = !requireRepeat && matchesTraining(samples)
+        ? Promise.resolve("sure" as const)
+        : invoke<string>("local_transcript", { audio: toBase64(encodeWav(samples)) })
+          .then(text => wakeMatch(text, useAudio.getState().wakeAliases, requireRepeat));
+      void match
+        .then(async (result) => {
+          if (done || current !== generation) return;
           useWake.setState({ status: LISTENING });
-          if (suppressed() || !isWake(text)) return;
-          pauseUntil = performance.now() + 3000;
-          try {
-            await openQuick();
-          } catch {
-            if (!done) useWake.setState({ status: "聽到了，但快速對話開啟失敗。請稍等 3 秒再說一次。" });
+          if (suppressed() || result === "none") {
+            retryUntil = 0;
+            return;
           }
+          if (result === "maybe" && now >= retryUntil) {
+            retryUntil = performance.now() + 4000;
+            useWake.setState({ status: SECOND_CHANCE });
+            return;
+          }
+          retryUntil = 0;
+          pauseUntil = performance.now() + 3000;
+          const reply = chooseReply();
+          try {
+            await openQuick(reply);
+          } catch {
+            if (!done && current === generation) useWake.setState({ status: "聽到了，但快速對話開啟失敗。請稍等 3 秒再說一次。" });
+            return;
+          }
+          if (done || current !== generation) return;
+          previousReply = reply;
+          useWake.setState({ status: `聽到了 · ${wakeReplies[reply]} 已開啟快速對話。` });
+          if (!suppressed()) acknowledgeWake(reply, () => ping(mic));
         })
         .catch((error: unknown) => {
-          if (done) return;
+          if (done || current !== generation) return;
+          retryUntil = 0;
           if (wakeError(error) === MISSING_EAR) return pause(error);
           // Discard this clip. Do not replay it or change the manual dictation service.
           pauseUntil = performance.now() + 1000;

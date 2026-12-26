@@ -1,6 +1,7 @@
 import { HostForms, serverCall, serverForms, type ServerValues } from "./HostForms";
 import { request } from "../../state/store";
 import { useEffect, useMemo, useState } from "react";
+import { version as clientVersion } from "../../../package.json";
 import {
   isDesktop,
   loadSettings,
@@ -13,6 +14,7 @@ import { openWelcome } from "../../state/welcome";
 import { Dialog } from "../../ui/Dialog";
 import { Icon, type IconName } from "../../ui/Icon";
 import { CommandSection } from "./CommandSection";
+import { AudienceSection } from "./AudienceSection";
 import { DeviceSection } from "./DeviceSection";
 import { FileSection } from "./FileSection";
 import { HearingSection } from "./HearingSection";
@@ -39,6 +41,7 @@ type Page =
   | "files"
   | "commands"
   | "watch"
+  | "audience"
   | "startup"
   | "quick"
   | "remote"
@@ -54,6 +57,7 @@ const PAGES: readonly { id: Page; name: string; icon: IconName; needsOwnHost?: b
   { id: "files", name: "檔案", icon: "file", needsOwnHost: true },
   { id: "commands", name: "執行指令", icon: "terminal", needsOwnHost: true },
   { id: "watch", name: "看螢幕", icon: "eye", needsOwnHost: true },
+  { id: "audience", name: "直播聊天室", icon: "shield" },
   { id: "startup", name: "開機啟動", icon: "devices" },
   { id: "quick", name: "快速對話", icon: "keys" },
   { id: "remote", name: "進階設定", icon: "devices" },
@@ -111,6 +115,7 @@ export function Settings() {
 
   const pages = PAGES.filter(({ id, needsOwnHost }) => {
     if (id === "voice") return true;
+    if (id === "audience") return isDesktop;
     if (id === "remote") return admin;
     if (id === "startup") return isDesktop && /Win/i.test(navigator.platform || navigator.userAgent);
     if (id === "watch") return isOwnHost || admin || (isDesktop && !!values);
@@ -137,7 +142,10 @@ export function Settings() {
   return (
     <Dialog className="settings" label="設定" onClose={() => openSettings(false)}>
       <nav className="settings-nav" aria-label="設定分類">
-        <h2 className="dialog-title">設定</h2>
+        <div className="settings-title">
+          <h2 className="dialog-title">設定</h2>
+          <span className="settings-version" title="Loki 用戶端版本">v{clientVersion}</span>
+        </div>
         {pages.map(({ id, name, icon }) => (
           <button
             key={id}
@@ -208,6 +216,7 @@ function PageBody({
   const isOwner = useLoki((state) => state.welcome?.owner === true);
   const manages = useLoki((state) => state.welcome?.can_configure === true);
   if (page === "startup") return <StartupSection />;
+  if (page === "audience") return <AudienceSection />;
   if (page === "remote") return <RemoteSettings />;
   if (values && page === "model") return <ModelSection saved={values.model} onApplied={adopt} />;
   if (values && page === "quick") {

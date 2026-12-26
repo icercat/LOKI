@@ -2,9 +2,18 @@ import { type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useRef, us
 import { Answer, Waiting } from "../features/thread/Answer";
 import { LetGo } from "../features/thread/following";
 import { Said } from "../features/thread/Said";
-import { hideQuick, onQuickShown, onQuickTalk, openMain, sizeQuick } from "../lib/platform";
+import {
+  getQuickWake,
+  hideQuick,
+  onQuickHidden,
+  onQuickShown,
+  onQuickTalk,
+  openMain,
+  sizeQuick,
+} from "../lib/platform";
 import { useTheme } from "../lib/theme";
 import { moodOf } from "../lib/mood";
+import { wakeReplies } from "../lib/wakeReplies";
 import { startListening, stopListening, useHearing } from "../state/hearing";
 import { isFinished } from "../state/reduce";
 import { useNotice } from "../state/notice";
@@ -17,6 +26,7 @@ import { useHeard } from "../ui/useHeard";
 import { followHost, resumeQuick, sendQuick } from "./session";
 
 const IME_KEY = 229;
+const WAKE_MS = 4_000;
 /** The clear edge around the card, where its shadow falls; `--clear` in quick.css. */
 export const QUICK_EDGE = 24;
 
@@ -73,6 +83,14 @@ export function Quick() {
   const { card, measureAgain } = useWindowHeight();
   const field = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState("");
+  const [wakeReply, setWakeReply] = useState<string>();
+  const wakeTimer = useRef(0);
+  const wakeRevision = useRef(0);
+  const dismissWake = useCallback(() => {
+    wakeRevision.current++;
+    window.clearTimeout(wakeTimer.current);
+    setWakeReply(undefined);
+  }, []);
   const character = useTheme((state) => state.character);
   const name = useTheme((state) => state.theme.name);
   const turns = useLoki((state) => state.turns);
@@ -86,20 +104,45 @@ export function Quick() {
 
   // The window is built hidden, so nothing takes focus until it is shown.
   useEffect(() => {
+    let active = true;
+    const initial = wakeRevision.current;
+    const readWake = async () => {
+      dismissWake();
+      const revision = wakeRevision.current;
+      const index = await getQuickWake().catch(() => null);
+      // Typing, hiding or a newer opening supersedes a slow IPC reply.
+      if (!active || revision !== wakeRevision.current || index === null) return;
+      const reply = wakeReplies[index];
+      if (!reply) return;
+      setWakeReply(reply);
+      wakeTimer.current = window.setTimeout(dismissWake, WAKE_MS);
+    };
     const focus = () => field.current?.focus();
     const listening = onQuickShown(() => {
+      if (!active) return;
+      void readWake();
       void followHost().then(() => resumeQuick());
       measureAgain();
       focus();
+    });
+    const hiding = onQuickHidden(() => {
+      if (active) dismissWake();
+    });
+    // Subscribe before checking for an opening that predated the page.
+    void Promise.all([listening, hiding]).then(() => {
+      if (active && initial === wakeRevision.current) void readWake();
     });
     window.addEventListener("focus", focus);
     // A window that is built only now was shown before this page could hear of it.
     if (document.hasFocus()) focus();
     return () => {
+      active = false;
+      window.clearTimeout(wakeTimer.current);
       window.removeEventListener("focus", focus);
       void listening.then((stop) => stop());
+      void hiding.then((stop) => stop());
     };
-  }, [measureAgain]);
+  }, [dismissWake, measureAgain]);
 
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -123,6 +166,7 @@ export function Quick() {
 
   const send = async (sent: string) => {
     if (!sent.trim() || !isOnline) return;
+    dismissWake();
     setText("");
     if (!(await sendQuick(sent))) setText((typed) => typed || sent);
   };
@@ -145,6 +189,11 @@ export function Quick() {
           {notice ?? startError}
         </p>
       )}
+      {wakeReply && (
+        <p className="quick-wake" role="status">
+          {wakeReply}
+        </p>
+      )}
       <form
         className="quick-bar"
         onSubmit={(event) => {
@@ -161,7 +210,11 @@ export function Quick() {
           value={text}
           aria-label="訊息"
           placeholder={placeholder}
-          onChange={(event) => setText(event.target.value)}
+          onCompositionStart={dismissWake}
+          onChange={(event) => {
+            dismissWake();
+            setText(event.target.value);
+          }}
           onKeyDown={onKeyDown}
         />
         <div className="composer-keys">

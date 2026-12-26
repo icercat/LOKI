@@ -12,17 +12,24 @@ export interface AudioOptions {
   replay: boolean;
   local: boolean;
   wake: boolean;
+  wakeAliases: string[];
+  wakeReply: number;
+  wakeFeedback: "voice" | "character" | "tone" | "silent";
   threshold: number;
   source: "麥克風" | "Discord" | "媒體" | "系統音訊";
 }
 const defaults: AudioOptions = {
   replay: false, input: "", output: "", system: false, voice: "", rate: 1, volume: 1,
-  pitch: 1, mood: "normal", local: false, wake: false, threshold: 0.025, source: "麥克風",
+  pitch: 1, mood: "normal", local: false, wake: false, wakeAliases: [], wakeFeedback: "voice", wakeReply: -1,
+  threshold: 0.025, source: "麥克風",
 };
 const KEY = "loki.device-audio";
 function saved(): AudioOptions {
   try {
-    return { ...defaults, ...JSON.parse(localStorage.getItem(KEY) ?? "{}") };
+    const value = { ...defaults, ...JSON.parse(localStorage.getItem(KEY) ?? "{}") };
+    if (!Array.isArray(value.wakeAliases) || !value.wakeAliases.every((s: unknown) => typeof s === "string")) value.wakeAliases = [];
+    if (!["voice", "character", "tone", "silent"].includes(value.wakeFeedback)) value.wakeFeedback = "voice";
+    return value;
   } catch {
     return defaults;
   }

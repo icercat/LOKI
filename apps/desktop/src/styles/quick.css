@@ -92,3 +92,13 @@ body,
   font-size: 13px;
   color: var(--negative);
 }
+
+.quick-wake {
+  flex: none;
+  padding: 5px 15px 8px;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  animation: arrive var(--dur) var(--ease-out);
+}

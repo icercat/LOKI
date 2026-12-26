@@ -1,8 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Settings } from "./Settings";
+import { version as clientVersion } from "../../../package.json";
 
 const state = vi.hoisted(() => ({
+  link: "online",
+  status: { version: "0.2.97" },
   session: { mode: "remote", url: "wss://example.test" },
   welcome: { can_configure: true, device_id: "test-id", host_name: "書房" },
 }));
@@ -43,6 +46,19 @@ afterEach(() => {
   loadLastLook.mockClear();
   request.mockReset();
   state.welcome.can_configure = true;
+  state.link = "online";
+});
+
+it("keeps the local release visible and distinguishes the connected server without admin access", async () => {
+  state.welcome.can_configure = false;
+  const { rerender } = render(<Settings />);
+  expect(screen.getByTitle("Loki 用戶端版本").textContent).toBe("v" + clientVersion);
+  expect(await screen.findByText("已連線的伺服器版本 v0.2.97")).toBeTruthy();
+  state.link = "offline";
+  rerender(<Settings />);
+  expect(screen.queryByText(/已連線的伺服器版本/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "語音" }));
+  expect(screen.getByTitle("Loki 用戶端版本").textContent).toBe("v" + clientVersion);
 });
 
 it("shows the same host forms to an authorized remote desktop", async () => {
@@ -83,6 +99,7 @@ it("explains how the connected device gets permission and never requests protect
   render(<Settings />);
   await waitFor(() => expect(screen.getByText(/server.settings_device test-id/)).toBeTruthy());
   expect(screen.queryByRole("button", { name: "模型" })).toBeNull();
+  expect(screen.getByRole("button", { name: "直播聊天室" })).toBeTruthy();
   expect(request).not.toHaveBeenCalledWith(expect.objectContaining({ type: "settings.form" }), expect.anything());
 });
 

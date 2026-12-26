@@ -1,6 +1,7 @@
 //! A picture of the screen, small enough for a model.
 
 use image::{DynamicImage, codecs::jpeg::JpegEncoder, imageops::FilterType};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Text on a full HD screen can still be read at this size.
 const LONGEST: u32 = 1_440;
@@ -115,14 +116,46 @@ fn failed(error: xcap::XCapError) -> String {
     "無法截取畫面".to_owned()
 }
 
-/// Without it macOS hands out a picture of the bare desktop.
+// The inbox takes an exclusive guard BEFORE returning any audience text.
+// Keep a read guard in the actual blocking capture, even if its caller is cancelled.
+static CAMERA: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+static STREAMING: AtomicBool = AtomicBool::new(false);
+
+pub fn protect_stream(enabled: bool) {
+    STREAMING.store(enabled, Ordering::Release);
+}
+
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Acquire)
+}
+
+pub fn finish_if_current(started: u64) -> Option<tokio::sync::RwLockReadGuard<'static, ()>> {
+    let guard = CAMERA.try_read().ok()?;
+    (started == generation()).then_some(guard)
+}
+
+pub async fn pause() -> tokio::sync::RwLockWriteGuard<'static, ()> {
+    let guard = CAMERA.write().await;
+    GENERATION.fetch_add(1, Ordering::Release);
+    guard
+}
+
+pub fn paused() -> bool {
+    CAMERA.try_read().is_err()
+}
+
+pub const PAUSED: &str = "請先離開直播聊天室，再擷取畫面";
+
+/// Without permission macOS hands out a picture of the bare desktop.
 #[cfg(any(target_os = "macos", windows))]
-fn check_permission() -> Result<(), String> {
+fn capture_permit() -> Result<tokio::sync::RwLockReadGuard<'static, ()>, String> {
+    let permit = CAMERA.try_read().map_err(|_| PAUSED)?;
     #[cfg(target_os = "macos")]
     if !core_graphics::access::ScreenCaptureAccess.preflight() {
         return Err("請在系統設定的「隱私權與安全性」允許 Loki 錄製螢幕，再重新開啟 Loki".into());
     }
-    Ok(())
+    Ok(permit)
 }
 
 /// Mask our own visible windows rather than exposing whatever is underneath.
@@ -177,6 +210,63 @@ fn mask_windows(pixels: &mut image::RgbaImage, masks: &[[f32; 4]]) {
     }
 }
 
+#[cfg(any(target_os = "macos", windows, test))]
+fn chat_surface(app: &str, title: &str) -> bool {
+    let app = app.to_ascii_lowercase();
+    let title = title.to_ascii_lowercase();
+    ["onecomme", "わんコメ", "obs studio", "obs64", "obs-studio"]
+        .iter()
+        .any(|name| app.contains(name) || title.contains(name))
+        || matches!(app.as_str(), "obs" | "obs.exe")
+        || title.starts_with("obs ")
+        || title.contains("twitch chat")
+        || title.contains("youtube live chat")
+        || title.contains("直播聊天室")
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn chat_window(window: &xcap::Window) -> bool {
+    chat_surface(
+        &window.app_name().unwrap_or_default(),
+        &window.title().unwrap_or_default(),
+    )
+}
+
+// The same audience can be visible outside Loki. Cover known chat/preview
+// windows even when unfocused. Check both sides of the capture so a window
+// moving or appearing doesn't leave its old rectangle unprotected.
+#[cfg(any(target_os = "macos", windows))]
+fn stream_masks(monitor: &xcap::Monitor) -> Result<Vec<[f32; 4]>, String> {
+    let x = monitor.x().map_err(failed)? as f32;
+    let y = monitor.y().map_err(failed)? as f32;
+    let w = monitor.width().map_err(failed)? as f32;
+    let h = monitor.height().map_err(failed)? as f32;
+    let mut masks = Vec::new();
+    for window in xcap::Window::all().map_err(failed)? {
+        if window.is_minimized().unwrap_or(false) || !chat_window(&window) {
+            continue;
+        }
+        let left = window.x().map_err(failed)? as f32 - x;
+        let top = window.y().map_err(failed)? as f32 - y;
+        let right = left + window.width().map_err(failed)? as f32;
+        let bottom = top + window.height().map_err(failed)? as f32;
+        masks.push([left / w, top / h, right / w, bottom / h]);
+    }
+    Ok(masks)
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn desktop_pixels(monitor: &xcap::Monitor) -> Result<image::RgbaImage, String> {
+    if !STREAMING.load(Ordering::Acquire) {
+        return monitor.capture_image().map_err(failed);
+    }
+    let mut masks = stream_masks(monitor)?;
+    let mut pixels = monitor.capture_image().map_err(failed)?;
+    masks.extend(stream_masks(monitor)?);
+    mask_windows(&mut pixels, &masks);
+    Ok(pixels)
+}
+
 /// The screen with this point on it, or the main one. `shade` is the part of it
 /// where a change does not count.
 #[cfg(any(target_os = "macos", windows))]
@@ -187,7 +277,7 @@ pub fn capture(
 ) -> Result<Shot, String> {
     use xcap::Monitor;
 
-    check_permission()?;
+    let _permit = capture_permit()?;
     let monitors = Monitor::all().map_err(failed)?;
     let monitor = spot
         .and_then(|(x, y)| Monitor::from_point(x, y).ok())
@@ -199,7 +289,7 @@ pub fn capture(
         })
         .or_else(|| monitors.first().cloned())
         .ok_or("找不到螢幕")?;
-    let mut pixels = monitor.capture_image().map_err(failed)?;
+    let mut pixels = desktop_pixels(&monitor)?;
     mask_windows(&mut pixels, masks);
     shrink(pixels.into(), shade)
 }
@@ -211,9 +301,9 @@ pub fn capture(_: Option<(i32, i32)>, _: Option<[f32; 4]>, _: &[[f32; 4]]) -> Re
 
 #[cfg(any(target_os = "macos", windows))]
 pub fn negative_source((x, y): (i32, i32)) -> Result<Vec<u8>, String> {
-    check_permission()?;
+    let _permit = capture_permit()?;
     let monitor = xcap::Monitor::from_point(x, y).map_err(failed)?;
-    jpeg(&monitor.capture_image().map_err(failed)?.into(), 93)
+    jpeg(&desktop_pixels(&monitor)?.into(), 93)
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -225,14 +315,17 @@ pub fn negative_source(_: (i32, i32)) -> Result<Vec<u8>, String> {
 pub async fn game_windows() -> Result<Vec<([u32; 2], String)>, String> {
     #[cfg(any(target_os = "macos", windows))]
     {
-        check_permission()?;
+        let _permit = capture_permit()?;
         let windows = xcap::Window::all().map_err(failed)?;
         Ok(windows
             .into_iter()
             .filter_map(|window| {
                 let title = window.title().ok()?;
                 let pid = window.pid().ok()?;
-                if pid == std::process::id() || title.trim().is_empty() {
+                if pid == std::process::id()
+                    || title.trim().is_empty()
+                    || (STREAMING.load(Ordering::Acquire) && chat_window(&window))
+                {
                     return None;
                 }
                 Some(([window.id().ok()?, pid], title))
@@ -249,6 +342,8 @@ fn focused([id, pid]: [u32; 2]) -> Option<xcap::Window> {
         window.id().ok() == Some(id)
             && window.pid().ok() == Some(pid)
             && window.is_focused().unwrap_or(false)
+            && pid != std::process::id()
+            && (!STREAMING.load(Ordering::Acquire) || !chat_window(window))
     })
 }
 
@@ -296,7 +391,7 @@ pub fn game_active(target: [u32; 2]) -> bool {
 pub fn game_frame(target: [u32; 2]) -> Result<Option<DynamicImage>, String> {
     #[cfg(any(target_os = "macos", windows))]
     {
-        check_permission()?;
+        let _permit = capture_permit()?;
         let Some(window) = focused(target) else {
             return Ok(None);
         };
@@ -346,7 +441,7 @@ pub fn recent(frames: &[DynamicImage], include_still: bool) -> Result<Option<Sho
 /// One JPEG for image-only models. Never substitute the desktop for a game.
 #[cfg(any(target_os = "macos", windows))]
 pub fn game_strip(target: [u32; 2]) -> Result<Option<Shot>, String> {
-    check_permission()?;
+    let _permit = capture_permit()?;
     let mut frames = Vec::with_capacity(7);
     let began = std::time::Instant::now();
     for index in 0..7 {
@@ -423,7 +518,7 @@ fn strip(frames: &[DynamicImage]) -> Result<Shot, String> {
 fn capture_all(spot: Option<(i32, i32)>) -> Result<Vec<Vec<u8>>, String> {
     use xcap::Monitor;
 
-    check_permission()?;
+    let _permit = capture_permit()?;
     let first = spot
         .and_then(|(x, y)| Monitor::from_point(x, y).ok())
         .and_then(|monitor| monitor.id().ok());
@@ -432,7 +527,7 @@ fn capture_all(spot: Option<(i32, i32)>) -> Result<Vec<Vec<u8>>, String> {
     monitors.sort_by_key(|monitor| first.is_none() || monitor.id().ok() != first);
     let pictures: Vec<_> = monitors
         .iter()
-        .filter_map(|monitor| monitor.capture_image().map_err(failed).ok())
+        .filter_map(|monitor| desktop_pixels(monitor).ok())
         .map(|picture| to_show(picture.into()))
         .collect::<Result<_, _>>()?;
     match pictures.is_empty() {
@@ -492,6 +587,7 @@ pub async fn capture_screens(
     static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     let _turn = TURN.lock().await;
+    let _permit = CAMERA.try_read().map_err(|_| PAUSED)?;
     ask_permission();
     let spot = window.current_monitor().ok().flatten().map(|monitor| {
         let (at, size) = (monitor.position(), monitor.size());
@@ -528,6 +624,48 @@ mod tests {
     use image::{Rgb, RgbImage};
 
     use super::*;
+
+    #[tokio::test]
+    async fn the_inbox_waits_for_existing_captures_and_excludes_new_ones() {
+        let previous = generation();
+        let old = CAMERA.try_read().unwrap();
+        let mut pending = std::pin::pin!(pause());
+        assert!(futures::poll!(&mut pending).is_pending());
+        drop(old);
+        let privacy = pending.await;
+        assert!(paused());
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            assert_eq!(capture_permit().unwrap_err(), PAUSED);
+            assert_eq!(game_frame([0, 0]).unwrap_err(), PAUSED);
+            assert_eq!(capture_all(None).unwrap_err(), PAUSED);
+            assert_eq!(negative_source((0, 0)).unwrap_err(), PAUSED);
+            assert!(matches!(game_strip([0, 0]), Err(e) if e == PAUSED));
+            assert!(matches!(capture(None, None, &[]), Err(e) if e == PAUSED));
+        }
+        drop(privacy);
+        assert!(!paused());
+        assert!(finish_if_current(previous).is_none());
+        assert!(finish_if_current(generation()).is_some());
+    }
+
+    #[test]
+    fn exclude_known_chat_and_broadcast_windows_from_game_and_desktop_capture() {
+        for (app, title) in [
+            ("OneComme.exe", "Chat"),
+            ("わんコメ", ""),
+            ("OBS Studio", ""),
+            ("obs64.exe", "Preview"),
+            ("", "OBS 33.0.3"),
+            ("Browser", "Twitch Chat"),
+            ("Browser", "YouTube Live Chat"),
+            ("Browser", "直播聊天室"),
+        ] {
+            assert!(chat_surface(app, title));
+        }
+        assert!(!chat_surface("game.exe", "Minecraft"));
+        assert!(!chat_surface("Obsidian", "Field notes"));
+    }
 
     fn screen(window: Option<(u32, u32)>) -> DynamicImage {
         let mut picture = RgbImage::from_pixel(2_560, 1_440, Rgb([240, 240, 240]));

@@ -204,6 +204,7 @@ fn listen(app: &AppHandle, enabled: bool) {
 
 async fn follow_game(app: &AppHandle, prefs: WatchPrefs, target: [u32; 2]) {
     let watch = app.state::<Watch>();
+    let generation = screen::generation();
     let mut frames = VecDeque::with_capacity(7);
     let mut last = Instant::now();
     let mut cue = None;
@@ -285,12 +286,13 @@ async fn follow_game(app: &AppHandle, prefs: WatchPrefs, target: [u32; 2]) {
         }
         frames.clear();
         cue = None;
-        if !is_allowed(app, false).await
+        if generation != screen::generation()
+            || !is_allowed(app, false).await
             || app.state::<Mutex<Shell>>().lock().await.watch() != &prefs
         {
             break;
         }
-        let result = look(app, false, Some((prefs.clone(), supplied))).await;
+        let result = look(app, false, Some((prefs.clone(), supplied)), generation).await;
         let rest = match result.outcome {
             Outcome::Said(_) => prefs.game_cooldown,
             Outcome::Failed(_) => 30,
@@ -305,6 +307,10 @@ async fn follow_game(app: &AppHandle, prefs: WatchPrefs, target: [u32; 2]) {
 pub async fn run(app: AppHandle) {
     loop {
         let watch = app.state::<Watch>();
+        if screen::paused() {
+            watch.changed.notified().await;
+            continue;
+        }
         let every = {
             let shell = app.state::<Mutex<Shell>>();
             let shell = shell.lock().await;
@@ -336,7 +342,7 @@ pub async fn run(app: AppHandle) {
             () = watch.changed.notified() => continue,
             () = tokio::time::sleep(every.unwrap_or_default()), if every.is_some() => {}
         }
-        look(&app, false, None).await;
+        look(&app, false, None, screen::generation()).await;
     }
 }
 
@@ -345,7 +351,12 @@ pub fn refresh(app: &AppHandle) {
     app.state::<Watch>().changed.notify_one();
 }
 
-async fn look(app: &AppHandle, is_asked_for: bool, buffered: Option<Buffered>) -> Look {
+async fn look(
+    app: &AppHandle,
+    is_asked_for: bool,
+    buffered: Option<Buffered>,
+    generation: u64,
+) -> Look {
     let watch = app.state::<Watch>();
     let mut seen = watch.seen.lock().await;
     let started = Instant::now();
@@ -357,7 +368,34 @@ async fn look(app: &AppHandle, is_asked_for: bool, buffered: Option<Buffered>) -
         report: ScreenReport::quiet(Decision::Unfocused),
         ..Default::default()
     };
-    let (picture, mut outcome) = glance(app, &mut seen, is_asked_for, buffered, &mut debug).await;
+    let (picture, mut outcome) = glance(
+        app,
+        &mut seen,
+        is_asked_for,
+        buffered,
+        &mut debug,
+        generation,
+    )
+    .await;
+    // A panel could have opened AND closed while inference was running.
+    // Do not publish stale results or store even the previous preview.
+    let Some(publish) = screen::finish_if_current(generation) else {
+        return Look {
+            at,
+            took_ms: started.elapsed().as_millis() as u64,
+            picture: None,
+            outcome: if is_asked_for {
+                Outcome::Failed("查看期間開啟了直播聊天室，請重新查看".into())
+            } else {
+                Outcome::Quiet
+            },
+            debug: DebugLook {
+                manual: is_asked_for,
+                report: ScreenReport::quiet(Decision::Changed),
+                ..Default::default()
+            },
+        };
+    };
     if matches!(outcome, Outcome::Failed(_)) {
         debug.report.decision = Decision::Failed;
     }
@@ -424,6 +462,7 @@ async fn look(app: &AppHandle, is_asked_for: bool, buffered: Option<Buffered>) -
     if let Err(error) = app.emit(LOOKED, &look) {
         tracing::warn!(%error, "a remark was not heard");
     }
+    drop(publish);
     if !is_asked_for && matches!(look.outcome, Outcome::Said(_)) {
         let avatar = app.state::<Mutex<Shell>>().lock().await.avatar();
         if avatar.pranks && avatar.shown {
@@ -443,7 +482,7 @@ async fn look(app: &AppHandle, is_asked_for: bool, buffered: Option<Buffered>) -
 
 /// A look that waited its turn may come after the user said stop.
 async fn is_allowed(app: &AppHandle, is_asked_for: bool) -> bool {
-    is_asked_for || interval(app).await.is_some()
+    !screen::paused() && (is_asked_for || interval(app).await.is_some())
 }
 
 async fn ask_host(app: &AppHandle, errand: Errand) -> Answer {
@@ -513,8 +552,9 @@ async fn glance(
     is_asked_for: bool,
     buffered: Option<Buffered>,
     debug: &mut DebugLook,
+    generation: u64,
 ) -> (Option<String>, Outcome) {
-    if !is_allowed(app, is_asked_for).await {
+    if generation != screen::generation() || !is_allowed(app, is_asked_for).await {
         return (None, Outcome::Quiet);
     }
     let shell = app.state::<Mutex<Shell>>();
@@ -603,7 +643,7 @@ async fn glance(
     if !is_allowed(app, is_asked_for).await {
         return (None, Outcome::Quiet);
     }
-    if !still_current(app, &prefs).await {
+    if !still_current(app, &prefs).await || generation != screen::generation() {
         debug.report.decision = Decision::Changed;
         return (None, Outcome::Quiet);
     }
@@ -665,7 +705,8 @@ async fn glance(
         debug.report.score = report.score;
         debug.report.threshold = report.threshold;
     }
-    if !still_current(app, &prefs).await
+    if generation != screen::generation()
+        || !still_current(app, &prefs).await
         || (focus.is_some()
             && tauri::async_runtime::spawn_blocking(screen::foreground)
                 .await
@@ -751,8 +792,11 @@ pub async fn set_watch(
 /// One look right away, even at a screen that did not change.
 #[tauri::command]
 pub async fn look_now(app: AppHandle) -> Result<Look, String> {
+    if screen::paused() {
+        return Err(screen::PAUSED.into());
+    }
     screen::ask_permission();
-    Ok(look(&app, true, None).await)
+    Ok(look(&app, true, None, screen::generation()).await)
 }
 
 impl Watch {

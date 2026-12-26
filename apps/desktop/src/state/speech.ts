@@ -7,6 +7,8 @@ import { cutSentences } from "../lib/sentences";
 import type { TurnView } from "../protocol/TurnView";
 import { isFinished } from "./reduce";
 import { notify, useLoki } from "./store";
+import { isViewerScript } from "./viewerQuestions";
+import { wakeReplies } from "../lib/wakeReplies";
 
 /** In place of a turn, for a remark about the screen. */
 const REMARK = "remark";
@@ -82,8 +84,7 @@ useAudio.subscribe((next, before) => {
   useSpeech.setState({ canSpeak: next.system || !!useSpeech.getState().voice && useSpeech.getState().voice?.kind !== "off" });
 });
 
-function systemPhrase(text: string): SpeechSynthesisUtterance {
-  const voice = browserVoice();
+function systemPhrase(text: string, voice = browserVoice()): SpeechSynthesisUtterance {
   if (!voice) throw new Error("沒有本機語音");
   const phrase = new SpeechSynthesisUtterance(text);
   const { rate, volume, pitch, mood } = useAudio.getState();
@@ -254,6 +255,44 @@ function readRemark(text: string): void {
   const current = begin(REMARK);
   current.isWhole = true;
   for (const sentence of cutSentences(plainText(text), 0, true).sentences) say(current, sentence);
+  finishAfter(current);
+}
+
+/** Only an explicit local click can reach here. Check the fixed script
+ * again at the speech boundary. No viewer text is accepted for synthesis. */
+export function readViewerAnswer(answer: string): void {
+  const { canSpeak, voice } = useSpeech.getState();
+  if (isViewerScript(answer) && canSpeak && (useAudio.getState().system || voice?.kind === "built_in")) {
+    readRemark(answer);
+  }
+}
+
+/** A short local acknowledgement. No recognized words go to a speech provider. */
+export function acknowledgeWake(index: number, tone: () => void): void {
+  const text = wakeReplies[index];
+  const { wakeFeedback, system, volume, voice } = useAudio.getState();
+  if (!text || reading || !volume || wakeFeedback === "silent") return;
+  if (wakeFeedback === "tone") return tone();
+  if (wakeFeedback === "character" && !system && useSpeech.getState().voice?.kind === "built_in") {
+    readRemark(text);
+    return;
+  }
+  // Keep the immediate response independent of the chat host, network, and
+  // the cold-start time of a large TTS model. A local Chinese voice is optional.
+  const local = deviceVoiceList().filter(v => /^(zh|cmn)(-|_|$)/i.test(v.lang));
+  const speaker = local.find(v => v.voiceURI === voice) ?? local.find(v => /^zh-TW/i.test(v.lang)) ?? local[0];
+  if (!speaker || typeof SpeechSynthesisUtterance === "undefined") return tone();
+  const phrase = systemPhrase(text, speaker);
+  const current = begin(REMARK);
+  current.isWhole = true;
+  current.played = play(current, phrase, text).catch(() => {
+    if (!current.isStopped) tone();
+  });
+  // A device driver that never reports completion must not silence wake listening.
+  const timeout = window.setTimeout(() => {
+    if (reading === current) stopReading();
+  }, 5000);
+  void current.played.finally(() => window.clearTimeout(timeout));
   finishAfter(current);
 }
 

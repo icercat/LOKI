@@ -7,7 +7,7 @@ import {
   useEmbeddedHost,
   useRemoteHost,
 } from "../../lib/platform";
-import { openSettings } from "../../state/store";
+import { openSettings, useLoki } from "../../state/store";
 import { Segments } from "../../ui/Segments";
 import { NearbyHosts } from "./NearbyHosts";
 
@@ -24,6 +24,8 @@ interface Props {
 }
 
 export function HostSection({ values, onChanged }: Props) {
+  const serverVersion = useLoki(state =>
+    state.link === "online" && state.session?.mode === "remote" ? state.status?.version : undefined);
   const [mode, setMode] = useState<Mode>(values?.mode ?? "remote");
   const [address, setAddress] = useState(values?.remote_url ?? "");
   const [token, setToken] = useState("");
@@ -68,6 +70,7 @@ export function HostSection({ values, onChanged }: Props) {
       <h3 className="settings-heading" id="host-heading">
         主機
       </h3>
+      {serverVersion && <p className="setting-note">已連線的伺服器版本 v{serverVersion}</p>}
       {isDesktop && (
         <Segments
           role="radio"

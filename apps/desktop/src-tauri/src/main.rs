@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod archive;
+mod audience;
 mod avatar;
 mod character_icon;
 mod commands;
@@ -136,6 +137,7 @@ fn main() {
             app.manage(archive::Archive(data_dir.clone()));
             app.manage(telemetry::Usage::new(data_dir.clone()));
             app.manage(Mutex::new(obs::Bridge::new(&data_dir)));
+            app.manage(audience::Inbox::new(&data_dir));
             let mut shell = Shell::new(data_dir);
             let only_avatar = startup::avatar_only(std::env::args_os().skip(1));
             if only_avatar {
@@ -192,7 +194,7 @@ fn main() {
             "tray-quick" => {
                 let handle = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    if quick::open_quick(handle.clone()).await.is_err() {
+                    if quick::open_quick(handle.clone(), None).await.is_err() {
                         open_main(&handle);
                     }
                 });
@@ -261,6 +263,10 @@ fn main() {
             startup::startup_mode,
             startup::set_startup,
             commands::session,
+            audience::audience_read,
+            audience::audience_hide,
+            audience::audience_set,
+            audience::audience_clear,
             obs::obs_status,
             obs::obs_set,
             obs::obs_pose,
@@ -319,6 +325,7 @@ fn main() {
             commands::open_main,
             quick::set_shortcut,
             quick::open_quick,
+            quick::get_quick_wake,
             quick::hide_quick,
             quick::size_quick,
             screen::game_windows,

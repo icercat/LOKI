@@ -331,8 +331,15 @@ export const onWatchChanged = (follow: (watch: WatchSettings) => void) =>
   listen<WatchSettings>("watch-changed", ({ payload }) => follow(payload));
 /** Rejects with a message to show when another program has the keys. */
 export const setShortcut = (shortcut: string) => invoke<string>("set_shortcut", { shortcut });
+const isWakeIndex = (wake: unknown): wake is number =>
+  typeof wake === "number" && Number.isInteger(wake) && wake >= 0 && wake < 8;
 /** Shows the small window for a quick word, also when it has no shortcut. */
-export const openQuick = () => invoke<void>("open_quick");
+export const openQuick = (wake?: number) =>
+  isWakeIndex(wake) ? invoke<void>("open_quick", { wake }) : invoke<void>("open_quick");
+export async function getQuickWake(): Promise<number | null> {
+  const wake = await invoke<unknown>("get_quick_wake");
+  return isWakeIndex(wake) ? wake : null;
+}
 export const hideQuick = () => invoke<void>("hide_quick");
 /** Grows upwards from the bottom edge, which stays where it is. */
 export const sizeQuick = (height: number) => invoke<void>("size_quick", { height });
