@@ -1,6 +1,6 @@
 # Loki Project Roadmap
 
-Updated: 2026-12-26
+Updated: 2026-12-27
 
 ## Current working baseline (v0.3, Rust)
 
@@ -11,9 +11,19 @@ Updated: 2026-12-26
 - Every reply keeps its trace: timing, the exact prompt, the response, or where and why it failed.
 - Several devices can share one conversation over the LAN, each with its own revocable token.
 
+## 3.0 規劃
+
+- [ ] [變幻莫測（Shape-shifting）](roadmap%203.0.md)　讓 Loki 在同一段玩笑裡從幫腔轉為看戲，甚至臨陣倒戈。桌面造型與表情跟著立場變化，冰霜一開口談正事就收手。
+
 ## 4.0 規劃
 
+`loki-4.0` 從 v0.3.17 分支。已建立顯示與朗讀分流介面，以及[離線重播基準](docs/cognition/experiment-results.md)。一般聊天與遊戲觀察仍沿用原有行為。
+
 - [ ] 聊天訊息與桌面角色氣泡顯示自然的繁體中文，朗讀使用日文。兩者傳達相同的意思、情緒和笑點，保留角色口吻。先以日語母語者在當下會說的方式寫台詞，再用自然的繁中表達同一件事。兩種語言的語序與停頓可各自調整，取捨時優先讓日文說得流暢。
+
+- [ ] [實驗性自主認知與偏好形成（EMCA）](roadmap%202.0.md)：先離線驗證不同經驗能否讓 Loki 對同一段遊戲畫面形成可重現、可改變的選幀偏好。通過 L3 盲測後先旁觀，最後才讓使用者選擇是否採用中間幀建議。預設關閉。
+
+[查看 4.0 完整開發總表「roadmap 2.0.md」](roadmap%202.0.md)
 
 ## 0.3.13
 

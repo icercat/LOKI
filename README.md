@@ -2,6 +2,8 @@
 
 個人 AI 代理。桌面 App 內含主機，資料預設存在本機的 SQLite，也可以改用 PostgreSQL。
 
+[`loki-4.0` 開發總表](roadmap%202.0.md)記錄雙語台詞與離線選幀的進度。可直接在專案根目錄執行 `cargo run --locked -p loki-cognition --example replay -- 42`，重播 100 段合成畫面，無需啟動桌面或連接模型。
+
 ## 執行
 
 需要 Rust 1.92、Node 與 pnpm。
