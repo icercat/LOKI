@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { plainText } from "../genui/parse";
 import { isDesktop, loadSettings, noteUsage, onLooked, speakLocal, type VoiceSettings } from "../lib/platform";
 import { cutSentences } from "../lib/sentences";
+import { speechCues, type DialogueLine, type SpeechCue } from "../lib/narration";
 import type { TurnView } from "../protocol/TurnView";
 import { isFinished } from "./reduce";
 import { notify, useLoki } from "./store";
@@ -192,16 +193,16 @@ async function play(current: Reading, sound: Blob | SpeechSynthesisUtterance, te
   }
 }
 
-function say(current: Reading, sentence: string): void {
+function say(current: Reading, { caption, speech }: SpeechCue): void {
   const sound = current.fetched.then(() =>
-    current.isStopped ? null : fetchSpeech(sentence),
+    current.isStopped ? null : fetchSpeech(speech),
   );
   current.fetched = sound;
   // Both chains end in the same failure; it is reported by the playing one.
   sound.catch(() => undefined);
   current.played = current.played.then(async () => {
     const ready = await sound;
-    if (ready && !current.isStopped) await play(current, ready, sentence);
+    if (ready && !current.isStopped) await play(current, ready, caption);
   });
   current.played.catch(() => {
     if (current.isStopped) return;
@@ -211,12 +212,13 @@ function say(current: Reading, sentence: string): void {
   });
 }
 
-function feed(current: Reading, turn: TurnView): void {
+function feed(current: Reading, turn: TurnView, script?: readonly DialogueLine[]): void {
   if (current.isWhole) return;
   const isDone = isFinished(turn.status);
   const { sentences, next } = cutSentences(plainText(turn.reply_text, !isDone), current.next, isDone);
   current.next = next;
-  for (const sentence of sentences) say(current, sentence);
+  const lines = turn.status === "completed" ? script : undefined;
+  for (const cue of speechCues(sentences, lines)) say(current, cue);
   if (!isDone) return;
   current.isWhole = true;
   finishAfter(current);
@@ -238,8 +240,8 @@ function begin(turnId: string): Reading {
   return begun;
 }
 
-export function readTurn(turn: TurnView): void {
-  feed(begin(turn.id), turn);
+export function readTurn(turn: TurnView, script?: readonly DialogueLine[]): void {
+  feed(begin(turn.id), turn, script);
 }
 
 function finishAfter(current: Reading): void {
@@ -254,7 +256,8 @@ function readRemark(text: string): void {
   if (reading) return;
   const current = begin(REMARK);
   current.isWhole = true;
-  for (const sentence of cutSentences(plainText(text), 0, true).sentences) say(current, sentence);
+  const { sentences } = cutSentences(plainText(text), 0, true);
+  for (const cue of speechCues(sentences)) say(current, cue);
   finishAfter(current);
 }
 

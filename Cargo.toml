@@ -17,6 +17,7 @@ unsafe_code = "forbid"
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
+loki-cognition = { path = "crates/cognition" }
 loki-protocol = { path = "crates/protocol" }
 loki-core = { path = "crates/core" }
 loki-helpers = { path = "crates/helpers" }

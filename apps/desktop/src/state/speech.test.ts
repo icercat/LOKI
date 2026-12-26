@@ -44,6 +44,37 @@ beforeEach(() => {
 });
 afterEach(stopReading);
 
+it("sends only Japanese to speech and keeps the display text for captions and emotion", async () => {
+  const display = "嘿嘿，被我抓到了！";
+  const japanese = "ふふっ、見つけた！";
+  const reply = turn("paired", display, "completed");
+  const postMessage = vi.fn();
+  const speak = vi.fn((x: SpeechSynthesisUtterance) => x.onend?.({} as SpeechSynthesisEvent));
+  vi.stubGlobal("BroadcastChannel", class { postMessage = postMessage; });
+  vi.stubGlobal("SpeechSynthesisUtterance", class { constructor(public text: string) {} });
+  vi.stubGlobal("speechSynthesis", {
+    getVoices: () => [{ lang: "ja-JP", localService: true, voiceURI: "local" }],
+    speak, cancel: vi.fn(),
+  });
+  try {
+    useAudio.setState({ system: true });
+    readTurn(reply, [{ display, japanese }]);
+    await settle();
+    expect(speak).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: japanese }));
+    expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ text: display, emotion: "mischievous" }));
+    expect(reply.reply_text).toBe(display);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps streaming on the existing sentence cursor even if given a script", async () => {
+  local.mockReturnValue(new Promise(() => undefined));
+  readTurn(turn("partial", "你好。下一", "streaming"), [{ display: "你好。", japanese: "やあ。" }]);
+  await settle();
+  expect(local).toHaveBeenCalledExactlyOnceWith("你好。");
+});
+
 it("uses a short signal or a silent visual greeting without starting TTS", () => {
   const tone = vi.fn();
   useAudio.setState({ wakeFeedback: "silent" });

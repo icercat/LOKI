@@ -1,0 +1,19 @@
+[package]
+name = "loki-cognition"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+# Synthetic scenes and random choices are confined to the offline example.
+[dev-dependencies]
+rand = { version = "=0.9.5", default-features = false }
+rand_chacha = "=0.9.0"
+
+[[example]]
+name = "replay"
+test = true

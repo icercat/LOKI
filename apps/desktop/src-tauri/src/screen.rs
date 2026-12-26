@@ -1,6 +1,7 @@
 //! A picture of the screen, small enough for a model.
 
 use image::{DynamicImage, codecs::jpeg::JpegEncoder, imageops::FilterType};
+use loki_cognition::FRAMES;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Text on a full HD screen can still be read at this size.
@@ -421,11 +422,11 @@ pub fn game_frame(target: [u32; 2]) -> Result<Option<DynamicImage>, String> {
 }
 
 pub fn recent(frames: &[DynamicImage], include_still: bool) -> Result<Option<Shot>, String> {
-    if frames.len() != 7 {
+    let Ok(frames) = <&[DynamicImage; FRAMES]>::try_from(frames) else {
         return Ok(None);
-    }
+    };
     let a = Sketch::of(&frames[0], None);
-    let b = Sketch::of(&frames[6], None);
+    let b = Sketch::of(&frames[FRAMES - 1], None);
     let mean =
         |s: &Sketch| s.levels.iter().map(|v| u32::from(*v)).sum::<u32>() / s.levels.len() as u32;
     if mean(&b) < 20 && mean(&b) * 4 < mean(&a) {
@@ -435,17 +436,22 @@ pub fn recent(frames: &[DynamicImage], include_still: bool) -> Result<Option<Sho
     if !include_still && a.is_like(&b) && a.is_like(&Sketch::of(&frames[middle], None)) {
         return Ok(None);
     }
-    strip(&[frames[0].clone(), frames[middle].clone(), frames[6].clone()]).map(Some)
+    strip(&[
+        frames[0].clone(),
+        frames[middle].clone(),
+        frames[FRAMES - 1].clone(),
+    ])
+    .map(Some)
 }
 
 /// One JPEG for image-only models. Never substitute the desktop for a game.
 #[cfg(any(target_os = "macos", windows))]
 pub fn game_strip(target: [u32; 2]) -> Result<Option<Shot>, String> {
     let _permit = capture_permit()?;
-    let mut frames = Vec::with_capacity(7);
+    let mut frames: [DynamicImage; FRAMES] = Default::default();
     let began = std::time::Instant::now();
-    for index in 0..7 {
-        let due = std::time::Duration::from_millis(index * 1300 / 6);
+    for (index, slot) in frames.iter_mut().enumerate() {
+        let due = std::time::Duration::from_millis(index as u64 * 1300 / (FRAMES - 1) as u64);
         std::thread::sleep(due.saturating_sub(began.elapsed()));
         let Some(window) = focused(target) else {
             return Ok(None);
@@ -454,13 +460,13 @@ pub fn game_strip(target: [u32; 2]) -> Result<Option<Shot>, String> {
         if !game_active(target) {
             return Ok(None);
         }
-        frames.push(fitted(frame.into(), 800));
+        *slot = fitted(frame.into(), 800);
     }
     // Only three pictures leave the client; prefer a brief event over a
     // redundant middle sample. The oldest and newest always keep their places.
     let middle = key_moment(&frames);
     let selected = frames.into_iter().enumerate().filter_map(|(index, frame)| {
-        (index == 0 || index == middle || index == 6).then_some(frame)
+        (index == 0 || index == middle || index == FRAMES - 1).then_some(frame)
     });
     let images: Vec<_> = selected.collect();
     strip(&images).map(Some)
@@ -471,29 +477,19 @@ pub fn game_strip(_: [u32; 2]) -> Result<Option<Shot>, String> {
     Err("這個系統無法擷取遊戲視窗".into())
 }
 
-fn key_moment(frames: &[DynamicImage]) -> usize {
-    let tiny: Vec<_> = frames
-        .iter()
-        .map(|frame| {
-            frame
-                .resize_exact(64, 36, FilterType::Triangle)
-                .into_rgb8()
-                .into_raw()
-        })
-        .collect();
-    let last = tiny.len() - 1;
-    let difference = |a: &[u8], b: &[u8]| -> u64 {
-        a.iter()
-            .zip(b)
-            .map(|(x, y)| u64::from(x.abs_diff(*y)))
-            .sum()
-    };
-    (1..last)
-        .max_by_key(|&i| {
-            let change = difference(&tiny[i], &tiny[0]).min(difference(&tiny[i], &tiny[last]));
-            (change, std::cmp::Reverse(i.abs_diff(last / 2)))
-        })
-        .unwrap_or(last / 2)
+fn key_moment(frames: &[DynamicImage; FRAMES]) -> usize {
+    use loki_cognition::{HEIGHT, WIDTH};
+
+    let tiny = frames.each_ref().map(|frame| {
+        frame
+            .resize_exact(WIDTH as u32, HEIGHT as u32, FilterType::Triangle)
+            .into_rgb8()
+            .into_raw()
+            .into_boxed_slice()
+            .try_into()
+            .expect("resized RGB image has a fixed byte count")
+    });
+    loki_cognition::key_moment(&tiny).index()
 }
 
 fn strip(frames: &[DynamicImage]) -> Result<Shot, String> {
@@ -716,7 +712,7 @@ mod tests {
 
     #[test]
     fn brief_game_events_survive_between_regular_samples() {
-        let mut frames = vec![DynamicImage::new_rgb8(64, 36); 7];
+        let mut frames = std::array::from_fn(|_| DynamicImage::new_rgb8(64, 36));
         assert_eq!(key_moment(&frames), 3);
         frames[1] =
             DynamicImage::ImageRgb8(image::RgbImage::from_pixel(64, 36, image::Rgb([255, 0, 0])));

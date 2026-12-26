@@ -3184,6 +3184,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "loki-cognition"
+version = "0.3.17"
+dependencies = [
+ "rand 0.9.5",
+ "rand_chacha",
+]
+
+[[package]]
 name = "loki-core"
 version = "0.3.17"
 dependencies = [
@@ -3213,6 +3221,7 @@ dependencies = [
  "gethostname",
  "image",
  "keyring",
+ "loki-cognition",
  "loki-core",
  "loki-helpers",
  "loki-providers",
