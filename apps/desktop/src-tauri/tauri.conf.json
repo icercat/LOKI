@@ -13,6 +13,7 @@
     "windows": [
       {
         "title": "Loki",
+        "visible": false,
         "width": 1240,
         "height": 800,
         "minWidth": 760,

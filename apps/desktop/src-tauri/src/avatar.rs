@@ -141,6 +141,27 @@ fn on_a_screen(app: &AppHandle, (x, y): (i32, i32)) -> bool {
     place::monitor_at(app, x, y - 40).is_some()
 }
 
+/// A separate, fixed-size surface for OBS window capture. Private chat
+/// bubbles and approval buttons stay on the interactive desktop character.
+pub fn studio(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window("studio") {
+        return window.destroy();
+    }
+    let window = WebviewWindowBuilder::new(app, "studio", WebviewUrl::App("avatar.html".into()))
+        .title("Loki OBS")
+        .inner_size(640., 560.)
+        .transparent(true)
+        .decorations(false)
+        .resizable(false)
+        .shadow(false)
+        .visible(false)
+        .build()?;
+    if let Some(icon) = app.state::<crate::character_icon::Icons>().current() {
+        window.set_icon(icon)?;
+    }
+    window.show()
+}
+
 pub fn show(app: &AppHandle, prefs: AvatarPrefs) -> tauri::Result<()> {
     if let Some(window) = window(app) {
         let stand = app.state::<Stand>();
@@ -172,6 +193,9 @@ pub fn show(app: &AppHandle, prefs: AvatarPrefs) -> tauri::Result<()> {
         .accept_first_mouse(true)
         .visible(false)
         .build()?;
+    if let Some(icon) = app.state::<crate::character_icon::Icons>().current() {
+        let _ = window.set_icon(icon);
+    }
 
     let foot = match prefs.place.filter(|foot| on_a_screen(app, *foot)) {
         Some(foot) => Some(foot),

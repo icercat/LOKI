@@ -167,3 +167,16 @@ body {
   background: var(--float);
   box-shadow: var(--e1);
 }
+
+.stage[data-studio] {
+  width: 100vw;
+  align-items: center;
+  justify-content: flex-end;
+}
+.stage[data-studio] .studio-caption {
+  max-width: 94%;
+  font-size: 21px;
+  line-height: 1.4;
+  text-align: center;
+  overflow: hidden;
+}

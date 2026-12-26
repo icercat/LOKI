@@ -12,6 +12,7 @@ fn table(base: &str) -> Table {
 
 fn glimpse(said: &[&str]) -> Glimpse {
     Glimpse {
+        audience: None,
         commentary: Default::default(),
         game: false,
         jpeg: b"clip".to_vec(),

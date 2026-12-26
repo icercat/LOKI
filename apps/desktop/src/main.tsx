@@ -13,6 +13,7 @@ import "./styles/genui-plan.css";
 import "./styles/trace.css";
 import "./styles/settings.css";
 import "./styles/welcome.css";
+import { followWake } from "./state/wake";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
@@ -25,6 +26,7 @@ import { listen } from "@tauri-apps/api/event";
 import { followUsage } from "./state/usage";
 
 if (isDesktop) {
+  followWake();
   void listen<Session>("embedded-restarted", ({ payload }) => connect(payload)).catch(console.error);
 }
 void start();

@@ -1,3 +1,4 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import "../styles/fonts";
 import "../styles/tokens.css";
 import "../styles/base.css";
@@ -106,11 +107,12 @@ function useWatch(): { isWatching: boolean; look: Look | null } {
   return { isWatching, look };
 }
 
+const studio = getCurrentWindow().label === "studio";
 function Root() {
   const { activity, answer } = useActivity();
   const { size, roams } = useAvatar();
   const watch = useWatch();
-  return <Avatar activity={activity} height={size} roams={roams} {...watch} onAnswer={answer} />;
+  return <Avatar studio={studio} activity={activity} height={studio ? 380 : size} roams={!studio && roams} {...watch} onAnswer={answer} />;
 }
 
 void followTheme().catch(console.error);

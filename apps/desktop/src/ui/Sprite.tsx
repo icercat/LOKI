@@ -7,6 +7,7 @@ interface Props {
   action: string;
   height: number;
   className?: string;
+  mouth?: number;
   /** Called after the last frame of an action that does not repeat. */
   onEnd?(): void;
 }
@@ -14,7 +15,7 @@ interface Props {
 const prefersStill = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** One pose of the character, cut out of the sheet and stepped through. */
-export function Sprite({ character, action, height, className = "", onEnd }: Props) {
+export function Sprite({ character, action, height, className = "", mouth = 0, onEnd }: Props) {
   const move = character.actions[action] ?? character.actions.idle;
   const [frame, setFrame] = useState(0);
   const ended = useRef(onEnd);
@@ -41,6 +42,9 @@ export function Sprite({ character, action, height, className = "", onEnd }: Pro
   if (!move) return null;
   const { frame: size, source } = character;
   const scale = height / size.height;
+  const lips = Math.min(1, Math.max(0, mouth)) * (prefersStill() ? 0 : 0.32);
+  const origin = Math.round(height * 0.54);
+  const transform = `scale(${scale}) translate(${-frame * size.width}px, ${-move.row * size.height}px)`;
   return (
     <span
       className={`sprite ${className}`}
@@ -52,9 +56,19 @@ export function Sprite({ character, action, height, className = "", onEnd }: Pro
         alt=""
         draggable={false}
         style={{
-          transform: `scale(${scale}) translate(${-frame * size.width}px, ${-move.row * size.height}px)`,
+          transform,
+          clipPath: lips > 0 ? `inset(0 0 ${(move.row + 1) * size.height - origin / scale}px 0)` : undefined,
         }}
       />
+      {lips > 0 && (
+        <span style={{
+          position: "absolute", inset: 0, pointerEvents: "none",
+          clipPath: "inset(50% 0 0)", transformOrigin: "50% 50%",
+          transform: "scaleY(" + (1 + lips * 0.28) + ")",
+        }}>
+          <img alt="" draggable={false} src={source} style={{ transform }} />
+        </span>
+      )}
     </span>
   );
 }

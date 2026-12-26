@@ -1,3 +1,6 @@
+import { audioCommand } from "../../state/audioOptions";
+import { stopReading as interruptSpeech } from "../../state/speech";
+import { notify as localNotice } from "../../state/store";
 import {
   type ClipboardEvent,
   type KeyboardEvent,
@@ -62,6 +65,13 @@ export function Composer({ conversationId, isCatching = false }: Props) {
   const hasContent = text.trim() !== "" || files.length > 0;
 
   const send = async (sent: string) => {
+    const result = files.length === 0 ? audioCommand(sent) : null;
+    if (result !== null) {
+      interruptSpeech();
+      localNotice(result);
+      setText("");
+      return;
+    }
     if ((!sent.trim() && files.length === 0) || waitsFor || !isOnline) return;
     setText("");
     const { paths, giveBack } = takeAttachments(conversationId);

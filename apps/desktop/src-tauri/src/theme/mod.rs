@@ -1,6 +1,7 @@
 //! A theme is a folder that turns Loki into someone else: a name, colours, a
 //! personality, and a character with the prompt that draws it.
 
+mod icon;
 mod sheet;
 
 use std::{collections::BTreeMap, fs, io, path::PathBuf};
@@ -15,6 +16,14 @@ const PERSONALITY: &str = "personality.md";
 const PROMPT: &str = "avatar-prompt.md";
 const SHEET: &str = "sheet.png";
 const APPEARANCE_MARK: &str = "{appearance}";
+
+const CLASSIC: &str = "loki-classic";
+const CLASSIC_THEME: &str = include_str!("../../themes/classic/theme.json");
+const CLASSIC_SHEET: &[u8] = include_bytes!("../../themes/classic/sheet.png");
+
+fn is_builtin(id: &str) -> bool {
+    matches!(id, BUILT_IN | CLASSIC)
+}
 
 const LOKI: &str = include_str!("../../themes/loki/theme.json");
 const LOKI_SHEET: &[u8] = include_bytes!("../../themes/loki/sheet.png");
@@ -225,6 +234,9 @@ impl Themes {
     }
 
     fn manifest(&self, id: &str) -> Result<Manifest, String> {
+        if id == CLASSIC {
+            return Ok(serde_json::from_str(CLASSIC_THEME).expect("checked by a test"));
+        }
         if id == BUILT_IN {
             return Ok(built_in_manifest());
         }
@@ -237,7 +249,7 @@ impl Themes {
 
     pub fn get(&self, id: &str) -> Result<Theme, String> {
         let manifest = self.manifest(id)?;
-        let built_in = id == BUILT_IN;
+        let built_in = is_builtin(id);
         let folder = self.path(id)?;
         let read = |name: &str| match built_in {
             true => Ok(None),
@@ -260,7 +272,7 @@ impl Themes {
             .flatten()
             .flatten()
             .filter_map(|entry| entry.file_name().into_string().ok())
-            .filter(|id| id != BUILT_IN && !id.starts_with('.'))
+            .filter(|id| !is_builtin(id) && !id.starts_with('.'))
             .filter_map(|id| {
                 self.get(&id)
                     .inspect_err(|problem| tracing::warn!(%id, %problem, "skipped a theme"))
@@ -268,11 +280,21 @@ impl Themes {
             })
             .collect();
         own.sort_by(|a, b| a.manifest.name.cmp(&b.manifest.name));
-        self.get(BUILT_IN).into_iter().chain(own).collect()
+        [BUILT_IN, CLASSIC]
+            .into_iter()
+            .filter_map(|id| self.get(id).ok())
+            .chain(own)
+            .collect()
     }
 
     /// The character, and the picture its frames are cut from.
     pub fn avatar(&self, id: &str) -> Result<(Avatar, Vec<u8>), String> {
+        if id == CLASSIC {
+            return Ok((
+                self.manifest(id)?.avatar.ok_or("沒有角色圖")?,
+                CLASSIC_SHEET.to_vec(),
+            ));
+        }
         let Some(avatar) = self.manifest(id)?.avatar.filter(|_| id != BUILT_IN) else {
             let avatar = built_in_manifest().avatar.ok_or("沒有角色圖")?;
             return Ok((avatar, LOKI_SHEET.to_vec()));
@@ -289,12 +311,12 @@ impl Themes {
     /// Where the host finds this theme's personality, if it has its own.
     pub fn personality_file(&self, id: &str) -> Option<PathBuf> {
         let path = self.path(id).ok()?.join(PERSONALITY);
-        (id != BUILT_IN && matches!(read_text(&path), Ok(Some(_)))).then_some(path)
+        (!is_builtin(id) && matches!(read_text(&path), Ok(Some(_)))).then_some(path)
     }
 
     pub fn save(&self, draft: Draft) -> Result<Theme, String> {
         let id = match draft.id {
-            Some(id) if id == BUILT_IN => return Err("內建主題不能修改".into()),
+            Some(id) if is_builtin(&id) => return Err("內建主題不能修改".into()),
             Some(id) => id,
             None => Uuid::new_v4().simple().to_string()[..8].to_owned(),
         };
@@ -331,7 +353,7 @@ impl Themes {
 
     /// Cuts up a picture made with the prompt and gives it to the theme.
     pub fn import_sheet(&self, id: &str, picture: &[u8]) -> Result<Theme, String> {
-        if id == BUILT_IN {
+        if is_builtin(id) {
             return Err("內建主題不能修改".into());
         }
         self.manifest(id)?;
@@ -341,7 +363,9 @@ impl Themes {
     fn give_sheet(&self, id: &str, png: &[u8]) -> Result<Theme, String> {
         let manifest = self.manifest(id)?;
         fs::write(self.path(id)?.join(SHEET), png).map_err(|error| unsaved(&error))?;
-        let avatar = Some(sheet_timing());
+        let timing = sheet_timing();
+        self.make_icon(id, &timing, png)?;
+        let avatar = Some(timing);
         self.write(id, &Manifest { avatar, ..manifest })?;
         self.get(id)
     }
@@ -372,7 +396,7 @@ impl Themes {
 
     pub fn delete(&self, id: &str) -> Result<(), String> {
         // Only a folder that really is a theme.
-        if id == BUILT_IN {
+        if is_builtin(id) {
             return Err("內建主題不能刪除".into());
         }
         let folder = self.path(id)?;
@@ -411,6 +435,21 @@ mod tests {
     }
 
     #[test]
+    fn classic_is_selectable_but_the_fox_stays_first() {
+        let folder = tempfile::tempdir().unwrap();
+        let themes = Themes::new(folder.path());
+        assert_eq!(themes.list()[0].id, BUILT_IN);
+        let classic = themes.get(CLASSIC).unwrap();
+        assert!(classic.built_in);
+        assert!(classic.avatar_prompt.contains("trickster imp"));
+        classic.manifest.check().unwrap();
+        assert_eq!(themes.avatar(CLASSIC).unwrap().1, CLASSIC_SHEET);
+        assert!(themes.delete(CLASSIC).is_err());
+        assert!(themes.save(draft(Some(CLASSIC), "x")).is_err());
+        assert!(themes.import_sheet(CLASSIC, LOKI_SHEET).is_err());
+    }
+
+    #[test]
     fn a_theme_is_made_changed_shown_and_deleted() {
         let folder = tempfile::tempdir().unwrap();
         let themes = Themes::new(folder.path());
@@ -430,9 +469,9 @@ mod tests {
         };
         themes.save(plain).unwrap();
         assert!(themes.personality_file(&made.id).is_none());
-        assert_eq!(themes.list().len(), 2);
+        assert_eq!(themes.list().len(), 3);
         themes.delete(&made.id).unwrap();
-        assert_eq!(themes.list().len(), 1);
+        assert_eq!(themes.list().len(), 2);
     }
 
     #[test]
@@ -479,6 +518,6 @@ mod tests {
         ));
         assert!(bad(|m| m.colors.dark.ink = "red;}body{".into()));
         assert!(bad(|m| m.avatar.as_mut().unwrap().frame.width = 0));
-        assert_eq!(themes.list().len(), 1, "broken themes are left out");
+        assert_eq!(themes.list().len(), 2, "broken themes are left out");
     }
 }

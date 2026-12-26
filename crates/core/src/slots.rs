@@ -508,6 +508,7 @@ pub fn read_commentary<'de, D: serde::Deserializer<'de>>(
 /// What is on the screen right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Glimpse {
+    pub audience: Option<String>,
     pub commentary: Vec<Commentary>,
     pub game: bool,
     pub jpeg: Vec<u8>,

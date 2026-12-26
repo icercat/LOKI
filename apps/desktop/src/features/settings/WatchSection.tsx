@@ -181,7 +181,7 @@ export function WatchSection({ values }: { values: Settings }) {
           <div className="setting-row">
             <div>
               <p className="setting-name" id="game-mode">遊戲吐槽</p>
-              <p className="setting-note">每次只截取指定的前景視窗，將 1.3 秒內的三張圖由上到下拼成一張。切換視窗就暫停，重新啟動後需重新選擇。需要能看圖的模型。</p>
+              <p className="setting-note">每次只截取指定的前景視窗，在 1.3 秒內取樣七次，只傳送開頭、變化明顯的一刻與結尾組成的拼圖。切換視窗就暫停，重新啟動後需重新選擇。需要能看圖的模型。</p>
             </div>
             <button type="button" className="switch" role="switch" aria-checked={!!watch.game}
               aria-labelledby="game-mode" onClick={() => void toggleGame()} />

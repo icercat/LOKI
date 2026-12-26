@@ -167,6 +167,10 @@ impl Shell {
         self.themes.delete(id)
     }
 
+    pub fn show_for_login(&mut self) {
+        self.prefs.avatar.shown = true;
+    }
+
     pub fn avatar(&self) -> AvatarPrefs {
         self.prefs.avatar
     }

@@ -78,6 +78,9 @@ fn prepare(app: &AppHandle) -> tauri::Result<()> {
         .focused(false)
         .visible(false)
         .build()?;
+    if let Some(icon) = app.state::<crate::character_icon::Icons>().current() {
+        let _ = window.set_icon(icon);
+    }
     let kept = window.clone();
     window.on_window_event(move |event| match event {
         // Asking the window itself misses focus that sits in its page.

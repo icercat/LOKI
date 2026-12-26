@@ -206,23 +206,59 @@ pub fn game_active(target: [u32; 2]) -> bool {
 #[cfg(any(target_os = "macos", windows))]
 pub fn game_strip(target: [u32; 2]) -> Result<Option<Shot>, String> {
     check_permission()?;
-    let mut frames = Vec::new();
-    for index in 0..3 {
-        if index > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(650));
-        }
+    let mut frames = Vec::with_capacity(7);
+    let began = std::time::Instant::now();
+    for index in 0..7 {
+        let due = std::time::Duration::from_millis(index * 1300 / 6);
+        std::thread::sleep(due.saturating_sub(began.elapsed()));
         let Some(window) = focused(target) else {
             return Ok(None);
         };
         let frame = window.capture_image().map_err(failed)?;
+        if !game_active(target) {
+            return Ok(None);
+        }
         frames.push(fitted(frame.into(), 800));
     }
-    strip(&frames).map(Some)
+    // Only three pictures leave the client; prefer a brief event over a
+    // redundant middle sample. The oldest and newest always keep their places.
+    let middle = key_moment(&frames);
+    let selected = frames.into_iter().enumerate().filter_map(|(index, frame)| {
+        (index == 0 || index == middle || index == 6).then_some(frame)
+    });
+    let images: Vec<_> = selected.collect();
+    strip(&images).map(Some)
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
 pub fn game_strip(_: [u32; 2]) -> Result<Option<Shot>, String> {
     Err("這個系統無法擷取遊戲視窗".into())
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn key_moment(frames: &[DynamicImage]) -> usize {
+    let tiny: Vec<_> = frames
+        .iter()
+        .map(|frame| {
+            frame
+                .resize_exact(64, 36, FilterType::Triangle)
+                .into_rgb8()
+                .into_raw()
+        })
+        .collect();
+    let last = tiny.len() - 1;
+    let difference = |a: &[u8], b: &[u8]| -> u64 {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| u64::from(x.abs_diff(*y)))
+            .sum()
+    };
+    (1..last)
+        .max_by_key(|&i| {
+            let change = difference(&tiny[i], &tiny[0]).min(difference(&tiny[i], &tiny[last]));
+            (change, std::cmp::Reverse(i.abs_diff(last / 2)))
+        })
+        .unwrap_or(last / 2)
 }
 
 #[cfg(any(target_os = "macos", windows, test))]
@@ -386,6 +422,15 @@ mod tests {
         let plain = to_show(screen(None)).unwrap();
         let read = image::load_from_memory(&plain).unwrap();
         assert_eq!((read.width(), read.height()), (1_920, 1_080));
+    }
+
+    #[test]
+    fn brief_game_events_survive_between_regular_samples() {
+        let mut frames = vec![DynamicImage::new_rgb8(64, 36); 7];
+        assert_eq!(key_moment(&frames), 3);
+        frames[1] =
+            DynamicImage::ImageRgb8(image::RgbImage::from_pixel(64, 36, image::Rgb([255, 0, 0])));
+        assert_eq!(key_moment(&frames), 1);
     }
 
     #[test]

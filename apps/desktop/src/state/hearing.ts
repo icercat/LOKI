@@ -1,4 +1,7 @@
+import { announceCharacter } from "../lib/companion";
 // Hold to talk: records while held, then asks the host what was said.
+import { invoke } from "@tauri-apps/api/core";
+import { useAudio } from "./audioOptions";
 import { create } from "zustand";
 import { noteUsage } from "../lib/platform";
 import { RequestError } from "../lib/socket";
@@ -15,7 +18,10 @@ const TRANSCRIPT_TIMEOUT_MS = 70_000;
 type Phase = "idle" | "opening" | "listening" | "writing";
 
 export const useHearing = create<{ phase: Phase }>(() => ({ phase: "idle" }));
-const enter = (phase: Phase) => useHearing.setState({ phase });
+const enter = (phase: Phase) => {
+  useHearing.setState({ phase });
+  announceCharacter({ type: "agent.state", state: phase === "listening" ? "listening" : phase === "writing" ? "thinking" : "idle" });
+};
 
 interface Session {
   isOver: boolean;
@@ -70,10 +76,29 @@ function measure(stream: MediaStream): Session["meter"] {
   }
 }
 
-async function write(recorded: Blob): Promise<string> {
+/** An explicit manual recording only. Wake detections never enter this buffer. */
+export const useReplay = create<{ clip: Blob | null; source: string; text: string }>(() => ({
+  clip: null, source: "", text: "",
+}));
+let expires: number | undefined;
+export function eraseReplay() {
+  window.clearTimeout(expires);
+  useReplay.setState({ clip: null, text: "", source: "" });
+}
+export function keepTail(samples: Float32Array) {
+  const tail = samples.slice(-20 * SAMPLE_RATE);
+  const clip = new Blob([encodeWav(tail).slice().buffer], { type: "audio/wav" });
+  useReplay.setState({ clip, text: "", source: useAudio.getState().source });
+  expires = window.setTimeout(eraseReplay, 30_000);
+}
+
+async function write(recorded: Blob, owner: Session): Promise<string> {
   const samples = await samplesOf(recorded);
+  if (unwritten !== owner || owner.isOver) return "";
   if (samples.length < SHORTEST_S * SAMPLE_RATE) return "";
+  if (useAudio.getState().replay) keepTail(samples);
   const audio = toBase64(encodeWav(samples.subarray(0, (LONGEST_MS / 1000) * SAMPLE_RATE)));
+  if (useAudio.getState().local) return invoke<string>("local_transcript", { audio });
   const answer = await request(
     { type: "transcript.get", data: { audio, media_type: "audio/wav" } },
     TRANSCRIPT_TIMEOUT_MS,
@@ -84,6 +109,7 @@ async function write(recorded: Blob): Promise<string> {
 /** Records until `stopListening`, then hands over the words, if there are any. */
 export async function startListening(deliver: (text: string) => unknown): Promise<void> {
   if (useHearing.getState().phase !== "idle") return;
+  eraseReplay();
   stopReading();
   enter("opening");
   const current: Session = {
@@ -97,7 +123,9 @@ export async function startListening(deliver: (text: string) => unknown): Promis
   try {
     if (!navigator.mediaDevices) throw new DOMException("", "NotFoundError");
     current.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+      audio: {
+        ...(useAudio.getState().input ? { deviceId: { exact: useAudio.getState().input } } : {}),
+        channelCount: 1, echoCancellation: true, noiseSuppression: true },
     });
     if (current.isOver) return release(current);
     const pieces: Blob[] = [];
@@ -110,9 +138,10 @@ export async function startListening(deliver: (text: string) => unknown): Promis
       session = null;
       unwritten = current;
       enter("writing");
-      void write(new Blob(pieces, { type: recorder.mimeType }))
+      void write(new Blob(pieces, { type: recorder.mimeType }), current)
         .then((text) => {
           if (current.isOver) return;
+          if (useReplay.getState().clip) useReplay.setState({ text });
           if (text) deliver(text);
           else notify("沒有聽到說話的聲音");
         })
@@ -156,6 +185,7 @@ export function stopListening(): void {
  * by the time they arrive, another conversation may be open.
  */
 export function cancelListening(): void {
+  eraseReplay();
   if (unwritten) {
     unwritten.isOver = true;
     unwritten = null;

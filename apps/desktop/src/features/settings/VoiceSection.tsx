@@ -1,3 +1,5 @@
+import { audioOutput, useAudio } from "../../state/audioOptions";
+import { DeviceAudio } from "./DeviceAudio";
 import { useEffect, useRef, useState } from "react";
 import { applyVoice, previewLocalVoice, type VoiceSettings } from "../../lib/platform";
 import { useHelpers } from "../../state/helpers";
@@ -35,6 +37,7 @@ export function VoiceSection({ saved, onSaved }: Props) {
   const [kind, setKind] = useState(saved.kind);
   const [url, setUrl] = useState(saved.base_url || LOCAL_URL);
   const voice = useTheme((state) => state.theme.voice);
+  const system = useAudio((state) => state.system);
   const isAutomatic = useSpeech((state) => state.automatic);
   const active = useSpeech((state) => state.voice) ?? saved;
   const { apply, isApplying, problem } = useApply(() => undefined);
@@ -92,7 +95,7 @@ export function VoiceSection({ saved, onSaved }: Props) {
         stopPlaying.current = () => {};
       };
       audio.onended = () => finish();
-      audio.play().catch(() => finish("無法播放試聽音訊"));
+      audioOutput(audio).then(() => audio.play()).catch(() => finish("無法播放試聽音訊"));
     } catch (error) {
       finish(String(error));
     }
@@ -183,7 +186,7 @@ export function VoiceSection({ saved, onSaved }: Props) {
           />
         )}
       </form>
-      {active.kind !== "off" && (
+      {(active.kind !== "off" || system) && (
         <div className="rows">
           <div className="setting-row">
             <p className="setting-name" id="automatic">
@@ -200,6 +203,7 @@ export function VoiceSection({ saved, onSaved }: Props) {
           </div>
         </div>
       )}
+      <DeviceAudio />
     </section>
   );
 }

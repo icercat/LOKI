@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "avatar",
   "description": "What the character's window may ask of the shell, besides the app's own commands",
-  "windows": ["avatar"],
+  "windows": ["avatar", "studio"],
   "permissions": ["core:event:default", "core:window:allow-start-dragging"]
 }

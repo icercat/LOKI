@@ -1,6 +1,6 @@
 # Loki Project Roadmap
 
-Updated: 2026-12-24
+Updated: 2026-12-26
 
 ## Current working baseline (v0.3, Rust)
 
@@ -11,9 +11,18 @@ Updated: 2026-12-24
 - Every reply keeps its trace: timing, the exact prompt, the response, or where and why it failed.
 - Several devices can share one conversation over the LAN, each with its own revocable token.
 
+## 0.3.10 implementation notes
+
+- Windows login and tray controls live in Quick settings and the notification area. Character changes update the running windows and tray. The executable uses the default fox. The classic theme remains selectable.
+- Voice controls use local WebView voices and the existing neural synthesizer. Wake detection runs on opt-in microphone input. Device and source labels are user-selected. Validate real wake accuracy, feedback rejection, multilingual speech and playback on hardware.
+- The desktop maps semantic state to available character poses. Its OBS window displays narration captions. See [stream setup](docs/stream.md) for the optional Python bridge. Live platform and OBS verification is pending.
+- The host uses existing memory, tool permissions and background jobs. Game observations now use attention state and optional chat counts. Cross-device semantic delivery, speaker separation and real-game benchmarks remain open.
+
 ## Next
 
 ### Desktop companion
+
+- [x] 開機自啟動。提供「開機時啟動 Loki」開關，啟用後可勾選「只顯示桌面角色」。勾選時，登入後直接顯示桌面角色，主介面保持隱藏，直到使用者主動開啟。
 
 - [ ] Local wake word. Validate 喂 Loki, 喂洛基 and 嘿 Loki offline against
   ordinary conversation and game audio. Make microphone listening opt-in,
@@ -41,11 +50,11 @@ The voice and avatar notes below predate the rewrite. "Edge" now means the deskt
 
 ### Configurable interim Windows voice
 
-- [ ] Enumerate installed SAPI voices with `/voices`.
-- [ ] Select a voice with `/voice <number or name>`.
-- [ ] Configure `/rate` and `/volume`.
+- [x] Enumerate installed SAPI voices with `/voices`.
+- [x] Select a voice with `/voice <number or name>`.
+- [x] Configure `/rate` and `/volume`.
 - [ ] Persist voice, rate, volume, and TTS-enabled state per Edge.
-- [ ] Select output audio device.
+- [x] Select output audio device.
 - [ ] Keep SAPI as a fallback engine.
 
 ### Final neural TTS
@@ -54,14 +63,14 @@ The voice and avatar notes below predate the rewrite. "Edge" now means the deskt
 - [ ] Choose a stable Loki voice instead of a generic system voice.
 - [ ] Keep synthesis on Edge; Core sends text plus delivery metadata.
 - [ ] Support `emotion`, `speed`, `pitch`, and emphasis hints.
-- [ ] Cache frequently used short phrases.
+- [x] Cache frequently used short phrases.
 - [ ] Benchmark first-audio latency and total synthesis latency.
 - [ ] Preserve `/stop` and barge-in behavior.
 
 ### Speech input
 
-- [ ] Microphone device selection.
-- [ ] Local VAD.
+- [x] Microphone device selection.
+- [x] Local VAD.
 - [ ] Local wake-word detection for "Loki".
 - [ ] Local STT with Traditional Chinese and mixed-language support.
 - [ ] Send final transcripts by default; send partials only for interruption.
@@ -77,12 +86,12 @@ The GUI belongs on each Edge. Loki Core sends semantic state; the Edge renders i
 ### GUI foundation
 
 - [ ] Choose renderer after a small prototype comparison: Unity, Godot, or web-based transparent overlay.
-- [ ] Transparent always-on-top desktop window.
-- [ ] Click-through and interactive modes.
+- [x] Transparent always-on-top desktop window.
+- [x] Click-through and interactive modes.
 - [ ] Multiple monitor and DPI scaling support.
-- [ ] System tray controls.
-- [ ] OBS-friendly capture mode.
-- [ ] Text chat panel and speech subtitles.
+- [x] System tray controls.
+- [x] OBS-friendly capture mode.
+- [x] Text chat panel and speech subtitles.
 - [ ] Connection, listening, thinking, speaking, and error indicators.
 
 ### Expressions and actions
@@ -90,7 +99,7 @@ The GUI belongs on each Edge. Loki Core sends semantic state; the Edge renders i
 - [ ] Define neutral, happy, amused, mischievous, annoyed, confused, worried, tired, and thinking expressions.
 - [ ] Define idle, listening, thinking, speaking, interrupting, greeting, teasing, and error animations.
 - [ ] Add blinking, breathing, gaze, and idle motion.
-- [ ] Add mouth movement driven by local TTS audio amplitude or phoneme timing.
+- [x] Add mouth movement driven by local TTS audio amplitude or phoneme timing.
 - [ ] Add head and body gestures selected from semantic action tags.
 - [ ] Add animation priority and interruption rules.
 - [ ] Prevent repetitive or constant motion.
@@ -121,18 +130,18 @@ Example future event:
 
 ## Later Core milestones
 
-- [ ] In-process asynchronous Event Bus.
-- [ ] Attention Manager.
+- [x] In-process asynchronous Event Bus.
+- [x] Attention Manager.
 - [ ] Personality state separated from prompt text.
-- [ ] Mood and drives with bounded state transitions.
+- [x] Mood and drives with bounded state transitions.
 - [ ] Episodic memory.
 - [ ] Semantic memory and pgvector only after retrieval requirements are measured.
 - [ ] Tool router and capability-aware device selection.
 - [ ] Server policy plus final Edge ACL for every tool.
-- [ ] Scheduler and autonomy loop.
-- [ ] OBS control on the streaming Edge.
+- [x] Scheduler and autonomy loop.
+- [x] OBS control on the streaming Edge.
 - [ ] Twitch and YouTube chat aggregation on Core.
-- [ ] Edge screenshot crop/change detection with Core-side vision inference.
+- [x] Edge screenshot crop/change detection with Core-side vision inference.
 - [ ] TLS and secure remote access after LAN behavior is stable.
 
 ## Recommended implementation order

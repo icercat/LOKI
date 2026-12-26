@@ -25,6 +25,41 @@ use crate::{
     watch,
 };
 
+#[derive(Default)]
+pub struct LocalEar(Mutex<Option<std::sync::Arc<dyn loki_core::slots::Transcriber>>>);
+
+/// Use only the bundled transcriber for wake detection, even on a remote client.
+#[tauri::command]
+pub async fn local_transcript(
+    window: tauri::WebviewWindow,
+    ear: State<'_, LocalEar>,
+    audio: String,
+) -> Result<String, String> {
+    if window.label() != "main" || audio.len() > 2_700_000 {
+        return Err("無法讀取這段錄音".into());
+    }
+    let bytes = STANDARD.decode(audio).map_err(|_| "錄音格式錯誤")?;
+    let mut active = ear.0.lock().await;
+    if active.is_none() {
+        let table = toml::Table::from_iter([("kind".to_owned(), "built_in".into())]);
+        *active = loki_providers::build_hearing(&table, &|_| None).map_err(|e| e.message)?;
+    }
+    let local = active.as_ref().ok_or("請先安裝內建聽寫")?;
+    local
+        .transcribe(loki_core::slots::Recording {
+            audio: bytes,
+            media_type: "audio/wav".into(),
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn release_local_ear(ear: State<'_, LocalEar>) -> Result<(), String> {
+    ear.0.lock().await.take();
+    Ok(())
+}
+
 type Shared<'a> = State<'a, Mutex<Shell>>;
 
 #[tauri::command]
@@ -281,6 +316,7 @@ pub async fn examine_reviewer(shell: Shared<'_>) -> Result<Examined, String> {
 const THEME_CHANGED: &str = "theme-changed";
 
 pub fn announce_theme(app: &AppHandle) {
+    crate::character_icon::refresh(app);
     if let Err(error) = app.emit(THEME_CHANGED, ()) {
         tracing::warn!(%error, "a window missed the new theme");
     }
@@ -341,7 +377,11 @@ pub async fn save_theme(shell: Shared<'_>, draft: Draft) -> Result<Theme, String
 
 /// The picture is the request's body; its theme is in a header.
 #[tauri::command]
-pub async fn import_sheet(shell: Shared<'_>, request: Request<'_>) -> Result<Theme, String> {
+pub async fn import_sheet(
+    app: AppHandle,
+    shell: Shared<'_>,
+    request: Request<'_>,
+) -> Result<Theme, String> {
     let tauri::ipc::InvokeBody::Raw(picture) = request.body() else {
         return Err("沒有收到圖片".into());
     };
@@ -353,9 +393,15 @@ pub async fn import_sheet(shell: Shared<'_>, request: Request<'_>) -> Result<The
     let data_dir = shell.lock().await.data_dir.clone();
     let (id, picture) = (id.to_owned(), picture.clone());
     // A second or two of work that nobody else should wait for.
-    tauri::async_runtime::spawn_blocking(move || Themes::new(&data_dir).import_sheet(&id, &picture))
-        .await
-        .map_err(|error| error.to_string())?
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        Themes::new(&data_dir).import_sheet(&id, &picture)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    if shell.lock().await.theme()?.id == saved.id {
+        announce_theme(&app);
+    }
+    Ok(saved)
 }
 
 #[tauri::command]

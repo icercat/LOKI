@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod avatar;
+mod character_icon;
 mod commands;
 mod files;
 mod helpers;
@@ -13,6 +14,7 @@ mod pet;
 mod place;
 mod prefs;
 mod quick;
+mod startup;
 use loki_server::forms::running;
 mod screen;
 mod search;
@@ -117,7 +119,11 @@ fn main() {
                 .or_else(loki_server::default_data_dir)
                 .ok_or("this system has no folder for app data")?;
             app.manage(telemetry::Usage::new(data_dir.clone()));
-            let shell = Shell::new(data_dir);
+            let mut shell = Shell::new(data_dir);
+            let only_avatar = startup::avatar_only(std::env::args_os().skip(1));
+            if only_avatar {
+                shell.show_for_login();
+            }
             let prefs = shell.avatar();
             let shortcut = shell.shortcut().to_owned();
             let restart = shell.restart_signal.clone();
@@ -142,6 +148,12 @@ fn main() {
             app.manage(helpers::Downloads::default());
             app.manage(pet::Easel::default());
             app.manage(quick::Quick::default());
+            app.manage(commands::LocalEar::default());
+            if let Err(error) = startup::tray(app.handle()) {
+                tracing::warn!(%error, "the tray is unavailable");
+            }
+            app.manage(character_icon::Icons::default());
+            character_icon::refresh(app.handle());
             quick::start(app.handle(), &shortcut);
             tauri::async_runtime::spawn(watch::run(app.handle().clone()));
             tauri::async_runtime::spawn(telemetry::run(app.handle().clone()));
@@ -149,12 +161,61 @@ fn main() {
                 // The app is still of use without its avatar.
                 if let Err(error) = avatar::show(app.handle(), prefs) {
                     tracing::error!(%error, "the avatar could not appear");
+                    open_main(app.handle());
                 }
+            }
+            if !only_avatar {
+                open_main(app.handle());
             }
             Ok(())
         })
         .on_menu_event(|app, event| match event.id().as_ref() {
             avatar::OPEN => open_main(app),
+            "tray-quick" => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if quick::open_quick(handle.clone()).await.is_err() {
+                        open_main(&handle);
+                    }
+                });
+            }
+            "tray-obs" => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(problem) = avatar::studio(&handle) {
+                        tracing::warn!(%problem, "OBS window could not be toggled");
+                    }
+                });
+            }
+            "tray-avatar" => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let shell = handle.state::<Mutex<Shell>>();
+                    let now = shell.lock().await.avatar();
+                    let shown = avatar::window(&handle).is_none();
+                    if let Err(problem) = commands::set_avatar(
+                        handle.clone(),
+                        shell,
+                        shown,
+                        now.size,
+                        now.roams,
+                        None,
+                    )
+                    .await
+                    {
+                        tracing::warn!(%problem, "avatar visibility could not change");
+                        open_main(&handle);
+                    }
+                });
+            }
+            "tray-pass" => {
+                let _ = startup::avatar_passthrough(app.clone(), true);
+            }
+            "tray-interact" => {
+                if let Some(window) = avatar::window(app) {
+                    let _ = window.set_ignore_cursor_events(false);
+                }
+            }
             avatar::HIDE => hide_avatar(app),
             avatar::WATCH => toggle_watch(app),
             avatar::ROAM => toggle_avatar(app, false),
@@ -177,6 +238,9 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            startup::avatar_passthrough,
+            startup::startup_mode,
+            startup::set_startup,
             commands::session,
             commands::server_command,
             nearby::find_hosts,
@@ -191,6 +255,8 @@ fn main() {
             commands::open_data_folder,
             commands::apply_memory,
             commands::apply_voice,
+            commands::local_transcript,
+            commands::release_local_ear,
             commands::speak_local,
             commands::preview_local_voice,
             commands::local_vram,

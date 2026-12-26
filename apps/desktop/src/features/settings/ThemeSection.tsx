@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { type CSSProperties, useCallback, useEffect, useState } from "react";
 import { type AvatarSettings, type Session, isDesktop, onAvatarChanged, previewPrank, setAvatar } from "../../lib/platform";
 import {
@@ -75,6 +76,9 @@ export function ThemeSection({ avatar, onApplied }: Props) {
                 }}
               >
                 <Preview theme={theme} />
+                {theme.id === "loki-classic" && (
+                  <span className="setting-note">thanks for the tokens from SUKO</span>
+                )}
                 <span className="theme-name">
                   {theme.name}
                   {theme.id === current.id && <Icon name="check" size={16} />}
@@ -199,6 +203,20 @@ function AvatarSettingsRows({ saved }: { saved: AvatarSettings }) {
             <button type="button" className="switch" role="switch"
               aria-checked={!!avatar.pranks} aria-labelledby="avatar-pranks"
               onClick={() => void change({ ...avatar, pranks: !avatar.pranks })} />
+          </div>
+        )}
+        {avatar.shown && (
+          <div className="setting-row">
+            <div>
+              <p className="setting-name">滑鼠穿透</p>
+              <p className="setting-note">使用系統匣的「恢復角色互動」可重新拖曳與點擊。</p>
+            </div>
+            {[true, false].map((enabled) => (
+              <button type="button" key={String(enabled)} className="button button-small"
+                onClick={() => void invoke("avatar_passthrough", { enabled }).catch((e) => setProblem(String(e)))}>
+                {enabled ? "穿透" : "互動"}
+              </button>
+            ))}
           </div>
         )}
         {avatar.shown && (

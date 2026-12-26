@@ -1,6 +1,7 @@
 //! Hosts Loki over WebSocket. A library, so the desktop app can run the same
 //! host in-process that `loki-server` runs on its own.
 
+pub mod audience;
 mod config;
 mod control;
 mod discovery;

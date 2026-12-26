@@ -1,3 +1,5 @@
+import { expressionOf, type CompanionEvent } from "../lib/companion";
+import { audioOutput, deviceVoiceList, useAudio } from "./audioOptions";
 import { create } from "zustand";
 import { plainText } from "../genui/parse";
 import { isDesktop, loadSettings, noteUsage, onLooked, speakLocal, type VoiceSettings } from "../lib/platform";
@@ -29,7 +31,8 @@ export const useSpeech = create<SpeechState>(() => ({
 
 export function localVoiceChanged(voice: VoiceSettings): void {
   stopReading();
-  useSpeech.setState({ voice, canSpeak: voice.kind !== "off" });
+  clips.clear();
+  useSpeech.setState({ voice, canSpeak: voice.kind !== "off" || useAudio.getState().system });
 }
 
 interface Reading {
@@ -60,8 +63,8 @@ export function stopReading(): void {
 /** A browser tab uses only voices the operating system marks as local. */
 function browserVoice(): SpeechSynthesisVoice | undefined {
   if (!window.speechSynthesis) return undefined;
-  const voices = window.speechSynthesis.getVoices().filter((voice) => voice.localService);
-  return voices.find((voice) => /^zh[-_]TW/i.test(voice.lang)) ??
+  const voices = deviceVoiceList();
+  return voices.find((v) => v.voiceURI === useAudio.getState().voice) ?? voices.find((voice) => /^zh[-_]TW/i.test(voice.lang)) ??
     voices.find((voice) => /^zh/i.test(voice.lang)) ?? voices[0];
 }
 
@@ -71,23 +74,88 @@ export function soundOf({ audio, media_type }: { audio: string; media_type: stri
   return new Blob([bytes], { type: media_type });
 }
 
-async function fetchSpeech(text: string): Promise<Blob | SpeechSynthesisUtterance> {
-  if (!isDesktop) {
-    const voice = browserVoice();
-    if (!voice) throw new Error("沒有本機語音");
-    const phrase = new SpeechSynthesisUtterance(text);
-    phrase.voice = voice;
-    phrase.lang = voice.lang;
-    return phrase;
-  }
-  const begun = performance.now();
-  const answer = await speakLocal(text);
-  noteUsage({ kind: "speech", ms: Math.round(performance.now() - begun) });
-  return soundOf(answer);
+const clips = new Map<string, Blob>();
+export const synthesisMs: number[] = [];
+useAudio.subscribe((next, before) => {
+  if (next.system === before.system && next.voice === before.voice) return;
+  stopReading();
+  useSpeech.setState({ canSpeak: next.system || !!useSpeech.getState().voice && useSpeech.getState().voice?.kind !== "off" });
+});
+
+function systemPhrase(text: string): SpeechSynthesisUtterance {
+  const voice = browserVoice();
+  if (!voice) throw new Error("沒有本機語音");
+  const phrase = new SpeechSynthesisUtterance(text);
+  const { rate, volume, pitch, mood } = useAudio.getState();
+  phrase.voice = voice;
+  phrase.lang = voice.lang;
+  phrase.rate = rate * (mood === "calm" ? 0.9 : mood === "bright" ? 1.1 : 1);
+  phrase.volume = volume;
+  phrase.pitch = Math.min(2, pitch * (mood === "emphatic" ? 1.15 : mood === "calm" ? 0.9 : 1));
+  return phrase;
 }
 
-async function play(current: Reading, sound: Blob | SpeechSynthesisUtterance): Promise<void> {
+async function fetchSpeech(text: string): Promise<Blob | SpeechSynthesisUtterance> {
+  if (!isDesktop || useAudio.getState().system) return systemPhrase(text);
+  const source = useSpeech.getState().voice;
+  const cacheable = text.length <= 40 && useSpeech.getState().voice?.kind === "built_in";
+  const cached = cacheable && clips.get(text);
+  if (cached) return cached;
+  const begun = performance.now();
+  try {
+    const answer = await speakLocal(text);
+    const ms = Math.round(performance.now() - begun);
+    noteUsage({ kind: "speech", ms });
+    synthesisMs.push(ms);
+    if (synthesisMs.length > 30) synthesisMs.shift();
+    const blob = soundOf(answer);
+    if (cacheable && source === useSpeech.getState().voice && blob.size <= 512_000) {
+      if (clips.size >= 20) clips.delete(clips.keys().next().value!);
+      clips.set(text, blob);
+    }
+    return blob;
+  } catch (error) {
+    if (!browserVoice()) throw error;
+    return systemPhrase(text);
+  }
+}
+
+let bus: BroadcastChannel | undefined;
+let startedAudio: AudioContext | undefined;
+function animate(sound: HTMLAudioElement | undefined, text: string) {
+  if (!isDesktop || typeof BroadcastChannel === "undefined") return () => {};
+  bus ??= new BroadcastChannel("loki-character-speech");
+  let node: AnalyserNode | undefined;
+  if (sound && !useAudio.getState().output && typeof AudioContext !== "undefined") {
+    try {
+      startedAudio ??= new AudioContext();
+      if (startedAudio.state === "running") {
+        node = startedAudio.createAnalyser();
+        node.fftSize = 256;
+        startedAudio.createMediaElementSource(sound).connect(node).connect(startedAudio.destination);
+      }
+    } catch { /* Keep the character's talking animation. */ }
+  }
+  const samples = new Float32Array(256);
+  const { rate: speed, volume: intensity } = useAudio.getState();
+  const event: CompanionEvent = { type: "speech.say", text, emotion: expressionOf(text), speed, intensity };
+  const update = () => {
+    node?.getFloatTimeDomainData(samples);
+    const energy = Math.min(1, Math.sqrt(samples.reduce((n, v) => n + v * v, 0) / samples.length) * 5);
+    bus?.postMessage({ ...event, energy });
+  };
+  update();
+  const timer = setInterval(update, node ? 85 : 900);
+  return () => {
+    clearInterval(timer);
+    node?.disconnect();
+    bus?.postMessage(null);
+  };
+}
+
+async function play(current: Reading, sound: Blob | SpeechSynthesisUtterance, text: string): Promise<void> {
   if (!(sound instanceof Blob)) {
+    const finish = animate(undefined, text);
     try {
       await new Promise<void>((resolve, reject) => {
         current.cancelSystem = () => {
@@ -99,6 +167,7 @@ async function play(current: Reading, sound: Blob | SpeechSynthesisUtterance): P
         window.speechSynthesis.speak(sound);
       });
     } finally {
+      finish();
       delete current.cancelSystem;
     }
     return;
@@ -106,13 +175,18 @@ async function play(current: Reading, sound: Blob | SpeechSynthesisUtterance): P
   const url = URL.createObjectURL(sound);
   const audio = new Audio(url);
   current.audio = audio;
+  let finish: () => void = () => {};
   try {
+    await audioOutput(audio);
+    if (current.isStopped) return;
+    finish = animate(audio, text);
     await new Promise<void>((resolve, reject) => {
-      audio.onended = () => resolve();
+      audio.addEventListener("ended", () => resolve(), { once: true });
       audio.onerror = () => reject(new Error("the sound could not be played"));
       audio.play().catch(reject);
     });
   } finally {
+    finish();
     URL.revokeObjectURL(url);
   }
 }
@@ -126,7 +200,7 @@ function say(current: Reading, sentence: string): void {
   sound.catch(() => undefined);
   current.played = current.played.then(async () => {
     const ready = await sound;
-    if (ready && !current.isStopped) await play(current, ready);
+    if (ready && !current.isStopped) await play(current, ready, sentence);
   });
   current.played.catch(() => {
     if (current.isStopped) return;

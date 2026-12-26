@@ -1,0 +1,68 @@
+{
+  "name": "Loki · 經典",
+  "appearance": "a small round chibi trickster imp. The body is one smooth ink-black (#111317) rounded blob with two tiny stub arms and two tiny stub feet, two large smooth crescent horns in warm yellow (#FFD84D) curving up from the head, two simple white oval eyes with no pupils, a small white mouth",
+  "voice": "可愛的卡通角色聲音，台灣口音，音調偏高，活潑有精神",
+  "colors": {
+    "light": {
+      "accent": "#ffd84d",
+      "ground": "#ffffff",
+      "ink": "#0b0d10"
+    },
+    "dark": {
+      "accent": "#ffd84d",
+      "ground": "#0d0f12",
+      "ink": "#f3f4f6"
+    }
+  },
+  "avatar": {
+    "image": "sheet.png",
+    "frame": {
+      "width": 384,
+      "height": 410
+    },
+    "actions": {
+      "idle": {
+        "row": 0,
+        "frames": 4,
+        "fps": 2,
+        "loop": true
+      },
+      "thinking": {
+        "row": 1,
+        "frames": 4,
+        "fps": 3,
+        "loop": true
+      },
+      "talking": {
+        "row": 2,
+        "frames": 4,
+        "fps": 7,
+        "loop": true
+      },
+      "working": {
+        "row": 3,
+        "frames": 4,
+        "fps": 5,
+        "loop": true
+      },
+      "asking": {
+        "row": 4,
+        "frames": 4,
+        "fps": 4,
+        "loop": true
+      },
+      "happy": {
+        "row": 5,
+        "frames": 4,
+        "fps": 6,
+        "loop": false
+      },
+      "sad": {
+        "row": 6,
+        "frames": 4,
+        "fps": 4,
+        "loop": false
+      }
+    }
+  }
+}

@@ -74,6 +74,7 @@ struct Errand {
 
 #[derive(Default)]
 struct Seen {
+    attention: loki_core::attention::Attention,
     look: Option<Look>,
     source: Option<WatchPrefs>,
     sketch: Option<Sketch>,
@@ -155,7 +156,21 @@ async fn look(app: &AppHandle, is_asked_for: bool) -> Look {
     if !is_allowed(app, is_asked_for).await {
         outcome = Outcome::Quiet;
     }
+    // Do not repeat a recent line even if punctuation changed.
+    if let Outcome::Said(text) = &outcome {
+        let clean = |line: &str| {
+            line.chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect::<String>()
+        };
+        let key = clean(text);
+        if key.is_empty() || seen.said.iter().any(|previous| clean(previous) == key) {
+            outcome = Outcome::Quiet;
+        }
+    }
     if let Outcome::Said(remark) = &outcome {
+        seen.attention.reacted(Instant::now());
         seen.said.push_back(remark.clone());
         if seen.said.len() > REMEMBERED {
             seen.said.pop_front();
@@ -269,6 +284,7 @@ async fn glance(app: &AppHandle, seen: &mut Seen, is_asked_for: bool) -> (Option
         .as_ref()
         .is_some_and(|sketch| sketch.is_like(&shot.sketch));
     if is_same && !is_asked_for {
+        seen.attention.unchanged();
         return (None, Outcome::Unchanged);
     }
     if !is_allowed(app, is_asked_for).await {
@@ -277,6 +293,9 @@ async fn glance(app: &AppHandle, seen: &mut Seen, is_asked_for: bool) -> (Option
     if !still_current(app, &prefs).await {
         return (None, Outcome::Quiet);
     }
+    let commentary = seen
+        .attention
+        .choose(&prefs.commentary, prefs.game, Instant::now());
     let encoded = STANDARD.encode(&shot.jpeg);
     let picture = format!("data:image/jpeg;base64,{encoded}");
     let said = seen.said.iter().cloned().collect();
@@ -284,9 +303,10 @@ async fn glance(app: &AppHandle, seen: &mut Seen, is_asked_for: bool) -> (Option
     let answer = match viewer {
         Viewer::Here(onlooker) => {
             let glimpse = Glimpse {
+                audience: prefs.game.then(loki_server::audience::live).flatten(),
                 jpeg: shot.jpeg,
                 said,
-                commentary: prefs.commentary.clone(),
+                commentary: commentary.clone(),
                 game: prefs.game,
             };
             let remark = onlooker.remark(&glimpse).await;
@@ -302,7 +322,7 @@ async fn glance(app: &AppHandle, seen: &mut Seen, is_asked_for: bool) -> (Option
                 url,
                 picture: encoded,
                 said,
-                commentary: prefs.commentary.clone(),
+                commentary,
                 game: prefs.game,
                 model,
                 service: (!is_asked_for).then_some(service),

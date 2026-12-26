@@ -1,6 +1,7 @@
 //! Loki's core: the swappable slots, the turn pipeline, the trace and the storage interface.
 //! Knows nothing about model vendors, databases or network frameworks.
 
+pub mod attention;
 mod components;
 mod dream;
 pub mod engine;

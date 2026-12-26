@@ -200,6 +200,7 @@ async fn look(state: &HostState, config: &HostConfig, value: Value) -> Result<Va
     .map_err(|error| format!("設定不正確：{}", error.message))?
     .ok_or("模擬模型看不到畫面，請先連接真正的模型")?;
     let glimpse = Glimpse {
+        audience: request.game.then(crate::audience::live).flatten(),
         commentary: request.commentary,
         game: request.game,
         jpeg,

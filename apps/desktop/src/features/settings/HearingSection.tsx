@@ -1,3 +1,4 @@
+import { DeviceAudio } from "./DeviceAudio";
 import { useHostForms, useRemoteForms } from "./HostForms";
 import { useState } from "react";
 import { type HearingSettings, type Session } from "../../lib/platform";
@@ -108,6 +109,7 @@ export function HearingSection({ saved, onApplied }: Props) {
           />
         )}
       </form>
+      <DeviceAudio microphone />
     </section>
   );
 }

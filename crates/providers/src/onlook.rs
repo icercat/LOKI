@@ -90,8 +90,15 @@ pub(crate) fn rules(personality: &str) -> String {
 pub(crate) fn question_about(glimpse: &Glimpse) -> String {
     let mut ask = String::from("How much is it worth, and what would you say?");
     use loki_core::slots::Commentary;
+    if let Some(stats) = &glimpse.audience {
+        ask.push('\n');
+        ask.push_str(stats);
+    }
     if glimpse.game {
         ask.push_str("\nThree game frames run top to bottom, oldest to newest. React to a visible change, a close call, a win or a mistake. Skip menus and loading. Never invent what happened between frames.");
+    }
+    if glimpse.commentary.len() > 1 {
+        ask.push_str("\nThe first approach is currently preferred if it fits the moment.");
     }
     if !glimpse.commentary.is_empty() {
         ask.push_str("\nPick just one of these approaches that best fits the screen. Vary your approach across remarks. Stay quiet when unsure.");
@@ -263,6 +270,7 @@ mod tests {
     #[test]
     fn a_game_has_ordered_frames_and_the_selected_voice() {
         let mut glimpse = Glimpse {
+            audience: None,
             commentary: vec![
                 loki_core::slots::Commentary::Roast,
                 loki_core::slots::Commentary::Helpful,
