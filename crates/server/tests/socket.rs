@@ -254,6 +254,10 @@ mod prompt_sync {
     const FILES: [&str; 2] = ["personality.md", "system_prompt.md"];
 
     async fn configured(path: &Path, owner: Option<String>) -> (Host, Client) {
+        // macOS can put temporary folders under the /var symlink. Resolve the
+        // trusted fixture root before the host checks for linked prompt paths.
+        let root = path.canonicalize().unwrap();
+        let path = root.as_path();
         for (file, text) in FILES.into_iter().zip(SERVER) {
             fs::write(path.join(file), text).unwrap();
         }

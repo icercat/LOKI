@@ -47,6 +47,7 @@ $icon = Start-Process $tray -PassThru
 Wait-Status "running: yes"
 $second = Start-Process $tray -PassThru
 if (-not $second.WaitForExit(15000)) { throw "There are two icons" }
+if ($second.ExitCode -ne 0) { throw "The second tray process failed with code $($second.ExitCode)" }
 Start-Sleep 3
 ./.github/screenshot.ps1 target/loki-tray.png
 & $server stop
@@ -56,6 +57,7 @@ if ((& $server status) -notcontains "running: no") { throw "It started again alt
 
 # The service
 & $server service install --listen 0.0.0.0:8799
+Wait-Status "address: 0.0.0.0:8799"
 if ((Invoke-RestMethod http://127.0.0.1:8799/health) -ne "ok") { throw "It does not answer" }
 if (-not $icon.WaitForExit(5000)) { throw "The icon from before is still there" }
 Get-Process loki-server | Format-Table Id, SessionId, Path
@@ -66,13 +68,15 @@ foreach ($protocol in "TCP", "UDP") {
 }
 Get-ItemPropertyValue $runKey -Name Loki
 if (-not (Test-Path (Join-Path $installed "loki-tray.exe"))) { throw "The icon was not installed" }
-& $server device add laptop
+# Device creation prints a one-time token. Keep it out of the public log.
+& $server device add laptop | Out-Null
 if (-not (& $server device list | Select-String laptop)) { throw "The device is missing" }
 & $server restart
 Wait-Status "running: yes"
 
 # Installing again replaces the running one.
 & $server service install --listen 127.0.0.1:8799
+Wait-Status "address: 127.0.0.1:8799"
 if ((Invoke-RestMethod http://127.0.0.1:8799/health) -ne "ok") { throw "It does not answer any more" }
 Get-Content $log
 

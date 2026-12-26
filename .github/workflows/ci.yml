@@ -16,8 +16,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Both workflows share one repository-wide queue, including manual runs.
+  group: loki-ci-serial
+  queue: max
 
 env:
   # Nobody debugs here, and writing it down takes Windows longer than compiling.
@@ -25,44 +26,13 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  postgres:
-    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'full'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_PASSWORD: test
-        ports: ["5432:5432"]
-        options: --health-cmd pg_isready --health-interval 2s --health-retries 20
-    env:
-      LOKI_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
-    steps:
-      - uses: actions/checkout@v5
-      - run: rustup toolchain install 1.93.0 --profile minimal && rustup default 1.93.0
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p loki-stores -p loki-server --locked
-
-  docker:
-    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'full'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-      - run: docker compose up --build --detach --wait --wait-timeout 60
-      - run: docker compose exec -T loki loki-server device add laptop
-      - run: curl -fsS http://127.0.0.1:25654/health
-      - name: It ends when told to
-        run: |
-          time docker compose stop --timeout 10
-          docker compose logs
-          test "$(docker inspect --format '{{.State.ExitCode}}' "$(docker compose ps --all --quiet loki)")" = 0
-
+  # Keep the checks independent on failure or a skipped scope. Run just one
+  # matrix leg and one job at a time, without stopping later checks on failure.
   test:
     if: github.event_name != 'workflow_dispatch' || inputs.scope == 'full'
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -72,6 +42,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v6
         with:
           version: 10
@@ -95,11 +67,54 @@ jobs:
       - name: Build the app
         if: runner.os != 'Windows'
         working-directory: apps/desktop
-        run: pnpm tauri build --no-bundle
+        run: pnpm tauri build --no-bundle -- --locked
 
-  # Beside the tests and not after them, because Windows is slow to build on.
+  postgres:
+    needs: test
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.scope == 'full') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 20
+    env:
+      LOKI_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.93.0 --profile minimal && rustup default 1.93.0
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p loki-stores -p loki-server --locked
+
+  docker:
+    needs: postgres
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.scope == 'full') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: docker compose up --build --detach --wait --wait-timeout 60
+      - name: Pair a test device without logging its token
+        run: |
+          docker compose exec -T loki loki-server device add laptop > /dev/null
+          docker compose exec -T loki loki-server device list | grep -wq laptop
+      - run: curl -fsS http://127.0.0.1:25654/health
+      - name: It ends when told to
+        run: |
+          time docker compose stop --timeout 10
+          docker compose logs
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$(docker compose ps --all --quiet loki)")" = 0
+
   installer:
-    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'full' || inputs.scope == 'windows' || inputs.scope == 'installer'
+    needs: docker
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.scope == 'full' || inputs.scope == 'windows' || inputs.scope == 'installer') }}
     runs-on: windows-latest
     timeout-minutes: 40
     defaults:
@@ -107,6 +122,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v6
         with:
           version: 10
@@ -121,12 +138,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build the installer
         working-directory: apps/desktop
-        run: pnpm tauri build --bundles nsis
+        run: pnpm tauri build --bundles nsis -- --locked
       - name: Install and open it
         shell: pwsh
         run: ./.github/try-installer.ps1
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
         with:
           name: loki-windows
           path: |
@@ -136,7 +152,8 @@ jobs:
           retention-days: 30
 
   server:
-    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'full' || inputs.scope == 'windows' || inputs.scope == 'server'
+    needs: installer
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.scope == 'full' || inputs.scope == 'windows' || inputs.scope == 'server') }}
     runs-on: windows-latest
     timeout-minutes: 40
     defaults:
@@ -144,6 +161,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - run: rustup toolchain install 1.93.0 --profile minimal && rustup default 1.93.0
       - uses: Swatinem/rust-cache@v2
         with:
@@ -153,13 +172,16 @@ jobs:
       - name: Run it, its icon in the taskbar and its service
         shell: pwsh
         run: ./.github/try-server.ps1
+      - name: Include the same audio notices as the release ZIP
+        shell: pwsh
+        run: Copy-Item -LiteralPath apps/desktop/src-tauri/AUDIO-NOTICES.txt -Destination target/release/
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
         with:
           name: loki-server-windows
           path: |
             target/release/loki-server.exe
             target/release/loki-tray.exe
+            target/release/AUDIO-NOTICES.txt
           if-no-files-found: error
           retention-days: 30
       - uses: actions/upload-artifact@v7

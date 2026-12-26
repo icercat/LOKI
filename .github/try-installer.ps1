@@ -3,9 +3,14 @@
 $ErrorActionPreference = "Stop"
 
 $setup = Get-Item target/release/bundle/nsis/*-setup.exe
-Start-Process $setup -ArgumentList "/S" -Wait
+$install = Start-Process $setup -ArgumentList "/S" -Wait -PassThru
+if ($install.ExitCode -ne 0) { throw "Installer failed with code $($install.ExitCode)" }
 $exe = Get-ChildItem "$env:LOCALAPPDATA\Loki" -Filter *.exe | Where-Object Name -ne "uninstall.exe"
-Write-Host "Installed $($exe.FullName)"
+$expected = (Get-Content -Raw -LiteralPath apps/desktop/package.json | ConvertFrom-Json).version
+if ($setup.VersionInfo.ProductVersion -ne $expected -or $exe.VersionInfo.ProductVersion -ne $expected) {
+    throw "Expected installer and installed app version $expected"
+}
+Write-Host "Installed $($exe.FullName) ($expected)"
 
 $env:LOKI_DATA_DIR = Join-Path $env:RUNNER_TEMP "loki-data"
 $app = Start-Process $exe.FullName -PassThru
