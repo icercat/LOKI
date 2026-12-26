@@ -404,7 +404,7 @@ mod tests {
         let themes = Themes::new(folder.path());
         built_in_manifest().check().unwrap();
         let theme = themes.get(BUILT_IN).unwrap();
-        assert!(theme.avatar_prompt.contains("trickster imp"));
+        assert!(theme.avatar_prompt.contains("cyber fox"));
         assert!(!theme.avatar_prompt.contains(APPEARANCE_MARK));
         assert!(themes.save(draft(Some(BUILT_IN), "x")).is_err());
         assert!(themes.delete(BUILT_IN).is_err());

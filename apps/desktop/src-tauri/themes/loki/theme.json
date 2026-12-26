@@ -1,6 +1,6 @@
 {
   "name": "Loki",
-  "appearance": "a small round chibi trickster imp. The body is one smooth ink-black (#111317) rounded blob with two tiny stub arms and two tiny stub feet, two large smooth crescent horns in warm yellow (#FFD84D) curving up from the head, two simple white oval eyes with no pupils, a small white mouth",
+  "appearance": "A cute chibi mascot of a small cyber fox, full body, front view, standing, two heads tall with an oversized round head and a tiny plump body. Soft fluffy ink-black fur with a subtle midnight-blue sheen, silver-white muzzle and chest fluff. Large pointed fox ears with icy-blue inner fur, two small smooth curved golden horns between the ears. Big oval amber-gold eyes with crescent-moon highlights, one eyelid slightly lowered, a smug little smirk showing one tiny fang, faint blush on the cheeks. One huge fluffy tail curling around its side, the tip fading into glowing ice-blue with delicate circuit-line patterns. Thin black collar with a small golden crescent moon pendant. Short stubby paws, one paw resting proudly on its chest. Mischievous, proud, secretly gentle personality. Clean vector mascot illustration, smooth bold outlines, soft cel shading, limited palette of black, gold, silver-white and ice blue, simple readable silhouette, centered, plain white background.",
   "voice": "可愛的卡通角色聲音，台灣口音，音調偏高，活潑有精神",
   "colors": {
     "light": {
@@ -21,47 +21,47 @@
       "height": 410
     },
     "actions": {
-      "idle": {
-        "row": 0,
-        "frames": 4,
-        "fps": 2,
-        "loop": true
-      },
-      "thinking": {
-        "row": 1,
-        "frames": 4,
-        "fps": 3,
-        "loop": true
-      },
-      "talking": {
-        "row": 2,
-        "frames": 4,
-        "fps": 7,
-        "loop": true
-      },
-      "working": {
-        "row": 3,
-        "frames": 4,
-        "fps": 5,
-        "loop": true
-      },
       "asking": {
         "row": 4,
         "frames": 4,
-        "fps": 4,
+        "fps": 4.0,
         "loop": true
       },
       "happy": {
         "row": 5,
         "frames": 4,
-        "fps": 6,
+        "fps": 6.0,
         "loop": false
+      },
+      "idle": {
+        "row": 0,
+        "frames": 4,
+        "fps": 2.0,
+        "loop": true
       },
       "sad": {
         "row": 6,
         "frames": 4,
-        "fps": 4,
+        "fps": 4.0,
         "loop": false
+      },
+      "talking": {
+        "row": 2,
+        "frames": 4,
+        "fps": 7.0,
+        "loop": true
+      },
+      "thinking": {
+        "row": 1,
+        "frames": 4,
+        "fps": 3.0,
+        "loop": true
+      },
+      "working": {
+        "row": 3,
+        "frames": 4,
+        "fps": 5.0,
+        "loop": true
       }
     }
   }
