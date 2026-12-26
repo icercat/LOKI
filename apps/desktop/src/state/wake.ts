@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
-import { openQuick } from "../lib/platform";
+import { finishQuickWake, openQuick } from "../lib/platform";
 import { nextWakeReply, wakeReplies } from "../lib/wakeReplies";
 import { encodeWav, SAMPLE_RATE, toBase64 } from "../lib/wav";
 import { useAudio } from "./audioOptions";
@@ -50,7 +50,7 @@ function chooseReply(): number {
 export function previewWake() {
   if (useHearing.getState().phase !== "idle" || useSpeech.getState().turnId) return;
   previousReply = chooseReply();
-  acknowledgeWake(previousReply, () => ping());
+  void acknowledgeWake(previousReply, () => ping());
 }
 
 export class VoiceGate {
@@ -125,6 +125,15 @@ async function begin() {
   const gate = new VoiceGate();
   let generation = 0;
   let retryUntil = 0;
+  let quickBusyUntil = 0;
+  const quickMic = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("loki-quick-mic");
+  if (quickMic) quickMic.onmessage = ({ data }) => {
+    // Only a short-lived busy signal crosses windows, never the recording.
+    quickBusyUntil = performance.now() + (data === true ? 3_000 : 800);
+    if (data === true) generation++;
+    gate.reset();
+    retryUntil = 0;
+  };
   const unsubscribeTraining = useWakeTraining.subscribe((next, before) => {
     if (next.training === before.training && next.enrolled === before.enrolled) return;
     // A clip begun before enrollment cannot become a sample or open Quick.
@@ -134,6 +143,7 @@ async function begin() {
     useWake.setState({ status: LISTENING });
   });
   close = () => {
+    quickMic?.close();
     unsubscribeTraining();
     cancelTraining();
     useWake.setState({ active: false, status: "", paused: false });
@@ -179,7 +189,8 @@ async function begin() {
     let busy = false;
     let pauseUntil = 0;
     let previous = performance.now();
-    const suppressed = () => window.speechSynthesis?.speaking || useSpeech.getState().turnId !== null || useHearing.getState().phase !== "idle";
+    const suppressed = () => performance.now() < quickBusyUntil || window.speechSynthesis?.speaking ||
+      useSpeech.getState().turnId !== null || useHearing.getState().phase !== "idle";
     useWake.setState({ active: true, status: LISTENING });
     audio.getAudioTracks()[0]?.addEventListener("ended", () => pause("麥克風已離線"));
     timer = window.setInterval(() => {
@@ -236,8 +247,9 @@ async function begin() {
           retryUntil = 0;
           pauseUntil = performance.now() + 3000;
           const reply = chooseReply();
+          let opening: string | null;
           try {
-            await openQuick(reply);
+            opening = await openQuick(reply);
           } catch {
             if (!done && current === generation) useWake.setState({ status: "聽到了，但快速對話開啟失敗。請稍等 3 秒再說一次。" });
             return;
@@ -245,7 +257,15 @@ async function begin() {
           if (done || current !== generation) return;
           previousReply = reply;
           useWake.setState({ status: `聽到了 · ${wakeReplies[reply]} 已開啟快速對話。` });
-          if (!suppressed()) acknowledgeWake(reply, () => ping(mic));
+          if (suppressed()) return;
+          const finished = await acknowledgeWake(reply, () => ping(mic));
+          if (!finished || !opening || done || current !== generation) return;
+          // Let the last speaker samples (including a 190 ms tone) drain.
+          await new Promise(resolve => window.setTimeout(resolve, 260));
+          if (done || current !== generation || suppressed()) return;
+          await finishQuickWake(opening).catch(() => {
+            if (!done) useWake.setState({ status: "聽到了，請按快速對話的麥克風說話。" });
+          });
         })
         .catch((error: unknown) => {
           if (done || current !== generation) return;

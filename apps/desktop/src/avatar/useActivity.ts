@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { type AvatarSettings, loadSession, loadSettings, onAvatarChanged } from "../lib/platform";
+import {
+  type AvatarSettings, type Look, loadSession, loadSettings, onAvatarChanged, onLooked, onWatchChanged,
+} from "../lib/platform";
 import { HostLink } from "../lib/socket";
 import { type Character, useTheme } from "../lib/theme";
 import { follow, QUIET } from "./activity";
@@ -72,4 +74,27 @@ export function useAvatar(): AvatarSettings {
     return () => void following.then((stop) => stop());
   }, []);
   return avatar;
+}
+
+/** The eye shows for as long as the character may look at the screen. */
+export function useWatch(): { isWatching: boolean; look: Look | null } {
+  const [isWatching, setWatching] = useState(false);
+  const [look, setLook] = useState<Look | null>(null);
+  useEffect(() => {
+    void loadSettings().then(({ watch }) => setWatching(watch.enabled));
+    const following = [
+      onWatchChanged(({ enabled }) => {
+        setWatching(enabled);
+        if (!enabled) setLook(null);
+      }),
+      onLooked((next) => {
+        // A quiet follow-up check must not cut short a visible remark.
+        if (next.outcome.kind === "said") setLook({ ...next, picture: null });
+      }),
+    ];
+    return () => {
+      for (const each of following) void each.then((stop) => stop());
+    };
+  }, []);
+  return { isWatching, look };
 }

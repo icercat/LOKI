@@ -60,7 +60,7 @@ export function DeviceAudio({ microphone = false, hasInstaller = false }: { micr
               {["麥克風", "Discord", "媒體", "系統音訊"].map((name) => <option key={name}>{name}</option>)}
             </select>
           </label>
-          <SwitchRow name="保留最近一段聽寫供核對" note="手動錄音的最後 20 秒僅留在本機記憶體 30 秒。喚醒詞錄音不保留。"
+          <SwitchRow name="保留最近一段聽寫供核對" note="只暫存手動錄音的最後 20 秒，30 秒後從本機記憶體清除。"
             isOn={audio.replay} isDisabled={false} onToggle={() => {
               eraseReplay();
               audioOptions({ replay: !audio.replay });
@@ -73,9 +73,9 @@ export function DeviceAudio({ microphone = false, hasInstaller = false }: { micr
             </div>
           )}
           <p className="setting-note">選擇虛擬音訊裝置可接收串流。來源標籤只標記錄音，不做聲紋比對。</p>
-          <SwitchRow name="在這台電腦聽寫" note="僅適用於手動錄音。要使用 ChatGPT 聽寫，請保持關閉。" isOn={audio.local}
+          <SwitchRow name="在這台電腦聽寫" note="手動聽寫和喚醒後的自動聽寫共用此設定。關閉時使用主機選定的聽寫服務。" isOn={audio.local}
             isDisabled={!ready && !audio.local} onToggle={() => audioOptions({ local: !audio.local })} />
-          <SwitchRow name="喂 Loki" note="說「喂，洛奇！」或「嘿 Loki」後稍停一下。Loki 會回應並開啟快速對話。待機錄音只在本機辨識，不傳給 ChatGPT 或伺服器。"
+          <SwitchRow name="喂 Loki" note="說「喂，洛奇！」或「嘿 Loki」後稍停一下。待機時只在本機辨識喚醒詞，錄音不會上傳。"
             isOn={audio.wake} isDisabled={!ready && !audio.wake} onToggle={() => audioOptions({ wake: !audio.wake })} />
           {!hasInstaller && <LocalHearingDownload />}
           {status && !(ready && status.includes(MISSING_EAR)) && <p role="status" className="setting-note">{status}</p>}
@@ -83,6 +83,7 @@ export function DeviceAudio({ microphone = false, hasInstaller = false }: { micr
             <button type="button" className="button button-small" onClick={retryWake}>重新啟動語音喚醒</button>
           )}
           <WakeOptions />
+          <p className="setting-note">手動聽寫的操作不變，仍可使用麥克風按鈕或按住快捷鍵說話。</p>
           <label className="field">
             <span className="field-label">語音偵測門檻 · {Math.round(audio.threshold * 1000) / 10}%</span>
             <input type="range" min="0.005" max="0.12" step="0.005" value={audio.threshold}

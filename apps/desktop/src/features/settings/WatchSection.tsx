@@ -5,7 +5,6 @@ import {
   type Look,
   lookNow,
   onLooked,
-  onWatchChanged,
   type Settings,
   setWatch,
   type Commentary,
@@ -133,6 +132,8 @@ function outcomeOf({ outcome, debug }: Look): string {
 
 export function WatchSection({ values }: { values: Settings }) {
   const [windows, setWindows] = useState<Awaited<ReturnType<typeof gameWindows>>>([]);
+  const [choosing, setChoosing] = useState(false);
+  const [choice, setChoice] = useState("");
   const [watch, setSaved] = useState(values.watch);
   const [model, setModel] = useState(values.watch.model);
   const [look, setLook] = useState<Look | null>(null);
@@ -165,16 +166,13 @@ export function WatchSection({ values }: { values: Settings }) {
   const isOnHere = ({ enabled, service, host, local_vision }: WatchSettings) =>
     enabled && (local_vision === true || !isRemote || (service === receiving.service && host === receiving.host));
   const isOn = isOnHere(watch);
+  const needsWindow = !isOn && watch.game && !watch.target;
+  const canEnable = local || canUseHost;
 
   useEffect(() => {
     void loadLastLook().then(showLatest);
-    const following = [onLooked(showLatest), onWatchChanged((saved) => {
-        latest.current = saved;
-        setSaved(saved);
-      })];
-    return () => {
-      for (const each of following) void each.then((stop) => stop());
-    };
+    const following = onLooked(showLatest);
+    return () => void following.then(stop => stop());
   }, []);
 
   const attempt = async (action: () => Promise<void>) => {
@@ -189,11 +187,24 @@ export function WatchSection({ values }: { values: Settings }) {
   // must build on the first before it is saved.
   const latest = useRef(watch);
   const saving = useRef(Promise.resolve());
+  useEffect(() => {
+    latest.current = values.watch;
+    setSaved(values.watch);
+  }, [values.watch]);
   const change = (next: Partial<WatchSettings>) => {
     const { current } = latest;
     latest.current = { ...current, ...receiving, enabled: isOnHere(current), ...next };
     const snapshot = latest.current;
-    saving.current = saving.current.then(() => attempt(async () => setSaved(await setWatch(snapshot))));
+    saving.current = saving.current.then(() => attempt(async () => {
+      try {
+        const saved = await setWatch(snapshot);
+        if (latest.current === snapshot) latest.current = saved;
+        setSaved(saved);
+      } catch (error) {
+        if (latest.current === snapshot) latest.current = current;
+        throw error;
+      }
+    }));
     return saving.current;
   };
   const styles = watch.commentary?.length ? watch.commentary : ["normal"];
@@ -206,7 +217,26 @@ export function WatchSection({ values }: { values: Settings }) {
     if (next.length) void change({ commentary: next });
   };
   const listGames = () => attempt(async () => setWindows(await gameWindows()));
+  const picked = windows.find(([key]) => key.join(":") === choice);
+  const toggleWatching = () => {
+    if (!needsWindow) return void change({ enabled: !isOn });
+    // An expired game handle is never permission to capture the whole desktop.
+    setChoice("");
+    setChoosing(!choosing);
+    if (!choosing) {
+      setWindows([]);
+      void listGames();
+    }
+  };
+  const startWatching = (desktop: boolean) => {
+    if (!needsWindow || !canEnable || (!desktop && !picked)) return;
+    setChoosing(false);
+    void change(desktop
+      ? { game: false, target: null, game_title: "", on_shout: false, enabled: true }
+      : { target: picked![0], game_title: titleFrom(picked![1]), enabled: true });
+  };
   const toggleGame = async () => {
+    setChoosing(false);
     const game = !watch.game;
     await change({ game, target: null, enabled: false, on_shout: false, game_title: "" });
     if (game) await listGames();
@@ -252,12 +282,37 @@ export function WatchSection({ values }: { values: Settings }) {
               className="switch"
               role="switch"
               aria-checked={isOn}
-              disabled={!isOn && ((!local && !canUseHost) || (!!watch.game && !watch.target))}
+              disabled={!isOn && !canEnable}
+              aria-describedby={needsWindow && canEnable ? "watch-scope" : undefined}
               aria-labelledby="watch-enabled"
-              onClick={() => void change({ enabled: !isOn })}
+              onClick={toggleWatching}
             />
           </div>
         </div>
+        {needsWindow && canEnable && (
+          <div className="field">
+            <p id="watch-scope" className="setting-note">遊戲吐槽尚未指定視窗。重新啟動後要再選一次。按上方開關選擇查看範圍。</p>
+            {choosing && (
+              <div className="field" role="group" aria-label="選擇查看範圍">
+                <label htmlFor="watch-game-choice" className="field-label">只看指定的遊戲視窗</label>
+                <select id="watch-game-choice" className="input" value={choice} onChange={event => setChoice(event.target.value)}>
+                  <option value="">選擇視窗</option>
+                  {windows.map(([key, title]) => <option key={key.join(":")} value={key.join(":")}>{title}</option>)}
+                </select>
+                <div className="settings-actions">
+                  <button className="button button-small" type="button" onClick={() => void listGames()}>重新整理</button>
+                  <button className="button button-key button-small" type="button" disabled={!picked} onClick={() => startWatching(false)}>開啟遊戲查看</button>
+                </div>
+                <p className="setting-note">選擇整個桌面會關閉遊戲吐槽，讓上方指定的模型看到桌面上的其他視窗。</p>
+                <div className="settings-actions">
+                  <button className="button button-small" type="button" onClick={() => startWatching(true)}>改看整個桌面並開啟</button>
+                  <button className="button button-small" type="button" onClick={() => setChoosing(false)}>取消</button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+        {problem && <p className="settings-error" role="alert">{problem}</p>}
         {isOn && !values.avatar.shown && (
           <p className="setting-note">桌面角色隱藏時不會看螢幕，請到「主題」開啟</p>
         )}
@@ -376,11 +431,6 @@ export function WatchSection({ values }: { values: Settings }) {
             <span className="field-note">留空沿用聊天模型。看圖可分析連拍，原生影片能力需另外確認。</span>
           </label>}
         </div>
-        {problem && (
-          <p className="settings-error" role="alert">
-            {problem}
-          </p>
-        )}
       </section>
       <section className="settings-section" aria-labelledby="look-heading">
         <div className="settings-headline">

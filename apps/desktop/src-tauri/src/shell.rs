@@ -696,6 +696,7 @@ impl Shell {
                 kind: voice::OFF.into(),
                 voice: String::new(),
                 base_url: String::new(),
+                denoise: None,
             })
         };
         match job {

@@ -71,6 +71,7 @@ export interface MemoryChange {
 /** Other kinds can be set up in the config file and are left alone here. */
 export interface VoiceSettings {
   voice?: string;
+  denoise?: "off" | "balanced" | "strong";
   kind: "off" | "built_in" | "llama_cpp" | "openai_compatible";
   base_url: string;
 }
@@ -335,7 +336,13 @@ const isWakeIndex = (wake: unknown): wake is number =>
   typeof wake === "number" && Number.isInteger(wake) && wake >= 0 && wake < 8;
 /** Shows the small window for a quick word, also when it has no shortcut. */
 export const openQuick = (wake?: number) =>
-  isWakeIndex(wake) ? invoke<void>("open_quick", { wake }) : invoke<void>("open_quick");
+  isWakeIndex(wake) ? invoke<string | null>("open_quick", { wake }) : invoke<null>("open_quick");
+export const wakeListenSetting = (enabled?: boolean) =>
+  invoke<boolean>("wake_listen_setting", enabled === undefined ? {} : { enabled });
+export const finishQuickWake = (id: string) => invoke<void>("finish_quick_wake", { id });
+export const claimQuickListen = () => invoke<boolean>("claim_quick_listen");
+export const onQuickListenReady = (follow: () => void) => listen("quick-listen-ready", follow);
+export const onQuickListenDisabled = (follow: () => void) => listen("quick-listen-disabled", follow);
 export async function getQuickWake(): Promise<number | null> {
   const wake = await invoke<unknown>("get_quick_wake");
   return isWakeIndex(wake) ? wake : null;

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { wakeListenSetting } from "../../lib/platform";
 import { wakeReplies } from "../../lib/wakeReplies";
 import { audioOptions, useAudio } from "../../state/audioOptions";
 import { useHearing } from "../../state/hearing";
@@ -6,12 +7,75 @@ import { useSpeech } from "../../state/speech";
 import { previewWake, useWake } from "../../state/wake";
 import { parseWakeAliases, wakeMatch, wakeMishearings, wakeNames } from "../../state/wakePhrases";
 import { useWakeTraining, beginTraining, cancelTraining, eraseTraining } from "../../state/wakeTraining";
+import { SwitchRow } from "./SwitchRow";
 
 const matchNotes = {
   sure: "會喚醒。 ",
   maybe: "4 秒內再喊一次，確認後才會喚醒。 ",
   none: "不會喚醒。 ",
 };
+
+function WakeDictation() {
+  const { wake, local } = useAudio();
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [attempt, retry] = useState(0);
+
+  useEffect(() => {
+    let current = true;
+    void wakeListenSetting().then(
+      value => { if (current) setEnabled(value); },
+      () => { if (current) setError("無法讀取自動聽寫設定。"); },
+    );
+    return () => { current = false; };
+  }, [attempt]);
+
+  const disabled = enabled === null || saving || (!wake && !enabled);
+  const toggle = async () => {
+    if (disabled) return;
+    setSaving(true);
+    setError("");
+    try {
+      setEnabled(await wakeListenSetting(!enabled));
+    } catch {
+      setError("無法儲存自動聽寫設定，請再試一次。");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  let note = "Loki 打完招呼後，只聽寫下一句。";
+  if (enabled === null) note = error ? "目前無法使用。" : "正在讀取設定…";
+  else if (saving) note = "正在儲存設定…";
+  else if (!wake) note = enabled ? "「喂 Loki」已關閉，重新開啟後才會自動聽寫。" : "請先開啟「喂 Loki」。";
+  else if (!enabled) note = "目前喚醒只會開啟快速對話。啟用後，Loki 打完招呼就會聽寫下一句。";
+
+  return (
+    <>
+      <SwitchRow name="喚醒後自動聽寫" note={note} isOn={enabled === true}
+        isDisabled={disabled} onToggle={() => void toggle()} />
+      {error && (
+        <div className="settings-actions settings-error" role="alert">
+          {error}
+          {enabled === null && <button type="button" className="button button-small" onClick={() => {
+            setError("");
+            retry(attempt + 1);
+          }}>重新讀取</button>}
+        </div>
+      )}
+      {enabled !== null && (wake || enabled) && (
+        <div className="field">
+          {enabled && <p className="setting-note">停頓 1.2 秒就結束聽寫。6 秒內沒開口會自動取消，也可以按 Esc 取消。</p>}
+          <p className="setting-note">{local
+            ? "這句錄音只在這台電腦轉成文字，不會上傳。"
+            : "這句錄音會交給主機聽寫。若選用 ChatGPT，主機只會將這段錄音傳給 ChatGPT。"}</p>
+          <p className="setting-note">自動聽寫完成後，若已連線且輸入框空白，就會送出文字。已有草稿時只會附加文字，不會自動送出。</p>
+        </div>
+      )}
+    </>
+  );
+}
 
 export function WakeOptions() {
   const { wakeAliases, wakeFeedback, wakeReply } = useAudio();
@@ -54,9 +118,9 @@ export function WakeOptions() {
           </label>
           {voice && <p className="setting-note">{wakeFeedback === "character" &&
             "使用內建朗讀時會套用角色聲音。未啟用或已選擇優先使用系統語音時，改用系統語音。"}找不到本機中文系統語音時改播提示音。</p>}
-          <p className="setting-note">喚醒只開啟輸入框，不會接著錄音或送出訊息。要說話時請按住麥克風。</p>
         </div>
       </div>
+      <WakeDictation />
       <div className="setting-row">
         <div className="field">
           <h3 className="field-label">個人喚醒語音範本（選用，實驗功能）{enrolled && " · 已建立"}</h3>

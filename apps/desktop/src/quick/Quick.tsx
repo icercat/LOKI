@@ -7,14 +7,13 @@ import {
   hideQuick,
   onQuickHidden,
   onQuickShown,
-  onQuickTalk,
   openMain,
   sizeQuick,
 } from "../lib/platform";
 import { useTheme } from "../lib/theme";
 import { moodOf } from "../lib/mood";
 import { wakeReplies } from "../lib/wakeReplies";
-import { startListening, stopListening, useHearing } from "../state/hearing";
+import { useHearing } from "../state/hearing";
 import { isFinished } from "../state/reduce";
 import { useNotice } from "../state/notice";
 import { retryTurn, stopTurn, useLoki } from "../state/store";
@@ -24,6 +23,7 @@ import { Sprite } from "../ui/Sprite";
 import { TalkButton } from "../ui/TalkButton";
 import { useHeard } from "../ui/useHeard";
 import { followHost, resumeQuick, sendQuick } from "./session";
+import { useQuickMic } from "./useQuickMic";
 
 const IME_KEY = 229;
 const WAKE_MS = 4_000;
@@ -57,19 +57,6 @@ function useWindowHeight() {
   return { card, measureAgain };
 }
 
-/** Talking for as long as the shortcut is held, where the host can listen. */
-function useHeldShortcut(onText: (heard: string) => void) {
-  const canHear = useLoki((state) => state.status?.can_hear === true);
-  useEffect(() => {
-    if (!canHear) return;
-    const following = onQuickTalk((isTalking) => {
-      if (isTalking) void startListening(onText);
-      else stopListening();
-    });
-    return () => void following.then((stop) => stop());
-  }, [canHear, onText]);
-}
-
 /** Says what the microphone is doing, where the words will appear. */
 function usePlaceholder(name: string, isOnline: boolean, isRunning: boolean): string {
   const phase = useHearing((state) => state.phase);
@@ -83,6 +70,7 @@ export function Quick() {
   const { card, measureAgain } = useWindowHeight();
   const field = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState("");
+  const autoListening = useHearing(state => state.automatic && state.phase === "listening");
   const [wakeReply, setWakeReply] = useState<string>();
   const wakeTimer = useRef(0);
   const wakeRevision = useRef(0);
@@ -171,7 +159,7 @@ export function Quick() {
     if (!(await sendQuick(sent))) setText((typed) => typed || sent);
   };
   const onText = useHeard({ text, setText, send, canSend: isOnline });
-  useHeldShortcut(onText);
+  useQuickMic(onText);
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.nativeEvent.isComposing || event.keyCode === IME_KEY) return;
@@ -189,9 +177,11 @@ export function Quick() {
           {notice ?? startError}
         </p>
       )}
-      {wakeReply && (
+      {(wakeReply || autoListening) && (
         <p className="quick-wake" role="status">
-          {wakeReply}
+          {autoListening
+            ? (text.trim() || !isOnline ? "正在聽，停頓後加入草稿 · Esc 取消" : "正在聽，停頓後送出 · Esc 取消")
+            : wakeReply}
         </p>
       )}
       <form

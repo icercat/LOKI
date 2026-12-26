@@ -5,6 +5,7 @@ import { version as clientVersion } from "../../../package.json";
 import {
   isDesktop,
   loadSettings,
+  onWatchChanged,
   openDataFolder,
   type Session,
   type Settings as Values,
@@ -74,6 +75,12 @@ export function Settings() {
   // Every change of the host comes with a new session.
   const session = useLoki((state) => state.session);
   useEffect(reload, [session]);
+  // Retain the actual saved switch across tabs, including pet menu changes.
+  useEffect(() => {
+    if (!isDesktop) return;
+    const following = onWatchChanged(watch => setValues(current => current && { ...current, watch }));
+    return () => void following.then(stop => stop());
+  }, []);
   const adopt = (session: Session) => connect(session);
 
   const isOwnHost = session?.mode !== "remote" && values?.mode === "embedded";

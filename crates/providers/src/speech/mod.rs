@@ -1,5 +1,6 @@
 //! Adapters that read text aloud.
 
+mod denoise;
 mod llama_cpp;
 mod openai;
 
@@ -12,6 +13,7 @@ use serde_json::Value;
 
 use crate::openai::{authorized, checked, checked_base_url, client, describe, sending_failed};
 
+pub use denoise::VoiceDenoise;
 pub use llama_cpp::{LlamaCppSpeaker, LlamaCppSpeakerConfig};
 pub use openai::{OpenAiSpeaker, OpenAiSpeakerConfig};
 

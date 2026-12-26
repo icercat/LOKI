@@ -1,11 +1,17 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAudio } from "../../state/audioOptions";
 import { useHearing } from "../../state/hearing";
 import { useSpeech } from "../../state/speech";
+import { DeviceAudio } from "./DeviceAudio";
 import { WakeOptions } from "./WakeOptions";
 
 const preview = vi.hoisted(() => vi.fn());
+const listenSetting = vi.hoisted(() => vi.fn<(enabled?: boolean) => Promise<boolean>>());
+vi.mock("../../lib/platform", async original => ({
+  ...await original<typeof import("../../lib/platform")>(),
+  wakeListenSetting: listenSetting,
+}));
 const wake = vi.hoisted(() => ({
   active: false,
   state: { enrolled: false, training: false, count: 0, notice: "" },
@@ -15,7 +21,9 @@ const wake = vi.hoisted(() => ({
 }));
 vi.mock("../../state/wake", () => ({
   previewWake: preview,
-  useWake: (select: (state: { active: boolean }) => boolean) => select(wake),
+  useWake: (select?: (state: { active: boolean }) => boolean) => select ? select(wake) : wake,
+  MISSING_EAR: "",
+  retryWake: vi.fn(),
 }));
 vi.mock("../../state/wakeTraining", () => ({
   useWakeTraining: () => wake.state,
@@ -29,11 +37,97 @@ beforeEach(() => {
   wake.active = false;
   wake.state = { enrolled: false, training: false, count: 0, notice: "" };
   vi.clearAllMocks();
+  listenSetting.mockReset().mockResolvedValue(false);
 });
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   useHearing.setState({ phase: "idle" });
   useSpeech.setState({ turnId: null });
+});
+
+const autoDictation = () => screen.getByRole<HTMLButtonElement>("switch", { name: "喚醒後自動聽寫" });
+
+it("reads the native opt-in first and waits for confirmation before enabling it", async () => {
+  useAudio.setState({ wake: true });
+  let confirm!: (enabled: boolean) => void;
+  listenSetting.mockResolvedValueOnce(false).mockReturnValueOnce(new Promise(resolve => { confirm = resolve; }));
+  render(<WakeOptions />);
+  const toggle = autoDictation();
+  expect(toggle.disabled).toBe(true);
+  expect(screen.getByText("正在讀取設定…")).toBeTruthy();
+  await waitFor(() => expect(toggle.disabled).toBe(false));
+  expect(listenSetting.mock.calls).toEqual([[]]);
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByText(/喚醒只會開啟快速對話/)).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(toggle.disabled).toBe(true);
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(toggle);
+  expect(listenSetting.mock.calls).toEqual([[], [true]]);
+  await act(async () => confirm(true));
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByText(/打完招呼.*下一句/)).toBeTruthy();
+  expect(screen.getByText(/1\.2 秒.*6 秒.*Esc/)).toBeTruthy();
+  expect(screen.getByText(/已有草稿.*不會自動送出/)).toBeTruthy();
+  expect(preview).not.toHaveBeenCalled();
+  expect(wake.begin).not.toHaveBeenCalled();
+});
+
+it("lets a saved opt-in be turned off while wake is off without enabling wake", async () => {
+  listenSetting.mockResolvedValueOnce(true);
+  render(<WakeOptions />);
+  const toggle = autoDictation();
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  expect(toggle.disabled).toBe(false);
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+  expect(toggle.disabled).toBe(true);
+  fireEvent.click(toggle);
+  expect(listenSetting.mock.calls).toEqual([[], [false]]);
+  expect(useAudio.getState().wake).toBe(false);
+});
+
+it("keeps an unavailable setting disabled and retries the read without writing", async () => {
+  useAudio.setState({ wake: true });
+  listenSetting.mockRejectedValueOnce(new Error("private details"));
+  render(<WakeOptions />);
+  expect((await screen.findByRole("alert")).textContent).toContain("無法讀取自動聽寫設定");
+  expect(autoDictation().disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "重新讀取" }));
+  await waitFor(() => expect(autoDictation().disabled).toBe(false));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(listenSetting.mock.calls).toEqual([[], []]);
+});
+
+it("keeps the saved value visible after a failed change and allows another try", async () => {
+  listenSetting.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error("private details"));
+  render(<WakeOptions />);
+  const toggle = autoDictation();
+  await waitFor(() => expect(toggle.disabled).toBe(false));
+  fireEvent.click(toggle);
+  expect((await screen.findByRole("alert")).textContent).toContain("無法儲存自動聽寫設定");
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(toggle.disabled).toBe(false);
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(listenSetting.mock.calls).toEqual([[], [false], [false]]);
+});
+
+it("explains the selected dictation route before opt-in without opening the mic", async () => {
+  const mic = vi.fn();
+  vi.stubGlobal("navigator", { mediaDevices: { enumerateDevices: async () => [], getUserMedia: mic } });
+  useAudio.setState({ wake: true, local: true });
+  render(<DeviceAudio microphone hasInstaller />);
+  await waitFor(() => expect(autoDictation().disabled).toBe(false));
+  expect(screen.getByText(/待機時只在本機辨識喚醒詞/)).toBeTruthy();
+  expect(screen.getByText(/這句錄音只在這台電腦.*不會上傳/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("switch", { name: "在這台電腦聽寫" }));
+  expect(screen.getByText(/若選用 ChatGPT，主機.*這段錄音傳給 ChatGPT/)).toBeTruthy();
+  expect(screen.queryByText(/這句錄音只在這台電腦/)).toBeNull();
+  expect(listenSetting.mock.calls).toEqual([[]]);
+  expect(mic).not.toHaveBeenCalled();
 });
 
 it("lets the user choose an acknowledgement and preview without enabling the microphone", () => {

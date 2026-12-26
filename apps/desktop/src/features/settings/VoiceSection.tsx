@@ -21,6 +21,12 @@ const KINDS: readonly { value: VoiceSettings["kind"]; label: string }[] = [
 ];
 const OTHER = { value: "openai_compatible", label: "其他服務" } as const;
 
+const DENOISE = [
+  { value: "off", label: "原音" },
+  { value: "balanced", label: "標準" },
+  { value: "strong", label: "強力" },
+] as const;
+
 const PRESETS = [
   ["溫柔女聲", "成年女性，聲線柔和溫暖，台灣國語，語速稍慢，像朋友在身旁輕聲說話"],
   ["沉穩男聲", "成年男性，中低音，聲音溫厚，語速適中，咬字清楚，句尾自然收斂"],
@@ -48,6 +54,7 @@ export function VoiceSection({ saved, onSaved }: Props) {
     setUrl(active.base_url || LOCAL_URL);
   }, [active.kind, active.base_url]);
   const [words, setWords] = useState(active.voice ?? "");
+  const [denoise, setDenoise] = useState<NonNullable<VoiceSettings["denoise"]>>(active.denoise ?? "balanced");
   const [previewing, setPreviewing] = useState(false);
   const [previewError, setPreviewError] = useState("");
   /** Ends the preview that is playing. */
@@ -56,9 +63,17 @@ export function VoiceSection({ saved, onSaved }: Props) {
   const configurable = kind === "built_in" || kind === "llama_cpp";
   const custom = words.trim();
   const valid = Array.from(custom).length <= 200 && !/[\r\n]/.test(custom);
-  const change = { kind, base_url: hasUrl ? url.trim() : "", ...(configurable && custom ? { voice: custom } : {}) };
+  const change: VoiceSettings = {
+    kind,
+    base_url: hasUrl ? url.trim() : "",
+    ...(configurable && custom ? { voice: custom } : {}),
+    ...(kind === "built_in" && denoise !== "balanced" ? { denoise } : {}),
+  };
   const ready = (!configurable || valid) && (!hasUrl || /^https?:\/\/.+/.test(url.trim()));
   useEffect(() => setWords(active.voice ?? ""), [active.voice, active.kind]);
+  useEffect(() => {
+    setDenoise(active.denoise ?? "balanced");
+  }, [active.kind, active.base_url, active.voice, active.denoise]);
   useEffect(() => {
     setPreviewError("");
     setPreviewing(false);
@@ -66,7 +81,7 @@ export function VoiceSection({ saved, onSaved }: Props) {
       attempt.current++;
       stopPlaying.current();
     };
-  }, [kind, url, words, voice]);
+  }, [kind, url, words, voice, denoise]);
 
   const preview = async () => {
     const id = ++attempt.current;
@@ -95,7 +110,9 @@ export function VoiceSection({ saved, onSaved }: Props) {
         stopPlaying.current = () => {};
       };
       audio.onended = () => finish();
-      audioOutput(audio).then(() => audio.play()).catch(() => finish("無法播放試聽音訊"));
+      audioOutput(audio)
+        .then(() => id === attempt.current ? audio.play() : undefined)
+        .catch(() => finish("無法播放試聽音訊"));
     } catch (error) {
       finish(String(error));
     }
@@ -150,7 +167,15 @@ export function VoiceSection({ saved, onSaved }: Props) {
           </>
         )}
         {kind === "built_in" && (
-          <HelperInstall job="voice">VoxCPM2 在本機執行，優先使用本機 GPU，無法使用時改用 CPU。朗讀或試聽後，模型會留在記憶體中，閒置 5 分鐘後釋放。</HelperInstall>
+          <>
+            <HelperInstall job="voice">VoxCPM2 在本機執行，優先使用本機 GPU，無法使用時改用 CPU。朗讀或試聽後，模型會留在記憶體中，閒置 5 分鐘後釋放。</HelperInstall>
+            <fieldset className="field" disabled={isApplying}>
+              <legend className="field-label">背景降噪</legend>
+              <Segments<typeof denoise> role="radio" label="背景降噪" options={DENOISE}
+                value={denoise} onChange={setDenoise} />
+              <p className="field-note">預設為「標準」，可先試聽再套用。「強力」可能會淡化輕聲細節。降噪不會修改原始語音檔。</p>
+            </fieldset>
+          </>
         )}
         {configurable && (
           <div className="field">

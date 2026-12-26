@@ -30,6 +30,8 @@ pub struct BuiltInSpeakerConfig {
     /// What the voice sounds like, in words.
     #[serde(default)]
     pub voice: Option<String>,
+    #[serde(default)]
+    pub denoise: crate::VoiceDenoise,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -111,7 +113,8 @@ impl BuiltInSpeaker {
             voice: config.voice,
         };
         let key = Some(helper.key().to_owned());
-        let speaker = LlamaCppSpeaker::new(service, key, character, data_dir)?;
+        let mut speaker = LlamaCppSpeaker::new(service, key, character, data_dir)?;
+        speaker.denoise = config.denoise;
         Ok(Self { helper, speaker })
     }
 }

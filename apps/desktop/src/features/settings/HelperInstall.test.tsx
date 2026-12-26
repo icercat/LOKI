@@ -22,6 +22,7 @@ const { HearingSection } = await import("./HearingSection");
 const { HostForms } = await import("./HostForms");
 const { useAudio } = await import("../../state/audioOptions");
 const { useHelpers } = await import("../../state/helpers");
+const { useSpeech } = await import("../../state/speech");
 const { useLoki } = await import("../../state/store");
 
 const view = (values: Partial<HelperView> = {}): HelperView => ({
@@ -55,6 +56,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.resetAllMocks();
   useHelpers.setState({}, true);
+  useSpeech.setState({ voice: null, canSpeak: false });
   useLoki.setState({ turns: [], status: null });
 });
 
@@ -115,6 +117,70 @@ it("plays a preview from the only kind of address the app lets through", async (
   await wait(0);
   expect(screen.getByRole("alert").textContent).toBe("無法播放試聽音訊");
   screen.getByRole("button", { name: "試聽聲音" });
+});
+
+it("defaults VoxCPM2 to standard and stops playback when denoising changes", async () => {
+  platform.helperStatus.mockResolvedValue(view({ installed: true }));
+  platform.previewLocalVoice.mockResolvedValue({ audio: btoa("RIFF"), media_type: "audio/wav" });
+  const pause = vi.fn();
+  const play = vi.fn(async () => undefined);
+  vi.stubGlobal("Audio", class { pause = pause; play = play; });
+  await show();
+  screen.getByRole("radiogroup", { name: "背景降噪" });
+  screen.getByRole("radio", { name: "標準", checked: true });
+  fireEvent.click(screen.getByRole("button", { name: "試聽聲音" }));
+  await wait(0);
+  expect(play).toHaveBeenCalledOnce();
+  expect(platform.previewLocalVoice.mock.calls[0]?.[0]).toStrictEqual({ kind: "built_in", base_url: "" });
+  fireEvent.click(screen.getByRole("radio", { name: "強力" }));
+  expect(pause).toHaveBeenCalledOnce();
+  screen.getByRole("button", { name: "試聽聲音" });
+  expect(platform.applyVoice).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["原音", "off"],
+  ["強力", "strong"],
+  ["標準", undefined],
+] as const)("previews and applies the same built-in settings for %s", async (label, denoise) => {
+  platform.helperStatus.mockResolvedValue(view({ installed: true }));
+  platform.previewLocalVoice.mockReturnValue(new Promise(() => {}));
+  const voice = { kind: "built_in", base_url: "", voice: "輕柔" } as const;
+  const saved = label === "標準" ? { ...voice, denoise: "strong" as const } : voice;
+  const expected = denoise ? { ...voice, denoise } : voice;
+  const onSaved = vi.fn();
+  render(<VoiceSection saved={saved} onSaved={onSaved} />);
+  await wait(0);
+  fireEvent.click(screen.getByRole("radio", { name: label }));
+  fireEvent.click(screen.getByRole("button", { name: "試聽聲音" }));
+  expect(platform.previewLocalVoice.mock.calls[0]?.[0]).toStrictEqual(expected);
+  expect(platform.applyVoice).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "停止試聽" }));
+  fireEvent.click(screen.getByRole("button", { name: "套用" }));
+  await wait(0);
+  expect(platform.applyVoice.mock.calls[0]?.[0]).toStrictEqual(expected);
+  expect(onSaved).toHaveBeenCalledOnce();
+});
+
+it("reloads the active denoising level and leaves it out of other services", async () => {
+  platform.helperStatus.mockResolvedValue(view({ installed: true }));
+  const voice = { kind: "built_in", base_url: "" } as const;
+  render(<VoiceSection saved={{ ...voice, denoise: "strong" }} onSaved={vi.fn()} />);
+  await wait(0);
+  screen.getByRole("radio", { name: "強力", checked: true });
+  act(() => useSpeech.setState({ voice: { ...voice, denoise: "off" } }));
+  screen.getByRole("radio", { name: "原音", checked: true });
+  act(() => useSpeech.setState({ voice }));
+  screen.getByRole("radio", { name: "標準", checked: true });
+
+  fireEvent.click(screen.getByRole("radio", { name: "強力" }));
+  fireEvent.click(screen.getByRole("radio", { name: "自己的服務" }));
+  expect(screen.queryByRole("radiogroup", { name: "背景降噪" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "套用" }));
+  await wait(0);
+  expect(platform.applyVoice.mock.calls[0]?.[0]).toStrictEqual({
+    kind: "llama_cpp", base_url: "http://127.0.0.1:8091/v1",
+  });
 });
 
 it("tells whether it fits, and why a download ended", async () => {

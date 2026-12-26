@@ -28,15 +28,23 @@ use crate::{
 #[derive(Default)]
 pub struct LocalEar(Mutex<Option<std::sync::Arc<dyn loki_core::slots::Transcriber>>>);
 
-/// Use only the bundled transcriber for wake detection, even on a remote client.
+/// Wake detection and local dictation always use the bundled transcriber.
 #[tauri::command]
 pub async fn local_transcript(
     window: tauri::WebviewWindow,
     ear: State<'_, LocalEar>,
     audio: String,
 ) -> Result<String, String> {
-    if window.label() != "main" || audio.len() > 2_700_000 {
-        return Err("無法讀取這段錄音".into());
+    // Only the actual invoking webview can identify the caller.
+    transcribe_local(window.label(), &ear, &audio).await
+}
+
+async fn transcribe_local(label: &str, ear: &LocalEar, audio: &str) -> Result<String, String> {
+    if !matches!(label, "main" | crate::quick::LABEL) {
+        return Err("這個視窗無法使用本機聽寫".into());
+    }
+    if audio.len() > 2_700_000 {
+        return Err("錄音過長，請分段聽寫".into());
     }
     let bytes = STANDARD.decode(audio).map_err(|_| "錄音格式錯誤")?;
     let mut active = ear.0.lock().await;
@@ -552,4 +560,67 @@ pub fn open_main(app: AppHandle, conversation: Option<String>) -> Result<(), Str
     crate::open_main(&app);
     app.emit_to("main", "open-conversation", conversation)
         .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod dictation_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_main_and_quick_can_reach_the_shared_local_transcriber() {
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{method, path},
+        };
+        let stub = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/audio/transcriptions"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"text": "你好"})),
+            )
+            .expect(2)
+            .mount(&stub)
+            .await;
+        let config = loki_providers::OpenAiTranscriberConfig {
+            base_url: format!("{}/v1", stub.uri()),
+            model: "default".into(),
+            language: None,
+            traditional: false,
+            api_key_env: None,
+        };
+        let mock = loki_providers::OpenAiTranscriber::new(config, None).unwrap();
+        let ear = LocalEar(Mutex::new(Some(std::sync::Arc::new(mock))));
+        let wav = STANDARD.encode(b"RIFF");
+        for label in ["main", "quick"] {
+            assert_eq!(transcribe_local(label, &ear, &wav).await.unwrap(), "你好");
+        }
+        for label in ["avatar", "studio", "quick-preview", ""] {
+            assert_eq!(
+                transcribe_local(label, &ear, &wav).await.unwrap_err(),
+                "這個視窗無法使用本機聽寫"
+            );
+        }
+        assert_eq!(
+            transcribe_local("quick", &ear, "!").await.unwrap_err(),
+            "錄音格式錯誤"
+        );
+        assert_eq!(
+            transcribe_local("quick", &ear, &"a".repeat(2_700_001))
+                .await
+                .unwrap_err(),
+            "錄音過長，請分段聽寫"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated LOKI_HELPERS_DIR and a synthetic LOKI_TEST_WAV"]
+    async fn quick_and_main_agree_with_the_local_hearing_helper() {
+        assert!(std::env::var_os("LOKI_HELPERS_DIR").is_some());
+        let wav = std::fs::read(std::env::var_os("LOKI_TEST_WAV").unwrap()).unwrap();
+        let audio = STANDARD.encode(wav);
+        let ear = LocalEar::default();
+        let quick = transcribe_local("quick", &ear, &audio).await.unwrap();
+        assert!(!quick.trim().is_empty());
+        assert_eq!(quick, transcribe_local("main", &ear, &audio).await.unwrap());
+    }
 }

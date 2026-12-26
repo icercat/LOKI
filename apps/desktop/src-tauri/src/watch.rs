@@ -773,11 +773,11 @@ pub async fn set_watch(
         model: watch.model.trim().to_owned(),
         ..watch
     };
-    let was_enabled = {
+    let (was_enabled, next) = {
         let mut shell = shell.lock().await;
         let was_enabled = shell.watch().enabled;
-        shell.save_watch(next.clone())?;
-        was_enabled
+        shell.save_watch(next)?;
+        (was_enabled, shell.watch().clone())
     };
     if next.enabled && !was_enabled {
         screen::ask_permission();

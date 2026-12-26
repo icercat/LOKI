@@ -1,7 +1,7 @@
 import { usePose } from "./usePose";
 import { useObsPose, useObsSource } from "./Obs";
 import { useAvatarDrag } from "./useAvatarDrag";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { COMMAND, dreamWords, explainTool, SCREEN, TURN_ERRORS } from "../lib/explain";
 import { nameOf } from "../lib/files";
 import { type Look, openMain, openQuick, showAvatarBubble, showAvatarMenu } from "../lib/platform";
@@ -10,11 +10,8 @@ import { isFinished } from "../state/reduce";
 import { Icon } from "../ui/Icon";
 import { Sprite } from "../ui/Sprite";
 import { type Activity, lastWords } from "./activity";
+import { useBubble } from "./useBubble";
 import { useStroll } from "./useStroll";
-
-/** How long the last words stay up. */
-const LINGER_MS = 9_000;
-
 
 interface Props {
   studio?: boolean;
@@ -36,31 +33,29 @@ export function Avatar({ studio = false, activity, height, roams, bounded = true
   const obs = useObsSource(!studio);
   useObsPose(action, obs);
   const words = studio && speech ? speech.text : null;
-  const [dismissed, setDismissed] = useState<string | null>(null);
 
-  // One bubble per turn and question; closing it closes only that one.
+  // Time exactly what Words displays, even for a failed turn or a card-only reply.
   const key = turn && `${turn.id}:${turn.pending?.call_id ?? ""}`;
-  const hasWords = turn !== null && (turn.pending || turn.error || turn.reply_text.trim() !== "");
-  const isShown = !studio && Boolean(hasWords) && key !== dismissed;
-  const isDone = turn !== null && isFinished(turn.status);
-  useEffect(() => {
-    if (!isShown || !isDone) return;
-    const timer = setTimeout(() => setDismissed(key), LINGER_MS);
-    return () => clearTimeout(timer);
-  }, [isShown, isDone, key]);
-  // A conversation goes before a remark, which then stays unsaid.
-  const remark = !isShown && look?.outcome.kind === "said" ? look : null;
-  const [heard, setHeard] = useState(0);
-  const isRemarking = remark !== null && remark.at !== heard;
-  useEffect(() => {
-    if (!look) return;
-    const timer = setTimeout(() => setHeard(look.at), LINGER_MS);
-    return () => clearTimeout(timer);
-  }, [look]);
+  const reply = useMemo(() => {
+    if (studio || !turn || turn.pending) return "";
+    if (turn.error) return TURN_ERRORS[turn.error.kind].title;
+    if (!turn.reply_text.trim()) return "";
+    return lastWords(turn.reply_text) || "整理好了，點一下查看";
+  }, [studio, turn]);
+  const conversation = useBubble(!studio && (reply || turn?.pending) ? key : null, reply, {
+    waiting: !!turn && (!!turn.pending || !isFinished(turn.status)),
+    speech: speech?.text,
+    source: turn?.reply_text,
+  });
+  const remark = look?.outcome.kind === "said" ? look.outcome.text : "";
+  const comment = useBubble(!studio && look && remark ? look.at : null, remark, {
+    covered: conversation.visible,
+    speech: speech?.text,
+  });
   // Stays until it is read: whoever it is for was away.
   const [read, setRead] = useState<Activity["dream"]>(null);
-  const tidied = !isShown && !isRemarking && dream && dream !== read ? dreamWords(dream) : null;
-  const hasBubble = isShown || isRemarking || tidied !== null;
+  const tidied = !conversation.visible && !comment.visible && dream && dream !== read ? dreamWords(dream) : null;
+  const hasBubble = conversation.visible || comment.visible || tidied !== null;
   useEffect(() => {
     if (!studio) void showAvatarBubble(hasBubble).catch(console.error);
   }, [studio, hasBubble]);
@@ -76,23 +71,24 @@ export function Avatar({ studio = false, activity, height, roams, bounded = true
   return (
     <div className="stage" data-studio={studio || undefined} data-status={intent} data-expression={feeling}>
       {words && <div className="bubble studio-caption" role="status">{words}</div>}
-      {!studio && isShown && turn && (
+      {conversation.visible && turn && (
         <div className="bubble" role="status">
           <Words
             key={key}
             turn={turn}
+            reply={reply}
             onAnswer={onAnswer}
             onOpen={() => {
-              setDismissed(key);
+              conversation.dismiss();
               void openMain(turn.conversation_id);
             }}
           />
         </div>
       )}
-      {!studio && isRemarking && remark?.outcome.kind === "said" && (
+      {comment.visible && (
         <div className="bubble" role="status">
-          <button type="button" className="bubble-words" onClick={() => setHeard(remark.at)}>
-            {remark.outcome.text}
+          <button type="button" className="bubble-words" onClick={comment.dismiss}>
+            {remark}
           </button>
         </div>
       )}
@@ -138,10 +134,12 @@ export function Avatar({ studio = false, activity, height, roams, bounded = true
 
 function Words({
   turn,
+  reply,
   onAnswer,
   onOpen,
 }: {
   turn: NonNullable<Activity["turn"]>;
+  reply: string;
   onAnswer: Props["onAnswer"];
   onOpen(): void;
 }) {
@@ -185,9 +183,7 @@ function Words({
   }
   return (
     <button type="button" className="bubble-words" onClick={onOpen}>
-      {turn.error
-        ? TURN_ERRORS[turn.error.kind].title
-        : lastWords(turn.reply_text) || "整理好了，點一下查看"}
+      {reply}
     </button>
   );
 }

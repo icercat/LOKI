@@ -1,6 +1,7 @@
 //! The voice and hearing forms, translated to and from the host's `[voice]`
 //! and `[hearing]` tables.
 
+use loki_providers::VoiceDenoise;
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
@@ -17,6 +18,8 @@ pub struct VoiceSettings {
     /// Empty follows the character. Only VoxCPM and llama.cpp use a description.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub voice: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denoise: Option<VoiceDenoise>,
 }
 
 pub fn describe(table: &Table) -> VoiceSettings {
@@ -30,10 +33,16 @@ pub fn describe(table: &Table) -> VoiceSettings {
     } else {
         String::new()
     };
+    let denoise = match (kind.as_str(), text("denoise").as_str()) {
+        (BUILT_IN, "off") => Some(VoiceDenoise::Off),
+        (BUILT_IN, "strong") => Some(VoiceDenoise::Strong),
+        _ => None,
+    };
     VoiceSettings {
         kind: if kind.is_empty() { OFF.into() } else { kind },
         base_url: text("base_url"),
         voice,
+        denoise,
     }
 }
 
@@ -53,6 +62,13 @@ pub fn changed(table: &Table, change: &VoiceSettings) -> Table {
     if !change.base_url.is_empty() {
         next.insert("base_url".into(), change.base_url.as_str().into());
     }
+    if change.kind == BUILT_IN {
+        match change.denoise.unwrap_or_default() {
+            VoiceDenoise::Off => next.insert("denoise".into(), "off".into()),
+            VoiceDenoise::Strong => next.insert("denoise".into(), "strong".into()),
+            VoiceDenoise::Balanced => next.remove("denoise"),
+        };
+    }
     if matches!(change.kind.as_str(), BUILT_IN | "llama_cpp") {
         let words = change.voice.trim();
         if words.is_empty() {
@@ -67,6 +83,18 @@ pub fn changed(table: &Table, change: &VoiceSettings) -> Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn denoise_round_trips_and_default_preserves_existing_config() {
+        let table: Table = toml::from_str("kind = 'built_in'\nvoice = 'calm'").unwrap();
+        let mut change = describe(&table);
+        for strength in [VoiceDenoise::Strong, VoiceDenoise::Off] {
+            change.denoise = Some(strength);
+            let updated = changed(&table, &change);
+            assert_eq!(describe(&updated), change);
+            assert_eq!(changed(&updated, &describe(&table)), table);
+        }
+    }
 
     #[test]
     fn changing_the_description_preserves_the_model_and_can_restore_the_theme() {
@@ -99,6 +127,7 @@ mod tests {
             kind: "codex".into(),
             base_url: String::new(),
             voice: String::new(),
+            denoise: None,
         };
         assert_eq!(changed(&table, &codex).len(), 1);
     }

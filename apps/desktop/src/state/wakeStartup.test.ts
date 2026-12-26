@@ -96,6 +96,26 @@ async function listening() {
   return { track, say, continuous };
 }
 
+it("requests follow-up only once after the actual greeting ends, without forwarding standby audio", async () => {
+  const { say } = await listening();
+  const speak = vi.fn();
+  vi.stubGlobal("SpeechSynthesisUtterance", class {});
+  vi.stubGlobal("speechSynthesis", {
+    getVoices: () => [{ localService: true, lang: "zh-TW", voiceURI: "local" }],
+    speak, cancel: vi.fn(),
+  });
+  mocks.invoke.mockImplementation(async cmd => cmd === "local_transcript" ? "Hey Loki" : cmd === "open_quick" ? "opening-a" : null);
+  await say();
+  expect(speak).toHaveBeenCalledOnce();
+  expect(mocks.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(["local_transcript", "open_quick"]);
+  speak.mock.calls[0]![0].onend();
+  await vi.advanceTimersByTimeAsync(250);
+  expect(mocks.invoke).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(mocks.invoke).toHaveBeenLastCalledWith("finish_quick_wake", { id: "opening-a" });
+  expect(mocks.invoke).toHaveBeenCalledTimes(3);
+});
+
 it("opens once per long repeated call, never for a single word in a long recording", async () => {
   const { continuous } = await listening();
   mocks.invoke.mockImplementation(async cmd => cmd === "local_transcript" ? "快樂KeyHello Key快樂Key" : null);

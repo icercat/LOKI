@@ -267,33 +267,45 @@ export function readViewerAnswer(answer: string): void {
   }
 }
 
-/** A short local acknowledgement. No recognized words go to a speech provider. */
-export function acknowledgeWake(index: number, tone: () => void): void {
+/** Only a completed local acknowledgement can start a follow-up recording. */
+export async function acknowledgeWake(index: number, tone: () => void): Promise<boolean> {
   const text = wakeReplies[index];
   const { wakeFeedback, system, volume, voice } = useAudio.getState();
-  if (!text || reading || !volume || wakeFeedback === "silent") return;
-  if (wakeFeedback === "tone") return tone();
-  if (wakeFeedback === "character" && !system && useSpeech.getState().voice?.kind === "built_in") {
-    readRemark(text);
-    return;
+  if (!text || reading) return false;
+  if (!volume || wakeFeedback === "silent") return true;
+  const signal = () => {
+    tone();
+    return true;
+  };
+  if (wakeFeedback === "tone") return signal();
+  const character = wakeFeedback === "character" && !system && useSpeech.getState().voice?.kind === "built_in";
+  let phrase: SpeechSynthesisUtterance | undefined;
+  if (!character) {
+    const local = deviceVoiceList().filter(v => /^(zh|cmn)(-|_|$)/i.test(v.lang));
+    const speaker = local.find(v => v.voiceURI === voice) ?? local.find(v => /^zh-TW/i.test(v.lang)) ?? local[0];
+    if (!speaker || typeof SpeechSynthesisUtterance === "undefined") return signal();
+    phrase = systemPhrase(text, speaker);
   }
-  // Keep the immediate response independent of the chat host, network, and
-  // the cold-start time of a large TTS model. A local Chinese voice is optional.
-  const local = deviceVoiceList().filter(v => /^(zh|cmn)(-|_|$)/i.test(v.lang));
-  const speaker = local.find(v => v.voiceURI === voice) ?? local.find(v => /^zh-TW/i.test(v.lang)) ?? local[0];
-  if (!speaker || typeof SpeechSynthesisUtterance === "undefined") return tone();
-  const phrase = systemPhrase(text, speaker);
   const current = begin(REMARK);
   current.isWhole = true;
-  current.played = play(current, phrase, text).catch(() => {
-    if (!current.isStopped) tone();
-  });
-  // A device driver that never reports completion must not silence wake listening.
-  const timeout = window.setTimeout(() => {
+  // A late model load must not play over the recording or open a mic long after a wake.
+  let timeout = 0;
+  try {
+    const playback = (async () => {
+      const sound = phrase ?? await fetchSpeech(text);
+      if (current.isStopped) return false;
+      await play(current, sound, text);
+      return !current.isStopped;
+    })();
+    return await Promise.race([playback, new Promise<false>(resolve => {
+      timeout = window.setTimeout(() => resolve(false), character ? 10_000 : 5_000);
+    })]);
+  } catch {
+    return !current.isStopped && signal();
+  } finally {
+    window.clearTimeout(timeout);
     if (reading === current) stopReading();
-  }, 5000);
-  void current.played.finally(() => window.clearTimeout(timeout));
-  finishAfter(current);
+  }
 }
 
 export async function followRemarks(): Promise<void> {

@@ -2,11 +2,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { useAudio } from "./audioOptions";
 
-const asked = vi.hoisted(() => ({ request: vi.fn(), notify: vi.fn() }));
+const asked = vi.hoisted(() => ({ request: vi.fn(), notify: vi.fn(), usage: vi.fn() }));
 const ear = vi.hoisted(() => ({ status: vi.fn(), invoke: vi.fn() }));
 vi.mock("../lib/platform", async (original) => ({
   ...await original<typeof import("../lib/platform")>(),
   helperStatus: ear.status,
+  noteUsage: asked.usage,
 }));
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...await original<typeof import("@tauri-apps/api/core")>(),
@@ -20,20 +21,27 @@ vi.mock("../lib/wav", async (original) => ({
 }));
 
 import { RequestError } from "../lib/socket";
-import { cancelListening, startListening, stopListening, useHearing } from "./hearing";
+import { samplesOf } from "../lib/wav";
+import { cancelListening, startListening, stopListening, useHearing, useReplay } from "./hearing";
 
 const track = { stop: vi.fn() };
 const open = vi.fn();
+let recording: Recorder;
 
 class Recorder {
   state = "inactive";
   mimeType = "audio/webm";
+  clip = new Blob(["sample"]);
+  ondataavailable?: (event: { data: Blob }) => void;
+  onerror?: () => void;
   onstop?: () => void;
   start() {
+    recording = this;
     this.state = "recording";
   }
   stop() {
     this.state = "inactive";
+    this.ondataavailable?.({ data: this.clip });
     this.onstop?.();
   }
 }
@@ -41,20 +49,86 @@ class Recorder {
 beforeEach(() => {
   vi.clearAllMocks();
   open.mockResolvedValue({ getTracks: () => [track] });
+  ear.status.mockResolvedValue({ offered: true, installed: true });
+  ear.invoke.mockResolvedValue("本機");
   asked.request.mockResolvedValue({ type: "transcript", data: { text: " 你好 " } });
   vi.stubGlobal("MediaRecorder", Recorder);
-  Object.defineProperty(navigator, "mediaDevices", {
-    configurable: true,
-    value: { getUserMedia: open },
-  });
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: open } });
 });
 afterEach(() => {
   cancelListening();
-  useAudio.setState({ local: false, wake: false });
+  useAudio.setState({ local: false, wake: false, replay: false });
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 const isIdle = () => vi.waitFor(() => expect(useHearing.getState().phase).toBe("idle"));
+
+async function autoMic() {
+  vi.useFakeTimers();
+  let level = 0;
+  vi.stubGlobal("AudioContext", class {
+    async close() {}
+    createAnalyser() {
+      return { fftSize: 2048, getFloatTimeDomainData(buffer: Float32Array) { buffer.fill(level); } };
+    }
+    createMediaStreamSource() { return { connect() {} }; }
+  });
+  const deliver = vi.fn();
+  await startListening(deliver, "wake");
+  expect(useHearing.getState()).toMatchObject({ phase: "listening", automatic: true });
+  return { deliver, input: async (power: number, ms: number) => {
+    level = power;
+    await vi.advanceTimersByTimeAsync(ms);
+  } };
+}
+
+it.each([false, true])("stops after a pause, clips silence and uses only the selected route (local=%s)", async local => {
+  useAudio.setState({ local, replay: true });
+  const { deliver, input } = await autoMic();
+  const clip = new Float32Array(16_000 * 3);
+  clip.fill(0.2, 16_000, 24_000);
+  vi.mocked(samplesOf).mockResolvedValueOnce(clip);
+  await input(0, 1000);
+  await input(0.2, 500);
+  await input(0, 1150);
+  expect(deliver).not.toHaveBeenCalled();
+  await input(0, 50);
+  expect(deliver).toHaveBeenCalledExactlyOnceWith(local ? "本機" : "你好");
+  expect(asked.request).toHaveBeenCalledTimes(local ? 0 : 1);
+  expect(ear.invoke).toHaveBeenCalledTimes(local ? 1 : 0);
+  const encoded = local ? ear.invoke.mock.calls[0]![1].audio : asked.request.mock.calls[0]![0].data.audio;
+  expect(atob(encoded).length).toBe(44 + 16_000 * 2);
+  expect(useReplay.getState().clip).toBeNull();
+  expect(useHearing.getState()).toMatchObject({ phase: "idle", automatic: false });
+  await input(0.2, 7000);
+  expect(deliver).toHaveBeenCalledOnce();
+});
+
+it("drops silence, a short click and cancelled follow-ups before any transcription", async () => {
+  const { deliver, input } = await autoMic();
+  await input(0.15, 50);
+  await input(0, 5950);
+  expect(useHearing.getState().phase).toBe("idle");
+  expect(samplesOf).not.toHaveBeenCalled();
+  expect(track.stop).toHaveBeenCalledOnce();
+  await startListening(deliver, "wake");
+  await input(0.2, 400);
+  cancelListening();
+  await input(0, 1300);
+  expect(ear.invoke).not.toHaveBeenCalled();
+  expect(asked.request).not.toHaveBeenCalled();
+  expect(deliver).not.toHaveBeenCalled();
+});
+
+it("checks decoded audio before sending even if the input meter had activity", async () => {
+  const { deliver, input } = await autoMic();
+  await input(0.2, 500);
+  await input(0, 1200);
+  expect(samplesOf).toHaveBeenCalledOnce();
+  expect(asked.request).not.toHaveBeenCalled();
+  expect(deliver).not.toHaveBeenCalled();
+});
 
 it("hands over what was said after letting go, and closes the microphone", async () => {
   const deliver = vi.fn();
@@ -148,4 +222,116 @@ it("doesn't open the mic or switch to cloud dictation when the local model is mi
   expect(open).not.toHaveBeenCalled();
   expect(asked.request).not.toHaveBeenCalled();
   expect(asked.notify).toHaveBeenCalledWith(expect.stringContaining("請先下載本機"));
+});
+
+it("distinguishes a failed local helper check from a missing model", async () => {
+  useAudio.setState({ local: true });
+  ear.status.mockRejectedValueOnce(new Error("private helper path"));
+  await startListening(vi.fn());
+  expect(asked.notify).toHaveBeenCalledExactlyOnceWith("無法確認本機語音辨識元件的狀態，請稍後再試");
+  expect(open).not.toHaveBeenCalled();
+  expect(asked.request).not.toHaveBeenCalled();
+  expect(useHearing.getState().phase).toBe("idle");
+});
+
+it.each([
+  ["OverconstrainedError", "找不到指定的麥克風，請重新選擇錄音裝置"],
+  ["NotReadableError", "無法開啟麥克風，請檢查裝置是否被占用"],
+])("reports %s as a microphone error", async (name, message) => {
+  open.mockRejectedValueOnce(new DOMException("private device name", name));
+  await startListening(vi.fn());
+  expect(asked.notify).toHaveBeenCalledExactlyOnceWith(message);
+  expect(asked.usage).toHaveBeenCalledWith({ kind: "error", code: "hearing_failed" });
+  expect(useHearing.getState().phase).toBe("idle");
+});
+
+it("discards partial data after a recorder error even when stop follows", async () => {
+  await startListening(vi.fn());
+  recording.onerror?.();
+  recording.stop();
+  await isIdle();
+  expect(track.stop).toHaveBeenCalledOnce();
+  expect(asked.notify).toHaveBeenCalledExactlyOnceWith("錄音失敗，請檢查麥克風後再試");
+  expect(samplesOf).not.toHaveBeenCalled();
+  expect(asked.request).not.toHaveBeenCalled();
+});
+
+it("reports a decoding failure as an input error, before transcription", async () => {
+  useAudio.setState({ local: true });
+  vi.mocked(samplesOf).mockRejectedValueOnce(new Error("private decoder details"));
+  await startListening(vi.fn());
+  stopListening();
+  await isIdle();
+  expect(asked.notify).toHaveBeenCalledExactlyOnceWith("無法解碼錄音，請重新錄音");
+  expect(asked.usage).toHaveBeenCalledWith({ kind: "error", code: "hearing_failed" });
+  expect(ear.invoke).not.toHaveBeenCalled();
+  expect(asked.request).not.toHaveBeenCalled();
+});
+
+it("treats empty and short clips as no speech without attempting transcription", async () => {
+  useAudio.setState({ local: true });
+  const deliver = vi.fn();
+  await startListening(deliver);
+  recording.clip = new Blob();
+  stopListening();
+  await isIdle();
+  expect(samplesOf).not.toHaveBeenCalled();
+  vi.mocked(samplesOf).mockResolvedValueOnce(new Float32Array(4_799));
+  await startListening(deliver);
+  stopListening();
+  await isIdle();
+  expect(asked.notify.mock.calls).toEqual([["沒有聽到說話的聲音"], ["沒有聽到說話的聲音"]]);
+  expect(asked.usage).not.toHaveBeenCalled();
+  expect(ear.invoke).not.toHaveBeenCalled();
+  expect(asked.request).not.toHaveBeenCalled();
+  expect(deliver).not.toHaveBeenCalled();
+});
+
+it("keeps a rejected local recording private and accepts the next local attempt", async () => {
+  useAudio.setState({ local: true });
+  ear.invoke.mockRejectedValueOnce("HTTP 500: private provider details").mockResolvedValueOnce(" 你好 ");
+  const deliver = vi.fn();
+  await startListening(deliver);
+  stopListening();
+  await isIdle();
+  expect(asked.notify).toHaveBeenCalledExactlyOnceWith("本機聽寫失敗，請稍後再試");
+  expect(deliver).not.toHaveBeenCalled();
+  expect(useAudio.getState().local).toBe(true);
+  await startListening(deliver);
+  stopListening();
+  await isIdle();
+  expect(ear.invoke.mock.calls.map(([command]) => command)).toEqual(["local_transcript", "local_transcript"]);
+  expect(asked.request).not.toHaveBeenCalled();
+  expect(deliver).toHaveBeenCalledExactlyOnceWith("你好");
+});
+
+it.each([
+  ["這個視窗無法使用本機聽寫", "這個視窗無法使用本機聽寫"],
+  ["錄音過長，請分段聽寫", "錄音過長，請分段聽寫"],
+  ["timed out (Connect)", "本機聽寫逾時，請稍後再試"],
+])("maps a known local rejection to safe text (%s)", async (error, message) => {
+  useAudio.setState({ local: true });
+  ear.invoke.mockRejectedValueOnce(error);
+  await startListening(vi.fn());
+  stopListening();
+  await isIdle();
+  expect(asked.notify).toHaveBeenCalledExactlyOnceWith(message);
+  expect(asked.request).not.toHaveBeenCalled();
+});
+
+it("times out a stalled local invocation and ignores its late transcript", async () => {
+  vi.useFakeTimers();
+  useAudio.setState({ local: true });
+  let finish!: (text: string) => void;
+  ear.invoke.mockReturnValueOnce(new Promise<string>((resolve) => { finish = resolve; }));
+  const deliver = vi.fn();
+  await startListening(deliver);
+  stopListening();
+  await vi.advanceTimersByTimeAsync(70_000);
+  expect(useHearing.getState().phase).toBe("idle");
+  expect(asked.notify).toHaveBeenCalledExactlyOnceWith("本機聽寫逾時，請稍後再試");
+  finish("太晚了");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(deliver).not.toHaveBeenCalled();
+  expect(asked.request).not.toHaveBeenCalled();
 });

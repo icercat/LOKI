@@ -7,6 +7,8 @@ import {
   useHearing,
 } from "../state/hearing";
 import { useLoki } from "../state/store";
+import { useAudio } from "../state/audioOptions";
+import { isDesktop } from "../lib/platform";
 import { Icon } from "./Icon";
 
 /** Let go sooner than this, and it goes on listening until the next press. */
@@ -17,9 +19,15 @@ interface Props {
   onText(text: string): unknown;
 }
 
+export function useCanDictate() {
+  const host = useLoki(state => state.status?.can_hear === true);
+  const local = useAudio(state => state.local);
+  return host || (isDesktop && local);
+}
+
 /** Hold to talk, or press once to start and once more to finish. */
 export function TalkButton({ onText }: Props) {
-  const canHear = useLoki((state) => state.status?.can_hear === true);
+  const canHear = useCanDictate();
   const phase = useHearing((state) => state.phase);
   const pressedAt = useRef<number | null>(null);
   const isOn = phase === "opening" || phase === "listening";
@@ -39,7 +47,7 @@ export function TalkButton({ onText }: Props) {
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [isBusy]);
 
-  if (!canHear) return null;
+  if (!canHear && !isBusy) return null;
 
   const onPointerDown = (event: PointerEvent) => {
     pressedAt.current = null;

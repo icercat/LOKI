@@ -17,7 +17,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::{fs, sync::Mutex};
 
-use super::SpeechApi;
+use super::{SpeechApi, VoiceDenoise};
 
 const VOICES: &str = "voices";
 /// Long enough to carry a voice, and part of the clip's identity.
@@ -46,6 +46,7 @@ pub struct LlamaCppSpeakerConfig {
 }
 
 pub struct LlamaCppSpeaker {
+    pub(crate) denoise: VoiceDenoise,
     api: SpeechApi,
     model: Option<String>,
     voice: String,
@@ -79,6 +80,8 @@ impl LlamaCppSpeaker {
         let identity = [model.as_deref().unwrap_or_default(), &voice, SAMPLE].join("\n");
         let name = hex(&Sha256::digest(identity)[..8]);
         Ok(Self {
+            // Only the bundled VoxCPM2 provider opts into this processing.
+            denoise: VoiceDenoise::Off,
             api: SpeechApi::new(&config.base_url, api_key)?,
             model,
             voice,
@@ -137,7 +140,8 @@ impl LlamaCppSpeaker {
                 audio
             }
         };
-        let clip = STANDARD.encode(audio);
+        // Preserve the original file so changing strength is reversible.
+        let clip = STANDARD.encode(self.denoise.apply(audio, true).await);
         *known = Some(clip.clone());
         Ok(clip)
     }
@@ -191,8 +195,9 @@ impl Speaker for LlamaCppSpeaker {
         let clip = self.clip().await?;
         // A sentence that opens with one would be taken for a description.
         let text = text.trim_start_matches(['(', '（', ' ']);
+        let audio = self.request(text, text, Some(&clip)).await?;
         Ok(Speech {
-            audio: self.request(text, text, Some(&clip)).await?,
+            audio: self.denoise.apply(audio, false).await,
             media_type: "audio/wav".into(),
         })
     }

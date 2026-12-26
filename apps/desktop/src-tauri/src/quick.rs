@@ -19,7 +19,7 @@ use tokio::sync::Mutex;
 
 use crate::{place, shell::Shell};
 
-const LABEL: &str = "quick";
+pub(crate) const LABEL: &str = "quick";
 /// Tells its page to start or stop listening.
 const TALK: &str = "quick-talk";
 /// Shorter than this is a press, longer means to talk.
@@ -27,6 +27,9 @@ const HOLD: Duration = Duration::from_millis(350);
 const SHOWN: &str = "quick-shown";
 const HIDDEN: &str = "quick-hidden";
 const WAKE_LIFETIME: Duration = Duration::from_secs(4);
+const ACK_LIMIT: Duration = Duration::from_secs(12);
+const LISTEN_READY: &str = "quick-listen-ready";
+const LISTEN_PREF: &str = "wake-listen.enabled";
 const WIDTH: f64 = 640.0;
 const HEIGHTS: std::ops::RangeInclusive<f64> = 64.0..=560.0;
 /// From the bottom of the usable screen.
@@ -39,8 +42,15 @@ pub struct Quick {
     problem: SyncMutex<Option<String>>,
     changing: Mutex<()>,
     hold: SyncMutex<Hold>,
-    /// A cold page can miss SHOWN. Keep just the local reply index for this opening.
-    pending: SyncMutex<Option<(u8, Instant)>>,
+    /// A cold page can miss the events. Never store audio or a transcript here.
+    pending: SyncMutex<Option<Wake>>,
+}
+
+struct Wake {
+    index: u8,
+    id: uuid::Uuid,
+    shown: Instant,
+    ready: Option<Instant>,
 }
 
 impl Quick {
@@ -48,18 +58,43 @@ impl Quick {
         self.hold.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn set_wake(&self, wake: Option<u8>) {
+    fn set_wake(&self, wake: Option<u8>) -> Option<uuid::Uuid> {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        *pending = wake
-            .filter(|&index| index < 8)
-            .map(|index| (index, Instant::now()));
+        *pending = wake.filter(|&index| index < 8).map(|index| Wake {
+            index,
+            id: uuid::Uuid::new_v4(),
+            shown: Instant::now(),
+            ready: None,
+        });
+        pending.as_ref().map(|wake| wake.id)
     }
 
     // Mounting and SHOWN can overlap. Neither read consumes the other's reply.
     fn wake(&self) -> Option<u8> {
         let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let (index, at) = (*pending)?;
-        (at.elapsed() < WAKE_LIFETIME).then_some(index)
+        let wake = pending.as_ref()?;
+        (wake.shown.elapsed() < WAKE_LIFETIME).then_some(wake.index)
+    }
+
+    fn acknowledge(&self, id: uuid::Uuid) -> bool {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(wake) = pending.as_mut() else {
+            return false;
+        };
+        if wake.id != id || wake.ready.is_some() || wake.shown.elapsed() >= ACK_LIMIT {
+            return false;
+        }
+        wake.ready = Some(Instant::now());
+        true
+    }
+
+    fn claim_listen(&self) -> bool {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(ready) = pending.as_ref().and_then(|wake| wake.ready) {
+            *pending = None;
+            return ready.elapsed() < WAKE_LIFETIME;
+        }
+        false
     }
 
     fn note(&self, problem: Option<String>) {
@@ -186,6 +221,8 @@ fn on_press(app: &AppHandle) -> tauri::Result<()> {
         return Ok(());
     };
     let quick = app.state::<Quick>();
+    // A manual press supersedes even a greeting still being synthesized.
+    quick.set_wake(None);
     let was_open = quick.has_focus.load(Relaxed) && window.is_visible()?;
     let press = quick.hold().press(was_open);
     if !was_open {
@@ -213,12 +250,17 @@ fn on_release(app: &AppHandle) -> tauri::Result<()> {
     }
 }
 
-fn show(app: &AppHandle, window: &WebviewWindow, wake: Option<u8>) -> tauri::Result<()> {
+fn show(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    wake: Option<u8>,
+) -> tauri::Result<Option<uuid::Uuid>> {
     place(app, window)?;
     window.show()?;
     window.set_focus()?;
-    app.state::<Quick>().set_wake(wake);
-    app.emit_to(LABEL, SHOWN, ())
+    let id = app.state::<Quick>().set_wake(wake);
+    app.emit_to(LABEL, SHOWN, ())?;
+    Ok(id)
 }
 
 /// A hidden window would keep the app alive with nothing to click.
@@ -314,15 +356,67 @@ pub async fn set_shortcut(
 }
 
 /// Without a shortcut there is no window yet.
-fn open(app: &AppHandle, wake: Option<u8>) -> tauri::Result<()> {
+fn open(app: &AppHandle, wake: Option<u8>) -> tauri::Result<Option<uuid::Uuid>> {
     prepare(app)?;
-    window(app).map_or(Ok(()), |window| show(app, &window, wake))
+    window(app).map_or(Ok(None), |window| show(app, &window, wake))
 }
 
 /// Off the main thread because Windows cannot build a window during a click.
 #[tauri::command]
-pub async fn open_quick(app: AppHandle, wake: Option<u8>) -> Result<(), String> {
+pub async fn open_quick(app: AppHandle, wake: Option<u8>) -> Result<Option<uuid::Uuid>, String> {
     open(&app, wake).map_err(|error| format!("無法開啟快速對話：{error}"))
+}
+
+// This is independent of wake detection. Existing installations must not
+// silently start sending follow-up recordings to a hosted dictation service.
+#[tauri::command]
+pub async fn wake_listen_setting(
+    window: WebviewWindow,
+    shell: State<'_, Mutex<Shell>>,
+    enabled: Option<bool>,
+) -> Result<bool, String> {
+    if window.label() != "main" {
+        return Err("請從主視窗設定語音喚醒".into());
+    }
+    let shell = shell.lock().await;
+    let path = shell.data_dir.join(LISTEN_PREF);
+    if let Some(on) = enabled {
+        std::fs::create_dir_all(&shell.data_dir)
+            .and_then(|()| std::fs::write(&path, if on { b"1" } else { b"0" }))
+            .map_err(|_| "無法儲存喚醒後聽寫的設定")?;
+        if !on {
+            window.state::<Quick>().set_wake(None);
+            let _ = window.emit_to(LABEL, "quick-listen-disabled", ());
+        }
+    }
+    Ok(std::fs::read(path).is_ok_and(|value| value == b"1"))
+}
+
+/// The main window has actually finished its acknowledgement. A repeated
+/// reply index on a later opening cannot authorize this earlier request.
+#[tauri::command]
+pub async fn finish_quick_wake(
+    window: WebviewWindow,
+    shell: State<'_, Mutex<Shell>>,
+    id: uuid::Uuid,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Ok(());
+    }
+    let shell = shell.lock().await;
+    if std::fs::read(shell.data_dir.join(LISTEN_PREF)).is_ok_and(|value| value == b"1")
+        && window.state::<Quick>().acknowledge(id)
+    {
+        window
+            .emit_to(LABEL, LISTEN_READY, ())
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn claim_quick_listen(window: WebviewWindow, quick: State<'_, Quick>) -> bool {
+    window.label() == LABEL && window.is_visible().unwrap_or(false) && quick.claim_listen()
 }
 
 #[tauri::command]
@@ -374,8 +468,34 @@ mod tests {
         assert_eq!(quick.wake(), Some(7));
         quick.set_wake(Some(8));
         assert_eq!(quick.wake(), None);
-        *quick.pending.lock().unwrap() = Some((1, Instant::now() - WAKE_LIFETIME));
+        quick.set_wake(Some(1));
+        quick.pending.lock().unwrap().as_mut().unwrap().shown -= WAKE_LIFETIME;
         assert_eq!(quick.wake(), None);
+    }
+
+    #[test]
+    fn only_a_recent_ack_for_this_opening_allows_one_recording() {
+        let quick = Quick::default();
+        let stale = quick.set_wake(Some(1)).unwrap();
+        let current = quick.set_wake(Some(1)).unwrap();
+        assert!(!quick.acknowledge(stale));
+        assert!(!quick.claim_listen());
+        assert!(quick.acknowledge(current));
+        assert!(!quick.acknowledge(current));
+        assert!(quick.claim_listen());
+        assert!(!quick.claim_listen());
+        assert!(!quick.acknowledge(current));
+        let hidden = quick.set_wake(Some(1)).unwrap();
+        quick.set_wake(None);
+        assert!(!quick.acknowledge(hidden));
+        let slow = quick.set_wake(Some(2)).unwrap();
+        quick.pending.lock().unwrap().as_mut().unwrap().shown -= ACK_LIMIT;
+        assert!(!quick.acknowledge(slow));
+        let late = quick.set_wake(Some(3)).unwrap();
+        assert!(quick.acknowledge(late));
+        quick.pending.lock().unwrap().as_mut().unwrap().ready =
+            Some(Instant::now() - WAKE_LIFETIME);
+        assert!(!quick.claim_listen());
     }
 
     #[test]

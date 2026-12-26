@@ -31,6 +31,7 @@
   "bundle": {
     "active": true,
     "targets": ["app", "dmg", "nsis"],
+    "resources": ["AUDIO-NOTICES.txt"],
     "category": "Productivity",
     "copyright": "© 2026 Suko Kuo",
     "macOS": { "entitlements": "entitlements.plist" },

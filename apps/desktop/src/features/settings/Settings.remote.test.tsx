@@ -2,8 +2,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, expect, it, vi } from "vitest";
 import { Settings } from "./Settings";
 import { version as clientVersion } from "../../../package.json";
+import type { WatchSettings } from "../../lib/platform";
 
 const state = vi.hoisted(() => ({
+  gameWithoutWindow: false,
+  changed: null as ((watch: WatchSettings) => void) | null,
   link: "online",
   status: { version: "0.2.97" },
   session: { mode: "remote", url: "wss://example.test" },
@@ -27,13 +30,16 @@ vi.mock("../../lib/platform", async (original) => ({
     remote_url: "wss://example.test",
     avatar: { shown: true, size: 150, roams: true },
     voice: { kind: "off", base_url: "" },
-    watch: { enabled: false, every_minutes: 5, model: "", service: "", host: "" },
+    watch: { enabled: false, game: state.gameWithoutWindow, target: null, every_minutes: 5, model: "", service: "", host: "" },
   }),
   helperStatus: async () => ({ offered: true, installed: false, bytes: 514555811, bytes_here: 0, installing: false, vram_mb: 0, problem: null }),
   loadLastLook,
   lookNow,
   onLooked,
-  onWatchChanged: async () => () => undefined,
+  onWatchChanged: async (changed: (watch: WatchSettings) => void) => {
+    state.changed = changed;
+    return () => { if (state.changed === changed) state.changed = null; };
+  },
   gameWindows: async () => [[[42, 7], "Trial Game"]],
   setWatch,
 }));
@@ -47,6 +53,47 @@ afterEach(() => {
   request.mockReset();
   state.welcome.can_configure = true;
   state.link = "online";
+  state.gameWithoutWindow = false;
+});
+
+it.each(["game", "desktop"])("lets a user recover the watch switch after losing a game handle (%s)", async scope => {
+  state.gameWithoutWindow = true;
+  request.mockResolvedValue({ type: "settings.form", data: { value: {
+    model: { kind: "openai_compatible", model: "vision", base_url: "http://127.0.0.1:11434/v1", key_url: null },
+  } } });
+  const { unmount } = render(<Settings />);
+  await screen.findByText("伺服器 · 書房");
+  fireEvent.click(screen.getByRole("button", { name: "看螢幕" }));
+  const toggle = () => screen.getByRole<HTMLButtonElement>("switch", { name: /定時看螢幕/ });
+  expect(toggle().disabled).toBe(false);
+  fireEvent.click(toggle());
+  expect(screen.getByRole("button", { name: "開啟遊戲查看" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(setWatch).not.toHaveBeenCalled();
+  fireEvent.click(toggle());
+  if (scope === "game") {
+    const picker = screen.getByLabelText("只看指定的遊戲視窗");
+    await waitFor(() => expect(picker.textContent).toContain("Trial Game"));
+    fireEvent.change(picker, { target: { value: "42:7" } });
+    expect(setWatch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "開啟遊戲查看" }));
+  } else {
+    fireEvent.click(screen.getByRole("button", { name: "改看整個桌面並開啟" }));
+  }
+  await waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe("true"));
+  expect(setWatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    enabled: true, game: scope === "game", target: scope === "game" ? [42, 7] : null,
+    service: "http://127.0.0.1:11434/v1", host: "wss://example.test",
+  }));
+  const saved = setWatch.mock.calls[0]![0] as WatchSettings;
+  act(() => state.changed?.(saved));
+  fireEvent.click(screen.getByRole("button", { name: "模型" }));
+  fireEvent.click(screen.getByRole("button", { name: "看螢幕" }));
+  expect(toggle().getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(toggle());
+  await waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe("false"));
+  expect(setWatch).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: false }));
+  unmount();
 });
 
 it("keeps the local release visible and distinguishes the connected server without admin access", async () => {
