@@ -4,6 +4,8 @@
 
 [`loki-4.0` 開發總表](roadmap%202.0.md)記錄雙語台詞與離線選幀的進度。可直接在專案根目錄執行 `cargo run --locked -p loki-cognition --example replay -- 42`，重播 100 段合成畫面，無需啟動桌面或連接模型。
 
+[日語台詞與角色聲音](tools/japanese/README.md)分開在本機訓練。日語台詞已有實驗版，聲音等待錄音樣本。以下桌面操作仍適用於原有語音功能。
+
 ## 執行
 
 需要 Rust 1.92、Node 與 pnpm。

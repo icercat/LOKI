@@ -17,6 +17,13 @@ packages/
 *.db
 *.sqlite*
 # Local tooling
+__pycache__/
+/tools/japanese/clips/
+/tools/japanese/checkpoints/
+/tools/japanese/*.wav
+/tools/japanese/*.safetensors
+/tools/japanese/*.jsonl
+!/tools/japanese/seed.jsonl
 .vscode/
 .idea/
 # Rust and Tauri
