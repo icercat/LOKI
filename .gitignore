@@ -21,6 +21,8 @@ __pycache__/
 /tools/japanese/clips/
 /tools/japanese/checkpoints/
 /tools/japanese/*.wav
+/tools/japanese/*.pth
+/tools/japanese/*.index
 /tools/japanese/*.safetensors
 /tools/japanese/*.jsonl
 !/tools/japanese/seed.jsonl

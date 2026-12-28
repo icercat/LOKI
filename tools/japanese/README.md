@@ -1,15 +1,15 @@
 # Loki 4.0 本機日語台詞與聲線
 
-兩次訓練各存一份 LoRA 權重。台詞模型學習如何表達已知意思，聲音模型學習如何念出指定的日文。兩者都需要對應的本機基礎模型。現階段只做離線預覽，桌面、Server 和 EMCA 都不載入這些權重。
+台詞模型用 LoRA 學習表達方式。聲線改用 Applio 的 RVC 模型學習音色。先由本機日語朗讀器或真人念出台詞，再由 RVC 轉換音色。現階段只做離線預覽，桌面、Server 和 EMCA 都不載入這些權重。
 
 | 項目 | 現況 | 還要驗證 |
 | --- | --- | --- |
 | [日語台詞](dialogue.py) | 用本機 Qwen3-VL 2B 的語言層試訓，能重載權重並輸出 `japanese`、`display` | 有漏譯、語法與立場錯誤，須先人工校對。模型不得決定是否已經執行操作 |
-| [聲音](voice.py) | 已測試切片、轉檔、資料分組和訓練程式的呼叫參數 | 等指定的原始 clips、逐字稿及本機 VoxCPM2 訓練環境。尚未執行語音微調或試聽 |
+| [聲音](voice.py) | 用合成波形測過長檔、切片與分組，外部程式用替身測過呼叫參數 | 等指定的原始 clips、本機 Applio 環境與權重。尚未用真人聲線訓練或試聽 |
 
 ## 資料放哪裡
 
-以下 PowerShell 範例從 4.0 工作區根目錄執行。把私人資料與輸出放在兩個 Git 工作區之外。每輪選用新的輸出目錄以保留先前結果。命令不會自動下載模型、上傳音檔或連到 Loki Server。
+以下 PowerShell 範例從 4.0 工作區根目錄執行。把私人資料與輸出放在兩個 Git 工作區之外。每輪選用新的輸出目錄以保留先前結果。先備妥本機資源，訓練時使用離線環境。Loki 工具不呼叫雲端 TTS，也不把錄音傳給 Server。
 
 ```powershell
 $lab = '..\Loki-4.0-local\japanese'
@@ -34,33 +34,59 @@ python tools/japanese/dialogue.py --base $textBase preview --adapter "$lab\dialo
 
 ## 聲音
 
-先保留原始錄音或影片，優先使用已獲准訓練、同一位說話者、背景乾淨的片段。若有音樂、其他人插話或爆音，先挑乾淨段落。逐字稿用錄音裡實際說的語言和字句，不能拿模型翻譯代替。日文樣本方便驗收日文語調與專有名詞。
+**第一輪可以只給一個兩分鐘的單人清唱檔。** 保留原始錄音，無需歌詞或逐字稿。優先挑音域接近日常說話、咬字清楚、無伴奏、無回音、無疊唱的段落。保留自然換氣和子音，避免為了湊時數重複片段。若有同一人的說話錄音，先留幾句比較音色，再測加入更多口白的版本。參考 [Applio 資料指引](https://docs.applio.org/guides/how-create-datasets/)。
 
-把音檔和 UTF-8 的 `clips.jsonl` 放在 `$lab\clips`。下列兩行只示範欄位。每段可以直接用整個短檔，或指定以秒計的 `start` 和 `end`。同一錄音切出的段落放在同一組，另留錄音給驗證組。切片長度 0.5 至 30 秒是這個準備工具的設定。
+[RVC 官方 FAQ 第 10 題](https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI/wiki/FAQ-%28Frequently-Asked-Questions%29)提到一至兩分鐘的成功案例較難重現，音色鮮明且錄音品質高時可用五至十分鐘，一般建議十至五十分鐘。以下為素材估算，實際可用時長要扣掉長空白、雜音與重複片段。
+
+| 淨時長 | 以每段 6 秒估算 | 本專案用途 |
+| --- | ---: | --- |
+| 2 分鐘 | 20 段 | 先聽音色是否接近，檢查咬字、拖音和顫音 |
+| 5～10 分鐘 | 50～100 段 | 比較增加同一人自然講話後的音色與清晰度 |
+| 10～20 分鐘 | 100～200 段 | 測日常對話、問句、輕笑、安慰與較快語速 |
+
+只使用有權訓練、轉換的素材。此實驗維持單一目標聲線。CeVIO AI 對合成音用於語音合成及聲質轉換訓練設有限制，購買可不（KAFU）不代表已取得這些用途的授權。參見 [CeVIO AI 許諾修訂](https://cevio.jp/archives/17383/)與[音楽的同位体使用規約](https://musical-isotope.kamitsubaki.jp/terms/)。
+
+### 準備錄音
+
+```powershell
+$solo = "$lab\clips\solo.wav"
+python tools/japanese/voice.py prepare --clip $solo --output "$lab\audio-check"
+```
+
+`--clip` 用於單一清唱長檔，沒有獨立驗證錄音。轉檔會建立 40 kHz 單聲道 PCM16 WAV，原檔不變。每筆輸入支援 0.5～600 秒。較長檔案可用時間範圍指定片段。摘要中的時長是轉檔後的長度，包含空白。Applio 訓練前會再自動切段。
+
+有多個檔案時，把 UTF-8 的 `clips.jsonl` 和音檔放在同一目錄，將 `--clip $solo` 換成 `--manifest "$lab\clips\clips.jsonl"`。以下為範例。
 
 ```jsonl
-{"file":"session-a.mp4","start":3.2,"end":6.8,"text":"今日は何をして遊ぼうか。","split":"train"}
-{"file":"session-b.wav","text":"おかえり。待ってたよ。","split":"valid"}
+{"file":"solo.wav","kind":"singing","split":"train"}
+{"file":"talk-a.mp4","start":3.2,"end":9.8,"kind":"speech","split":"train"}
+{"file":"talk-b.wav","kind":"speech","split":"valid"}
 ```
+
+只有 `train` 目錄會交給 Applio。工具拒絕同一檔案跨組、同檔時間重疊、完全相同的 PCM、靜音與網路網址。仍需人工確認說話者、聲音效果和素材權限。
+
+### 本機 RVC 訓練與試聽
+
+使用 [Applio 獨立版 CLI](https://docs.applio.org/reference/cli/) 的 Python 環境，原始碼目錄須支援 `APPLIO_LOGS_DIR` 與 `backend/lib/user_config.py`。預先備妥版本相符的本機檔案。缺少下列必要資源時工具會在訓練前停止。
+
+- `models/predictors/rmvpe.pt`
+- `models/embedders/contentvec/config.json` 和 `pytorch_model.bin`
+- `models/pretraineds/rvc/hifi-gan/f0G40k.pth` 和 `f0D40k.pth`
+
+以下為環境與樣本就緒後的操作範例。20 輪只是第一次比對用的設定。輸出目錄每次須不同，原始錄音不會被覆寫。
 
 ```powershell
-$clips = "$lab\clips\clips.jsonl"
-python tools/japanese/voice.py prepare --manifest $clips --output "$lab\audio-check"
+$engine = "$lab\src\Applio"
+$run = "$lab\voice-rvc-01"
+python tools/japanese/voice.py train --source $engine --clip $solo --epochs 20 --output $run
+$model = Get-ChildItem -Path "$run\logs\LokiJP\LokiJP_20e_*s.pth" | Select-Object -First 1
+python tools/japanese/voice.py preview --source $engine --model $model.FullName --speech "$lab\guide.wav" --output "$lab\listen.wav"
 ```
 
-FFmpeg 只讀本機檔案，另外產生 16 kHz 單聲道 PCM16 WAV 與訓練、驗證清單。工具會檢查檔案、時間、靜音及相同 PCM，無法自動判斷逐字稿正確性或說話者身分。先人工抽聽。
-
-### 收到 clips 後的訓練與試聽
-
-使用獨立 Python 環境，備妥可信的 [VoxCPM 原始碼和訓練依賴](https://github.com/OpenBMB/VoxCPM/blob/main/pyproject.toml)、TensorBoard 和 [VoxCPM2 完整訓練權重](https://huggingface.co/openbmb/VoxCPM2)。專案內建的 GGUF 檔無法直接給這條訓練流程使用。參照[上游訓練設定](https://github.com/OpenBMB/VoxCPM/blob/main/conf/voxcpm_v2/voxcpm_finetune_lora.yaml)與[訓練程式](https://github.com/OpenBMB/VoxCPM/blob/main/scripts/train_voxcpm_finetune.py)。固定使用已核對的同一份上游程式和套件版本。
-
-以下為環境就緒後的示例。先用一個更新步驟確認能產生和重載聲音權重。正式步數等聽過素材和驗證輸出再決定。訓練時會從原始資料重建清單，快取與日誌也留在這次訓練目錄。
+`guide.wav` 是獲准用於轉換的乾淨日語口白。試聽只用自己訓練的推論權重，若有對應的檢索索引，可另傳 `--index`。也可將 `--speech` 和其路徑換成下列參數，透過本機 [Open JTalk](https://manpages.debian.org/trixie/open-jtalk/open_jtalk.1.en.html) 與可用於此用途的聲線、UTF-8 字典產生口白。
 
 ```powershell
-$voiceBase = "$lab\bases\VoxCPM2"
-$source = "$lab\src\VoxCPM"
-python tools/japanese/voice.py train --manifest $clips --source $source --base $voiceBase --output "$lab\voice-check" --steps 1
-python tools/japanese/voice.py preview --base $voiceBase --adapter "$lab\voice-check\checkpoints\step_0000001" --japanese 'おかえり。今日はどうだった？' --output "$lab\check.wav"
+--japanese 'おかえり。今日はどうだった？' --dictionary "$lab\dict" --htsvoice "$lab\guide.htsvoice"
 ```
 
-試聽用另外撰寫的台詞，不給參考錄音。核對聲線一致性、日文音調、情緒、語尾、重試與延遲。驗收前不自動取代現有聲線。
+比較同一段口白轉換前後的人聲和發音，確認數字、子音、停頓沒有遺失，並與留出的本人說話聲比較。訓練素材若只有歌聲，日常對話的自然度仍需單獨驗收。

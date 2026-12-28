@@ -1,8 +1,7 @@
-"""Prepare private clips, train a VoxCPM2 adapter or audition a trained checkpoint."""
+"""Prepare local vocals, train Applio RVC and convert local Japanese speech."""
 
 import argparse
 import hashlib
-import json
 import math
 import os
 import subprocess
@@ -14,12 +13,12 @@ from pathlib import Path
 
 from local import local_path, read_rows, words, write_json
 
-RATE = 16_000
-MAX_SECONDS = 30
+RATE = 40_000
+MAX_SECONDS = 600
 
 
 def decode(clip, row):
-    # Limit output, but reject long recordings instead of silently truncating a transcript.
+    # Decode one extra second so an overlong recording is rejected, never truncated.
     options = []
     if "start" in row or "end" in row:
         start, end = row.get("start"), row.get("end")
@@ -36,7 +35,7 @@ def decode(clip, row):
     pcm = result.stdout
     seconds = len(pcm) / (RATE * 2)
     if not 0.5 <= seconds <= MAX_SECONDS:
-        raise ValueError(f"Expected 0.5–{MAX_SECONDS} seconds per line")
+        raise ValueError(f"Expected 0.5–{MAX_SECONDS} seconds per recording or segment")
     if options and abs(seconds - (end - start)) > 0.05:
         raise ValueError("Segment runs past the end of the audio")
     samples = array("h", pcm)
@@ -47,136 +46,176 @@ def decode(clip, row):
     return pcm
 
 
-def prepare(manifest, output):
+def prepare(manifest, output, *, clip=None):
+    """Keep evaluation audio out of the WAV directory passed to Applio."""
     if output.exists():
         raise ValueError("Choose a new dataset directory")
+    if (manifest is None) == (clip is None):
+        raise ValueError("Choose a clip or a manifest")
+    if clip is not None:
+        rows = [{"file": clip.name, "split": "train", "kind": "singing"}]
+        folder = clip.parent
+    else:
+        rows = read_rows(manifest)
+        folder = manifest.parent
+
     output.parent.mkdir(parents=True, exist_ok=True)
-    seen, source_splits = set(), {}
-    splits = {"train": [], "valid": []}
+    seen, source_splits, ranges = set(), {}, {}
+    stats = {s: {"clips": 0, "seconds": 0.0} for s in ("train", "valid")}
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp) / "dataset"
-        stage.mkdir()
-        for i, row in enumerate(read_rows(manifest), 1):
-            if set(row) - {"file", "split", "text", "start", "end"}:
+        for split in stats:
+            (stage / split).mkdir(parents=True)
+        for i, row in enumerate(rows, 1):
+            # Old manifests may include text. Do not copy lyrics or transcripts.
+            if set(row) - {"file", "split", "kind", "text", "start", "end"}:
                 raise ValueError(f"Row {i}: unexpected clip field")
             split = row["split"]
-            text = words(row.get("text"))
+            kind = row.get("kind", "speech")
+            if kind not in ("speech", "singing"):
+                raise ValueError(f"Row {i}: expected speech or singing")
             name = words(row.get("file"))
             if Path(name).name != name or "/" in name or "\\" in name or ":" in name:
-                raise ValueError(f"Row {i}: expected a file beside the manifest")
-            clip = local_path(manifest.parent / name)
-            if clip.parent != manifest.parent or not clip.is_file():
+                raise ValueError(f"Row {i}: expected a local filename")
+            recording = local_path(folder / name)
+            if recording.parent != folder or not recording.is_file():
                 raise ValueError(f"Row {i}: missing or nonlocal recording")
-            if source_splits.setdefault(clip, split) != split:
+            if source_splits.setdefault(recording, split) != split:
                 raise ValueError(f"Row {i}: a recording cannot span both splits")
-            pcm = decode(clip, row)
+            pcm = decode(recording, row)
+            start, end = row.get("start", 0), row.get("end", math.inf)
+            previous = ranges.setdefault(recording, [])
+            if any(start < b and a < end for a, b in previous):
+                raise ValueError(f"Row {i}: overlapping audio")
+            previous.append((start, end))
             digest = hashlib.sha256(pcm).digest()
             if digest in seen:
                 raise ValueError(f"Row {i}: duplicate audio")
             seen.add(digest)
-            filename = f"line-{i:05}.wav"
-            with wave.open(str(stage / filename), "wb") as wav:
+            with wave.open(str(stage / split / f"{kind}-{i:05}.wav"), "wb") as wav:
                 wav.setparams((1, 2, RATE, 0, "NONE", ""))
                 wav.writeframes(pcm)
-            splits[split].append({"audio": filename, "text": text, "duration": len(pcm) / (RATE * 2)})
-        if not all(splits.values()):
-            raise ValueError("Keep separate recordings for training and validation")
-        for split, rows in splits.items():
-            with (stage / f"{split}.jsonl").open("w", encoding="utf-8") as file:
-                for row in rows:
-                    print(json.dumps(row, ensure_ascii=False), file=file)
+            stats[split]["clips"] += 1
+            stats[split]["seconds"] += len(pcm) / (RATE * 2)
+        if not stats["train"]["clips"]:
+            raise ValueError("No training audio")
+        write_json(stage / "summary.json", stats)
         stage.rename(output)
-    return {s: {"clips": len(rows), "seconds": sum(r["duration"] for r in rows)}
-            for s, rows in splits.items()}
+    return stats
 
 
-def check_base(base):
-    config = json.loads((base / "config.json").read_text("utf-8"))
-    if config.get("architecture") != "voxcpm2":
-        raise ValueError("Expected a local VoxCPM2 training model")
-    for stem, fallback in (("model", "pytorch_model.bin"), ("audiovae", "audiovae.pth")):
-        if not (base / f"{stem}.safetensors").is_file() and not (base / fallback).is_file():
-            raise ValueError(f"Missing {stem} weights")
+# Applio standalone engine. Use one 40 kHz HiFi-GAN setup for the whole run.
+NAME = "LokiJP"
+FEATURES = ["--f0-method", "rmvpe", "--embedder-model", "contentvec"]
+PRETRAINED = Path("models/pretraineds/rvc/hifi-gan")
+GENERATOR = PRETRAINED / "f0G40k.pth"
+DISCRIMINATOR = PRETRAINED / "f0D40k.pth"
+
+
+def require_files(paths):
+    for path in paths:
+        if not path.is_file() or path.stat().st_size == 0:
+            raise ValueError(f"Missing local file: {path}")
+
+
+def check_engine(source, *, training):
+    required = ["core.py", "models/predictors/rmvpe.pt",
+                "models/embedders/contentvec/config.json",
+                "models/embedders/contentvec/pytorch_model.bin"]
+    if training:
+        required.extend([GENERATOR, DISCRIMINATOR, "backend/lib/user_config.py"])
+    require_files(source / name for name in required)
+    if training and "APPLIO_LOGS_DIR" not in (source / "backend/lib/user_config.py").read_text("utf-8"):
+        raise ValueError("Applio must support an isolated APPLIO_LOGS_DIR")
+
+
+def applio(source, root, *command):
+    env = dict(os.environ, APPLIO_ROOT=str(source), APPLIO_CODE_ROOT=str(source),
+               APPLIO_LOGS_DIR=str(root / "logs"), APPLIO_CONFIG_FILE=str(root / "config.json"),
+               GRADIO_ANALYTICS_ENABLED="False", PYTHONUTF8="1")
+    subprocess.run([sys.executable, str(source / "core.py"), *command],
+                   cwd=source, env=env, check=True)
 
 
 def train(args):
-    check_base(args.base)
-    trainer = args.source / "scripts" / "train_voxcpm_finetune.py"
-    if not trainer.is_file() or args.steps < 1 or args.output.exists():
-        raise ValueError("Need a VoxCPM source tree, positive step count and a new run directory")
+    if not 1 <= args.epochs <= 10000 or args.output.exists():
+        raise ValueError("Choose 1–10000 epochs and a new run directory")
+    check_engine(args.source, training=True)
     dataset = args.output / "dataset"
-    stats = prepare(args.manifest, dataset)
-    write_json(args.output / "summary.json", stats)
-    config = {
-        "pretrained_path": str(args.base),
-        "train_manifest": str(dataset / "train.jsonl"),
-        "val_manifest": str(dataset / "valid.jsonl"),
-        "save_path": str(args.output / "checkpoints"),
-        "tensorboard": str(args.output / "logs"),
-        "sample_rate": RATE, "out_sample_rate": 48_000,
-        "batch_size": 1, "grad_accum_steps": 4, "num_workers": 0,
-        "preprocessing_num_workers": 1, "learning_rate": 1e-4,
-        "num_iters": args.steps, "max_steps": args.steps, "warmup_steps": args.steps // 10,
-        "valid_interval": min(50, args.steps), "save_interval": min(50, args.steps),
-        "max_grad_norm": 1.0, "distribute": False,
-        "lora": {"enable_lm": True, "enable_dit": True, "enable_proj": False,
-                 "r": 8, "alpha": 8, "dropout": 0.0},
-    }
-    # The official trainer uses yaml.safe_load, which also accepts JSON.
-    path = args.output / "training.yaml"
-    write_json(path, config)
-    env = dict(os.environ, HF_HOME=str(args.output / "cache"),
-               HF_DATASETS_CACHE=str(args.output / "cache" / "datasets"), PYTHONUTF8="1")
-    subprocess.run([sys.executable, str(trainer), "--config_path", str(path)],
-                   cwd=args.output, env=env, check=True)
-    checkpoint = args.output / "checkpoints" / f"step_{args.steps:07}"
-    if not all((checkpoint / name).is_file() and (checkpoint / name).stat().st_size
-               for name in ("lora_weights.safetensors", "lora_config.json")):
-        raise RuntimeError("Trainer did not produce the expected voice checkpoint")
-    print(checkpoint)
+    print(prepare(args.manifest, dataset, clip=args.clip), flush=True)
+    logs = args.output / "logs"
+    logs.mkdir()
+    common = ["--model-name", NAME, "--sample-rate", str(RATE)]
+    applio(args.source, args.output, "preprocess", *common, "--dataset-path", str(dataset / "train"),
+           "--cut-preprocess", "Automatic", "--cpu-cores", "4")
+    applio(args.source, args.output, "extract", *common, *FEATURES, "--cpu-cores", "4", "--gpu", "0")
+    applio(args.source, args.output, "train", *common, "--architecture", "RVC",
+           "--vocoder", "HiFi-GAN", "--gpu", "0", "--batch-size", "4",
+           "--save-every-epoch", str(min(10, args.epochs)), "--total-epoch", str(args.epochs),
+           "--custom-pretrained", "--g-pretrained-path", str(args.source / GENERATOR),
+           "--d-pretrained-path", str(args.source / DISCRIMINATOR))
+    # The standalone command builds its own retrieval index after training.
+    exports = sorted((logs / NAME).glob(f"{NAME}_{args.epochs}e_*s.pth"))
+    if not exports:
+        raise RuntimeError("No RVC inference weights for the final epoch. Inspect the training logs.")
+    require_files(exports)
+    for path in exports:
+        print(path)
 
 
 def preview(args):
-    check_base(args.base)
     if args.output.exists() or args.output.suffix.lower() != ".wav":
         raise ValueError("Choose a new WAV file")
-    weights = args.adapter / "lora_weights.safetensors"
-    if not weights.is_file():
-        raise ValueError("Expected a trained voice checkpoint")
-    config = json.loads((args.adapter / "lora_config.json").read_text("utf-8"))
-    import soundfile
-    from voxcpm import VoxCPM
-    from voxcpm.model.voxcpm2 import LoRAConfig
-
-    speaker = VoxCPM.from_pretrained(
-        str(args.base), local_files_only=True, load_denoiser=False, optimize=False,
-        lora_config=LoRAConfig(**config["lora_config"]),
-    )
-    loaded, skipped = speaker.tts_model.load_lora_weights(str(weights))
-    if not loaded or skipped:
-        raise ValueError("Voice adapter does not match this model")
-    audio = speaker.generate(text=words(args.japanese), normalize=False, denoise=False)
-    soundfile.write(str(args.output), audio, speaker.tts_model.sample_rate, subtype="PCM_16")
+    if args.model.suffix.lower() != ".pth" or args.model.name.startswith(("G_", "D_")):
+        raise ValueError("Expected exported RVC weights, not a training checkpoint")
+    check_engine(args.source, training=False)
+    require_files([args.model] + ([args.index] if args.index else []))
+    with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
+        folder = Path(tmp)
+        speech = args.speech
+        if speech is None:
+            if not args.dictionary or not args.dictionary.is_dir() or not args.htsvoice:
+                raise ValueError("Open JTalk needs a local dictionary and .htsvoice")
+            require_files([args.htsvoice])
+            speech = folder / "speech.wav"
+            script = folder / "line.txt"
+            script.write_text(words(args.japanese), encoding="utf-8")
+            subprocess.run(["open_jtalk", "-x", str(args.dictionary), "-m", str(args.htsvoice),
+                            "-ow", str(speech), str(script)], check=True)
+        require_files([speech])
+        converted = folder / "converted.wav"
+        applio(args.source, folder, "infer", *FEATURES, "--input-path", str(speech),
+               "--output-path", str(converted), "--export-format", "WAV",
+               "--pth-path", str(args.model), "--index-path", str(args.index or ""),
+               "--index-rate", "0.3" if args.index else "0")
+        require_files([converted])
+        converted.rename(args.output)
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(required=True)
     prep = commands.add_parser("prepare")
-    prep.set_defaults(run=lambda args: print(prepare(args.manifest, args.output)))
+    prep.set_defaults(run=lambda a: print(prepare(a.manifest, a.output, clip=a.clip)))
     fit = commands.add_parser("train")
     fit.set_defaults(run=train)
-    fit.add_argument("--source", type=local_path, required=True)
-    fit.add_argument("--steps", type=int, required=True)
+    fit.add_argument("--epochs", type=int, required=True)
     listen = commands.add_parser("preview")
     listen.set_defaults(run=preview)
-    listen.add_argument("--adapter", type=local_path, required=True)
-    listen.add_argument("--japanese", required=True)
+    listen.add_argument("--model", type=local_path, required=True)
+    listen.add_argument("--index", type=local_path)
+    line = listen.add_mutually_exclusive_group(required=True)
+    line.add_argument("--speech", type=local_path, help="Local dry speech WAV")
+    line.add_argument("--japanese", help="Spoken Japanese for local Open JTalk")
+    listen.add_argument("--dictionary", type=local_path)
+    listen.add_argument("--htsvoice", type=local_path)
     for command in (prep, fit, listen):
         command.add_argument("--output", type=local_path, required=True)
     for command in (prep, fit):
-        command.add_argument("--manifest", type=local_path, required=True)
+        audio = command.add_mutually_exclusive_group(required=True)
+        audio.add_argument("--manifest", type=local_path)
+        audio.add_argument("--clip", type=local_path, help="One unaccompanied solo recording")
     for command in (fit, listen):
-        command.add_argument("--base", type=local_path, required=True)
+        command.add_argument("--source", type=local_path, required=True, help="Local Applio engine")
     options = cli.parse_args()
     options.run(options)
