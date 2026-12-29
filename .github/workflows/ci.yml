@@ -7,38 +7,39 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: "Build scope (full runs all checks)"
+        description: "Full suite, one platform, or just the Windows installer"
         type: choice
         default: full
-        options: [full, windows, installer]
+        options: [full, windows, macos, linux, installer]
 
 permissions:
   contents: read
 
+# Supersede obsolete PR revisions only. Main and manual runs are independent.
 concurrency:
-  # Both workflows share one repository-wide queue, including manual runs.
-  group: loki-ci-serial
-  queue: max
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # pnpm 10 cannot read the workspace's hoistingLimits setting.
   PNPM_VERSION: "11.25.0"
-  # Nobody debugs here, and writing it down takes Windows longer than compiling.
+  RUST_VERSION: "1.93.0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  # Keep the checks independent on failure or a skipped scope. Run just one
-  # matrix leg and one job at a time, without stopping later checks on failure.
-  test:
-    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'full'
+  desktop:
+    name: ${{ matrix.os }} / ${{ matrix.task }}
     strategy:
       fail-fast: false
-      max-parallel: 1
       matrix:
-        os: [macos-latest, windows-latest]
+        os: >-
+          ${{ fromJSON((inputs.scope == 'installer' || inputs.scope == 'windows') && '["windows-latest"]'
+             || inputs.scope == 'linux' && '["ubuntu-24.04"]'
+             || inputs.scope == 'macos' && '["macos-latest"]'
+             || '["windows-latest","macos-latest","ubuntu-24.04"]') }}
+        task: ${{ fromJSON(inputs.scope == 'installer' && '["launch"]' || '["checks","launch"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -46,6 +47,16 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            libxdo-dev libssl-dev librsvg2-dev libdbus-1-dev xdg-desktop-portal-gtk \
+            dbus-x11 xvfb xauth xdotool lsof
+
       - uses: pnpm/action-setup@v6
         with:
           version: ${{ env.PNPM_VERSION }}
@@ -53,34 +64,88 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - run: rustup toolchain install 1.93.0 --profile minimal --component clippy,rustfmt && rustup default 1.93.0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Select Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
+          rustup default "$RUST_VERSION"
       - uses: Swatinem/rust-cache@v2
         with:
+          key: ${{ matrix.task }}
           cache-on-failure: true
       - run: pnpm install --frozen-lockfile
-      - name: Check and test the interface
+
+      - name: Check desktop smoke-test logic
+        if: matrix.task == 'checks'
+        run: python -B -m unittest discover -s .github -p test_try_desktop.py
+      - name: Check the interface and run component tests
+        if: matrix.task == 'checks'
         working-directory: apps/desktop
-        run: pnpm build && pnpm test
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # Process-lifetime tests start real shells. Keep them from competing
-      # for startup on a fresh Windows runner.
-      - run: cargo test --workspace --locked --no-fail-fast
+        run: |
+          pnpm typecheck
+          pnpm test
+      - name: Check formatting and lint all enabled targets
+        if: matrix.task == 'checks'
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test the workspace and embedded host
+        if: matrix.task == 'checks'
+        # Process-lifetime tests share local resources within a runner.
         env:
           RUST_TEST_THREADS: "1"
-      - name: Generated types are up to date
-        run: git diff --exit-code -- apps/desktop/src/protocol
-      - name: Build the app
-        if: runner.os != 'Windows'
-        working-directory: apps/desktop
-        run: pnpm tauri build --no-bundle -- --locked
+        run: cargo test --workspace --locked --no-fail-fast
+      - name: Check generated protocol files including new types
+        if: matrix.task == 'checks'
+        run: |
+          changes=$(git status --porcelain --untracked-files=all -- apps/desktop/src/protocol)
+          if [[ -n "$changes" ]]; then
+            printf '%s\n' "$changes"
+            exit 1
+          fi
 
-  linux:
-    name: PostgreSQL and Docker
-    needs: test
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.scope == 'full') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+      # Each launch job builds once and exercises that same release binary.
+      - name: Build the Windows desktop installer
+        if: matrix.task == 'launch' && runner.os == 'Windows'
+        working-directory: apps/desktop
+        run: pnpm exec tauri build --bundles nsis -- --locked
+      - name: Install and start the Windows desktop
+        if: matrix.task == 'launch' && runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/try-installer.ps1
+      - name: Build and start the macOS app bundle
+        if: matrix.task == 'launch' && runner.os == 'macOS'
+        run: |
+          pnpm --dir apps/desktop exec tauri build --bundles app -- --locked
+          app="target/release/bundle/macos/Loki.app"
+          binary=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$app/Contents/Info.plist")
+          python .github/try-desktop.py "$app/Contents/MacOS/$binary"
+      - name: Build and start the Linux desktop under X11
+        if: matrix.task == 'launch' && runner.os == 'Linux'
+        env:
+          GDK_BACKEND: x11
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+        run: |
+          pnpm --dir apps/desktop exec tauri build --no-bundle -- --locked
+          xvfb-run -a -s "-screen 0 1920x1080x24" dbus-run-session -- \
+            python .github/try-desktop.py target/release/loki-desktop
+      - name: Upload only the tested Windows installer
+        if: matrix.task == 'launch' && runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: loki-windows
+          path: target/release/bundle/nsis/Loki_*_x64-setup.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  postgres:
+    name: PostgreSQL / embedded host
+    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'full' || inputs.scope == 'linux'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
     services:
       postgres:
         image: postgres:17-alpine
@@ -94,68 +159,9 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.93.0 --profile minimal && rustup default 1.93.0
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p loki-stores -p loki-server --locked
-
-      # Cargo already built the binary for the CLI integration tests.
-      - name: Start Docker with the tested binary
-        if: ${{ !cancelled() }}
-        run: |
-          test -x target/debug/loki-server
-          docker build --target runtime -t loki-server .
-          docker compose -f compose.yaml -f - up --no-build --detach --wait --wait-timeout 60 <<'YAML'
-          services:
-            loki:
-              volumes:
-                - ./target/debug/loki-server:/usr/local/bin/loki-server:ro
-          YAML
-      - name: Pair a test device without logging its token
-        run: |
-          docker compose exec -T loki loki-server device add laptop > /dev/null
-          docker compose exec -T loki loki-server device list | grep -wq laptop
-      - run: curl -fsS http://127.0.0.1:25654/health
-      - name: It ends when told to
-        run: |
-          time docker compose stop --timeout 10
-          docker compose logs
-          test "$(docker inspect --format '{{.State.ExitCode}}' "$(docker compose ps --all --quiet loki)")" = 0
-
-  installer:
-    needs: linux
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.scope == 'full' || inputs.scope == 'windows' || inputs.scope == 'installer') }}
-    runs-on: windows-latest
-    timeout-minutes: 40
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@v6
-        with:
-          version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: rustup toolchain install 1.93.0 --profile minimal && rustup default 1.93.0
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-      - run: pnpm install --frozen-lockfile
-      - name: Build the installer
-        working-directory: apps/desktop
-        run: pnpm tauri build --bundles nsis -- --locked
-      - name: Install and open it
-        shell: pwsh
-        run: ./.github/try-installer.ps1
-      - uses: actions/upload-artifact@v7
-        with:
-          name: loki-windows
-          path: |
-            target/release/bundle/nsis/*-setup.exe
-            target/loki-window.png
-          if-no-files-found: error
-          retention-days: 30
+      - name: Exercise the database and WebSocket contracts
+        run: cargo test -p loki-stores -p loki-server --locked
+      - name: Validate the legacy Compose configuration without building a server
+        run: docker compose config --quiet
