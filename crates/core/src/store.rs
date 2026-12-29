@@ -77,6 +77,15 @@ pub struct StoredMemory {
     pub vector: Vec<f32>,
 }
 
+/// A reference note. It has no conversation, embedding or memory lifetime.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Knowledge {
+    pub id: String,
+    pub text: String,
+    pub source: String,
+    pub created_at: i64,
+}
+
 /// One message, in the user's own words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Said {
@@ -185,6 +194,17 @@ pub trait Store: Send + Sync {
         conversation_id: &str,
         position: u32,
     ) -> Result<Vec<StoredMessage>, StoreError>;
+
+    /// Independent of personal memory. Oldest first, then by id.
+    async fn knowledge(&self) -> Result<Vec<Knowledge>, StoreError>;
+    /// Count only new, byte-for-byte distinct texts. The first source wins.
+    async fn add_knowledge(&self, source: &str, texts: &[String]) -> Result<usize, StoreError>;
+    async fn remove_knowledge(&self, id: &str) -> Result<bool, StoreError>;
+    /// Move a visible fact, including when its text is already in knowledge.
+    /// Missing, superseded and turn-backed memories return false.
+    async fn move_to_knowledge(&self, memory_id: &str, source: &str) -> Result<bool, StoreError>;
+    /// Install the bundled notes and migrate exact fact matches once per database.
+    async fn seed_knowledge(&self, groups: &[(String, Vec<String>)]) -> Result<(), StoreError>;
 
     /// Deleting the exchange's conversation deletes the memory too. Retelling an
     /// exchange twice, or one that is gone, saves nothing and returns `None`.

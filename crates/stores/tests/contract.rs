@@ -15,6 +15,9 @@ use loki_protocol::{
 use loki_stores::{Postgres, StorageConfig, open_store};
 use tempfile::TempDir;
 
+#[path = "contract/knowledge.rs"]
+mod knowledge;
+
 struct Database {
     config: StorageConfig,
     folder: TempDir,

@@ -3,6 +3,7 @@
 mod conversations;
 mod devices;
 mod dreams;
+mod knowledge;
 mod memories;
 mod turns;
 
@@ -24,6 +25,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema.sql"),
     include_str!("memories.sql"),
     include_str!("dreams.sql"),
+    include_str!("knowledge.sql"),
 ];
 const CONNECTIONS: usize = 4;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);

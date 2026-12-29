@@ -62,6 +62,21 @@ macro_rules! adapter {
             async fn history_before(&self, conversation_id: &str, position: u32) -> Result<Vec<loki_core::slots::StoredMessage>, loki_core::StoreError> {
                 Ok(<$adapter>::history_before(self, conversation_id, position)$($wait)*?)
             }
+            async fn knowledge(&self) -> Result<Vec<loki_core::store::Knowledge>, loki_core::StoreError> {
+                Ok(<$adapter>::knowledge(self)$($wait)*?)
+            }
+            async fn add_knowledge(&self, source: &str, texts: &[String]) -> Result<usize, loki_core::StoreError> {
+                Ok(<$adapter>::add_knowledge(self, source, texts)$($wait)*?)
+            }
+            async fn remove_knowledge(&self, id: &str) -> Result<bool, loki_core::StoreError> {
+                Ok(<$adapter>::remove_knowledge(self, id)$($wait)*?)
+            }
+            async fn move_to_knowledge(&self, memory_id: &str, source: &str) -> Result<bool, loki_core::StoreError> {
+                Ok(<$adapter>::move_to_knowledge(self, memory_id, source)$($wait)*?)
+            }
+            async fn seed_knowledge(&self, groups: &[(String, Vec<String>)]) -> Result<(), loki_core::StoreError> {
+                Ok(<$adapter>::seed_knowledge(self, groups)$($wait)*?)
+            }
             async fn add_memory(&self, new: &loki_core::store::NewMemory<'_>) -> Result<Option<loki_core::store::StoredMemory>, loki_core::StoreError> {
                 Ok(<$adapter>::add_memory(self, new)$($wait)*?)
             }

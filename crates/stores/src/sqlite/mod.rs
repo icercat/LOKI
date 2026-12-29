@@ -4,6 +4,7 @@
 mod conversations;
 mod devices;
 mod dreams;
+mod knowledge;
 mod memories;
 mod turns;
 
@@ -24,6 +25,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema.sql"),
     include_str!("memories.sql"),
     include_str!("dreams.sql"),
+    include_str!("knowledge.sql"),
 ];
 
 fn version_of(connection: &Connection) -> rusqlite::Result<usize> {
