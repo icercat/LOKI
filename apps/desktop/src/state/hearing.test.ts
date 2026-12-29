@@ -2,12 +2,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { useAudio } from "./audioOptions";
 
-const asked = vi.hoisted(() => ({ request: vi.fn(), notify: vi.fn(), usage: vi.fn() }));
+const asked = vi.hoisted(() => ({ request: vi.fn(), notify: vi.fn() }));
 const ear = vi.hoisted(() => ({ status: vi.fn(), invoke: vi.fn() }));
 vi.mock("../lib/platform", async (original) => ({
   ...await original<typeof import("../lib/platform")>(),
   helperStatus: ear.status,
-  noteUsage: asked.usage,
 }));
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...await original<typeof import("@tauri-apps/api/core")>(),
@@ -241,7 +240,6 @@ it.each([
   open.mockRejectedValueOnce(new DOMException("private device name", name));
   await startListening(vi.fn());
   expect(asked.notify).toHaveBeenCalledExactlyOnceWith(message);
-  expect(asked.usage).toHaveBeenCalledWith({ kind: "error", code: "hearing_failed" });
   expect(useHearing.getState().phase).toBe("idle");
 });
 
@@ -263,7 +261,6 @@ it("reports a decoding failure as an input error, before transcription", async (
   stopListening();
   await isIdle();
   expect(asked.notify).toHaveBeenCalledExactlyOnceWith("無法解碼錄音，請重新錄音");
-  expect(asked.usage).toHaveBeenCalledWith({ kind: "error", code: "hearing_failed" });
   expect(ear.invoke).not.toHaveBeenCalled();
   expect(asked.request).not.toHaveBeenCalled();
 });
@@ -281,7 +278,6 @@ it("treats empty and short clips as no speech without attempting transcription",
   stopListening();
   await isIdle();
   expect(asked.notify.mock.calls).toEqual([["沒有聽到說話的聲音"], ["沒有聽到說話的聲音"]]);
-  expect(asked.usage).not.toHaveBeenCalled();
   expect(ear.invoke).not.toHaveBeenCalled();
   expect(asked.request).not.toHaveBeenCalled();
   expect(deliver).not.toHaveBeenCalled();

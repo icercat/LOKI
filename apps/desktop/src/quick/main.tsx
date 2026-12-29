@@ -17,7 +17,6 @@ import { onQuickHidden, onQuickShown } from "../lib/platform";
 import { refreshSpeaker } from "../state/speech";
 import { cancelListening } from "../state/hearing";
 import { start } from "../state/store";
-import { followUsage } from "../state/usage";
 import { UpdateActivity } from "../state/updateActivity";
 import { Quick } from "./Quick";
 import { claimQuickHome, watchHost } from "./session";
@@ -29,7 +28,6 @@ void onQuickShown(() => void refreshSpeaker()).catch(console.error);
 watchHost();
 void onQuickHidden(cancelListening).catch(console.error);
 void followTheme().catch(console.error);
-void followUsage("quick").catch(console.error);
 
 createRoot(document.getElementById("root") as HTMLElement).render(
   <StrictMode>

@@ -386,7 +386,7 @@ docker compose exec loki loki-server setup
 | `remark-pictures.sqlite3` | Client 保存的主動搭話截圖 |
 | `obs/` | OBS 使用的 Lua 腳本、角色圖和動作狀態 |
 | `inbox/`、`before/` | 對話附件和檔案修改前的備份 |
-| `server.log`、`usage.json` | 獨立主機的執行紀錄，以及同意使用統計後待送的統計資料 |
+| `server.log` | 獨立主機的執行紀錄 |
 
 輔助工具與模型另存於 Windows 的 `%LOCALAPPDATA%\Loki\helpers` 或 macOS 的 `~/Library/Application Support/Loki/helpers`。可用 `LOKI_HELPERS_DIR` 更改位置。
 
@@ -423,9 +423,9 @@ LOKI_DATABASE_URL='postgres://帳號:密碼@主機/資料庫'
 
 </details>
 
-### 使用統計
+### 隱私與診斷
 
-統計預設關閉，只有編譯時設定了接收網址的版本才會詢問。開啟前可查看完整內容。同意後每天最多送出一次匿名統計，內容不含對話、記憶、畫面、錄音與檔案。詳見[統計服務部署說明](services/telemetry/README.md)。
+0.3.19 已移除使用統計回傳。舊版如有留下本機統計檔，新版不會讀取或上傳。對話 token 用量和本機診斷仍可查看。檢查更新時會連線至 GitHub。模型、搜尋及語音等功能的資料傳送範圍仍取決於你選擇的服務。
 
 ## 常見問題
 
@@ -479,7 +479,6 @@ pnpm --dir apps/desktop tauri dev
 | `crates/stores` | SQLite、PostgreSQL |
 | `crates/server` | WebSocket 主機，內嵌於 App，也可獨立執行 |
 | `apps/desktop` | Tauri 與 React |
-| `services/telemetry` | 使用統計的接收端，Cloudflare Worker |
 
 要加入新的模型或服務，請實作 [核心介面](crates/core/src/slots.rs)，在 [Provider 登記表](crates/providers/src/registry.rs) 登記 `kind`，再到 `config.toml` 選用。
 

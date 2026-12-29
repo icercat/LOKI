@@ -1,6 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ErrorKind } from "../protocol/ErrorKind";
 
 /** Where the app gets its host from. `error` is set when it could not start. */
 export interface Session {
@@ -397,43 +396,3 @@ export const walkAvatar = (share: number) => invoke<Outing | null>("avatar_walk"
 export const dragAvatar = (x: number, y: number) => invoke<void>("avatar_drag", { x, y });
 export const haltAvatar = () => invoke<void>("avatar_halt");
 export const showAvatarMenu = () => invoke<void>("avatar_menu");
-
-/** What can be counted for those who agreed. Holds no text on purpose; the
- *  app refuses anything else. */
-export type UsageEvent =
-  | { kind: "first_token" | "reply" | "speech"; ms: number }
-  | { kind: "error"; code: ErrorKind | "speech_failed" | "hearing_failed" }
-  | {
-      kind: "used";
-      feature:
-        | "chat"
-        | "voice"
-        | "hearing"
-        | "quick_window"
-        | "tools"
-        | "watch"
-        | "dream"
-        | "themes"
-        | "pet_drawing";
-    }
-  /** The step of the first start that was reached, from 0 to 9. */
-  | { kind: "onboarding"; step: number };
-
-export interface TelemetryStatus {
-  /** Whether this version can send statistics at all. */
-  offered: boolean;
-  enabled: boolean;
-  /** Exactly what would be sent. */
-  preview: string;
-}
-
-export const telemetryStatus = (): Promise<TelemetryStatus> =>
-  isDesktop
-    ? invoke<TelemetryStatus>("telemetry_status")
-    : Promise.resolve({ offered: false, enabled: false, preview: "" });
-export const setTelemetry = (enabled: boolean) =>
-  invoke<TelemetryStatus>("telemetry_set", { enabled });
-/** Does nothing unless the user agreed. Losing a count is no reason to fail. */
-export function noteUsage(event: UsageEvent): void {
-  if (isDesktop) void invoke<void>("telemetry_note", { event }).catch(() => undefined);
-}

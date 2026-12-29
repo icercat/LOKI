@@ -10,13 +10,10 @@ use std::{
 
 use loki_helpers::{Helper, HelperError, Job, Store, default_folder, running};
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::State;
 use tokio::{sync::Mutex, task::JoinHandle};
 
-use crate::{
-    shell::{Session, Shell},
-    telemetry,
-};
+use crate::shell::{Session, Shell};
 
 const GIGABYTE: f64 = 1e9;
 
@@ -103,7 +100,7 @@ impl Downloads {
         }
     }
 
-    fn begin(&self, app: AppHandle, job: Job) {
+    fn begin(&self, job: Job) {
         let Some((helper, store)) = known(job) else {
             return;
         };
@@ -117,7 +114,6 @@ impl Downloads {
         let task = tokio::spawn(async move {
             let progress = |bytes| count.store(bytes, Ordering::Relaxed);
             let installed = store.install(&helper, progress).await;
-            telemetry::note_install(&app, installed.as_ref().err());
             if let Err(error) = installed {
                 tracing::warn!(%error, ?job, "a helper was not installed");
                 let missing = helper.bytes().saturating_sub(store.bytes_here(&helper));
@@ -159,11 +155,10 @@ pub async fn helper_status(
 
 #[tauri::command]
 pub async fn helper_install(
-    app: AppHandle,
     downloads: State<'_, Downloads>,
     job: Job,
 ) -> Result<HelperView, String> {
-    downloads.begin(app, job);
+    downloads.begin(job);
     Ok(downloads.view(job))
 }
 

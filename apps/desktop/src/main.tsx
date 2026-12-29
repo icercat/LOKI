@@ -27,7 +27,6 @@ import { followRemarks } from "./state/speech";
 import { connect, start } from "./state/store";
 import { isDesktop, type Session } from "./lib/platform";
 import { listen } from "@tauri-apps/api/event";
-import { followUsage } from "./state/usage";
 import { UpdateActivity, isUpdateDesktop } from "./state/updateActivity";
 
 if (isDesktop) {
@@ -40,7 +39,6 @@ void start();
 void followTheme().catch(console.error);
 void followRemarks().catch(console.error);
 void followErrands().catch(console.error);
-void followUsage("main").catch(console.error);
 
 createRoot(document.getElementById("root") as HTMLElement).render(
   <StrictMode>

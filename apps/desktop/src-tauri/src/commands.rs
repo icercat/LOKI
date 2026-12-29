@@ -19,7 +19,6 @@ use crate::{
     search::{self, SearchChange},
     shell::{Session, Settings, Shell},
     stroll::{self, Outing},
-    telemetry,
     theme::{Avatar, Draft, Theme, Themes},
     voice::{self, VoiceSettings},
     watch,
@@ -420,8 +419,6 @@ pub async fn use_theme(app: AppHandle, shell: Shared<'_>, id: String) -> Result<
     let session = shell.session().await;
     drop(shell);
     announce_theme(&app);
-    let feature = telemetry::Feature::Themes;
-    telemetry::note(&app, telemetry::Event::Used { feature });
     Ok(session)
 }
 

@@ -3,7 +3,7 @@ import { announceCharacter } from "../lib/companion";
 import { invoke } from "@tauri-apps/api/core";
 import { useAudio } from "./audioOptions";
 import { create } from "zustand";
-import { helperStatus, noteUsage } from "../lib/platform";
+import { helperStatus } from "../lib/platform";
 import { RequestError } from "../lib/socket";
 import { encodeWav, SAMPLE_RATE, samplesOf, toBase64 } from "../lib/wav";
 import { stopReading } from "./speech";
@@ -71,7 +71,6 @@ function transcriptProblem(error: unknown, local: boolean): string {
 }
 
 function reportFailure(message: string) {
-  noteUsage({ kind: "error", code: "hearing_failed" });
   notify(message);
 }
 

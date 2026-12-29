@@ -35,7 +35,6 @@ import { SearchSection } from "./SearchSection";
 import { ThemeSection } from "./ThemeSection";
 import { ToolsSection } from "./ToolsSection";
 import { UpdateCountdown, UpdateSection } from "./UpdateSection";
-import { UsageChoice } from "./UsageChoice";
 import { VoiceSection } from "./VoiceSection";
 import { ReadingLanguage, VoiceSamples } from "./ReadingLanguage";
 import { WatchSection } from "./WatchSection";
@@ -353,7 +352,6 @@ function PageBody({
           </div>
         </section>
       )}
-      <UsageChoice />
     </>
   );
 }

@@ -26,7 +26,6 @@ mod screen;
 mod search;
 mod shell;
 mod stroll;
-mod telemetry;
 mod theme;
 #[cfg(windows)]
 mod uninstall;
@@ -145,7 +144,6 @@ fn main() {
                 }
             });
             app.manage(archive::Archive(data_dir.clone()));
-            app.manage(telemetry::Usage::new(data_dir.clone()));
             app.manage(Mutex::new(obs::Bridge::new(&data_dir)));
             app.manage(audience::Inbox::new(&data_dir));
             #[cfg(windows)]
@@ -190,7 +188,6 @@ fn main() {
             obs::refresh(app.handle());
             quick::start(app.handle(), &shortcut);
             tauri::async_runtime::spawn(watch::run(app.handle().clone()));
-            tauri::async_runtime::spawn(telemetry::run(app.handle().clone()));
             if prefs.shown {
                 // The app is still of use without its avatar.
                 if let Err(error) = avatar::show(app.handle(), prefs) {
@@ -363,9 +360,6 @@ fn main() {
             archive::forget_remarks,
             screen::can_show_screen,
             screen::capture_screens,
-            telemetry::telemetry_status,
-            telemetry::telemetry_set,
-            telemetry::telemetry_note,
         ])
         .build(desktop_context());
 

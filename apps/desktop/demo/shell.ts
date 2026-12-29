@@ -15,7 +15,6 @@ import type {
   SearchChange,
   Session,
   Settings,
-  TelemetryStatus,
   VoiceSettings,
   WatchSettings,
 } from "../src/lib/platform";
@@ -73,31 +72,6 @@ const helper = (bytes: number, vram_mb: number): HelperView => ({
   vram_mb,
   problem: null,
 });
-/** The page sends nothing; this is what the app would. */
-const USAGE = {
-  format: 1,
-  id: "4f0c2a9e-7d31-4b58-9a66-1e8d5c03b7f2",
-  day: new Date().toISOString().slice(0, 10),
-  about: {
-    version: "0.3.19",
-    os: "windows",
-    arch: "x86_64",
-    graphics: { name: "NVIDIA GeForce RTX 5090", memory_gb: 32 },
-    model: "ollama",
-    voice: "built_in",
-    hearing: "off",
-  },
-  counts: {
-    features: { chat: 12, voice: 4, tools: 3 },
-    first_token: { under_500ms: 9, under_1s: 3 },
-    reply: { under_5s: 7, under_15s: 5 },
-    speech: { under_1s: 21 },
-    installs: { ok: 1 },
-    errors: {},
-    onboarding: null,
-  },
-};
-
 const NEARBY: readonly FoundHost[] = [
   { name: "書房的電腦", address: "192.168.1.5:25654" },
   { name: "HOME-SERVER", address: "192.168.1.12:25654" },
@@ -135,12 +109,6 @@ export class DemoShell {
   ];
   private theme = "loki";
   private codex: CodexState = { state: "signed_out" };
-
-  private telemetry: TelemetryStatus = {
-    offered: true,
-    enabled: false,
-    preview: JSON.stringify(USAGE, null, 2),
-  };
 
   private pet: PetView = NO_PET;
   private picked = 0;
@@ -182,11 +150,6 @@ export class DemoShell {
       case "codex_sign_in":
         this.codex = { state: "ready", models: ["gpt-6.2-astra", "gpt-6-sol", "gpt-6-luna"] };
         return this.codex;
-      case "telemetry_set":
-        this.telemetry = { ...this.telemetry, enabled: Boolean(args.enabled) };
-        return this.telemetry;
-      case "telemetry_status":
-        return this.telemetry;
       case "list_models":
         return ["qwen3.8:27b", "qwen3.6:27b", "gemma4:e2b", "snowflake-arctic-embed2:latest"];
       case "theme":

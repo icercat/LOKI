@@ -26,7 +26,6 @@ vi.mock("../../lib/theme", async original => ({
   listThemes: async () => [],
 }));
 vi.mock("./HostSection", () => ({ HostSection: () => null }));
-vi.mock("./UsageChoice", () => ({ UsageChoice: () => null }));
 vi.mock("./PetMaker", () => ({ PetMaker: () => null }));
 vi.mock("./ObsSection", () => ({ ObsSection: () => null }));
 vi.mock("./PromptSyncSection", () => ({ PromptSyncSection: () => null }));

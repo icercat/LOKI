@@ -2,7 +2,6 @@ import { useState } from "react";
 import { type AvatarSettings, setAvatar, type Settings } from "../../lib/platform";
 import { finishWelcome } from "../../state/welcome";
 import { Keys } from "../../ui/Keys";
-import { UsageChoice } from "../settings/UsageChoice";
 import { useAct } from "./acting";
 import { Sheet } from "./Sheet";
 
@@ -56,7 +55,6 @@ export function Ready({ values }: { values: Settings }) {
           {problem}
         </p>
       )}
-      <UsageChoice />
     </Sheet>
   );
 }

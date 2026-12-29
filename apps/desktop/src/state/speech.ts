@@ -2,7 +2,7 @@ import { announceCharacter, expressionOf, type CompanionEvent, type Expression }
 import { audioOutput, deviceVoiceList, type SpeechLanguage, useAudio } from "./audioOptions";
 import { create } from "zustand";
 import { plainText } from "../genui/parse";
-import { isDesktop, loadSettings, noteUsage, onLooked, speakLocal, type VoiceSettings } from "../lib/platform";
+import { isDesktop, loadSettings, onLooked, speakLocal, type VoiceSettings } from "../lib/platform";
 import { cutSentences } from "../lib/sentences";
 import type { TurnView } from "../protocol/TurnView";
 import { isFinished } from "./reduce";
@@ -119,7 +119,6 @@ async function fetchSpeech(text: string): Promise<Blob | SpeechSynthesisUtteranc
   try {
     const answer = await speakLocal(text);
     const ms = Math.round(performance.now() - begun);
-    noteUsage({ kind: "speech", ms });
     synthesisMs.push(ms);
     if (synthesisMs.length > 30) synthesisMs.shift();
     const blob = soundOf(answer);
@@ -220,7 +219,6 @@ function say(current: Reading, sentence: string, caption = sentence): void {
   current.played.catch(() => {
     if (current.isStopped) return;
     stopReading();
-    noteUsage({ kind: "error", code: "speech_failed" });
     notify("無法朗讀，請檢查語音服務");
   });
 }

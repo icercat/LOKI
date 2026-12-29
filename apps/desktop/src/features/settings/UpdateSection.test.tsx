@@ -31,7 +31,6 @@ vi.mock("../../lib/platform", async original => ({
   previewLocalVoice: () => new Promise(() => {}),
   onAvatarChanged: async () => () => {},
   onWatchChanged: async () => () => {},
-  telemetryStatus: async () => ({ offered: false }),
 }));
 
 const idle: Snapshot = {
