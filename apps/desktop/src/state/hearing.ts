@@ -6,6 +6,7 @@ import { create } from "zustand";
 import { helperStatus } from "../lib/platform";
 import { RequestError } from "../lib/socket";
 import { encodeWav, SAMPLE_RATE, samplesOf, toBase64 } from "../lib/wav";
+import { usePrivacy } from "./privacy";
 import { stopReading } from "./speech";
 import { notify, request } from "./store";
 
@@ -79,6 +80,7 @@ function release(done: Session): void {
   window.clearInterval(done.silenceTimer);
   if (done.recorder) {
     // A recorder error may still be followed by data and a stop event.
+    done.recorder.ondataavailable = null;
     done.recorder.onstop = null;
     done.recorder.onerror = null;
   }
@@ -167,6 +169,7 @@ export function eraseReplay() {
   useReplay.setState({ clip: null, text: "", source: "" });
 }
 export function keepTail(samples: Float32Array) {
+  if (usePrivacy.getState().paused) return;
   const tail = samples.slice(-20 * SAMPLE_RATE);
   const clip = new Blob([encodeWav(tail).slice().buffer], { type: "audio/wav" });
   useReplay.setState({ clip, text: "", source: useAudio.getState().source });
@@ -191,17 +194,20 @@ async function transcribe(audio: string, owner: Session): Promise<string> {
 async function write(recorded: Blob, owner: Session, deliver: (text: string) => unknown) {
   let decoding = true;
   try {
+    if (owner.isOver) return;
     if (!recorded.size) return notify(NO_SPEECH);
     const decoded = await samplesOf(recorded);
     if (owner.isOver) return;
     const samples = owner.threshold === undefined ? decoded : spokenPart(decoded, owner.threshold);
     if (samples.length < SHORTEST_S * SAMPLE_RATE) return notify(NO_SPEECH);
     if (owner.threshold === undefined && useAudio.getState().replay) keepTail(samples);
+    if (owner.isOver || usePrivacy.getState().paused) return;
     const audio = toBase64(encodeWav(samples.subarray(0, (LONGEST_MS / 1000) * SAMPLE_RATE)));
     decoding = false;
     const text = await transcribe(audio, owner);
     if (owner.isOver) return;
     if (useReplay.getState().clip) useReplay.setState({ text });
+    if (owner.isOver || usePrivacy.getState().paused) return;
     if (text) deliver(text);
     else notify(NO_SPEECH);
   } catch (error) {
@@ -217,11 +223,10 @@ async function write(recorded: Blob, owner: Session, deliver: (text: string) => 
 
 /** Records until `stopListening`, then hands over the words, if there are any. */
 export async function startListening(deliver: (text: string) => unknown, mode: "manual" | "wake" = "manual"): Promise<void> {
-  if (useHearing.getState().phase !== "idle") return;
+  if (usePrivacy.getState().paused || useHearing.getState().phase !== "idle") return;
   eraseReplay();
   stopReading();
   const automatic = mode === "wake";
-  enter("opening", automatic);
   const current: Session = {
     local: useAudio.getState().local,
     threshold: automatic ? useAudio.getState().threshold : undefined,
@@ -232,6 +237,8 @@ export async function startListening(deliver: (text: string) => unknown, mode: "
     limit: undefined,
   };
   session = current;
+  enter("opening", automatic);
+  if (current.isOver) return;
   // A delayed device permission or helper lookup must not start a stale recording.
   if (automatic) current.limit = setTimeout(() => {
     if (session === current) cancelListening();
@@ -261,8 +268,8 @@ export async function startListening(deliver: (text: string) => unknown, mode: "
     recorder.ondataavailable = ({ data }) => pieces.push(data);
     recorder.onerror = () => failInput(current, RECORDING_FAILED);
     recorder.onstop = () => {
+      if (current.isOver || session !== current) return;
       release(current);
-      if (current.isOver) return;
       session = null;
       unwritten = current;
       enter("writing");
@@ -271,7 +278,9 @@ export async function startListening(deliver: (text: string) => unknown, mode: "
     recorder.start();
     current.meter = measure(current.stream);
     clearTimeout(current.limit);
-    current.limit = setTimeout(stopListening, LONGEST_MS);
+    current.limit = setTimeout(() => {
+      if (session === current) stopListening();
+    }, LONGEST_MS);
     if (current.threshold !== undefined) followUtterance(current, current.threshold);
     enter("listening");
   } catch {
@@ -315,8 +324,18 @@ export function cancelListening(): void {
   const dropped = session;
   session = null;
   dropped.isOver = true;
-  window.clearInterval(dropped.silenceTimer);
-  if (dropped.recorder?.state === "recording") stopRecorder(dropped);
-  else release(dropped);
+  // MediaRecorder.stop() queues its final events. Release the device now
+  // and discard those events, even if a new recording starts in between.
+  release(dropped);
+  if (dropped.recorder?.state === "recording") {
+    try { dropped.recorder.stop(); } catch { /* The tracks have already stopped. */ }
+  }
   enter("idle");
 }
+
+// Each webview owns a recorder. Invalidate pending opens, decoding and
+// transcripts synchronously, including a pause and resume in the same tick.
+usePrivacy.subscribe((next, before) => {
+  // A newer unpaused epoch may have overtaken the pause notification.
+  if (!before.paused && (next.paused || next.epoch !== before.epoch)) cancelListening();
+});

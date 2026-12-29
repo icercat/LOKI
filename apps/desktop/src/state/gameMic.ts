@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { useAudio } from "./audioOptions";
 import { useSpeech } from "./speech";
 import { useHearing } from "./hearing";
+import { usePrivacy } from "./privacy";
 import worklet from "./gameMicProcessor?worker&url";
 
 export const useGameMic = create(() => ({ status: "" }));
@@ -13,16 +14,20 @@ export function followGameMic() {
   let stop = () => {};
   let quietUntil = 0;
   let active = false;
+  let disposed = false;
   const suppress = () => !!window.speechSynthesis?.speaking || useSpeech.getState().turnId !== null ||
     useHearing.getState().phase !== "idle";
-  useSpeech.subscribe(() => { quietUntil = performance.now() + 1000; });
+  const offSpeech = useSpeech.subscribe(() => { quietUntil = performance.now() + 1000; });
   const start = async () => {
     stop();
     let cancelled = false;
     let stream: MediaStream | undefined;
     let ctx: AudioContext | undefined;
+    let detector: AudioWorkletNode | undefined;
     stop = () => {
+      if (cancelled) return;
       cancelled = true;
+      if (detector) detector.port.onmessage = null;
       stream?.getTracks().forEach((track) => track.stop());
       void ctx?.close().catch(console.error);
       status("");
@@ -40,9 +45,9 @@ export function followGameMic() {
       await ctx.resume();
       if (cancelled) return;
       if (ctx.sampleRate !== 16000 || ctx.state !== "running") throw new Error("麥克風無法使用 16 kHz");
-      const detector = new AudioWorkletNode(ctx, "loki-reaction");
+      detector = new AudioWorkletNode(ctx, "loki-reaction");
       detector.port.onmessage = ({ data }) => {
-        if (cancelled || !ctx || ctx.currentTime - Number(data) > .6) return;
+        if (cancelled || usePrivacy.getState().paused || !ctx || ctx.currentTime - Number(data) > .6) return;
         if (suppress() || performance.now() < quietUntil) return;
         void invoke("game_cue").catch(console.error);
       };
@@ -60,11 +65,32 @@ export function followGameMic() {
       status("驚呼偵測暫停，請檢查麥克風權限。" + String(error));
     }
   };
-  void listen<boolean>("game-listening", ({ payload }) => {
-    active = payload;
-    if (active) void start();
+  // Keep only the latest request from the game watcher, never an old cue.
+  const sync = () => {
+    if (active && !usePrivacy.getState().paused) void start();
     else stop();
+  };
+  const subscription = listen<boolean>("game-listening", ({ payload }) => {
+    if (disposed) return;
+    active = payload;
+    sync();
   }).catch(console.error);
-  useAudio.subscribe((next, before) => { if (active && next.input !== before.input) void start(); });
-  window.addEventListener("pagehide", () => stop());
+  const offAudio = useAudio.subscribe((next, before) => {
+    if (active && next.input !== before.input) sync();
+  });
+  const offPrivacy = usePrivacy.subscribe((next, before) => {
+    if (next.paused !== before.paused || next.epoch !== before.epoch) sync();
+  });
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    offAudio();
+    offPrivacy();
+    offSpeech();
+    stop();
+    void subscription.then(unlisten => { if (unlisten) unlisten(); });
+    window.removeEventListener("pagehide", dispose);
+  };
+  window.addEventListener("pagehide", dispose);
+  return dispose;
 }

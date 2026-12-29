@@ -5,6 +5,7 @@ import { StrictMode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAudio } from "../state/audioOptions";
 import { useHearing } from "../state/hearing";
+import { usePrivacy } from "../state/privacy";
 import { useLoki } from "../state/store";
 import { Quick } from "./Quick";
 import { sendQuick } from "./session";
@@ -72,12 +73,50 @@ beforeEach(async () => {
 
 afterEach(async () => {
   cleanup();
+  usePrivacy.setState({ paused: false, epoch: -1 });
   await Promise.resolve();
   clearMocks();
   vi.restoreAllMocks();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+it("rechecks a cold opening once the first native privacy snapshot permits recording", async () => {
+  cleanup();
+  await advance(0);
+  usePrivacy.setState({ paused: true, epoch: -1 });
+  authorized = true;
+  render(<StrictMode><Quick /></StrictMode>);
+  await advance(0);
+  await signal("quick-shown");
+  await signal("quick-listen-ready");
+  expect(mic).not.toHaveBeenCalled();
+  expect(authorized).toBe(true);
+  act(() => usePrivacy.setState({ paused: false, epoch: 0 }));
+  await advance(0);
+  expect(mic).toHaveBeenCalledOnce();
+  expect(useHearing.getState().automatic).toBe(true);
+});
+
+it("requires a fresh opening after a real pause and ignores shortcut presses while paused", async () => {
+  act(() => usePrivacy.setState({ paused: true, epoch: 1 }));
+  authorized = true;
+  await signal("quick-shown");
+  await signal("quick-talk", true);
+  await signal("quick-listen-ready");
+  act(() => usePrivacy.setState({ paused: false, epoch: 2 }));
+  await signal("quick-listen-ready");
+  expect(mic).not.toHaveBeenCalled();
+  await signal("quick-shown");
+  await signal("quick-listen-ready");
+  expect(mic).toHaveBeenCalledOnce();
+  await signal("quick-talk", false);
+  expect(useHearing.getState().phase).toBe("listening");
+  act(() => usePrivacy.setState({ paused: true, epoch: 3 }));
+  expect(stop).toHaveBeenCalledOnce();
+  expect(local).not.toHaveBeenCalled();
+  expect(sendQuick).not.toHaveBeenCalled();
 });
 
 it("uses a fresh acknowledgement once and finishes a local follow-up without host dictation", async () => {

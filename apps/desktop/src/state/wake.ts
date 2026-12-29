@@ -6,6 +6,7 @@ import { encodeWav, SAMPLE_RATE, toBase64 } from "../lib/wav";
 import { useAudio } from "./audioOptions";
 import { useHearing } from "./hearing";
 import { lookAtHelper } from "./helpers";
+import { usePrivacy } from "./privacy";
 import { acknowledgeWake, useSpeech } from "./speech";
 import { wakeMatch } from "./wakePhrases";
 import { cancelTraining, matchesTraining, trainClip, useWakeTraining } from "./wakeTraining";
@@ -48,7 +49,7 @@ function chooseReply(): number {
 }
 
 export function previewWake() {
-  if (useHearing.getState().phase !== "idle" || useSpeech.getState().turnId) return;
+  if (usePrivacy.getState().paused || useHearing.getState().phase !== "idle" || useSpeech.getState().turnId) return;
   previousReply = chooseReply();
   void acknowledgeWake(previousReply, () => ping());
 }
@@ -113,7 +114,7 @@ const LISTENING = "正在本機聆聽「喂 Loki」";
 const SECOND_CHANCE = "聽起來像在叫我，請在 4 秒內再喊一次 Hey Loki。";
 let close = () => {};
 export function retryWake() {
-  if (useAudio.getState().wake && useWake.getState().paused) void begin();
+  if (!usePrivacy.getState().paused && useAudio.getState().wake && useWake.getState().paused) void begin();
 }
 async function begin() {
   close();
@@ -143,17 +144,18 @@ async function begin() {
     useWake.setState({ status: LISTENING });
   });
   close = () => {
-    quickMic?.close();
-    unsubscribeTraining();
-    cancelTraining();
+    if (!done) {
+      done = true;
+      quickMic?.close();
+      unsubscribeTraining();
+      cancelTraining();
+      gate.reset();
+      window.clearInterval(timer);
+      stream?.getTracks().forEach((track) => track.stop());
+      void context?.close().catch(console.error);
+      void invoke("release_local_ear").catch(console.error);
+    }
     useWake.setState({ active: false, status: "", paused: false });
-    if (done) return;
-    done = true;
-    gate.reset();
-    window.clearInterval(timer);
-    stream?.getTracks().forEach((track) => track.stop());
-    void context?.close().catch(console.error);
-    void invoke("release_local_ear").catch(console.error);
   };
   // A stopped device is a runtime condition. Only the user changes the saved preference.
   const pause = (error: unknown) => {
@@ -194,6 +196,7 @@ async function begin() {
     useWake.setState({ active: true, status: LISTENING });
     audio.getAudioTracks()[0]?.addEventListener("ended", () => pause("麥克風已離線"));
     timer = window.setInterval(() => {
+      if (done || usePrivacy.getState().paused) return;
       const now = performance.now();
       const elapsed = Math.min(2048, Math.round((now - previous) * SAMPLE_RATE / 1000));
       previous = now;
@@ -258,7 +261,9 @@ async function begin() {
           previousReply = reply;
           useWake.setState({ status: `聽到了 · ${wakeReplies[reply]} 已開啟快速對話。` });
           if (suppressed()) return;
-          const finished = await acknowledgeWake(reply, () => ping(mic));
+          const finished = await acknowledgeWake(reply, () => {
+            if (!done && current === generation) ping(mic);
+          });
           if (!finished || !opening || done || current !== generation) return;
           // Let the last speaker samples (including a 190 ms tone) drain.
           await new Promise(resolve => window.setTimeout(resolve, 260));
@@ -283,14 +288,23 @@ async function begin() {
 }
 
 export function followWake() {
-  if (useAudio.getState().wake) void begin();
+  // Discard the entire listener (including pre-roll and pending matches).
+  // Resuming starts a fresh gate using the current device preference.
+  const sync = () => {
+    if (useAudio.getState().wake && !usePrivacy.getState().paused) void begin();
+    else close();
+  };
   const unsubscribe = useAudio.subscribe((next, before) => {
     if (before.wake === next.wake && before.input === next.input) return;
-    if (next.wake) void begin();
-    else close();
+    sync();
   });
+  const offPrivacy = usePrivacy.subscribe((next, before) => {
+    if (next.paused !== before.paused || next.epoch !== before.epoch) sync();
+  });
+  sync();
   const stop = () => {
     unsubscribe();
+    offPrivacy();
     close();
     close = () => {};
     window.removeEventListener("pagehide", stop);

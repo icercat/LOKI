@@ -8,6 +8,7 @@ import {
 } from "../state/hearing";
 import { useLoki } from "../state/store";
 import { useAudio } from "../state/audioOptions";
+import { usePrivacy } from "../state/privacy";
 import { isDesktop } from "../lib/platform";
 import { Icon } from "./Icon";
 
@@ -28,6 +29,7 @@ export function useCanDictate() {
 /** Hold to talk, or press once to start and once more to finish. */
 export function TalkButton({ onText }: Props) {
   const canHear = useCanDictate();
+  const paused = usePrivacy(state => state.paused);
   const phase = useHearing((state) => state.phase);
   const pressedAt = useRef<number | null>(null);
   const isOn = phase === "opening" || phase === "listening";
@@ -67,7 +69,7 @@ export function TalkButton({ onText }: Props) {
     else void startListening(onText);
   };
 
-  const label = phase === "writing" ? "正在聽寫" : isOn ? "完成" : "按住說話";
+  const label = paused ? "隱私暫停中" : phase === "writing" ? "正在聽寫" : isOn ? "完成" : "按住說話";
   return (
     <button
       type="button"
@@ -75,7 +77,7 @@ export function TalkButton({ onText }: Props) {
       aria-label={label}
       title={label}
       aria-pressed={isOn}
-      disabled={phase === "writing"}
+      disabled={paused || phase === "writing"}
       onPointerDown={onPointerDown}
       onPointerUp={onPointerUp}
       onPointerCancel={cancelListening}

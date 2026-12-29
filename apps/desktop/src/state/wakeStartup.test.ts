@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { audioOptions, useAudio } from "./audioOptions";
+import { usePrivacy } from "./privacy";
 import { followWake, retryWake, useWake } from "./wake";
 import { beginTraining, cancelTraining, useWakeTraining } from "./wakeTraining";
 
@@ -20,6 +21,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   stop();
+  usePrivacy.setState({ paused: false, epoch: -1 });
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -95,6 +97,29 @@ async function listening() {
   };
   return { track, say, continuous };
 }
+
+it("stops standby immediately, drops stale matches and resumes only while wake is enabled", async () => {
+  const { track, say } = await listening();
+  let finish!: () => void;
+  mocks.invoke.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve("Hey Loki"); }));
+  await say();
+  usePrivacy.setState({ paused: true, epoch: 1 });
+  expect(track.stop).toHaveBeenCalledOnce();
+  expect(useWake.getState().active).toBe(false);
+  expect(useAudio.getState().wake).toBe(true);
+  retryWake();
+  expect(mocks.mic).toHaveBeenCalledOnce();
+  usePrivacy.setState({ paused: false, epoch: 2 });
+  finish();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(mocks.mic).toHaveBeenCalledTimes(2);
+  expect(useWake.getState().active).toBe(true);
+  expect(mocks.invoke.mock.calls.some(([cmd]) => cmd === "open_quick")).toBe(false);
+  usePrivacy.setState({ paused: true, epoch: 3 });
+  useAudio.setState({ wake: false });
+  usePrivacy.setState({ paused: false, epoch: 4 });
+  expect(mocks.status).toHaveBeenCalledTimes(2);
+});
 
 it("requests follow-up only once after the actual greeting ends, without forwarding standby audio", async () => {
   const { say } = await listening();

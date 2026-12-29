@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { useAudio } from "./audioOptions";
+import { usePrivacy } from "./privacy";
 
 const asked = vi.hoisted(() => ({ request: vi.fn(), notify: vi.fn() }));
 const ear = vi.hoisted(() => ({ status: vi.fn(), invoke: vi.fn() }));
@@ -56,6 +57,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cancelListening();
+  usePrivacy.setState({ paused: false, epoch: -1 });
   useAudio.setState({ local: false, wake: false, replay: false });
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -164,6 +166,74 @@ it("throws a cancelled recording away", async () => {
   cancelListening();
   await isIdle();
   expect(asked.request).not.toHaveBeenCalled();
+});
+
+it("releases the microphone synchronously and ignores a delayed recorder stop across a privacy pause", async () => {
+  const deliver = vi.fn();
+  await startListening(deliver);
+  const lateStop = recording.onstop;
+  recording.stop = vi.fn();
+  usePrivacy.setState({ paused: true, epoch: 1 });
+  expect(track.stop).toHaveBeenCalledOnce();
+  expect(useHearing.getState().phase).toBe("idle");
+  await startListening(deliver);
+  await startListening(deliver, "wake");
+  expect(open).toHaveBeenCalledOnce();
+  usePrivacy.setState({ paused: false, epoch: 2 });
+  await startListening(deliver);
+  lateStop?.();
+  expect(useHearing.getState().phase).toBe("listening");
+  expect(samplesOf).not.toHaveBeenCalled();
+  expect(deliver).not.toHaveBeenCalled();
+});
+
+it("closes a stream granted after pause and resume without starting the recorder", async () => {
+  let grant!: () => void;
+  open.mockReturnValueOnce(new Promise(resolve => {
+    grant = () => resolve({ getTracks: () => [track] });
+  }));
+  const starting = startListening(vi.fn());
+  usePrivacy.setState({ paused: true, epoch: 1 });
+  usePrivacy.setState({ paused: false, epoch: 2 });
+  grant();
+  await starting;
+  expect(track.stop).toHaveBeenCalledOnce();
+  expect(useHearing.getState().phase).toBe("idle");
+  expect(asked.request).not.toHaveBeenCalled();
+});
+
+it("drops audio awaiting decoding and never uploads it after resume", async () => {
+  let finish!: (samples: Float32Array) => void;
+  vi.mocked(samplesOf).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await startListening(vi.fn());
+  stopListening();
+  usePrivacy.setState({ paused: true, epoch: 1 });
+  usePrivacy.setState({ paused: false, epoch: 2 });
+  finish(new Float32Array(16_000));
+  await Promise.resolve();
+  expect(asked.request).not.toHaveBeenCalled();
+  expect(ear.invoke).not.toHaveBeenCalled();
+  expect(useHearing.getState().phase).toBe("idle");
+});
+
+it("clears replay and discards an in-flight transcript even after resume", async () => {
+  const deliver = vi.fn();
+  let finish!: () => void;
+  asked.request.mockReturnValueOnce(new Promise(resolve => {
+    finish = () => resolve({ type: "transcript", data: { text: "old" } });
+  }));
+  useAudio.setState({ replay: true });
+  await startListening(deliver);
+  stopListening();
+  await vi.waitFor(() => expect(asked.request).toHaveBeenCalledOnce());
+  expect(useReplay.getState().clip).toBeTruthy();
+  usePrivacy.setState({ paused: true, epoch: 1 });
+  expect(useReplay.getState().clip).toBeNull();
+  usePrivacy.setState({ paused: false, epoch: 2 });
+  finish();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(deliver).not.toHaveBeenCalled();
+  expect(useReplay.getState().text).toBe("");
 });
 
 it("never delivers words that were cancelled while being written", async () => {
