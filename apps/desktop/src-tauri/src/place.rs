@@ -3,7 +3,7 @@
 //! Windows counts physical pixels across all screens. macOS counts points, and
 //! its "physical" numbers only mean something together with one screen's scale.
 
-use tauri::{AppHandle, Monitor, PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri::{AppHandle, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 fn contains((left, top): (i32, i32), (width, height): (u32, u32), (x, y): (f64, f64)) -> bool {
     let (left, top) = (f64::from(left), f64::from(top));
