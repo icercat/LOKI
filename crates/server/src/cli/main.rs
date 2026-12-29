@@ -8,6 +8,7 @@ mod remote;
 mod serve;
 mod service;
 mod setup;
+mod update;
 
 use std::{
     fs::File,
@@ -50,6 +51,8 @@ enum Command {
     Model(model::ModelOptions),
     /// Download the hearing or the memory and turn it on.
     Install { what: parts::Part },
+    /// 下載並驗證 0.3.x 獨立 Server 的 Windows x64 ZIP，不會安裝或重啟服務。
+    Update(update::UpdateOptions),
     /// Turn it off again and delete its files.
     Remove { what: parts::Part },
     /// Start Loki with this computer. Windows only, as an administrator.
@@ -125,27 +128,32 @@ fn start_log(log: Option<&Path>) -> Outcome {
 }
 
 async fn run(cli: Cli) -> Outcome {
-    let data_dir = cli
-        .data_dir
-        .or_else(default_data_dir)
-        .ok_or("no data folder; pass --data-dir")?;
-    std::fs::create_dir_all(&data_dir)?;
+    // 單獨下載更新時不需要查找或建立主機的資料目錄。
+    let data_dir = || -> Result<PathBuf, Box<dyn std::error::Error>> {
+        let dir = cli
+            .data_dir
+            .or_else(default_data_dir)
+            .ok_or("no data folder; pass --data-dir")?;
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    };
     let Some(command) = cli.command else {
-        return welcome(data_dir).await;
+        return welcome(data_dir()?).await;
     };
     match command {
-        Command::Setup(options) => setup::open(&data_dir, options).await,
-        Command::Run(options) => serve::serve(data_dir, options.listen).await,
-        Command::Status => remote::status(&data_dir).await,
-        Command::Restart => remote::restart(&data_dir),
-        Command::Stop => remote::stop(&data_dir),
-        Command::Config(command) => configure(&data_dir, command),
-        Command::Model(options) => model::choose(&data_dir, options).await,
-        Command::Install { what } => parts::install(&data_dir, what).await,
-        Command::Remove { what } => parts::remove(&data_dir, what).await,
-        Command::Service(command) => service::manage(&data_dir, command),
-        Command::Exam => exam(&data_dir).await,
-        Command::Device(command) => device::manage(&data_dir, command).await,
+        Command::Update(options) => update::run(options).await,
+        Command::Setup(options) => setup::open(&data_dir()?, options).await,
+        Command::Run(options) => serve::serve(data_dir()?, options.listen).await,
+        Command::Status => remote::status(&data_dir()?).await,
+        Command::Restart => remote::restart(&data_dir()?),
+        Command::Stop => remote::stop(&data_dir()?),
+        Command::Config(command) => configure(&data_dir()?, command),
+        Command::Model(options) => model::choose(&data_dir()?, options).await,
+        Command::Install { what } => parts::install(&data_dir()?, what).await,
+        Command::Remove { what } => parts::remove(&data_dir()?, what).await,
+        Command::Service(command) => service::manage(&data_dir()?, command),
+        Command::Exam => exam(&data_dir()?).await,
+        Command::Device(command) => device::manage(&data_dir()?, command).await,
     }
 }
 
@@ -199,5 +207,39 @@ async fn exam(data_dir: &Path) -> Outcome {
         Ok(())
     } else {
         Err("this model cannot be the reviewer; every command will ask the user".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_and_run_keep_their_host_options() {
+        let device =
+            Cli::try_parse_from(["loki-server", "--data-dir", "data", "device", "add", "平板"])
+                .unwrap();
+        assert!(matches!(
+            device.command,
+            Some(Command::Device(device::DeviceCommand::Add { name })) if name == "平板"
+        ));
+
+        let run = Cli::try_parse_from([
+            "loki-server",
+            "--data-dir",
+            "data",
+            "run",
+            "--log",
+            "server.log",
+            "--listen",
+            "127.0.0.1:25654",
+        ])
+        .unwrap();
+        assert_eq!(run.data_dir.as_deref(), Some(Path::new("data")));
+        assert_eq!(log_of(&run), Some(Path::new("server.log")));
+        let Some(Command::Run(options)) = run.command else {
+            panic!("預期為 run 指令");
+        };
+        assert_eq!(options.listen, Some("127.0.0.1:25654".parse().unwrap()));
     }
 }
