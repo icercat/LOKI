@@ -135,6 +135,9 @@ async fn download(state: &HostState, action: &str, job: Job) -> Result<Value, St
     let (part, store) = helper(job).ok_or("這台伺服器不支援此內建服務")?;
     let mut jobs = state.downloads.lock().await;
     if action == "remove" {
+        if state.stress.active() || loki_helpers::running(job).is_ok_and(|job| job.is_pinned()) {
+            return Err("請先停止 VRAM 壓力測試，再移除模型".into());
+        }
         let _guard = state
             .settings_lock
             .try_lock()
@@ -270,6 +273,15 @@ fn prompt_form(state: &HostState, action: &str, value: Value) -> Result<Value, S
 }
 
 pub(crate) async fn form(state: &HostState, action: &str, value: Value) -> Result<Value, String> {
+    // socket.rs restricts this action to the designated settings device.
+    if action == "vram_stress" {
+        let result = state.stress.apply(
+            &state.data_dir,
+            crate::stress::Location::Server,
+            decode(value)?,
+        )?;
+        return Ok(json!(result));
+    }
     if matches!(action, "install" | "pause" | "helper" | "remove") {
         return download(state, action, decode(value)?).await;
     }

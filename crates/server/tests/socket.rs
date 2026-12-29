@@ -143,6 +143,56 @@ impl Client {
 }
 
 #[tokio::test]
+async fn stress_test_uses_only_the_managed_host_and_never_grants_a_new_role() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path();
+    choose_storage(path);
+    let store = loki_server::open_configured_store(path).await.unwrap();
+    let (device, token) = store.add_device("manager").await.unwrap();
+    let (_, other) = store.add_device("guest").await.unwrap();
+    drop(store);
+    loki_server::set_setting(path, "server.settings_device", &device.id).unwrap();
+    let host = start_with_owner(path, "127.0.0.1:0", Some(OWNER.into()))
+        .await
+        .unwrap();
+    let (mut guest, _) = Client::connect(&host, &other).await;
+    let (mut admin, _) = Client::connect(&host, &token).await;
+    let command =
+        |op: &str| json!({"action":"vram_stress","value":{"id":"manager-load-test","op":op}});
+    for op in ["start", "poll", "stop"] {
+        let answer = guest.ask("settings.form", command(op)).await;
+        assert_eq!(answer["data"]["code"], "forbidden");
+    }
+    let mut invalid = command("start");
+    invalid["value"]["base_url"] = json!("https://other.invalid/v1");
+    assert_eq!(
+        admin.ask("settings.form", invalid).await["data"]["code"],
+        "settings_failed"
+    );
+    assert!(!host.stress().active());
+    for op in ["start", "poll", "stop"] {
+        let reply = admin.ask("settings.form", command(op)).await;
+        assert_eq!(reply["type"], "settings.form", "{reply}");
+        assert_eq!(reply["data"]["value"]["active"], op != "stop");
+        assert!(
+            reply["data"]["value"]["models"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(host.stress().active(), op != "stop");
+        if op == "start" {
+            assert!(!host.can_update(std::time::Duration::ZERO));
+            assert_eq!(
+                guest.ask("settings.form", command("stop")).await["data"]["code"],
+                "forbidden"
+            );
+        }
+    }
+    host.stop().await;
+}
+
+#[tokio::test]
 async fn only_the_designated_device_can_configure_a_standalone_server() {
     let folder = TempDir::new().unwrap();
     let path = folder.path();

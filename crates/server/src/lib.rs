@@ -16,6 +16,7 @@ pub mod prompts;
 mod remote;
 mod settings;
 mod socket;
+pub mod stress;
 
 pub use config::{
     ConfigError, HostConfig, SECRETS_FILE, ServerConfig, default_data_dir, load_personality,

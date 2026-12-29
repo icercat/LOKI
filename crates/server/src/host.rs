@@ -121,6 +121,7 @@ impl Drop for Busy {
 
 pub(crate) struct HostState {
     activity: Arc<Mutex<Activity>>,
+    pub stress: crate::stress::Controller,
     pub settings_device: Option<String>,
     pub embedded_restart: std::sync::OnceLock<Arc<tokio::sync::Notify>>,
     pub data_dir: PathBuf,
@@ -356,6 +357,7 @@ impl Host {
         }
         let state = Arc::new(HostState {
             activity: Arc::default(),
+            stress: crate::stress::Controller::default(),
             settings_device: config.server.settings_device,
             embedded_restart: std::sync::OnceLock::new(),
             data_dir,
@@ -416,6 +418,10 @@ impl Host {
         self.address
     }
 
+    pub fn stress(&self) -> &crate::stress::Controller {
+        &self.state.stress
+    }
+
     /// Nonblocking snapshot. Use [`Host::reserve_update`] for the final check.
     pub fn can_update(&self, quiet_for: Duration) -> bool {
         self.idle(quiet_for)
@@ -440,11 +446,13 @@ impl Host {
         let activity = self.state.activity.try_lock().ok()?;
         (!self.task.is_finished()
             && !self.state.stopping.is_cancelled()
+            && !self.stress().active()
             && activity.idle_for(quiet_for))
         .then_some(activity)
     }
 
     pub async fn stop(self) {
+        self.stress().cancel();
         self.warming.abort();
         if let Some(answering) = self.answering {
             answering.stop().await;
