@@ -434,6 +434,15 @@ pub fn menu(
             )?,
             &screen_choice(app, prefs.single_screen)?,
             &item(
+                crate::privacy::MENU,
+                if crate::privacy::paused() {
+                    "解除隱私暫停"
+                } else {
+                    "隱私暫停"
+                }
+                .into(),
+            )?,
+            &item(
                 PRANK,
                 if prefs.pranks {
                     "關閉惡作劇影像"

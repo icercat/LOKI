@@ -18,6 +18,7 @@ mod obs;
 mod pet;
 mod place;
 mod prefs;
+mod privacy;
 mod prompt_sync;
 mod quick;
 mod startup;
@@ -124,6 +125,7 @@ fn main() {
     let app = tauri::Builder::default()
         // Only pages of this app are ever loaded. The system still asks once itself.
         .on_permission_request(|_, kind| match kind {
+            PermissionKind::Microphone if privacy::paused() => PermissionResponse::Deny,
             PermissionKind::Microphone => PermissionResponse::Allow,
             _ => PermissionResponse::Default,
         })
@@ -149,6 +151,7 @@ fn main() {
             #[cfg(windows)]
             let update_dir = data_dir.clone();
             let mut shell = Shell::new(data_dir);
+            let privacy_dir = shell.data_dir.clone();
             let only_avatar = startup::avatar_only(std::env::args_os().skip(1));
             if only_avatar {
                 shell.show_for_login();
@@ -178,6 +181,7 @@ fn main() {
             app.manage(pet::Easel::default());
             app.manage(quick::Quick::default());
             app.manage(commands::LocalEar::default());
+            privacy::start(app.handle(), privacy_dir);
             #[cfg(windows)]
             update::start(app.handle(), only_avatar, update_dir);
             if let Err(error) = startup::tray(app.handle(), prefs.single_screen) {
@@ -201,6 +205,7 @@ fn main() {
             Ok(())
         })
         .on_menu_event(|app, event| match event.id().as_ref() {
+            privacy::MENU => privacy::toggle(app),
             avatar::OPEN => open_main(app),
             "tray-quick" => {
                 let handle = app.clone();
@@ -261,6 +266,8 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            privacy::privacy_status,
+            privacy::set_privacy,
             startup::avatar_passthrough,
             startup::startup_mode,
             startup::set_startup,

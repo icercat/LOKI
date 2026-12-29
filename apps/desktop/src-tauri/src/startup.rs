@@ -116,6 +116,21 @@ mod tests {
 }
 
 struct TrayScreenChoice(tauri::menu::CheckMenuItem<tauri::Wry>);
+struct TrayPrivacy(tauri::menu::CheckMenuItem<tauri::Wry>);
+
+pub fn sync_privacy(app: &tauri::AppHandle, paused: bool) {
+    use tauri::Manager;
+    if let Some(item) = app.try_state::<TrayPrivacy>() {
+        let _ = item.inner().0.set_checked(paused);
+    }
+    if let Some(tray) = app.tray_by_id("loki-tray") {
+        let _ = tray.set_tooltip(Some(if paused {
+            "Loki · 隱私暫停中"
+        } else {
+            "Loki"
+        }));
+    }
+}
 
 pub fn sync_screen_choice(app: &tauri::AppHandle, checked: bool) {
     use tauri::Manager;
@@ -134,11 +149,20 @@ pub fn tray(app: &tauri::AppHandle, single_screen: bool) -> tauri::Result<()> {
     };
     let item = |id: &str, title: &str| MenuItem::with_id(app, id, title, true, None::<&str>);
     let screen_choice = crate::avatar::screen_choice(app, single_screen)?;
+    let privacy = tauri::menu::CheckMenuItem::with_id(
+        app,
+        crate::privacy::MENU,
+        "隱私暫停",
+        true,
+        crate::privacy::paused(),
+        None::<&str>,
+    )?;
     let menu = Menu::with_items(
         app,
         &[
             &item(crate::avatar::OPEN, "開啟 Loki")?,
             &item("tray-quick", "快速對話")?,
+            &privacy,
             &item("tray-obs", "舊版 OBS 字幕視窗（開啟／關閉）")?,
             &item("tray-avatar", "顯示／隱藏桌面角色")?,
             &screen_choice,
@@ -155,6 +179,8 @@ pub fn tray(app: &tauri::AppHandle, single_screen: bool) -> tauri::Result<()> {
             .show_menu_on_left_click(true)
             .build(app)?;
         app.manage(TrayScreenChoice(screen_choice));
+        app.manage(TrayPrivacy(privacy));
+        sync_privacy(app, crate::privacy::paused());
     }
     Ok(())
 }

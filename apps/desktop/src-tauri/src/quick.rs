@@ -216,6 +216,13 @@ impl Hold {
     }
 }
 
+pub(crate) fn cancel_wake(app: &AppHandle) {
+    let quick = app.state::<Quick>();
+    quick.set_wake(None);
+    quick.hold().let_go();
+    let _ = app.emit_to(LABEL, "quick-listen-disabled", ());
+}
+
 fn on_press(app: &AppHandle) -> tauri::Result<()> {
     let Some(window) = window(app) else {
         return Ok(());
@@ -234,7 +241,7 @@ fn on_press(app: &AppHandle) -> tauri::Result<()> {
         let quick = app.state::<Quick>();
         // Kept until the page is told: letting go must not overtake this.
         let mut hold = quick.hold();
-        if hold.starts_talking(press) {
+        if !crate::privacy::paused() && hold.starts_talking(press) {
             let _ = app.emit_to(LABEL, TALK, true);
         }
     });
@@ -364,6 +371,9 @@ fn open(app: &AppHandle, wake: Option<u8>) -> tauri::Result<Option<uuid::Uuid>> 
 /// Off the main thread because Windows cannot build a window during a click.
 #[tauri::command]
 pub async fn open_quick(app: AppHandle, wake: Option<u8>) -> Result<Option<uuid::Uuid>, String> {
+    if wake.is_some() && crate::privacy::paused() {
+        return Ok(None);
+    }
     open(&app, wake).map_err(|error| format!("無法開啟快速對話：{error}"))
 }
 
@@ -404,7 +414,8 @@ pub async fn finish_quick_wake(
         return Ok(());
     }
     let shell = shell.lock().await;
-    if std::fs::read(shell.data_dir.join(LISTEN_PREF)).is_ok_and(|value| value == b"1")
+    if !crate::privacy::paused()
+        && std::fs::read(shell.data_dir.join(LISTEN_PREF)).is_ok_and(|value| value == b"1")
         && window.state::<Quick>().acknowledge(id)
     {
         window
@@ -416,7 +427,10 @@ pub async fn finish_quick_wake(
 
 #[tauri::command]
 pub fn claim_quick_listen(window: WebviewWindow, quick: State<'_, Quick>) -> bool {
-    window.label() == LABEL && window.is_visible().unwrap_or(false) && quick.claim_listen()
+    !crate::privacy::paused()
+        && window.label() == LABEL
+        && window.is_visible().unwrap_or(false)
+        && quick.claim_listen()
 }
 
 #[tauri::command]

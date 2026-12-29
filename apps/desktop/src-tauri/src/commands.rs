@@ -35,7 +35,15 @@ pub async fn local_transcript(
     audio: String,
 ) -> Result<String, String> {
     // Only the actual invoking webview can identify the caller.
-    transcribe_local(window.label(), &ear, &audio).await
+    let start = crate::privacy::epoch();
+    if crate::privacy::paused() {
+        return Err(crate::privacy::PAUSED.into());
+    }
+    tokio::select! {
+        biased;
+        () = crate::privacy::changed(start) => Err(crate::privacy::PAUSED.into()),
+        result = transcribe_local(window.label(), &ear, &audio) => result,
+    }
 }
 
 async fn transcribe_local(label: &str, ear: &LocalEar, audio: &str) -> Result<String, String> {
