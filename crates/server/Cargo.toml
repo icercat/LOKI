@@ -9,13 +9,25 @@ authors.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Desktop and integration tests only need the host library. Cargo otherwise
+# also builds every executable when preparing the socket integration tests.
+standalone = []
+
 [[bin]]
 name = "loki-server"
 path = "src/cli/main.rs"
+required-features = ["standalone"]
 
 [[bin]]
 name = "loki-tray"
 path = "src/tray/main.rs"
+required-features = ["standalone"]
+
+[[test]]
+name = "cli"
+path = "tests/cli.rs"
+required-features = ["standalone"]
 
 [dependencies]
 async-trait.workspace = true

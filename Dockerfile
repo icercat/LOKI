@@ -15,7 +15,8 @@ CMD ["run"]
 FROM rust:1.93-slim-trixie AS build
 WORKDIR /src
 COPY . .
-RUN cargo build --release --locked -p loki-server
+# This legacy image is built only by an explicit Docker build, outside desktop CI.
+RUN cargo build --release --locked -p loki-server --features standalone
 
 FROM runtime
 COPY --from=build /src/target/release/loki-server /usr/local/bin/loki-server

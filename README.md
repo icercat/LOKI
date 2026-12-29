@@ -459,13 +459,15 @@ pnpm --dir apps/desktop tauri dev
 | --- | --- |
 | Windows 安裝檔，在 Windows 上建置 | `pnpm --dir apps/desktop tauri build --bundles nsis -- --locked` |
 | macOS App，在 macOS 上建置 | `pnpm --dir apps/desktop tauri build --bundles app -- --locked` |
-| 獨立主機 | `cargo build --release --locked -p loki-server` |
+| Linux 桌面執行檔，在 Linux 上建置 | `pnpm --dir apps/desktop tauri build --no-bundle -- --locked` |
 | 前端型別與測試 | `pnpm --dir apps/desktop typecheck` 和 `pnpm --dir apps/desktop test` |
 | Rust 格式與檢查 | `cargo fmt --all --check` 和 `cargo clippy --workspace --all-targets --locked -- -D warnings` |
 | Rust 測試 | `cargo test --workspace --locked --no-fail-fast` |
 | OBS 離線動畫測試 | `lua tools/obs/test_loki.lua` |
 
 若要測試 PostgreSQL，請將 `LOKI_TEST_DATABASE_URL` 指向專用測試資料庫。部分模型測試需要額外下載檔案或連接指定服務，預設略過。
+
+桌面版和預設工作區測試只使用內建主機程式庫。舊版獨立主機的執行檔、系統匣程式與專用 CLI 測試保留在 `standalone` 功能下，只有手動選用或自行建置舊 Docker 映像時才會使用。
 
 ### 互動版
 
