@@ -293,6 +293,12 @@ Loki 會從子程序環境移除已知的敏感變數。主機帳號有權讀取
 
 自動探索使用 UDP 25654，不列出這台電腦本身。若主機使用自訂連接埠、執行在 Docker 內，或網路阻擋探索封包，請手動填入位址。直接連線不需要開放 UDP 探索。
 
+#### 選用 Tailscale
+
+兩台電腦都已連上 Tailscale 時，可在「設定 → 主機與裝置 → Tailscale」手動輸入主機的 [Tailscale IP](https://tailscale.com/docs/concepts/tailscale-ip-addresses) 或 [MagicDNS 完整名稱](https://tailscale.com/docs/features/magicdns)。用短名時還需要填入網域。核對顯示的目的地後，重新輸入該裝置的 Loki 配對權杖。一般連線和內建主機仍可照常使用。
+
+此模式不做區網探索，也不會在連線失敗時改用區網位址。Loki 檢查位址格式，實際路由和[傳輸加密](https://tailscale.com/docs/concepts/tailscale-encryption)由 Tailscale 負責。請確認主機可從 Tailscale 介面接收連線。選用此模式不會修改防火牆、關閉既有區網監聽或授予管理權。切換位址後若要繼續定時看圖，請重新確認分享對象。
+
 兩個主機不能同時使用同一個資料目錄。若同一台電腦已有獨立 Server，桌面版可以選「另一台主機」並連到它。若要各自執行主機，請分開資料目錄和監聽連接埠。
 
 ### 從用戶端調整伺服器
