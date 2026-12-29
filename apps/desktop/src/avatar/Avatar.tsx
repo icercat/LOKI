@@ -12,6 +12,7 @@ import { Sprite } from "../ui/Sprite";
 import { type Activity, lastWords } from "./activity";
 import { useBubble } from "./useBubble";
 import { useStroll } from "./useStroll";
+import { useUpdateDeadline } from "./useUpdateDeadline";
 
 interface Props {
   studio?: boolean;
@@ -58,8 +59,10 @@ export function Avatar({
   });
   // Stays until it is read: whoever it is for was away.
   const [read, setRead] = useState<Activity["dream"]>(null);
-  const tidied = !conversation.visible && !comment.visible && dream && dream !== read ? dreamWords(dream) : null;
-  const hasBubble = conversation.visible || comment.visible || tidied !== null;
+  const update = useUpdateDeadline(studio);
+  const countdown = !studio && !conversation.visible && !comment.visible && update.seconds > 0;
+  const tidied = !countdown && !conversation.visible && !comment.visible && dream && dream !== read ? dreamWords(dream) : null;
+  const hasBubble = conversation.visible || comment.visible || tidied !== null || countdown;
   useEffect(() => {
     if (!studio) void showAvatarBubble(hasBubble).catch(console.error);
   }, [studio, hasBubble]);
@@ -76,6 +79,13 @@ export function Avatar({
   return (
     <div className="stage" data-studio={studio || undefined} data-status={intent} data-expression={feeling}>
       {words && <div className="bubble studio-caption" role="status">{words}</div>}
+      {countdown && (
+        <div className="bubble">
+          <button type="button" className="bubble-words" onClick={update.postpone}>
+            <span role="timer">{update.seconds} 秒後重啟更新</span> · 延後 1 小時
+          </button>
+        </div>
+      )}
       {conversation.visible && turn && (
         <div className="bubble" role="status">
           <Words

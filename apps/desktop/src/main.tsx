@@ -15,6 +15,7 @@ import "./styles/settings.css";
 import "./styles/welcome.css";
 import { followWake } from "./state/wake";
 import { resetAudiencePanel } from "./features/settings/AudienceSection";
+import { UpdateNotice } from "./features/settings/UpdateSection";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
@@ -27,6 +28,7 @@ import { connect, start } from "./state/store";
 import { isDesktop, type Session } from "./lib/platform";
 import { listen } from "@tauri-apps/api/event";
 import { followUsage } from "./state/usage";
+import { UpdateActivity, isUpdateDesktop } from "./state/updateActivity";
 
 if (isDesktop) {
   void resetAudiencePanel().catch(() => undefined);
@@ -42,7 +44,9 @@ void followUsage("main").catch(console.error);
 
 createRoot(document.getElementById("root") as HTMLElement).render(
   <StrictMode>
+    <UpdateActivity />
     <App />
+    {isUpdateDesktop() && <UpdateNotice />}
     {isDesktop && <ObsFallback />}
   </StrictMode>,
 );

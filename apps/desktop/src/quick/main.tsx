@@ -18,6 +18,7 @@ import { refreshSpeaker } from "../state/speech";
 import { cancelListening } from "../state/hearing";
 import { start } from "../state/store";
 import { followUsage } from "../state/usage";
+import { UpdateActivity } from "../state/updateActivity";
 import { Quick } from "./Quick";
 import { claimQuickHome, watchHost } from "./session";
 
@@ -32,6 +33,7 @@ void followUsage("quick").catch(console.error);
 
 createRoot(document.getElementById("root") as HTMLElement).render(
   <StrictMode>
+    <UpdateActivity />
     <Quick />
   </StrictMode>,
 );

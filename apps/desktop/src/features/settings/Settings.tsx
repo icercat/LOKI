@@ -14,6 +14,7 @@ import {
   type Settings as Values,
 } from "../../lib/platform";
 import { connect, openSettings, useLoki } from "../../state/store";
+import { isUpdateDesktop } from "../../state/updateActivity";
 import { openWelcome } from "../../state/welcome";
 import { Dialog } from "../../ui/Dialog";
 import { Icon, type IconName } from "../../ui/Icon";
@@ -33,6 +34,7 @@ import { RemoteSettings } from "./RemoteSettings";
 import { SearchSection } from "./SearchSection";
 import { ThemeSection } from "./ThemeSection";
 import { ToolsSection } from "./ToolsSection";
+import { UpdateCountdown, UpdateSection } from "./UpdateSection";
 import { UsageChoice } from "./UsageChoice";
 import { VoiceSection } from "./VoiceSection";
 import { ReadingLanguage, VoiceSamples } from "./ReadingLanguage";
@@ -50,6 +52,7 @@ type Page =
   | "watch"
   | "audience"
   | "startup"
+  | "update"
   | "quick"
   | "remote"
   | "host";
@@ -67,6 +70,7 @@ const PAGES: readonly { id: Page; name: string; icon: IconName; needsOwnHost?: b
   { id: "watch", name: "看螢幕", icon: "eye", needsOwnHost: true },
   { id: "audience", name: "直播聊天室", icon: "shield" },
   { id: "startup", name: "開機啟動", icon: "devices" },
+  { id: "update", name: "更新", icon: "retry" },
   { id: "quick", name: "快速對話", icon: "keys" },
   { id: "remote", name: "進階設定", icon: "devices" },
   { id: "host", name: "主機與裝置", icon: "devices" },
@@ -171,6 +175,7 @@ export function Settings() {
     if (id === "audience") return isDesktop;
     if (id === "remote") return admin;
     if (id === "startup") return isDesktop && /Win/i.test(navigator.platform || navigator.userAgent);
+    if (id === "update") return isUpdateDesktop();
     if (id === "watch") return isOwnHost || admin || (isDesktop && !!values);
     return needsOwnHost ? isOwnHost || admin : id === "host" || values !== null;
   });
@@ -221,7 +226,8 @@ export function Settings() {
         <Icon name="close" />
       </button>
       <div className="settings-page">
-        <div className="settings-body" key={page?.id}>
+        {page?.id !== "update" && <UpdateCountdown />}
+        <div className="settings-body" key={page?.id} data-page={page?.id}>
           {remote && !admin && page?.id === "host" && (
             <section className="server-summary">
               <h3 className="settings-heading">伺服器管理權限</h3>
@@ -243,7 +249,7 @@ export function Settings() {
               {needsLoad && !problem && <p role="status">正在讀取伺服器設定…</p>}
             </section>
           )}
-          {(values || !isDesktop || saved) && page && !needsLoad && (
+          {page && (page.id === "update" || values || !isDesktop || saved) && !needsLoad && (
             <HostForms.Provider value={useServer ? context : null}>
               <PageBody page={page.id} values={useServer && page.id !== "host" ? shown : values}
                 saveAvatar={saveAvatar}
@@ -272,6 +278,7 @@ function PageBody({
   const isOwner = useLoki((state) => state.welcome?.owner === true);
   const manages = useLoki((state) => state.welcome?.can_configure === true);
   if (page === "startup") return <StartupSection />;
+  if (page === "update") return <UpdateSection />;
   if (page === "tools") return <ToolsSection />;
   if (page === "audience") return <AudienceSection />;
   if (page === "remote") return <RemoteSettings />;

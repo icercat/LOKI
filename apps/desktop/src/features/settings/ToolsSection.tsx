@@ -365,7 +365,8 @@ function ToolsEditor({ host }: { host: string }) {
         <p className="tools-policy" role="status">主機尚未開放工具。可以整理清單，開放後才能探索或啟用。</p>
       )}
 
-      <fieldset className="tools-content" disabled={busy}>
+      <fieldset className="tools-content" disabled={busy}
+        data-update-dirty={draft !== null || !!paste || working === "import" || working === "discover"}>
         <div className="tools-import">
           <p className="setting-name">匯入 SKILL.md 或 MCP 設定</p>
           <p className="setting-note">匯入只在本機讀取文字，不執行檔案中的程式碼，也不會連線。新項目預設停用。</p>

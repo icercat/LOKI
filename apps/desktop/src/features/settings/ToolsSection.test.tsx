@@ -22,6 +22,7 @@ const tool = (name: string): RemoteTool => ({ name, description: "查詢文件",
 const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
 const toggle = (name: string) => screen.getByRole<HTMLButtonElement>("switch", { name });
 const check = (name: string) => screen.getByRole<HTMLInputElement>("checkbox", { name });
+const hasDraft = () => document.querySelector(".tools-content")?.getAttribute("data-update-dirty");
 const fill = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } });
 
 async function open(catalog: Catalog = empty, available = true) {
@@ -90,7 +91,9 @@ it("keeps built-ins available while custom settings load and after a read failur
 
 it("validates manually entered skill names, descriptions and UTF-8 bytes before saving", async () => {
   await open();
+  expect(hasDraft()).toBe("false");
   fireEvent.click(button("新增技能"));
+  expect(hasDraft()).toBe("true");
   fill("技能名稱", "Bad name");
   expect(screen.getByText(/名稱須以小寫/)).toBeTruthy();
   fill("技能名稱", skill.name);
@@ -104,6 +107,7 @@ it("validates manually entered skill names, descriptions and UTF-8 bytes before 
   fireEvent.click(toggle("啟用技能 notes"));
   expect(call).toHaveBeenCalledOnce();
   await save({ skills: [{ ...skill, enabled: true }], servers: [] });
+  expect(hasDraft()).toBe("false");
 });
 
 it("edits, disables and removes entries using the latest saved revision", async () => {
@@ -217,6 +221,7 @@ it("keeps changes for review when saving conflicts with a newer revision", async
   call.mockRejectedValueOnce(new Error("清單已變更，請重新讀取"));
   fireEvent.click(button("儲存到主機"));
   expect((await screen.findByRole("alert")).textContent).toContain("清單已變更");
+  expect(hasDraft()).toBe("true");
   expect(toggle("啟用技能 notes").getAttribute("aria-checked")).toBe("true");
   expect(call).toHaveBeenCalledTimes(2);
 });
