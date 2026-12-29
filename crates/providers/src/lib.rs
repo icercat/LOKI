@@ -18,6 +18,7 @@ mod probe;
 pub use probe::probe_model;
 mod recent;
 mod registry;
+pub mod residency;
 mod scripted;
 mod search;
 mod speech;
