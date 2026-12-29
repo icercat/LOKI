@@ -2,6 +2,8 @@
 
 個人 AI 代理。桌面 App 內含主機，資料預設存在本機的 SQLite，也可以改用 PostgreSQL。
 
+[開發路線圖](LOKI_ROADMAP.md)整理了最初的雙機設計、v0.3.21 已發布功能，以及 3.0 角色互動與 4.0 雙語對話、選幀研究的驗收進度。
+
 [`loki-4.0` 開發總表](roadmap%202.0.md)記錄雙語台詞與離線選幀的進度。可直接在專案根目錄執行 `cargo run --locked -p loki-cognition --example replay -- 42`，重播 100 段合成畫面，無需啟動桌面或連接模型。
 
 [日語台詞與角色聲音](tools/japanese/README.md)分開在本機訓練。日語台詞已有實驗版，聲音等待錄音樣本。以下桌面操作仍適用於原有語音功能。

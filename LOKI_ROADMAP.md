@@ -1,15 +1,26 @@
-# Loki Project Roadmap
+# Loki 開發路線圖
 
-Updated: 2026-12-29
+2026-12-30 · [使用與設定](README.md) · [正式版 v0.3.21](https://github.com/icercat/LOKI/releases/tag/v0.3.21) · [4.0 開發總表](roadmap%202.0.md)
 
-## Current working baseline (v0.3, Rust)
+Loki 最初要解決的問題是，換一台電腦，對話還能接著聊，但麥克風、喇叭、螢幕與操作權限仍由眼前這台裝置掌握。現在單機就能使用，雙機分工仍有價值，尤其是遊戲和直播同時吃顯存時。
 
-- One desktop app holds the interface and the host. The host also runs alone as `loki-server`.
-- Conversations, turns and traces live in SQLite and survive a restart.
-- The model, the prompt builder and the token counter are slots, chosen in `config.toml`.
-- Any OpenAI-compatible service works, Ollama included. A scripted model needs no service at all.
-- Every reply keeps its trace: timing, the exact prompt, the response, or where and why it failed.
-- Several devices can share one conversation over the LAN, each with its own revocable token.
+**版本範圍**　以下已發布功能以 [main 的 v0.3.21 說明](https://github.com/icercat/LOKI/blob/9b21ccb54468ac3b38e31495471307fd92300450/README.md)為準。`loki-4.0` 的套件版本仍為 v0.3.17。3.0 與 4.0 是設計方向，開發分支未必包含正式版的所有更新。
+
+## 從最初構想到正式版
+
+| 原始目標 | v0.3.21 已有能力 | 仍值得驗證的問題 |
+| --- | --- | --- |
+| Core 管對話，Edge 管裝置 | Tauri 桌面內含 Rust 主機，也能單跑 `loki-server`。區網裝置可配對、撤銷，對話與執行紀錄可保存 | 兩台電腦接同一段對話，能否只讓指定裝置出聲，斷線重連也不重播？ |
+| 記得人和遊戲 | 預設 SQLite，可選 PostgreSQL。個人記憶和遊戲知識庫分開，關掉個人記憶仍能查遊戲資料 | 更正或刪除個人資訊後，重啟再問，舊資料會不會又被引用？ |
+| 能聽、能說，也能安靜 | 本機喚醒、手動聽寫、選用的喚醒後自動聽寫與內建 VoxCPM2 朗讀 | 使用者改口或打斷時，能否取消排隊的舊語音？ |
+| 桌面角色陪玩與直播 | Windows 安裝版已有快速對話、角色動作、授權看圖和遊戲吐槽。OBS 漫步角色只呈現角色，沒有聊天文字與音訊 | 遊戲失焦、畫面遮住或聊天室催促時，能否停止引用過期畫面，守住工具權限？ |
+| 讓工具有明確權限 | 主機管理工具設定。Twitch／YouTube 接收器只在本機比對留言 | 另測留言被螢幕擷取或麥克風收進去的情形。看到或聽到指令不代表使用者授權 |
+
+## 模型與語音分工
+
+- **文字對話**優先用 Ollama 的 Huihui Qwen3.5 9B Abliterated（`huihui_ai/qwen3.5-abliterated:9b`）做比較基準。主機仍可換模型，這是選型偏好，沒有改動安裝預設。測試時記錄模型摘要、量化與執行版本。
+- **語音**沿用非 Qwen 的選型要求，分開驗收喚醒、聽寫、合成與轉聲。正式版內建朗讀使用 llama.cpp 與 VoxCPM2。4.0 試訓的 Qwen3-VL 2B LoRA 只產生台詞文字，RVC 才負責轉聲。
+- **日文朗讀**在正式版已可選。主機等回覆完成後再用聊天模型翻成日文供朗讀，聊天與氣泡保留原文。4.0 希望先寫自然日語台詞，再配對繁中顯示，兩者必須保留同一個動作、數字與否定。
 
 ## 3.0 規劃
 
@@ -29,6 +40,29 @@ Updated: 2026-12-29
 **遊戲選幀獨立驗收。** 認知實驗預設關閉。通過離線盲測及桌面旁觀測試後，才讓使用者選擇是否替換七幀連拍中的一張中間畫面。雙語對話不必等這項研究完成。
 
 [查看 4.0 開發順序、驗收案例與失敗處理](roadmap%202.0.md)
+
+## 下一輪驗收
+
+1. **先驗台詞。** 同時測「還剩兩次」「先別按」「建議選第二項」。兩種語言都要分清建議與已執行。遮住數字再問，不能沿用上一輪答案。
+2. **再驗聲音與中斷。** 關閉工具，說「把這個放到……嗯，先放到測試環境。」檢查停頓與更正，再於朗讀中按停止。換第二台裝置重測，確認舊句不會在重連後突然播出。
+3. **帶遊戲與 OBS 實測。** 1080p 同場景比較原版與新版，冷啟動另記。首輪建議目標為暖機後 20 句中至少 19 句自要求朗讀到出聲不超過 2 秒，停止後 0.5 秒內靜音且不復播，OBS 算繪與編碼遺失幀率各增加不超過 0.5 個百分點。這些數值尚待實測，顯存載入測試無法代表直播表現。
+
+### L3 選幀研究
+
+保留早期清單的核心問題。面對同一段陌生畫面，只有過去經驗不同，Loki 會選不同的細節嗎？
+
+- [目前的重播結果](docs/cognition/experiment-results.md)只有隨機和原版對照。能重播 100 段合成畫面，尚無學會偏好的證據。
+- [第一輪驗收規則](docs/cognition/acceptance-criteria.md)要求至少 10 組獨立初始化，每組至少 100 段配對未見片段。交換經驗、凍結學習再盲測，分別看選擇是否改變和漏看是否減少。多說幾句不能證明任何一項。
+- 桌面先維持七幀取首、中、尾。旁觀階段只記錄建議。通過驗收且使用者啟用後，才允許替換中間一張，保留首尾和原有擷取限制。
+
+## 原始設計與沿革
+
+[最初的 v0.2 路線圖](https://github.com/icercat/LOKI/blob/e1ebde5259d4134d30dccf245ff0e5d7512940d3/LOKI_ROADMAP.md) · [雙機與語音技術提案](https://github.com/icercat/LOKI/blob/0cafb8b2e1b969188010ce0299f7772c6bc4fded/LOKI_ROADMAP.md) · [本次整理前的完整待辦與協定草案](https://github.com/icercat/LOKI/blob/4caad7c804b80bb905d985d18e1c2589305e3892/LOKI_ROADMAP.md)
+
+舊版 FastAPI 部署、SAPI 指令和事件格式保留作設計參考。當年的勾選只描述當時進度，現行操作請依 [README](README.md)。
+
+<details>
+<summary>展開 v0.3.10 至 v0.3.13 的實作紀錄</summary>
 
 ## 0.3.13
 
@@ -58,143 +92,4 @@ Updated: 2026-12-29
 - The desktop maps semantic state to available character poses. Its OBS window displays narration captions. See [stream setup](docs/stream.md) for the optional Python bridge. Live platform and OBS verification is pending.
 - The host uses existing memory, tool permissions and background jobs. Game observations now use attention state and optional chat counts. Cross-device semantic delivery, speaker separation and real-game benchmarks remain open.
 
-## Next
-
-### Desktop companion
-
-- [x] 本機與連線至 Server 的模式都能從 Windows 側欄開啟「開機啟動」。讀取失敗時顯示原因和重試按鈕。
-- [ ] 從舊版升級後驗證 Windows 實際登入，確認沿用原設定，測試只顯示角色與系統匣、手動開啟主介面及關閉自啟動。
-
-- [x] 開機自啟動。提供「開機時啟動 Loki」開關，啟用後可勾選「只顯示桌面角色」。勾選時，登入後直接顯示桌面角色，主介面保持隱藏，直到使用者主動開啟。
-
-- [ ] Local wake word. Validate 喂 Loki, 喂洛基 and 嘿 Loki offline against
-  ordinary conversation and game audio. Make microphone listening opt-in,
-  show when active, and open quick chat only on a match.
-- [x] Desktop prototype for proactive suggestions, jokes and playful roasts.
-  Game mode samples three frames of one selected foreground window per look,
-  pauses off focus and uses either a composite on the host or separate local frames.
-- [x] Opt-in local desktop negative with a two-second lifetime, a preview
-  and off switches in the avatar menu and theme settings.
-- [ ] Check real game capture, timing, protected windows and multiple displays
-  on hardware. Compare sampled frames with video input on fast games.
-- [ ] Measure local TTS cold/warm latency and VRAM during gameplay. Verify
-  consecutive replies and previews share one load, then check memory after
-  five idle minutes and on disabling narration.
-
-- [ ] Sign and notarize the macOS app; build a Windows installer.
-- [ ] Encrypt LAN connections.
-- [ ] Rename and search conversations.
-- [ ] Long-term memory slot.
-- [ ] Tool slot, with a risk level and confirmation for each tool.
-
-The voice and avatar notes below predate the rewrite. "Edge" now means the desktop app and "Core" the host.
-
-## Voice and audio backlog
-
-### Configurable interim Windows voice
-
-- [x] Enumerate installed SAPI voices with `/voices`.
-- [x] Select a voice with `/voice <number or name>`.
-- [x] Configure `/rate` and `/volume`.
-- [ ] Persist voice, rate, volume, and TTS-enabled state per Edge.
-- [x] Select output audio device.
-- [ ] Keep SAPI as a fallback engine.
-
-### Final neural TTS
-
-- [ ] Evaluate local neural TTS engines for Traditional Chinese, Japanese, and English.
-- [ ] Choose a stable Loki voice instead of a generic system voice.
-- [ ] Keep synthesis on Edge; Core sends text plus delivery metadata.
-- [ ] Support `emotion`, `speed`, `pitch`, and emphasis hints.
-- [x] Cache frequently used short phrases.
-- [ ] Benchmark first-audio latency and total synthesis latency.
-- [ ] Preserve `/stop` and barge-in behavior.
-
-### Speech input
-
-- [x] Microphone device selection.
-- [x] Local VAD.
-- [ ] Local wake-word detection for "Loki".
-- [ ] Local STT with Traditional Chinese and mixed-language support.
-- [ ] Send final transcripts by default; send partials only for interruption.
-- [ ] Add a 15-30 second in-memory audio ring buffer.
-- [ ] Allow requested audio fallback for low-confidence segments.
-- [ ] Prevent Loki's own TTS from entering STT.
-- [ ] Speaker/source identification for microphone, Discord, media, and system audio.
-
-## Loki GUI and avatar backlog
-
-The GUI belongs on each Edge. Loki Core sends semantic state; the Edge renders it.
-
-### GUI foundation
-
-- [ ] Choose renderer after a small prototype comparison: Unity, Godot, or web-based transparent overlay.
-- [x] Transparent always-on-top desktop window.
-- [x] Click-through and interactive modes.
-- [ ] Multiple monitor and DPI scaling support.
-- [x] System tray controls.
-- [x] OBS-friendly capture mode.
-- [x] Text chat panel and speech subtitles.
-- [ ] Connection, listening, thinking, speaking, and error indicators.
-
-### Expressions and actions
-
-- [ ] Define neutral, happy, amused, mischievous, annoyed, confused, worried, tired, and thinking expressions.
-- [ ] Define idle, listening, thinking, speaking, interrupting, greeting, teasing, and error animations.
-- [ ] Add blinking, breathing, gaze, and idle motion.
-- [x] Add mouth movement driven by local TTS audio amplitude or phoneme timing.
-- [ ] Add head and body gestures selected from semantic action tags.
-- [ ] Add animation priority and interruption rules.
-- [ ] Prevent repetitive or constant motion.
-
-### Core-to-GUI protocol
-
-- [ ] Extend `speech.say` with optional `emotion`, `speed`, and `intensity`.
-- [ ] Add `avatar.expression` events.
-- [ ] Add `avatar.action` events.
-- [ ] Add `agent.state` events: idle, listening, thinking, speaking, acting.
-- [ ] Keep final animation choice on Edge so different avatars can interpret the same semantic event.
-- [ ] Provide fallback behavior when an Edge has no GUI capability.
-
-Example future event:
-
-```json
-{
-  "type": "speech.say",
-  "data": {
-    "text": "You did that on purpose, did you not?",
-    "emotion": "mischievous",
-    "speed": 1.05,
-    "intensity": 0.7,
-    "avatar_action": "lean_in"
-  }
-}
-```
-
-## Later Core milestones
-
-- [x] In-process asynchronous Event Bus.
-- [x] Attention Manager.
-- [ ] Personality state separated from prompt text.
-- [x] Mood and drives with bounded state transitions.
-- [ ] Episodic memory.
-- [ ] Semantic memory and pgvector only after retrieval requirements are measured.
-- [ ] Tool router and capability-aware device selection.
-- [ ] Server policy plus final Edge ACL for every tool.
-- [x] Scheduler and autonomy loop.
-- [x] OBS control on the streaming Edge.
-- [ ] Twitch and YouTube chat aggregation on Core.
-- [x] Edge screenshot crop/change detection with Core-side vision inference.
-- [ ] TLS and secure remote access after LAN behavior is stable.
-
-## Recommended implementation order
-
-1. Conversation sessions, working memory, and persistent event storage.
-2. Local VAD and STT on one Edge.
-3. Configurable SAPI voice controls.
-4. Neural TTS evaluation and integration.
-5. Minimal GUI state prototype: idle, listening, thinking, speaking.
-6. Avatar expressions, actions, and lip sync.
-7. Long-term memory, tools, attention, and autonomy.
-
-This order keeps cognition authoritative on Core while audio, rendering, and device actions remain local to Edge.
+</details>
