@@ -2,6 +2,12 @@
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 const ADDRESS = /^(?:(wss?|https?):\/\/)?(\[[a-f\d:]+\]|[a-z\d.-]+)(?::(\d{1,5}))?(?:\/|\/v1\/ws\/?)?$/i;
 
+interface Target {
+  short: boolean;
+  url: string | null;
+  domain?: string;
+}
+
 function tailnet(domain: string): boolean {
   const suffix = ".ts.net";
   return domain.endsWith(suffix) && LABEL.test(domain.slice(0, -suffix.length));
@@ -23,7 +29,7 @@ function deviceIP(host: string): boolean {
 
 /** A short name must be qualified before the OS resolves it. Otherwise a
  * LAN search domain could win when MagicDNS is unavailable. */
-export function tailscaleTarget(input: string, domain = ""): { short: boolean; url: string | null } | null {
+export function tailscaleTarget(input: string, domain = ""): Target | null {
   const raw = input.trim();
   const literal = /^fd7a:115c:a1e0:[a-f\d:]+$/i.test(raw);
   const match = ADDRESS.exec(literal ? `[${raw}]` : raw);
@@ -44,11 +50,12 @@ export function tailscaleTarget(input: string, domain = ""): { short: boolean; u
     // Do not silently reinterpret abbreviated, octal or hexadecimal IPs.
     if (!host.startsWith("[") && host !== hostname) return null;
     const dot = hostname.indexOf(".");
-    const magic = dot > 0 && LABEL.test(hostname.slice(0, dot)) && tailnet(hostname.slice(dot + 1));
+    const suffix = hostname.slice(dot + 1);
+    const magic = dot > 0 && LABEL.test(hostname.slice(0, dot)) && tailnet(suffix);
     if (!magic && !deviceIP(hostname)) return null;
     // URL.href would strip an explicit :80 and change the destination on reopen.
     const service = port ? `:${Number(port)}` : protocol === "ws" ? ":25654" : "";
-    return { short, url: `${protocol}://${hostname}${service}/v1/ws` };
+    return { short, url: `${protocol}://${hostname}${service}/v1/ws`, domain: magic ? suffix : undefined };
   } catch {
     return null;
   }

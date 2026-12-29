@@ -11,6 +11,7 @@ import { connect, openSettings, useLoki } from "../../state/store";
 import { Segments } from "../../ui/Segments";
 import { NearbyHosts } from "./NearbyHosts";
 import { tailscaleTarget } from "./tailscale";
+import { useApply } from "./useApply";
 
 type Mode = Settings["mode"] | "tailscale";
 
@@ -37,68 +38,54 @@ function HostPicker({ values, onChanged }: Props) {
   // Settings suppresses onChanged for remote admin forms. Switching hosts
   // still needs a fresh connection and a new welcome from the selected host.
   const managing = useLoki(state => state.session?.mode === "remote" && state.welcome?.can_configure);
-  const adopt = managing ? connect : onChanged;
+  const { apply, isApplying: busy, problem, forget } = useApply(managing ? connect : onChanged);
   const saved = values?.remote_url ?? "";
-  const savedMode = isDesktop && tailscaleTarget(saved)?.url ? "tailscale" : "remote";
+  const [previous] = useState(() => isDesktop ? tailscaleTarget(saved) : null);
+  const savedMode = previous?.url ? "tailscale" : "remote";
   const [mode, setMode] = useState<Mode>(values?.mode === "embedded" ? "embedded" : savedMode);
   const [address, setAddress] = useState(saved);
-  const [domain, setDomain] = useState("");
+  const [domain, setDomain] = useState(previous?.domain ?? "");
   const [token, setToken] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [invalidAddress, setInvalidAddress] = useState(false);
   const tokenField = useRef<HTMLInputElement>(null);
   const tailscale = mode === "tailscale";
   const target = tailscale ? tailscaleTarget(address, domain) : null;
-  const url = tailscale ? target?.url : hostUrl(address);
+  const locked = busy || (tailscale && !target?.url);
 
-  const editAddress = (next: string) => {
+  const editTarget = (next: string, suffix = domain) => {
     setAddress(next);
+    setDomain(suffix);
     setToken("");
-    setProblem(null);
+    setInvalidAddress(false);
+    forget();
   };
 
   const choose = async (next: Mode) => {
     if (busy || next === mode) return;
-    editAddress(next === savedMode ? saved : "");
-    setDomain("");
     if (next === "embedded" && values?.mode !== "embedded") {
-      setBusy(true);
-      try {
-        adopt(await useEmbeddedHost());
-      } catch (error) {
-        setProblem(String(error));
-        return;
-      } finally {
-        setBusy(false);
-      }
+      setToken("");
+      if (!(await apply(useEmbeddedHost))) return;
     }
+    editTarget(next === savedMode ? saved : "", next === "tailscale" ? previous?.domain ?? "" : "");
     setMode(next);
   };
 
   const pick = (found: string) => {
     if (busy) return;
-    editAddress(found);
+    editTarget(found);
     tokenField.current?.focus();
   };
 
   const connectRemote = async (event: FormEvent) => {
     event.preventDefault();
-    if (busy || !token.trim()) return;
+    if (locked || !token.trim()) return;
+    const url = tailscale ? target?.url : hostUrl(address);
     if (!url) {
-      if (!tailscale) setProblem("位址格式不正確，例如 192.168.1.5:25654");
+      setInvalidAddress(true);
       return;
     }
-    setBusy(true);
-    setProblem(null);
     setToken("");
-    try {
-      adopt(await useRemoteHost(url, token.trim()));
-      openSettings(false);
-    } catch (error) {
-      setProblem(String(error));
-    } finally {
-      setBusy(false);
-    }
+    if (await apply(() => useRemoteHost(url, token.trim()))) openSettings(false);
   };
 
   return (
@@ -121,9 +108,8 @@ function HostPicker({ values, onChanged }: Props) {
         <form key={mode} className="settings-form" onSubmit={(event) => void connectRemote(event)}>
           {tailscale && (
             <p className="setting-note">
-              請先在兩台裝置安裝並連上 Tailscale，確認能互相連線。
-              請在 Tailscale 核對主機位址，再重新輸入 Loki 裝置權杖。
-              Loki 只檢查位址格式，無法驗證實際路由或加密狀態，也不會變更伺服器設定。
+              請先在兩台裝置安裝並連上 Tailscale。核對主機位址後，重新輸入 Loki 裝置權杖。
+              Loki 只檢查位址格式，無法驗證路由或加密狀態，也不會變更伺服器設定。
             </p>
           )}
           <label className="field">
@@ -135,7 +121,7 @@ function HostPicker({ values, onChanged }: Props) {
               disabled={busy}
               autoComplete="off"
               spellCheck={false}
-              onChange={(event) => editAddress(event.target.value)}
+              onChange={(event) => editTarget(event.target.value)}
             />
           </label>
           {target?.short && (
@@ -148,11 +134,7 @@ function HostPicker({ values, onChanged }: Props) {
                 disabled={busy}
                 autoComplete="off"
                 spellCheck={false}
-                onChange={(event) => {
-                  setDomain(event.target.value);
-                  setToken("");
-                  setProblem(null);
-                }}
+                onChange={(event) => editTarget(address, event.target.value)}
               />
             </label>
           )}
@@ -163,7 +145,7 @@ function HostPicker({ values, onChanged }: Props) {
               <p className="setting-note">使用短名時需補上網域，以免連到區網內的同名主機。</p>
             ) : (
               <p className="settings-error" role="alert">
-                {target?.short ? "請核對 MagicDNS 網域，應以 .ts.net 結尾。" : "請輸入有效的 Tailscale IP 或 MagicDNS 名稱及連接埠。"}
+                {target?.short ? "請核對 MagicDNS 網域，應以 .ts.net 結尾。" : "請核對 Tailscale IP 或 MagicDNS 名稱。連接埠可省略。"}
               </p>
             )
           )}
@@ -174,7 +156,7 @@ function HostPicker({ values, onChanged }: Props) {
               className="input data"
               type="password"
               autoComplete="off"
-              disabled={busy || (tailscale && !url)}
+              disabled={locked}
               value={token}
               placeholder="在主機上新增裝置後取得"
               onChange={(event) => setToken(event.target.value)}
@@ -184,16 +166,16 @@ function HostPicker({ values, onChanged }: Props) {
             <button
               type="submit"
               className="button button-key"
-              disabled={busy || !address.trim() || !token.trim() || (tailscale && !url)}
+              disabled={locked || !address.trim() || !token.trim()}
             >
               連線
             </button>
           </div>
         </form>
       )}
-      {problem && (
+      {(problem || invalidAddress) && (
         <p className="settings-error" role="alert">
-          {problem}
+          {problem ?? "位址格式不正確，例如 192.168.1.5:25654"}
         </p>
       )}
     </section>
