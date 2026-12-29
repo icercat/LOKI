@@ -10,7 +10,7 @@ on:
         description: "Full suite, one platform, or just the Windows installer"
         type: choice
         default: full
-        options: [full, windows, macos, linux, installer]
+        options: [full, windows, macos, macos-arm64, linux, installer]
 
 permissions:
   contents: read
@@ -32,11 +32,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Keep the native macOS boot test independent of the ARM runner queue.
+        # Apple Silicon also gets a cross-check below and a native dispatch option.
         os: >-
           ${{ fromJSON((inputs.scope == 'installer' || inputs.scope == 'windows') && '["windows-latest"]'
              || inputs.scope == 'linux' && '["ubuntu-24.04"]'
-             || inputs.scope == 'macos' && '["macos-latest"]'
-             || '["windows-latest","macos-latest","ubuntu-24.04"]') }}
+             || inputs.scope == 'macos-arm64' && '["macos-latest"]'
+             || inputs.scope == 'macos' && '["macos-15-intel"]'
+             || '["windows-latest","macos-15-intel","ubuntu-24.04"]') }}
         task: ${{ fromJSON(inputs.scope == 'installer' && '["launch"]' || '["checks","launch"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -105,6 +108,11 @@ jobs:
             printf '%s\n' "$changes"
             exit 1
           fi
+      - name: Check the Apple Silicon desktop target
+        if: matrix.task == 'checks' && runner.os == 'macOS' && runner.arch == 'X64'
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo check -p loki-desktop --locked --target aarch64-apple-darwin
 
       # Each launch job builds once and exercises that same release binary.
       - name: Build the Windows desktop installer
