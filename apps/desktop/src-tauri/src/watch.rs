@@ -171,6 +171,17 @@ pub struct Watch {
     cue: Notify,
 }
 
+#[cfg(windows)]
+impl Watch {
+    pub fn update_idle(&self) -> bool {
+        self.seen.try_lock().is_ok()
+            && self
+                .errand
+                .try_lock()
+                .is_ok_and(|pending| pending.is_none())
+    }
+}
+
 async fn interval(app: &AppHandle) -> Option<Duration> {
     app.state::<Mutex<Shell>>().lock().await.watching()
 }

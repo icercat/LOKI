@@ -84,6 +84,16 @@ impl Drawing {
 }
 
 impl Easel {
+    #[cfg(windows)]
+    pub fn update_idle(&self) -> bool {
+        // An unaccepted preview is also an unsaved character.
+        self.0.try_lock().is_ok_and(|drawing| {
+            drawing
+                .as_ref()
+                .is_none_or(|d| d.view().state == PetState::Failed)
+        })
+    }
+
     fn view(&self) -> PetView {
         hold(&self.0).as_ref().map_or(
             PetView {

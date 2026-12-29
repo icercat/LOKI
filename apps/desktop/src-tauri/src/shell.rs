@@ -119,6 +119,20 @@ fn describe(error: impl std::fmt::Display) -> String {
 }
 
 impl Shell {
+    #[cfg(windows)]
+    pub fn update_idle(&self, quiet_for: Duration) -> bool {
+        self.host
+            .as_ref()
+            .is_none_or(|host| host.can_update(quiet_for))
+    }
+
+    #[cfg(windows)]
+    pub fn reserve_update(&self, quiet_for: Duration) -> bool {
+        self.host
+            .as_ref()
+            .is_none_or(|host| host.reserve_update(quiet_for))
+    }
+
     pub fn new(data_dir: PathBuf) -> Self {
         Self {
             prefs: Prefs::load(&data_dir),

@@ -188,6 +188,15 @@ pub async fn codex_status(shell: Shared<'_>) -> Result<CodexState, String> {
 #[derive(Default)]
 pub struct SigningIn(std::sync::Mutex<Option<AbortHandle>>);
 
+#[cfg(windows)]
+impl SigningIn {
+    pub fn update_idle(&self) -> bool {
+        self.0
+            .try_lock()
+            .is_ok_and(|task| task.as_ref().is_none_or(AbortHandle::is_finished))
+    }
+}
+
 /// Opens the page of OpenAI in the browser and waits until the user is through.
 #[tauri::command]
 pub async fn codex_sign_in(

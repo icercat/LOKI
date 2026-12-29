@@ -44,6 +44,15 @@ struct Download {
 #[derive(Default)]
 pub struct Downloads(Lock<HashMap<Job, Download>>);
 
+#[cfg(windows)]
+impl Downloads {
+    pub fn update_idle(&self) -> bool {
+        self.0
+            .try_lock()
+            .is_ok_and(|tasks| tasks.values().all(|d| d.task.is_finished()))
+    }
+}
+
 fn known(job: Job) -> Option<(Helper, Store)> {
     Some((
         Helper::for_this_computer(job)?,

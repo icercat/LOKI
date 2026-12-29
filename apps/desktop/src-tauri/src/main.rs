@@ -30,6 +30,8 @@ mod telemetry;
 mod theme;
 #[cfg(windows)]
 mod uninstall;
+#[cfg(windows)]
+mod update;
 use loki_server::forms::voice;
 mod prank;
 mod vision;
@@ -146,6 +148,8 @@ fn main() {
             app.manage(telemetry::Usage::new(data_dir.clone()));
             app.manage(Mutex::new(obs::Bridge::new(&data_dir)));
             app.manage(audience::Inbox::new(&data_dir));
+            #[cfg(windows)]
+            let update_dir = data_dir.clone();
             let mut shell = Shell::new(data_dir);
             let only_avatar = startup::avatar_only(std::env::args_os().skip(1));
             if only_avatar {
@@ -176,6 +180,8 @@ fn main() {
             app.manage(pet::Easel::default());
             app.manage(quick::Quick::default());
             app.manage(commands::LocalEar::default());
+            #[cfg(windows)]
+            update::start(app.handle(), only_avatar, update_dir);
             if let Err(error) = startup::tray(app.handle(), prefs.single_screen) {
                 tracing::warn!(%error, "the tray is unavailable");
             }
@@ -262,6 +268,18 @@ fn main() {
             startup::startup_mode,
             startup::set_startup,
             commands::session,
+            #[cfg(windows)]
+            update::update_status,
+            #[cfg(windows)]
+            update::update_configure,
+            #[cfg(windows)]
+            update::update_check,
+            #[cfg(windows)]
+            update::update_prepare,
+            #[cfg(windows)]
+            update::update_postpone,
+            #[cfg(windows)]
+            update::update_activity,
             audience::audience_read,
             audience::audience_hide,
             audience::audience_set,
@@ -372,6 +390,8 @@ fn main() {
                     shell.release_voice().await;
                     shell.stop_host().await;
                 });
+                #[cfg(windows)]
+                update::on_exit(app);
             }
             _ => {}
         }),
