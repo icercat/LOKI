@@ -1,4 +1,5 @@
-//! Only built-in notes enter the prompt. A client supplies a short game ID.
+//! Static vision guides and the original texts used to seed the knowledge store.
+//! Chat may match game names here, but takes reference text only from the store.
 
 struct Game {
     id: &'static str,
@@ -15,6 +16,7 @@ const GAMES: &[Game] = &[
             "星鐵",
             "星铁",
             "star rail",
+            "star-rail",
             "二相樂園",
             "二相乐园",
             "點星船",
@@ -105,40 +107,19 @@ impl Game {
     }
 }
 
-/// Short names like 阿哈 also occur in ordinary speech.
-pub fn append_chat_portraits(prompt: &mut String, message: &str) {
-    let text = message.to_ascii_lowercase();
-    let rail = GAMES
+pub(crate) fn mentioned(id: &str, lower: &str) -> bool {
+    GAMES
         .iter()
-        .any(|game| game.id == "hsr" && game.mentioned(&text));
-    let appearance = ["外觀", "長相", "辨識", "認人", "髮型", "長怎樣", "長什麼樣"]
-        .iter()
-        .any(|&term| text.contains(term));
-    let mut first = true;
-    for (aliases, body) in portraits() {
-        let named = aliases.split('｜').any(|alias| {
-            if alias.is_ascii() {
-                let english = alias.to_ascii_lowercase();
-                return (rail || appearance) && text.contains(english.as_str());
-            }
-            let ambiguous = matches!(alias, "阿哈" | "真珠" | "鯊魚妹");
-            (!ambiguous || rail || appearance || text == alias) && text.contains(alias)
-        });
-        if named || (rail && (appearance || text.contains("這是誰") || text.contains("抽到誰")))
-        {
-            if first {
-                prompt.push_str("\n\n《崩壞：星穹鐵道》外觀參考。談論其他作品時略過。\n");
-                prompt.push_str(CHECK_PORTRAIT);
-                first = false;
-            }
-            prompt.push('\n');
-            prompt.push_str(aliases);
-            prompt.push('\n');
-            prompt.push_str(body);
-        }
-    }
+        .any(|game| game.id == id && game.mentioned(lower))
 }
 
+/// Aliases are lookup keys only. Never use a built-in portrait body as a
+/// fallback for a record that was edited or removed.
+pub(crate) fn portrait_aliases() -> impl Iterator<Item = &'static str> {
+    portraits().map(|(aliases, _)| aliases.trim())
+}
+
+/// Keep these exact strings for matching previous personal-memory imports.
 pub fn memory_notes(id: &str) -> Option<Vec<String>> {
     if id == "hsr-portraits" {
         let notes = portraits()
@@ -186,12 +167,20 @@ pub fn screen_notes(id: &str) -> Option<&'static str> {
     GAMES.iter().find(|game| game.id == id).map(story)
 }
 
-pub fn chat_notes(message: &str) -> impl Iterator<Item = &'static str> {
-    let text = message.to_ascii_lowercase();
-    GAMES
-        .iter()
-        .filter(move |game| game.mentioned(&text))
-        .map(story)
+/// The introductions used to be part of the full chat guide. Keep them
+/// separately searchable without changing any of the legacy chapter strings.
+pub(crate) fn background(id: &str) -> Option<impl Iterator<Item = String>> {
+    let (intro, _) = screen_notes(id)?.split_once(CURRENT)?;
+    let title = intro
+        .lines()
+        .next()?
+        .trim_start_matches("# ")
+        .split(" · ")
+        .next()?;
+    Some(intro.split("\n## ").skip(1).filter_map(move |part| {
+        let (heading, body) = part.trim().split_once('\n')?;
+        Some(format!("【{title}・{}】{}", heading.trim(), body.trim()))
+    }))
 }
 
 #[cfg(test)]
@@ -212,27 +201,21 @@ mod tests {
         }
         assert!(view.contains("雨天請勿排班") && view.contains("閃亮如她"));
         assert!(!view.contains("https://"));
-        let mut chat = String::new();
-        append_chat_portraits(&mut chat, "艾莲的頭髮是什麼顏色？");
-        assert!(chat.contains("鯊魚尾巴") && !chat.contains("麥克風"));
-        let mut all = String::new();
-        append_chat_portraits(&mut all, "星鐵這是誰？");
-        assert!(all.contains("真珠") && all.contains("知更鳥") && all.contains("耀嘉音"));
         let mut other = String::new();
         append_portraits(&mut other, "genshin");
-        append_chat_portraits(&mut other, "阿哈哈哈，真珠耳環");
         assert!(other.is_empty());
     }
 
     #[test]
     fn only_matching_guides_are_included() {
-        assert_eq!(chat_notes("星鐵跟原神有什麼差別？").count(), 2);
-        assert_eq!(chat_notes("HSR").next(), screen_notes("hsr"));
-        assert_eq!(chat_notes("今天想玩遊戲").count(), 0);
-        assert_eq!(chat_notes("D2 槽").count(), 0);
+        assert!(mentioned("hsr", "星鐵跟原神有什麼差別？"));
+        assert!(mentioned("genshin", "星鐵跟原神有什麼差別？"));
+        assert!(mentioned("hsr", "hsr"));
+        assert!(!mentioned("hsr", "今天想玩遊戲"));
+        assert!(!mentioned("hsr", "D2 槽"));
         assert!(screen_notes("../other").is_none());
-        assert!(chat_notes("千星城").next().unwrap().contains("4.8"));
-        assert!(chat_notes("至冬堡").next().unwrap().contains("7.3"));
+        assert!(mentioned("hsr", "千星城"));
+        assert!(mentioned("genshin", "至冬堡"));
         assert!(chapters("unknown").is_none());
         assert!(draw_rules("d2").is_none());
         for game in GAMES {

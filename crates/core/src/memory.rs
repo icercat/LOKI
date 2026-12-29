@@ -264,6 +264,24 @@ impl Memories {
         Ok(())
     }
 
+    /// The transaction owns the move. Only forget the cached personal fact
+    /// once the knowledge row is durable. Conversation exchanges never move.
+    pub async fn move_to_knowledge(&self, id: &str) -> Result<bool, StoreError> {
+        self.load().await?;
+        let mut known = self.known.lock().await;
+        if known.get(id).is_none_or(|item| item.place.is_some()) {
+            return Ok(false);
+        }
+        let moved = self.store.move_to_knowledge(id, "memory").await?;
+        if moved {
+            known.remove(id);
+            // Moving a Dream merge may have made its protected originals visible.
+            drop(known);
+            self.refresh().await?;
+        }
+        Ok(moved)
+    }
+
     /// Starts over from the database, after something changed there.
     pub async fn refresh(&self) -> Result<(), StoreError> {
         self.load().await?;
