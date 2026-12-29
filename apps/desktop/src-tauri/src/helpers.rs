@@ -181,7 +181,13 @@ pub async fn helper_remove(
     };
     // Held on to, or nobody could wait for its end.
     let running = running(job);
-    let session = shell.lock().await.leave_helper(job).await?;
+    let session = {
+        let mut shell = shell.lock().await;
+        if shell.stress_active() || running.as_ref().is_ok_and(|process| process.is_pinned()) {
+            return Err("請先停止 VRAM 壓力測試，再移除模型".into());
+        }
+        shell.leave_helper(job).await?
+    };
     if let Ok(running) = running {
         running.stop().await;
     }

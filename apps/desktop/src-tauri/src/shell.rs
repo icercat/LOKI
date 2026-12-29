@@ -78,6 +78,7 @@ pub struct Shell {
     pub themes: Themes,
     prefs: Prefs,
     host: Option<Host>,
+    local_stress: loki_server::stress::Controller,
     pub restart_signal: Arc<tokio::sync::Notify>,
     /// Owned by this device even when the chat host is on another computer.
     speaker: Option<Arc<dyn Speaker>>,
@@ -119,23 +120,53 @@ fn describe(error: impl std::fmt::Display) -> String {
 }
 
 impl Shell {
-    #[cfg(windows)]
-    pub fn update_idle(&self, quiet_for: Duration) -> bool {
+    fn stress(&self) -> &loki_server::stress::Controller {
         self.host
             .as_ref()
-            .is_none_or(|host| host.can_update(quiet_for))
+            .map(Host::stress)
+            .unwrap_or(&self.local_stress)
+    }
+
+    pub fn stress_active(&self) -> bool {
+        self.stress().active() || self.local_stress.active()
+    }
+
+    pub fn vram_stress(
+        &self,
+        command: loki_server::stress::Command,
+    ) -> Result<loki_server::stress::Snapshot, String> {
+        let watch = self.watch();
+        let location = loki_server::stress::Location::Desktop {
+            embedded: self.prefs.mode == Mode::Embedded,
+            watch_enabled: watch.enabled,
+            local_vision: watch.local_vision,
+            watch_model: &watch.model,
+        };
+        self.stress().apply(&self.data_dir, location, command)
+    }
+
+    #[cfg(windows)]
+    pub fn update_idle(&self, quiet_for: Duration) -> bool {
+        !self.stress_active()
+            && self
+                .host
+                .as_ref()
+                .is_none_or(|host| host.can_update(quiet_for))
     }
 
     #[cfg(windows)]
     pub fn reserve_update(&self, quiet_for: Duration) -> bool {
-        self.host
-            .as_ref()
-            .is_none_or(|host| host.reserve_update(quiet_for))
+        !self.stress_active()
+            && self
+                .host
+                .as_ref()
+                .is_none_or(|host| host.reserve_update(quiet_for))
     }
 
     pub fn new(data_dir: PathBuf) -> Self {
         Self {
             prefs: Prefs::load(&data_dir),
+            local_stress: loki_server::stress::Controller::default(),
             themes: Themes::new(&data_dir),
             data_dir,
             host: None,
@@ -146,6 +177,7 @@ impl Shell {
     }
 
     pub async fn stop_host(&mut self) {
+        self.local_stress.cancel();
         if let Some(host) = self.host.take() {
             host.stop().await;
         }
@@ -466,6 +498,7 @@ impl Shell {
     }
 
     pub async fn use_embedded(&mut self) -> Result<Session, String> {
+        self.local_stress.cancel();
         self.save_prefs(Prefs {
             mode: Mode::Embedded,
             ..self.prefs.clone()

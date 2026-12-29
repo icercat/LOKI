@@ -273,6 +273,18 @@ pub async fn speak_local(shell: Shared<'_>, text: String) -> Result<Spoken, Stri
 }
 
 #[tauri::command]
+pub async fn vram_stress(
+    window: tauri::WebviewWindow,
+    shell: Shared<'_>,
+    value: loki_server::stress::Command,
+) -> Result<loki_server::stress::Snapshot, String> {
+    if window.label() != "main" {
+        return Err("請從主視窗的進階設定開始測試".into());
+    }
+    shell.lock().await.vram_stress(value)
+}
+
+#[tauri::command]
 pub async fn local_vram() -> Option<loki_helpers::Vram> {
     tokio::task::spawn_blocking(loki_helpers::vram)
         .await
