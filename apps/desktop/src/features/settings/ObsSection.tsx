@@ -104,7 +104,8 @@ function ObsPranks({ disabled }: { disabled: boolean }) {
           onToggle={() => void send({ action: status?.enabled ? "disable" : "enable" })} />
         {status?.enabled && (
           <div className="setting-row">
-            <div className="settings-actions" role="group" aria-label="手動播放觀眾惡作劇">
+            <div className="settings-actions" role="group" aria-label="手動播放觀眾惡作劇"
+              data-update-busy={!!active || busy}>
               {effects.map(({ id, name }) => (
                 <button type="button" key={id} className="button button-small"
                   disabled={locked || wait > 0} onClick={() => void send({ action: "play", effect: id })}>

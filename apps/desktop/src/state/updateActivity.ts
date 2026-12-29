@@ -39,7 +39,7 @@ function busy(edited: WeakSet<Element>): boolean {
   // The OBS source can stay enabled indefinitely. Rust checks the actual OBS process.
   return !!document.querySelector(
     'dialog[open]:not(.settings), .memory-preview, [aria-label="語音試聽"] [aria-pressed="true"], ' +
-    '[aria-label="手動播放觀眾惡作劇"] .button-key:enabled',
+    '[data-update-busy="true"]',
   ) || !!window.speechSynthesis?.speaking ||
     Array.from(document.querySelectorAll("audio")).some(audio => !audio.paused && !audio.ended);
 }
@@ -122,7 +122,7 @@ export function followUpdateActivity(): () => void {
   });
   previews.observe(document.body, {
     subtree: true, childList: true, attributeOldValue: true,
-    attributeFilter: ["aria-pressed", "aria-checked", "disabled", "open", "data-page", "data-update-dirty"],
+    attributeFilter: ["aria-pressed", "aria-checked", "disabled", "open", "data-page", "data-update-dirty", "data-update-busy"],
   });
   // Hidden webviews may throttle timers. Rust pings both windows before installing.
   // Retry a failed registration on the existing heartbeat, never on a second timer.

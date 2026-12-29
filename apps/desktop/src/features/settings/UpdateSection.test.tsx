@@ -442,11 +442,11 @@ describe("update activity in each webview", () => {
   });
 
   it("defers for an active OBS effect while allowing an idle source", async () => {
-    render(<div aria-label="手動播放觀眾惡作劇"><button className="button-key" disabled>停止</button></div>);
+    const view = render(<div data-update-busy={false} />);
     stopActivity = followUpdateActivity();
-    button("停止").disabled = false;
+    view.rerender(<div data-update-busy={true} />);
     await vi.advanceTimersByTimeAsync(0);
-    button("停止").disabled = true;
+    view.rerender(<div data-update-busy={false} />);
     await vi.advanceTimersByTimeAsync(0);
     expect(shell.invoke.mock.calls).toEqual([flags(false), flags(true), flags(false)]);
   });

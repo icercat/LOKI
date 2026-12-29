@@ -73,8 +73,10 @@ it.each([
 it("restores the bridge countdown on reopening without replaying or polling", async () => {
   await open({ ...ready, active: "flip", remaining_ms: 1000, ready_in_ms: 7000 });
   expect(button("立即停止").disabled).toBe(false);
+  expect(screen.getByRole("group", { name: "手動播放觀眾惡作劇" }).dataset.updateBusy).toBe("true");
   await act(() => vi.advanceTimersByTimeAsync(1000));
   expect(button("立即停止").disabled).toBe(true);
+  expect(screen.getByRole("group", { name: "手動播放觀眾惡作劇" }).dataset.updateBusy).toBe("false");
   expect(button("瞬移捉迷藏").disabled).toBe(true);
   await act(() => vi.advanceTimersByTimeAsync(6000));
   expect(button("瞬移捉迷藏").disabled).toBe(false);
