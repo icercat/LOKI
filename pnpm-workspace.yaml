@@ -2,3 +2,9 @@ packages:
   - apps/*
 onlyBuiltDependencies:
   - esbuild
+
+# Keep desktop packages and the pnpm store on the workspace drive.
+nodeLinker: hoisted
+hoistingLimits: workspaces
+storeDir: .pnpm-store
+cacheDir: .pnpm-store/cache

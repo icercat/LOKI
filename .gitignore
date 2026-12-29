@@ -23,6 +23,7 @@ packages/
 /target/
 apps/desktop/src-tauri/gen/schemas/
 # Node
+.pnpm-store/
 node_modules/
 dist/
 .DS_Store
