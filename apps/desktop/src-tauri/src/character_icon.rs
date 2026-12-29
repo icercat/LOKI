@@ -26,6 +26,19 @@ impl Icons {
     }
 }
 
+fn tray_side(app: &AppHandle) -> u32 {
+    if cfg!(windows) {
+        let scale = app
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .map_or(1.0, |monitor| monitor.scale_factor());
+        (16.0 * scale).round().clamp(16.0, 64.0) as u32
+    } else {
+        64
+    }
+}
+
 /// Image decoding is expensive. An old request must never undo a newer choice.
 pub fn refresh(app: &AppHandle) {
     let revision = app.state::<Icons>().revision.fetch_add(1, Ordering::SeqCst) + 1;
@@ -37,15 +50,19 @@ pub fn refresh(app: &AppHandle) {
             let id = shell.theme().map_or_else(|_| BUILT_IN.to_owned(), |t| t.id);
             (shell.data_dir.clone(), id)
         };
-        let Ok(Some(picture)) = tauri::async_runtime::spawn_blocking(move || {
+        let side = tray_side(&handle);
+        let Ok(Some((picture, small))) = tauri::async_runtime::spawn_blocking(move || {
             let themes = Themes::new(&data);
-            themes.icon(&id).or_else(|| themes.icon(BUILT_IN))
+            themes
+                .window_and_tray(&id, side)
+                .or_else(|| themes.window_and_tray(BUILT_IN, side))
         })
         .await
         else {
             return;
         };
         let icon = Image::new_owned(picture.into_raw(), 256, 256);
+        let tray_icon = Image::new_owned(small.into_raw(), side, side);
         let apply = handle.clone();
         let _ = handle.run_on_main_thread(move || {
             let state = apply.state::<Icons>();
@@ -62,7 +79,7 @@ pub fn refresh(app: &AppHandle) {
                 }
             }
             if let Some(tray) = apply.tray_by_id("loki-tray")
-                && let Err(error) = tray.set_icon(Some(icon))
+                && let Err(error) = tray.set_icon(Some(tray_icon))
             {
                 tracing::warn!(%error, "the tray kept its previous icon");
             }
