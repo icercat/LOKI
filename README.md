@@ -2,7 +2,7 @@
 
 Loki 是會在桌面上走動的 AI 夥伴。點兩下角色就能聊天，開啟語音喚醒後也可以直接喊「嘿 Loki」。玩遊戲時，讓它看畫面、吐槽戰況，或把它加進原本的 OBS 場景陪你直播。
 
-**[下載 Windows x64 桌面版](https://github.com/icercat/LOKI/releases/download/v0.3.18/Loki_0.3.18_x64-setup.exe)** · [獨立 Server ZIP](https://github.com/icercat/LOKI/releases/download/v0.3.18/Loki-Server_0.3.18_x64.zip) · [v0.3.18 更新說明與 SHA-256](https://github.com/icercat/LOKI/releases/tag/v0.3.18) · [最新版本](https://github.com/icercat/LOKI/releases/latest)
+**[下載 Windows x64 桌面版](https://github.com/icercat/LOKI/releases/download/v0.3.19/Loki_0.3.19_x64-setup.exe)** · [v0.3.19 更新說明與 SHA-256](https://github.com/icercat/LOKI/releases/tag/v0.3.19) · [更新設定](docs/updates.md) · [最新版本](https://github.com/icercat/LOKI/releases/latest)
 
 ![Loki 狐狸和經典角色並排示範走路、操作筆電、聆聽及六種表情](docs/assets/loki-actions.gif)
 
@@ -16,11 +16,11 @@ Loki 是會在桌面上走動的 AI 夥伴。點兩下角色就能聊天，開�
 | --- | --- |
 | 在自己的電腦上聊天 | 安裝桌面版，在「設定 → 主機與裝置」選「這台電腦」。 |
 | 用一台電腦跑模型，另一台玩遊戲或直播 | 兩台都能安裝桌面版。在主機開啟「允許區網連線」，遊戲電腦選「另一台主機」並[配對](#連線)。 |
-| 主機常駐，不需要桌面角色 | 在主機解壓縮 Server ZIP，啟動 `loki-tray.exe`。其餘電腦使用桌面版。詳見[專用主機](#專用主機)。 |
+| 主機常駐，不需要桌面角色 | 在主機使用桌面版的內建主機，於「設定 → 主題」關閉桌面角色。 |
 
 ### 第一次使用
 
-1. 執行 `Loki_0.3.18_x64-setup.exe`。想在登入 Windows 時看見角色，可以在安裝完成頁勾選「登入 Windows 時啟動 Loki」和「登入時只顯示桌面角色」。
+1. 執行 `Loki_0.3.19_x64-setup.exe`。想在登入 Windows 時看見角色，可以在安裝完成頁勾選「登入 Windows 時啟動 Loki」和「登入時只顯示桌面角色」。
 2. 跟著引導選聊天模型。想先看看介面，可以選「模擬」試用預設回答。要自由對話，請在「設定 → 模型」選擇下表中的服務，設定好後按「套用」。
 3. 到「設定 → 主題」挑選角色。按 `Ctrl+Alt+L` 或點兩下角色，問問 Loki「現在幾點？」如果模型呼叫時間工具，就會看到角色拿出筆電打字。
 4. 想聽 Loki 說話，再到「設定 → 語音」[安裝朗讀或選擇系統語音](#語音)。只用文字聊天可以跳過。
@@ -38,8 +38,8 @@ Loki 是會在桌面上走動的 AI 夥伴。點兩下角色就能聊天，開�
 ### 從舊版更新
 
 - **桌面版**請先從系統匣選「結束 Loki」，再執行新版安裝檔。一般更新會保留本機資料，不需要先解除安裝。若要備份，先複製[資料目錄](#資料在哪裡)。
-- **獨立 Server** 請先停止主機並關閉系統匣圖示。將新版 ZIP 解壓縮到新資料夾，沿用原本的資料目錄並啟動新版。若用 Windows 開機排程，請參考[獨立主機更新方式](#windows)。
-- **連線模式**請將 Client 和 Server 都更新到 `0.3.18`，才能完整使用日文翻譯與工具動作通知。「設定」會顯示用戶端版本，連線後「主機與裝置」會顯示伺服器版本。
+- **獨立 Server** 從 0.3.19 起，Windows 只發行含內建主機的桌面版。改用內建主機前，請先停止舊主機並關閉舊版系統匣圖示，確認使用相同的帳戶與資料目錄。
+- **連線模式**可在主機與用戶端安裝同一份桌面版。「設定」會顯示用戶端版本，連線後「主機與裝置」會顯示伺服器版本。
 - **OBS** 已載入舊腳本時，開啟更新後的 Loki，再到 OBS「工具 → 腳本」選取 `loki.lua`，按「重新載入腳本」。原本的來源和場景可以保留。
 
 ## 功能設定
@@ -269,7 +269,7 @@ Loki 會從子程序環境移除已知的敏感變數。主機帳號有權讀取
 
 ### Windows
 
-將 Server ZIP 完整解壓縮，讓 `loki-server.exe`、`loki-tray.exe` 和 `AUDIO-NOTICES.txt` 留在同一個資料夾。啟動 `loki-tray.exe`，第一次會顯示設定選單。之後可從系統匣更改設定、新增裝置、重新啟動或停止主機。
+以下適用於 [0.3.18 的獨立 Server ZIP](https://github.com/icercat/LOKI/releases/download/v0.3.18/Loki-Server_0.3.18_x64.zip)。完整解壓縮，讓 `loki-server.exe`、`loki-tray.exe` 和 `AUDIO-NOTICES.txt` 留在同一個資料夾。啟動 `loki-tray.exe`，第一次會顯示設定選單。之後可從系統匣更改設定、新增裝置、重新啟動或停止主機。
 
 **手動啟動的主機**更新前請先選「停止」，再選「關閉圖示」。只關閉圖示會讓 Server 繼續執行。從新版資料夾執行 `loki-tray.exe` 即可使用新程式。若曾自訂資料目錄，請沿用原本的 `--data-dir` 或 `LOKI_DATA_DIR`。
 

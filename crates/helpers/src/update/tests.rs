@@ -67,6 +67,22 @@ pub(super) fn stable_release(package: Package) -> Release {
 }
 
 #[test]
+fn a_desktop_only_release_requires_its_own_schema_and_cannot_supply_a_server() {
+    let version = next_version();
+    let mut value = payload(&version, Channel::Stable);
+    value.as_object_mut().unwrap().remove("server");
+    let verify = |value: &Value, package| signed(value, &version, Channel::Stable, package);
+    assert!(verify(&value, Package::Desktop).is_err());
+    value["schema"] = json!(2);
+    let desktop = verify(&value, Package::Desktop).unwrap();
+    verify_bytes(&desktop, b"abc").unwrap();
+    assert_eq!(desktop.signed.assets().count(), 1);
+    assert!(verify(&value, Package::Server).is_err());
+    value["desktop"]["name"] = json!("another.exe");
+    assert!(verify(&value, Package::Desktop).is_err());
+}
+
+#[test]
 fn channel_defaults_and_wire_names() {
     assert_eq!(Channel::default(), Channel::Stable);
     assert_eq!(json!(Channel::Stable), "stable");

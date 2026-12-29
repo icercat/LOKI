@@ -1,6 +1,6 @@
 # 0.3.x 更新頻道與發布流程
 
-**目前狀態**　0.3.19 開發中，尚未編譯、安裝驗收或發布。0.3.18 沒有內建更新器。請等正式發布後，在每台 Windows 電腦手動安裝一次包含更新器的版本。
+**首次更新**　從 0.3.18 升級時，請在每台 Windows 電腦手動安裝一次 0.3.19 桌面版，之後可使用內建更新器。
 
 ## 桌面版與內建主機
 
@@ -14,18 +14,11 @@
 
 ## 獨立 Server
 
-獨立執行的 Server 使用本機管理指令下載 Windows x64 ZIP。預設下載穩定版到目前目錄。下面兩行分別示範穩定與預覽頻道，擇一使用。
-
-```powershell
-.\loki-server.exe update
-.\loki-server.exe update --channel preview --download-dir .\updates
-```
-
-更新工具驗證檔案並拒絕覆寫同名 ZIP。它不會自動停止服務、取代執行中檔案或改變電腦的排程與防火牆。安裝請依照[獨立主機更新步驟](../README.md#windows)。
+從 0.3.19 起，Windows 只發布含內建主機的桌面版。使用同一份資料時，請先停止原本的獨立 Server，再於桌面版的「設定 → 主機與裝置」選擇這台電腦並依需要開啟區網連線。
 
 ## 發布者操作
 
-每個 GitHub Release 必須同時包含桌面安裝檔、獨立 Server ZIP 與 `loki-update.json`。請用同一個 Git 提交建置兩份成品，驗證版本後才簽署。先上傳至草稿，確認三個檔案齊全再發布。預覽版使用例如 `0.3.20-beta.1` 的版本，並在 GitHub 勾選預覽發行。
+每個 GitHub Release 包含桌面安裝檔與 `loki-update.json`。驗證版本後再簽署，先上傳至草稿，確認兩個檔案齊全再發布。清單格式第 2 版只列桌面安裝檔，第 1 版仍會核對兩種套件。預覽版可使用 `0.3.20-beta.1` 等版本，並在 GitHub 勾選預覽發行。
 
 [簽署工具](../tools/sign-update.cjs)使用 Node.js 的 Ed25519 簽署包含頻道、版本、檔名、大小與 SHA-256 的清單。私鑰透過 [Windows DPAPI](https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.protecteddata) 保護，用戶端透過 [ring](https://docs.rs/ring/latest/ring/signature/index.html) 驗證簽章。此流程不會為安裝檔新增 Windows Authenticode 簽章。
 
@@ -36,16 +29,15 @@
 ```powershell
 $v = (Get-Content -Raw apps/desktop/package.json | ConvertFrom-Json).version
 $setup = "target/release/bundle/nsis/Loki_${v}_x64-setup.exe"
-$server = "../Loki-Server_${v}_x64.zip"
 $out = Join-Path 'target' ("release-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $out | Out-Null
 $manifest = Join-Path $out 'loki-update.json'
-node tools/sign-update.cjs sign $setup $server $manifest
+node tools/sign-update.cjs sign $setup $manifest
 if ($LASTEXITCODE) { throw 'Signing failed' }
-node tools/sign-update.cjs verify $setup $server $manifest
+node tools/sign-update.cjs verify $setup $manifest
 if ($LASTEXITCODE) { throw 'Verification failed' }
 ```
 
-4. 從發布頁重新下載全部三個附件，核對下載檔的 SHA-256，並以下載後的檔案路徑再次執行 `verify`。確認版本標籤確實指向建置時的提交。
+4. 從發布頁重新下載兩個附件，核對下載檔的 SHA-256，並以下載後的檔案路徑再次執行 `verify`。確認版本標籤確實指向建置時的提交。
 
 更新程式只查詢 `icercat/LOKI` 的 [GitHub Releases 清單](https://docs.github.com/en/rest/releases/releases#list-releases)，從固定的 HTTPS 網址下載。先驗證清單簽章和版本系列，再驗證附件內容。缺少清單、驗證失敗或網路中斷時，程式會取消本次安裝，不退回未簽署的舊附件。

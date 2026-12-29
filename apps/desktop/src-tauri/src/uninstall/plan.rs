@@ -515,9 +515,17 @@ mod tests {
         }
     }
 
+    // Windows runners can give TEMP a short name or a verbatim prefix.
+    // Resolve only the trusted fixture parent before creating the test folders.
+    fn local_fixture() -> tempfile::TempDir {
+        let parent = env::temp_dir().canonicalize().unwrap();
+        let path = parent.to_str().unwrap();
+        tempfile::tempdir_in(path.strip_prefix(r"\\?\").unwrap_or(path)).unwrap()
+    }
+
     #[test]
     fn removal_only_touches_the_selected_temporary_folder() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = local_fixture();
         let guard = Guard::new("ABCDEFGHIJKLMNOPQRSTUVWXYZ".into(), tmp.path()).unwrap();
         let mut list = Manifest {
             zh: false,
@@ -541,7 +549,7 @@ mod tests {
 
     #[test]
     fn a_replaced_folder_stops_the_whole_batch_before_the_first_removal() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = local_fixture();
         let guard = Guard::new("ABCDEFGHIJKLMNOPQRSTUVWXYZ".into(), tmp.path()).unwrap();
         let mut list = Manifest {
             zh: false,

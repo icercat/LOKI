@@ -60,7 +60,7 @@ pub struct Release {
 
 impl Release {
     fn ensure_unchanged(&self) -> Result<(), String> {
-        let asset = self.signed.asset(self.package);
+        let asset = self.signed.asset(self.package)?;
         if self.version != self.signed.version
             || self.channel != self.signed.channel
             || self.name != asset.name
@@ -89,15 +89,24 @@ struct Manifest {
     channel: Channel,
     version: String,
     desktop: Asset,
-    server: Asset,
+    // Schema 1 included a separate server ZIP. Schema 2 is desktop only.
+    server: Option<Asset>,
 }
 
 impl Manifest {
-    fn asset(&self, package: Package) -> &Asset {
+    fn asset(&self, package: Package) -> Result<&Asset, String> {
         match package {
-            Package::Desktop => &self.desktop,
-            Package::Server => &self.server,
+            Package::Desktop => Ok(&self.desktop),
+            Package::Server => self
+                .server
+                .as_ref()
+                .ok_or_else(|| "此版本僅提供桌面版".into()),
         }
+    }
+
+    fn assets(&self) -> impl Iterator<Item = (Package, &Asset)> {
+        std::iter::once((Package::Desktop, &self.desktop))
+            .chain(self.server.iter().map(|asset| (Package::Server, asset)))
     }
 }
 
@@ -170,7 +179,7 @@ fn verify_with_key(
         .map_err(|_| "更新清單簽章驗證失敗")?;
 
     let signed: Manifest = serde_json::from_slice(&payload).map_err(|_| "更新清單內容格式錯誤")?;
-    if signed.schema != 1
+    if !matches!((signed.schema, &signed.server), (1, Some(_)) | (2, None))
         || signed.project != PROJECT
         || signed.line != "0.3"
         || signed.version != expected_version
@@ -182,8 +191,7 @@ fn verify_with_key(
     {
         return Err("更新清單的發行通道不符".into());
     }
-    for kind in [Package::Desktop, Package::Server] {
-        let asset = signed.asset(kind);
+    for (kind, asset) in signed.assets() {
         if asset.name != kind.filename(expected_version)
             || !(1..=MAX_PACKAGE).contains(&asset.size)
             || asset.sha256.len() != 64
@@ -195,7 +203,7 @@ fn verify_with_key(
             return Err("更新清單的檔名、大小或 SHA-256 格式錯誤".into());
         }
     }
-    let asset = signed.asset(package);
+    let asset = signed.asset(package)?;
     Ok(Release {
         version: signed.version.clone(),
         channel: signed.channel,

@@ -68,7 +68,7 @@ impl Listing {
         if self.channel(version) != release.channel {
             return Err("GitHub 發行通道與更新清單不符".into());
         }
-        for asset in [&release.signed.desktop, &release.signed.server] {
+        for (_, asset) in release.signed.assets() {
             self.asset(&asset.name)?.verify(asset.size, &asset.sha256)?;
         }
         Ok(())
@@ -297,7 +297,8 @@ mod tests {
         entry.assets.push(asset(&release.signed.desktop));
         assert!(entry.asset(MANIFEST).is_err());
         assert!(entry.verify(&version, &release).is_err());
-        entry.assets.push(asset(&release.signed.server));
+        let server = release.signed.server.as_ref().unwrap();
+        entry.assets.push(asset(server));
         entry.verify(&version, &release).unwrap();
         entry.prerelease = true;
         assert!(entry.verify(&version, &release).is_err());
@@ -309,7 +310,7 @@ mod tests {
         entry.assets[1].size += 1;
         assert!(entry.verify(&version, &release).is_err());
         entry.assets[1].size -= 1;
-        entry.assets.push(asset(&release.signed.server));
+        entry.assets.push(asset(server));
         assert!(entry.verify(&version, &release).is_err());
     }
 

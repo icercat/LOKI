@@ -10,7 +10,7 @@ on:
         description: "Build scope (full runs all checks)"
         type: choice
         default: full
-        options: [full, windows, installer, server]
+        options: [full, windows, installer]
 
 permissions:
   contents: read
@@ -73,7 +73,8 @@ jobs:
         working-directory: apps/desktop
         run: pnpm tauri build --no-bundle -- --locked
 
-  postgres:
+  linux:
+    name: PostgreSQL and Docker
     needs: test
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.scope == 'full') }}
     runs-on: ubuntu-latest
@@ -95,16 +96,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p loki-stores -p loki-server --locked
 
-  docker:
-    needs: postgres
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.scope == 'full') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - run: docker compose up --build --detach --wait --wait-timeout 60
+      # Cargo already built the binary for the CLI integration tests.
+      - name: Start Docker with the tested binary
+        if: ${{ !cancelled() }}
+        run: |
+          test -x target/debug/loki-server
+          docker build --target runtime -t loki-server .
+          docker compose -f compose.yaml -f - up --no-build --detach --wait --wait-timeout 60 <<'YAML'
+          services:
+            loki:
+              volumes:
+                - ./target/debug/loki-server:/usr/local/bin/loki-server:ro
+          YAML
       - name: Pair a test device without logging its token
         run: |
           docker compose exec -T loki loki-server device add laptop > /dev/null
@@ -117,7 +120,7 @@ jobs:
           test "$(docker inspect --format '{{.State.ExitCode}}' "$(docker compose ps --all --quiet loki)")" = 0
 
   installer:
-    needs: docker
+    needs: linux
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.scope == 'full' || inputs.scope == 'windows' || inputs.scope == 'installer') }}
     runs-on: windows-latest
     timeout-minutes: 40
@@ -153,45 +156,4 @@ jobs:
             target/release/bundle/nsis/*-setup.exe
             target/loki-window.png
           if-no-files-found: error
-          retention-days: 30
-
-  server:
-    needs: installer
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.scope == 'full' || inputs.scope == 'windows' || inputs.scope == 'server') }}
-    runs-on: windows-latest
-    timeout-minutes: 40
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install 1.93.0 --profile minimal && rustup default 1.93.0
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-      - name: Build the host for a computer without a window
-        run: cargo build --release --locked -p loki-server
-      - name: Run it, its icon in the taskbar and its service
-        shell: pwsh
-        run: ./.github/try-server.ps1
-      - name: Include the same audio notices as the release ZIP
-        shell: pwsh
-        run: Copy-Item -LiteralPath apps/desktop/src-tauri/AUDIO-NOTICES.txt -Destination target/release/
-      - uses: actions/upload-artifact@v7
-        with:
-          name: loki-server-windows
-          path: |
-            target/release/loki-server.exe
-            target/release/loki-tray.exe
-            target/release/AUDIO-NOTICES.txt
-          if-no-files-found: error
-          retention-days: 30
-      - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
-        with:
-          name: loki-tray-picture
-          path: target/loki-tray.png
-          if-no-files-found: warn
           retention-days: 30

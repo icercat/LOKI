@@ -298,8 +298,12 @@ function verifyEnvelope(bytes, data, key) {
 
 function run(mode, installer, zip, manifest, ...extra) {
   if (mode === "init" && installer === undefined) return init();
+  if (manifest === undefined) {
+    manifest = zip;
+    zip = undefined;
+  }
   if (!["sign", "verify"].includes(mode) || !manifest || extra.length) {
-    throw Error("Usage: node tools/sign-update.cjs sign|verify INSTALLER SERVER_ZIP MANIFEST");
+    throw Error("Usage: node tools/sign-update.cjs sign|verify INSTALLER [SERVER_ZIP] MANIFEST");
   }
   if (path.basename(manifest) !== manifestName) throw Error("Expected " + manifestName);
   if (mode === "sign" && fs.existsSync(manifest)) throw Error("Refusing to replace an existing manifest");
@@ -311,11 +315,13 @@ function run(mode, installer, zip, manifest, ...extra) {
     throw Error("Invalid or inconsistent workspace and desktop versions");
   }
   const meta = {
-    schema: 1, project: "icercat/LOKI", line: "0.3",
+    schema: zip === undefined ? 2 : 1, project: "icercat/LOKI", line: "0.3",
     channel: version.includes("-") ? "preview" : "stable", version,
     desktop: descriptor(installer, "Loki_" + version + "_x64-setup.exe", (bytes, name) => checkExe(bytes, name, true)),
-    server: descriptor(zip, "Loki-Server_" + version + "_x64.zip", checkZip),
   };
+  if (zip !== undefined) {
+    meta.server = descriptor(zip, "Loki-Server_" + version + "_x64.zip", checkZip);
+  }
   const pub = base64(fs.readFileSync(publicFile, "utf8").trim(), 32, "public key");
   const key = crypto.createPublicKey({ key: Buffer.concat([prefix,pub]), format:"der", type:"spki" });
   const data = Buffer.from(JSON.stringify(meta));
@@ -331,7 +337,7 @@ function run(mode, installer, zip, manifest, ...extra) {
   }
   verifyEnvelope(bytes, data, key);
   if (mode === "sign") fs.writeFileSync(manifest, bytes, {flag:"wx"});
-  console.log("Verified Loki", version, meta.channel, meta.desktop.sha256, meta.server.sha256);
+  console.log("Verified Loki", version, meta.channel, meta.desktop.sha256, meta.server?.sha256 ?? "");
 }
 
 try { run(...process.argv.slice(2)); }

@@ -1,5 +1,5 @@
 //! Offline release check using the same key and verification code as the updater.
-//! `cargo run -p loki-helpers --example verify_update -- <setup> <zip> <manifest>`
+//! `cargo run -p loki-helpers --example verify_update -- <setup> [zip] <manifest>`
 
 use std::{
     env,
@@ -37,11 +37,16 @@ fn read_file(path: &Path, name: &str, limit: u64) -> Result<Vec<u8>, String> {
 
 fn verify() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).map(PathBuf::from).collect();
-    let [setup, zip, manifest] = args.as_slice() else {
-        return Err("Usage: verify_update <setup> <zip> <manifest>".into());
+    let [setup, zip @ .., manifest] = args.as_slice() else {
+        return Err("Usage: verify_update <setup> [zip] <manifest>".into());
     };
+    if zip.len() > 1 {
+        return Err("Expected at most one server ZIP".into());
+    }
     let envelope = read_file(manifest, "loki-update.json", 32 * 1024)?;
-    for (package, path) in [(Package::Desktop, setup), (Package::Server, zip)] {
+    let packages = std::iter::once((Package::Desktop, setup))
+        .chain(zip.iter().map(|path| (Package::Server, path)));
+    for (package, path) in packages {
         let release = verify_manifest(&envelope, VERSION, Channel::Stable, package)?;
         let bytes = read_file(path, &release.name, release.size)?;
         verify_bytes(&release, &bytes).map_err(|e| format!("{}: {e}", release.name))?;
@@ -53,7 +58,7 @@ fn verify() -> Result<(), String> {
 fn main() -> ExitCode {
     match verify() {
         Ok(()) => {
-            println!("Verified Loki {VERSION} stable desktop and server");
+            println!("Verified Loki {VERSION} stable");
             ExitCode::SUCCESS
         }
         Err(error) => {
