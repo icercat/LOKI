@@ -1,13 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { clock } from "../../lib/format";
-import type { DreamSettings, Session } from "../../lib/platform";
+import { isDesktop, type DreamSettings, type Session } from "../../lib/platform";
 import type { DreamChange } from "../../protocol/DreamChange";
 import type { Memory } from "../../protocol/Memory";
 import type { ServerMessage } from "../../protocol/ServerMessage";
 import { notify, request, useLoki } from "../../state/store";
 import { Icon } from "../../ui/Icon";
-import { isDesktop } from "../../lib/platform";
-import { ImportMemory } from "./ImportMemory";
+import { ImportMemory, KNOWLEDGE_ERROR, useNoteHost } from "./ImportMemory";
 import { serverCall } from "./HostForms";
 import { DreamSection } from "./DreamSection";
 
@@ -19,27 +18,39 @@ type Known = Extract<ServerMessage, { type: "memory.list" }>["data"];
 interface Props {
   dream: DreamSettings;
   onApplied(session: Session): void;
+  onMoved?(): void;
 }
 
 /** What Loki was told, and what it made of that by itself. */
-export function Memories({ dream, onApplied }: Props) {
+export function Memories({ dream, onApplied, onMoved }: Props) {
   const [known, setKnown] = useState<Known | null>(null);
   const [isLong, setLong] = useState(false);
-  const [importing, setImporting] = useState(false);
+  const [moving, setMoving] = useState(false);
   const [result, setResult] = useState("");
-  const session = useLoki((state) => state.session);
+  const host = useNoteHost();
   const dreams = useLoki((state) => state.dreams.count);
-  const link = useLoki((state) => state.link);
+  const latest = useRef(0);
   const refresh = useCallback(async () => {
+    if (!host?.current()) return;
+    const revision = ++latest.current;
     const answer = await request({ type: "memory.list" });
-    if (answer.type === "memory.list") setKnown(answer.data);
-  }, []);
+    if (revision === latest.current && host.current() && answer.type === "memory.list") {
+      setKnown(answer.data);
+    }
+  }, [host]);
+  useEffect(() => {
+    setKnown(null);
+    setMoving(false);
+    setResult("");
+    setLong(false);
+  }, [host]);
   // Changed by every dream, and by a host that started anew.
   useEffect(() => {
-    if (link === "online") void refresh().catch(() => undefined);
-  }, [refresh, dreams, link]);
+    void refresh().catch(() => undefined);
+  }, [refresh, dreams]);
 
   const act = async (message: Parameters<typeof request>[0], problem: string) => {
+    if (!host?.current()) return;
     try {
       await request(message);
     } catch {
@@ -51,51 +62,32 @@ export function Memories({ dream, onApplied }: Props) {
   const undo = (id: string) =>
     act({ type: "dream.undo", data: { change_id: id } }, "這項更改已經無法復原");
 
-  const importGame = async (id: string, name: string) => {
-    setImporting(true);
+  const move = async (id: string) => {
+    if (!host?.current() || moving) return;
+    setMoving(true);
     setResult("");
     try {
-      const { added } = await serverCall<{ added: number }>("game_memory", id);
-      setResult(added ? `${name}已新增 ${added} 則記憶。` : `${name}的記憶已收錄。`);
-    } catch (error) {
-      setResult(String(error));
+      const { moved } = await serverCall<{ moved: boolean }>("knowledge_move", id);
+      if (!host.current()) return;
+      if (typeof moved !== "boolean") throw new Error("Unsupported transfer response");
+      setResult(moved ? "已將這則個人記憶轉入知識庫。" : "未轉入知識庫，請確認這則個人記憶是否仍可使用。");
+      if (moved) onMoved?.();
+      await refresh().catch(() => notify("無法重新讀取個人記憶，請重新開啟設定。"));
+    } catch {
+      if (host.current()) setResult(KNOWLEDGE_ERROR);
     } finally {
-      await refresh().catch(() => undefined);
-      setImporting(false);
+      if (host.current()) setMoving(false);
     }
   };
 
-  if (!known) return null;
+  if (!host || !known || !known.source) return null;
   const conflicts = known.changes.filter(({ kind }) => kind === "conflict");
   const tidied = known.changes.filter(({ kind }) => kind !== "conflict");
   return (
     <>
       <DreamSection saved={dream} canDream={known.can_dream} onApplied={onApplied} />
-      {isDesktop && known.source && link === "online" && (
-        <ImportMemory key={session?.url} known={known.items.map((item) => item.text)} refresh={refresh} />
-      )}
-      {known.source && (
-        <section className="settings-section" aria-labelledby="game-notes">
-          <h3 id="game-notes" className="settings-heading">遊戲記憶</h3>
-          <p className="setting-note">外觀筆記可單獨匯入。主線含劇透。主機上的裝置共用這些記憶，可在「記住的事」逐則刪除。使用外部嵌入服務時會送出筆記文字。</p>
-          <div className="rows">
-            {([
-              ["hsr-portraits", "星穹鐵道角色外觀", "4.6～4.8 新角與知更鳥・晴歌，共 5 人"],
-              ["hsr", "星穹鐵道主線", "4.8，3 則"],
-              ["genshin", "原神主線", "7.3，3 則"],
-            ] as const).map(([id, name, detail]) => (
-              <div key={id} className="setting-row">
-                <div>
-                  <p className="setting-name">{name}</p>
-                  <p className="setting-note">{detail}</p>
-                </div>
-                <button type="button" className="button button-small" disabled={importing}
-                  aria-label={`匯入${name}`} onClick={() => void importGame(id, name)}>匯入記憶</button>
-              </div>
-            ))}
-          </div>
-          {result && <p className="setting-note" role="status">{result}</p>}
-        </section>
+      {isDesktop && (
+        <ImportMemory target="memory" known={known.items.map((item) => item.text)} refresh={refresh} />
       )}
       {conflicts.length > 0 && (
         <section className="settings-section" aria-labelledby="conflicts-heading">
@@ -143,13 +135,14 @@ export function Memories({ dream, onApplied }: Props) {
           )}
         </section>
       )}
-      <section className="settings-section" aria-labelledby="memories-heading">
+      <section className="settings-section" aria-labelledby="memories-heading" data-update-busy={moving}>
         <h3 className="settings-heading" id="memories-heading">
           記住的事
         </h3>
-        {known.items.length === 0 && <p className="setting-note">目前沒有記憶</p>}
+        {result && <p className="setting-note" role="status">{result}</p>}
+        {known.items.length === 0 && <p className="setting-note">目前沒有個人記憶</p>}
         {known.items.length > 0 && (
-          <Facts items={known.items} changes={tidied} onRemove={remove} />
+          <Facts items={known.items} changes={tidied} onRemove={remove} onMove={move} busy={moving} />
         )}
       </section>
     </>
@@ -166,10 +159,12 @@ interface FactsProps {
   /** What dreams did, to know which of the items stand for others. */
   changes: readonly DreamChange[];
   onRemove(id: string): void;
+  onMove?(id: string): void;
+  busy?: boolean;
 }
 
-function Facts({ items, changes, onRemove }: FactsProps) {
-  const [asked, setAsked] = useState<string | null>(null);
+function Facts({ items, changes, onRemove, onMove, busy }: FactsProps) {
+  const [asked, setAsked] = useState<{ id: string; move: boolean } | null>(null);
   const originals = (id: string) =>
     changes.find(({ kind, memory }) => kind === "merged" && memory.id === id)?.others.length ?? 0;
   return (
@@ -178,31 +173,39 @@ function Facts({ items, changes, onRemove }: FactsProps) {
         <li key={item.id} className="setting-row">
           <div>
             <p className="memory-text">{item.text}</p>
-            <p className="setting-note" role={asked === item.id ? "alert" : undefined}>
-              {asked === item.id
-                ? `合併前的 ${originals(item.id)} 則也會一併刪除，無法復原`
+            <p className="setting-note" role={asked?.id === item.id ? "alert" : undefined}>
+              {asked?.id === item.id
+                ? asked.move ? "轉入知識庫後，這則內容將從個人記憶移除。" +
+                    (originals(item.id) ? "合併前的記憶可能會重新出現。" : "")
+                  : `合併前的 ${originals(item.id)} 則也會一併刪除，無法復原`
                 : clock(item.created_at)}
             </p>
           </div>
-          {asked === item.id ? (
+          {asked?.id === item.id ? (
             <div className="row-actions">
               <button type="button" className="button button-small" onClick={() => setAsked(null)}>
                 取消
               </button>
-              <button type="button" className="button button-small" onClick={() => onRemove(item.id)}>
-                刪除
+              <button type="button" className="button button-small" disabled={busy} onClick={() => {
+                setAsked(null);
+                if (asked.move) onMove?.(item.id);
+                else onRemove(item.id);
+              }}>
+                {asked.move ? "確認轉入" : "刪除"}
               </button>
             </div>
           ) : (
-            <button
-              type="button"
-              className="icon-button"
-              aria-label={`刪除記憶：${item.text}`}
-              title="刪除"
-              onClick={() => (originals(item.id) > 0 ? setAsked(item.id) : onRemove(item.id))}
-            >
-              <Icon name="delete" size={16} />
-            </button>
+            <div className="row-actions">
+              {onMove && <button type="button" className="button button-small" disabled={busy}
+                aria-label={`轉入知識庫：${item.text}`} onClick={() => setAsked({ id: item.id, move: true })}>
+                轉入知識庫
+              </button>}
+              <button type="button" className="icon-button" disabled={busy}
+                aria-label={`刪除記憶：${item.text}`} title="刪除"
+                onClick={() => (originals(item.id) > 0 ? setAsked({ id: item.id, move: false }) : onRemove(item.id))}>
+                <Icon name="delete" size={16} />
+              </button>
+            </div>
           )}
         </li>
       ))}

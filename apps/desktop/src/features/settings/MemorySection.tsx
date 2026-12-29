@@ -1,6 +1,8 @@
+import { useState } from "react";
 import type { Session, Settings } from "../../lib/platform";
 import { Segments } from "../../ui/Segments";
 import { ApplyRow } from "./ApplyRow";
+import { KnowledgeSection } from "./KnowledgeSection";
 import { Memories } from "./Memories";
 import { MemoryFields } from "./MemoryFields";
 import { type Finder, useMemoryChoice } from "./useMemoryChoice";
@@ -21,6 +23,7 @@ interface Props {
 }
 
 export function MemorySection({ values, canManage, onApplied }: Props) {
+  const [knowledgeRevision, setKnowledgeRevision] = useState(0);
   const choice = useMemoryChoice(values.memory, onApplied);
   const { finder, isReady, isSaved, isApplying, problem } = choice;
   // The download takes itself into use when it is done.
@@ -29,9 +32,11 @@ export function MemorySection({ values, canManage, onApplied }: Props) {
   return (
     <>
       <section className="settings-section" aria-labelledby="recall-heading">
-        <h3 className="settings-heading" id="recall-heading">
-          想起以前的事
-        </h3>
+        <div className="settings-headline">
+          <h3 className="settings-heading" id="recall-heading">個人記憶</h3>
+          {canManage && <button type="button" className="button button-small"
+            onClick={() => document.getElementById("knowledge-heading")?.focus()}>前往知識庫</button>}
+        </div>
         <Segments role="radio" label="想起以前的事" options={FINDERS} value={finder} onChange={choice.choose} />
         <form
           className="settings-form"
@@ -40,11 +45,19 @@ export function MemorySection({ values, canManage, onApplied }: Props) {
             void choice.apply();
           }}
         >
-          <MemoryFields choice={choice} />
+          {finder === "off"
+            ? <p className="setting-note">關閉個人記憶後，仍可查詢和管理知識庫。</p>
+            : <MemoryFields choice={choice} />}
           {hasApply && <ApplyRow isReady={isReady} isApplying={isApplying} problem={problem} />}
         </form>
       </section>
-      {canManage && <Memories dream={values.dream} onApplied={onApplied} />}
+      {canManage && (
+        <>
+          <Memories dream={values.dream} onApplied={onApplied}
+            onMoved={() => setKnowledgeRevision(value => value + 1)} />
+          <KnowledgeSection revision={knowledgeRevision} />
+        </>
+      )}
     </>
   );
 }

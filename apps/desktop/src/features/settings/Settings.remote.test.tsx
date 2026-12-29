@@ -116,7 +116,7 @@ it("shows the same host forms to an authorized remote desktop", async () => {
   request.mockResolvedValue({ type: "settings.form", data: { value: forms } });
   render(<Settings />);
   expect(await screen.findByText("伺服器 · 書房")).toBeTruthy();
-  for (const name of ["模型", "記憶", "語音", "搜尋", "檔案", "執行指令", "看螢幕", "主機與裝置"]) {
+  for (const name of ["模型", "記憶與知識", "語音", "搜尋", "檔案", "執行指令", "看螢幕", "主機與裝置"]) {
     expect(screen.getByRole("button", { name })).toBeTruthy();
   }
   fireEvent.click(screen.getByRole("button", { name: "檔案" }));

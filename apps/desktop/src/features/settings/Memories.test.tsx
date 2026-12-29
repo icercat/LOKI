@@ -31,7 +31,11 @@ beforeEach(() => {
     const items = [memory("對花生過敏")];
     return { type, data: { items, exchanges: 1, source: "lexical", changes, can_dream: true } };
   });
-  useLoki.setState({ ...initial, link: "online" }, true);
+  useLoki.setState({
+    ...initial, link: "online",
+    session: { mode: "embedded", url: "ws://localhost:25654", device_name: "test", token: "", error: null },
+    welcome: { owner: true, can_configure: false, host_name: "本機", device_name: "test" },
+  }, true);
 });
 afterEach(() => {
   cleanup();

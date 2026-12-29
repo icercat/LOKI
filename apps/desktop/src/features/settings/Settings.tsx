@@ -63,7 +63,7 @@ type Page =
 const PAGES: readonly { id: Page; name: string; icon: IconName; needsOwnHost?: boolean }[] = [
   { id: "model", name: "模型", icon: "model", needsOwnHost: true },
   { id: "theme", name: "主題", icon: "theme" },
-  { id: "memory", name: "記憶", icon: "memory", needsOwnHost: true },
+  { id: "memory", name: "記憶與知識", icon: "memory", needsOwnHost: true },
   { id: "voice", name: "語音", icon: "voice", needsOwnHost: true },
   { id: "search", name: "搜尋", icon: "search", needsOwnHost: true },
   { id: "files", name: "檔案", icon: "file", needsOwnHost: true },
