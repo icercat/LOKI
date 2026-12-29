@@ -10,6 +10,7 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+base64 = "0.22"
 dirs = "6"
 flate2 = "1"
 futures.workspace = true
@@ -17,6 +18,9 @@ nvml-wrapper = "0.11"
 process-wrap = { version = "11", default-features = false, features = ["tokio1", "creation-flags", "job-object", "kill-on-drop", "process-group"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 serde.workspace = true
+serde_json.workspace = true
+ring = "0.17"
+semver = "1"
 sha2 = "0.10"
 tar = "0.4"
 thiserror.workspace = true
@@ -26,7 +30,6 @@ uuid = { workspace = true, features = ["v4"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-serde_json.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 wiremock = "0.6"

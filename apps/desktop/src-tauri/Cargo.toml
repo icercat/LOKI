@@ -46,6 +46,9 @@ xcap = "0.11"
 [target.'cfg(windows)'.dependencies]
 dirs = "6"
 same-file = "1"
+sysinfo = { version = "0.37.2", default-features = false, features = ["system"] }
+user-idle = { version = "0.6", default-features = false }
+winreg = "0.56"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.25"
