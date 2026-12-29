@@ -2,6 +2,8 @@
 
 Loki 是會在桌面上走動的 AI 夥伴。點兩下角色就能聊天，開啟語音喚醒後也可以直接喊「嘿 Loki」。玩遊戲時，讓它看畫面、吐槽戰況，或把它加進原本的 OBS 場景陪你直播。
 
+[開發路線圖](LOKI_ROADMAP.md)整理了最初的雙機設計、v0.3.21 已發布功能，以及 3.0 角色互動與 4.0 雙語對話、選幀研究的驗收進度。
+
 **[下載 Windows x64 桌面版](https://github.com/icercat/LOKI/releases/download/v0.3.21/Loki_0.3.21_x64-setup.exe)** · [v0.3.21 更新說明與 SHA-256](https://github.com/icercat/LOKI/releases/tag/v0.3.21) · [更新設定](docs/updates.md) · [最新版本](https://github.com/icercat/LOKI/releases/latest)
 
 ![Loki 狐狸和經典角色並排示範走路、操作筆電、聆聽及六種表情](docs/assets/loki-actions.gif)
