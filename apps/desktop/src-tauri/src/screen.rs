@@ -150,6 +150,9 @@ pub const PAUSED: &str = "請先離開直播聊天室，再擷取畫面";
 /// Without permission macOS hands out a picture of the bare desktop.
 #[cfg(any(target_os = "macos", windows))]
 fn capture_permit() -> Result<tokio::sync::RwLockReadGuard<'static, ()>, String> {
+    if crate::privacy::paused() {
+        return Err(crate::privacy::PAUSED.into());
+    }
     let permit = CAMERA.try_read().map_err(|_| PAUSED)?;
     #[cfg(target_os = "macos")]
     if !core_graphics::access::ScreenCaptureAccess.preflight() {
@@ -257,6 +260,9 @@ fn stream_masks(monitor: &xcap::Monitor) -> Result<Vec<[f32; 4]>, String> {
 
 #[cfg(any(target_os = "macos", windows))]
 fn desktop_pixels(monitor: &xcap::Monitor) -> Result<image::RgbaImage, String> {
+    if crate::privacy::paused() {
+        return Err(crate::privacy::PAUSED.into());
+    }
     if !STREAMING.load(Ordering::Acquire) {
         return monitor.capture_image().map_err(failed);
     }
@@ -438,39 +444,6 @@ pub fn recent(frames: &[DynamicImage], include_still: bool) -> Result<Option<Sho
     strip(&[frames[0].clone(), frames[middle].clone(), frames[6].clone()]).map(Some)
 }
 
-/// One JPEG for image-only models. Never substitute the desktop for a game.
-#[cfg(any(target_os = "macos", windows))]
-pub fn game_strip(target: [u32; 2]) -> Result<Option<Shot>, String> {
-    let _permit = capture_permit()?;
-    let mut frames = Vec::with_capacity(7);
-    let began = std::time::Instant::now();
-    for index in 0..7 {
-        let due = std::time::Duration::from_millis(index * 1300 / 6);
-        std::thread::sleep(due.saturating_sub(began.elapsed()));
-        let Some(window) = focused(target) else {
-            return Ok(None);
-        };
-        let frame = window.capture_image().map_err(failed)?;
-        if !game_active(target) {
-            return Ok(None);
-        }
-        frames.push(fitted(frame.into(), 800));
-    }
-    // Only three pictures leave the client; prefer a brief event over a
-    // redundant middle sample. The oldest and newest always keep their places.
-    let middle = key_moment(&frames);
-    let selected = frames.into_iter().enumerate().filter_map(|(index, frame)| {
-        (index == 0 || index == middle || index == 6).then_some(frame)
-    });
-    let images: Vec<_> = selected.collect();
-    strip(&images).map(Some)
-}
-
-#[cfg(not(any(target_os = "macos", windows)))]
-pub fn game_strip(_: [u32; 2]) -> Result<Option<Shot>, String> {
-    Err("這個系統無法擷取遊戲視窗".into())
-}
-
 fn key_moment(frames: &[DynamicImage]) -> usize {
     let tiny: Vec<_> = frames
         .iter()
@@ -586,7 +559,16 @@ pub async fn capture_screens(
     /// One at a time, or the first to end would bring the windows back.
     static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+    let epoch = crate::privacy::epoch();
+    let current = || {
+        if epoch != crate::privacy::epoch() || crate::privacy::paused() {
+            Err(crate::privacy::PAUSED.to_owned())
+        } else {
+            Ok(())
+        }
+    };
     let _turn = TURN.lock().await;
+    current()?;
     let _permit = CAMERA.try_read().map_err(|_| PAUSED)?;
     ask_permission();
     let spot = window.current_monitor().ok().flatten().map(|monitor| {
@@ -595,8 +577,10 @@ pub async fn capture_screens(
     });
     let unseen = OutOfSight::new(&app);
     tokio::time::sleep(VANISHING).await;
+    current()?;
     let pictures = tauri::async_runtime::spawn_blocking(move || capture_all(spot)).await;
     drop(unseen);
+    current()?;
     let pictures = pictures.map_err(|error| {
         tracing::error!(%error, "the screenshot failed");
         "無法截取畫面".to_owned()
@@ -640,7 +624,7 @@ mod tests {
             assert_eq!(game_frame([0, 0]).unwrap_err(), PAUSED);
             assert_eq!(capture_all(None).unwrap_err(), PAUSED);
             assert_eq!(negative_source((0, 0)).unwrap_err(), PAUSED);
-            assert!(matches!(game_strip([0, 0]), Err(e) if e == PAUSED));
+            assert!(crate::watch::game_strip_blocked().await);
             assert!(matches!(capture(None, None, &[]), Err(e) if e == PAUSED));
         }
         drop(privacy);
