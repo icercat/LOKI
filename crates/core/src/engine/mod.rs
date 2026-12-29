@@ -126,6 +126,9 @@ pub struct Guard {
 struct Active {
     /// Shutdown or an update reservation prevents new workers and dreams.
     stopping: bool,
+    /// A normal shutdown may persist late turns for the next host. An
+    /// automatic update promises an empty queue until the process exits.
+    update_reserved: bool,
     /// Conversations that currently have a worker.
     working: HashSet<String>,
     /// A retired worker could not establish that its queue was empty.
@@ -149,6 +152,7 @@ impl Default for Active {
         let now = Instant::now();
         Self {
             stopping: false,
+            update_reserved: false,
             working: HashSet::new(),
             unchecked_queues: HashSet::new(),
             running: HashMap::new(),
@@ -275,6 +279,7 @@ impl Engine {
             return false;
         };
         active.stopping = true;
+        active.update_reserved = true;
         true
     }
 
@@ -283,10 +288,10 @@ impl Engine {
         (!self.shared.stop.is_cancelled() && active.idle_for(quiet_for)).then_some(active)
     }
 
-    /// Do not persist a new turn when no worker can be started for it.
+    /// Only the updater must reject a turn after reserving an idle host.
     async fn accepting(&self) -> Result<MutexGuard<'_, Active>, EngineError> {
         let active = self.active().await;
-        if active.stopping {
+        if active.update_reserved {
             return Err(EngineError::Stopping);
         }
         Ok(active)
