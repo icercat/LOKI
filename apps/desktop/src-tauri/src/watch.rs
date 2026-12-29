@@ -321,7 +321,7 @@ async fn game_strip(cycle: Cycle, target: [u32; 2]) -> Result<Option<screen::Sho
     cycle.capture(move || screen::recent(&frames, true)).await
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 pub(crate) async fn game_strip_blocked() -> bool {
     matches!(game_strip(Cycle::now(), [0, 0]).await, Ok(None))
 }
