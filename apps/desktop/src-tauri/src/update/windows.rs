@@ -29,9 +29,11 @@ pub(super) fn installed() -> bool {
         return false;
     };
     let value = |name: &str| key.get_value::<String, _>(name).unwrap_or_default();
-    let folder = value("InstallLocation");
-    let folder = Path::new(folder.trim_matches('"'));
-    if !folder.is_absolute()
+    let location = value("InstallLocation");
+    let Some(folder) = registered_folder(&location, &value("UninstallString")) else {
+        return false;
+    };
+    if !folder.join("uninstall.exe").is_file()
         || value("Publisher") != "icercat"
         || value("MainBinaryName") != "loki-desktop.exe"
         || value("DisplayVersion") != env!("CARGO_PKG_VERSION")
@@ -40,6 +42,17 @@ pub(super) fn installed() -> bool {
     }
     matches!((std::env::current_exe().and_then(fs::canonicalize),
         folder.join("loki-desktop.exe").canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+// Tauri NSIS restores the target from the quoted UninstallString. Only update
+// if it agrees with the location and executable that are actually running.
+fn registered_folder<'a>(location: &'a str, uninstall: &str) -> Option<&'a Path> {
+    let raw = location.strip_prefix('"')?.strip_suffix('"')?;
+    let path = Path::new(raw);
+    if raw.contains('"') || !path.is_absolute() || path.parent().is_none() {
+        return None;
+    }
+    (uninstall == format!(r#""{raw}\uninstall.exe""#)).then_some(path)
 }
 
 fn is_obs(name: &str) -> bool {
@@ -138,6 +151,9 @@ impl Installer {
         if same_file::Handle::from_path(&path)? != self.image || !installed() {
             return Err(std::io::Error::other("更新暫存檔或安裝位置已變更"));
         }
+        if let Some(reason) = pause_reason() {
+            return Err(std::io::Error::other(reason));
+        }
         let mut command = Command::new(path);
         command
             .current_dir(self.directory.path())
@@ -161,6 +177,25 @@ fn arguments(avatar_only: bool) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nsis_must_restore_the_running_installation() {
+        let location = r#""C:\Loki App""#;
+        let correct = r#""C:\Loki App\uninstall.exe""#;
+        assert_eq!(
+            registered_folder(location, correct),
+            Some(Path::new(r"C:\Loki App"))
+        );
+        for other in [
+            r#""C:\Other\uninstall.exe""#,
+            r#""C:\Loki App\uninstall.exe" /S"#,
+            r"C:\Loki App\uninstall.exe",
+            "",
+        ] {
+            assert!(registered_folder(location, other).is_none());
+        }
+        assert!(registered_folder(r#""Loki App""#, correct).is_none());
+    }
 
     #[test]
     fn obs_blocks_even_without_a_stream_or_a_loki_source() {
