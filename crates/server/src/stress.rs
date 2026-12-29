@@ -280,4 +280,80 @@ mod tests {
         assert!(s.vram.is_none());
         assert_eq!(s.min_free_mb, Some(350));
     }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated LOKI_HELPERS_DIR with the four installed helpers and a GPU"]
+    async fn four_local_models_stay_loaded_together_until_stopped() {
+        let root = std::env::var_os("LOKI_HELPERS_DIR").expect("use an isolated helper folder");
+        assert!(std::path::Path::new(&root).join("stress-fixture").is_file());
+        let dir = tempfile::tempdir().unwrap();
+        for section in ["voice", "memory", "hearing"] {
+            crate::HostConfig::replace_table(
+                dir.path(),
+                section,
+                &toml::from_str("kind='built_in'").unwrap(),
+            )
+            .unwrap();
+        }
+        let controller = Controller::default();
+        let run = |op| {
+            controller.apply(
+                dir.path(),
+                Location::Desktop {
+                    embedded: true,
+                    watch_enabled: true,
+                    local_vision: true,
+                    watch_model: "",
+                },
+                cmd(op, "four-models-residency"),
+            )
+        };
+        let first = run("start").unwrap();
+        assert_eq!(first.models.len(), 4);
+        let start = Instant::now();
+        let mut ready = None;
+        let final_state = loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let state = run("poll").unwrap();
+            let count = state
+                .models
+                .iter()
+                .filter(|r| r.state == State::Ready)
+                .count();
+            println!(
+                "Loaded {count}/4, free MiB {:?}",
+                state.vram.as_ref().map(|v| v.free_mb)
+            );
+            for row in &state.models {
+                assert!(
+                    !matches!(row.state, State::Failed | State::Evicted | State::Skipped),
+                    "{} {}",
+                    row.name,
+                    row.detail
+                );
+            }
+            if count == 4 {
+                if ready.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(10) {
+                    break state;
+                }
+            } else {
+                ready = None;
+            }
+            assert!(start.elapsed() < Duration::from_secs(360));
+        };
+        for model in &final_state.models {
+            println!("{} {:?} {:?} MiB", model.name, model.source, model.vram_mb);
+        }
+        assert!(final_state.vram.is_some() && final_state.min_free_mb.is_some());
+        assert!(!run("stop").unwrap().active);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for job in [
+            loki_helpers::Job::Hearing,
+            loki_helpers::Job::Memory,
+            loki_helpers::Job::Voice,
+            loki_helpers::Job::Vision,
+        ] {
+            assert!(!loki_helpers::running(job).unwrap().is_pinned());
+        }
+    }
 }

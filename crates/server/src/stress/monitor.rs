@@ -145,7 +145,7 @@ async fn helper(
 #[derive(Default)]
 struct Usage {
     #[cfg(windows)]
-    last: Option<(u32, Instant, Option<u64>)>,
+    last: Option<(u32, Instant, Option<u64>, bool)>,
 }
 
 impl Usage {
@@ -156,9 +156,9 @@ impl Usage {
         #[cfg(windows)]
         {
             let pid = pin.process_id().await?;
-            if let Some((known, time, value)) = self.last
+            if let Some((known, time, value, retry)) = self.last
                 && known == pid
-                && time.elapsed() < Duration::from_secs(30)
+                && time.elapsed() < if retry { POLL } else { Duration::from_secs(30) }
             {
                 return value;
             }
@@ -166,7 +166,10 @@ impl Usage {
             if pin.process_id().await != Some(pid) {
                 return None;
             }
-            self.last = Some((pid, Instant::now(), result));
+            // The first WDDM counter may arrive after the helper's health
+            // endpoint. Retry once promptly, then back off even if unsupported.
+            let retry = result.is_none() && self.last.is_none_or(|(known, ..)| known != pid);
+            self.last = Some((pid, Instant::now(), result, retry));
             result
         }
         #[cfg(not(windows))]
