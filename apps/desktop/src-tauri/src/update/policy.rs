@@ -8,7 +8,8 @@ use std::{
 };
 
 pub(super) const QUIET: Duration = Duration::from_secs(5 * 60);
-pub(super) const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+const NORMAL_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const DEVELOPMENT_INTERVAL: Duration = Duration::from_secs(10 * 60);
 pub(super) const POSTPONE_MS: u64 = 60 * 60 * 1000;
 const NOTICE: Duration = Duration::from_secs(60);
 const STALE: Duration = Duration::from_secs(90);
@@ -26,6 +27,10 @@ pub(super) fn now_ms() -> u64 {
 pub(super) struct Policy {
     pub automatic: bool,
     pub channel: Channel,
+    // Temporary during rapid development. When retiring this switch, still
+    // accept the old key so deny_unknown_fields cannot discard user settings.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rapid_checks: bool,
     #[serde(default)]
     pub snooze_until: Option<u64>,
 }
@@ -35,12 +40,21 @@ impl Default for Policy {
         Self {
             automatic: true,
             channel: Channel::Stable,
+            rapid_checks: false,
             snooze_until: None,
         }
     }
 }
 
 impl Policy {
+    pub fn check_interval(self) -> Duration {
+        if self.rapid_checks {
+            DEVELOPMENT_INTERVAL
+        } else {
+            NORMAL_INTERVAL
+        }
+    }
+
     pub fn load(dir: &Path) -> Self {
         let path = dir.join(POLICY_FILE);
         let disabled = Self {
@@ -173,6 +187,7 @@ mod tests {
         let selected = Policy {
             automatic: false,
             channel: Channel::Preview,
+            rapid_checks: true,
             snooze_until: Some(123456),
         };
         selected.save(root.path()).unwrap();
@@ -185,6 +200,33 @@ mod tests {
         let result = Policy::load(root.path());
         assert_eq!(result.channel, Channel::Stable);
         assert!(!result.automatic);
+    }
+
+    #[test]
+    fn old_preferences_keep_their_channel_and_snooze_with_six_hour_checks() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join(POLICY_FILE);
+        fs::write(
+            &file,
+            r#"{"automatic":true,"channel":"preview","snooze_until":123}"#,
+        )
+        .unwrap();
+        let mut policy = Policy::load(root.path());
+        assert_eq!(policy.channel, Channel::Preview);
+        assert_eq!(policy.snooze_until, Some(123));
+        assert!(policy.automatic);
+        assert!(!policy.rapid_checks);
+        assert_eq!(policy.check_interval(), Duration::from_secs(21_600));
+        policy.rapid_checks = true;
+        policy.save(root.path()).unwrap();
+        assert_eq!(
+            Policy::load(root.path()).check_interval(),
+            Duration::from_secs(600)
+        );
+        policy.rapid_checks = false;
+        policy.save(root.path()).unwrap();
+        assert_eq!(Policy::load(root.path()), policy);
+        assert!(!fs::read_to_string(file).unwrap().contains("rapid_checks"));
     }
 
     #[test]

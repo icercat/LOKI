@@ -5,7 +5,7 @@ mod windows;
 
 use crate::{Shell, commands::SigningIn, helpers::Downloads, pet::Easel, watch::Watch};
 use loki_helpers::update::{self, Channel, Package, Release};
-use policy::{Activity, CHECK_EVERY, POSTPONE_MS, Policy, QUIET, now_ms};
+use policy::{Activity, POSTPONE_MS, Policy, QUIET, now_ms};
 use serde::Serialize;
 use std::{
     path::PathBuf,
@@ -35,6 +35,7 @@ pub(super) struct Snapshot {
     current: &'static str,
     supported: bool,
     automatic: bool,
+    rapid_checks: bool,
     channel: Channel,
     phase: Phase,
     available: Option<String>,
@@ -79,7 +80,9 @@ impl Session {
     }
 
     fn set_policy(&mut self, policy: Policy) {
-        if self.policy.automatic != policy.automatic || self.policy.channel != policy.channel {
+        let invalidate =
+            self.policy.automatic != policy.automatic || self.policy.channel != policy.channel;
+        if invalidate {
             // Discard any package from a previous channel. In-flight results
             // from that generation are never used, even after switching back.
             self.generation += 1;
@@ -89,17 +92,19 @@ impl Session {
             self.last_checked = None;
             self.phase = Phase::Idle;
         }
-        self.activity.reset();
-        self.reason = None;
+        if invalidate || self.policy.snooze_until != policy.snooze_until {
+            self.activity.reset();
+            self.reason = None;
+        }
         self.policy = policy;
     }
 
     fn due(&self, now: Instant) -> bool {
         self.policy.automatic
             && matches!(self.phase, Phase::Idle | Phase::Failed | Phase::Available)
-            && self
-                .checked
-                .is_none_or(|then| now.saturating_duration_since(then) >= CHECK_EVERY)
+            && self.checked.is_none_or(|then| {
+                now.saturating_duration_since(then) >= self.policy.check_interval()
+            })
     }
 
     fn failed(&mut self, reason: String) {
@@ -129,6 +134,7 @@ impl Updater {
             current: env!("CARGO_PKG_VERSION"),
             supported: self.supported,
             automatic: state.policy.automatic,
+            rapid_checks: state.policy.rapid_checks,
             channel: state.policy.channel,
             phase: state.phase,
             available: state.release.as_ref().map(|r| r.version.clone()),
@@ -192,11 +198,15 @@ pub(super) fn update_configure(
     window: WebviewWindow,
     automatic: bool,
     channel: Channel,
+    rapid_checks: Option<bool>,
 ) -> Result<Snapshot, String> {
     let app = main_only(&window)?;
     app.state::<Updater>().configure(app, |policy| {
         policy.automatic = automatic;
         policy.channel = channel;
+        if let Some(rapid) = rapid_checks {
+            policy.rapid_checks = rapid;
+        }
     })
 }
 
@@ -496,6 +506,66 @@ pub(super) fn on_exit(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_local_interval_applies_to_the_last_check_and_never_overrides_opt_out() {
+        let last = Instant::now();
+        let mut s = Session::new(Policy::default());
+        assert!(s.due(last));
+        s.checked = Some(last);
+        assert!(!s.due(last + Duration::from_secs(21_599)));
+        assert!(s.due(last + Duration::from_secs(21_600)));
+        s.set_policy(Policy {
+            rapid_checks: true,
+            ..s.policy
+        });
+        assert!(!s.due(last + Duration::from_secs(599)));
+        assert!(s.due(last + Duration::from_secs(600)));
+        s.set_policy(Policy {
+            rapid_checks: false,
+            ..s.policy
+        });
+        assert!(!s.due(last + Duration::from_secs(601)));
+        s.set_policy(Policy {
+            automatic: false,
+            rapid_checks: true,
+            ..s.policy
+        });
+        assert!(!s.due(last + Duration::from_secs(86_400)));
+    }
+
+    #[test]
+    fn rapid_checks_respect_failures_and_do_not_restart_an_update_in_progress() {
+        let mut s = Session::new(Policy {
+            channel: Channel::Preview,
+            ..Policy::default()
+        });
+        s.failed("offline".into());
+        let last = s.checked.unwrap();
+        s.set_policy(Policy {
+            rapid_checks: true,
+            ..s.policy
+        });
+        assert_eq!(s.reason.as_deref(), Some("offline"));
+        assert!(!s.due(last + Duration::from_secs(599)));
+        assert!(s.due(last + Duration::from_secs(600)));
+        for phase in [
+            Phase::Checking,
+            Phase::Downloading,
+            Phase::Ready,
+            Phase::Installing,
+        ] {
+            s.phase = phase;
+            s.set_policy(Policy {
+                rapid_checks: !s.policy.rapid_checks,
+                ..s.policy
+            });
+            assert_eq!(s.generation, 0);
+            assert_eq!(s.phase, phase);
+            assert!(!s.due(last + Duration::from_secs(86_400)));
+        }
+    }
+
     #[test]
     fn disabling_or_switching_channels_invalidates_pending_work() {
         let mut s = Session::new(Policy::default());
@@ -512,7 +582,7 @@ mod tests {
             automatic: false,
             ..s.policy
         });
-        assert!(!s.due(Instant::now() + CHECK_EVERY));
+        assert!(!s.due(Instant::now() + s.policy.check_interval()));
         assert_eq!(s.generation, 2);
     }
 
@@ -521,7 +591,7 @@ mod tests {
         let mut s = Session::new(Policy::default());
         s.failed("offline".into());
         assert!(!s.due(Instant::now()));
-        assert!(s.due(Instant::now() + CHECK_EVERY));
+        assert!(s.due(Instant::now() + s.policy.check_interval()));
         s.phase = Phase::Ready;
         s.activity.tick(Instant::now(), false);
         s.set_policy(Policy {
