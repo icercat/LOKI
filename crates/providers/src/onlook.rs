@@ -128,13 +128,22 @@ pub(crate) fn question_about(glimpse: &Glimpse) -> String {
         ask.push_str(stats);
     }
     if glimpse.game {
-        let background = loki_core::games::screen_notes(&glimpse.game_title);
+        let background = match &glimpse.guide {
+            Some(guide) => Some(guide.story.as_str()).filter(|s| !s.is_empty()),
+            None => loki_core::games::screen_notes(&glimpse.game_title),
+        };
         if let Some(notes) = background {
             ask.push_str("\n以下是背景資料，僅供核對名詞。只談畫面可確認的事，避免劇透，角色或進度不明時省略。\n");
             ask.push_str(notes);
         }
         ask.push_str("\nThree game frames run top to bottom, oldest to newest. React to a visible change, a close call, a win or a mistake. Never invent what happened between frames.");
-        if background.is_some() {
+        if let Some(saved) = &glimpse.guide {
+            ask.push_str(
+                "\nSkip ordinary menus, loading, banner previews and purchase confirmations.\n",
+            );
+            ask.push_str(&saved.draws);
+            ask.push_str(&saved.portraits);
+        } else if background.is_some() {
             ask.push_str("\nSkip ordinary menus, loading, banner previews and purchase confirmations. Prioritize a new Wish/Warp reveal or results screen over combat. ");
             ask.push_str(loki_core::games::DRAW_GUIDE);
             loki_core::games::append_portraits(&mut ask, &glimpse.game_title);
@@ -419,6 +428,7 @@ mod tests {
     #[test]
     fn a_game_has_ordered_frames_and_the_selected_voice() {
         let mut glimpse = Glimpse {
+            guide: None,
             lively: false,
             threshold: None,
             audience: None,
@@ -437,6 +447,14 @@ mod tests {
         assert!(!prompt.contains("提瓦特"));
         assert!(prompt.contains("光錐") && prompt.contains("十連"));
         assert!(prompt.contains("耀嘉音") && prompt.contains("白色星星髮飾"));
+        glimpse.guide = Some(Default::default());
+        let deleted = question_about(&glimpse);
+        assert!(
+            !deleted.contains("耀嘉音")
+                && !deleted.contains("星穹列車")
+                && !deleted.contains("光錐")
+        );
+        glimpse.guide = None;
         glimpse.game_title = "genshin".into();
         let wish = question_about(&glimpse);
         assert!(wish.contains("祈願") && !wish.contains("光錐"));

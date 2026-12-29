@@ -288,6 +288,14 @@ impl Host {
 
         let store = open_store(&config.storage, &data_dir, &secret).await?;
         store.claim().await?;
+        // Run once before the memory cache, Dream or any conversation starts.
+        if let Err(error) = store
+            .seed_knowledge(&loki_core::knowledge::game_groups())
+            .await
+        {
+            store.release().await;
+            return Err(error.into());
+        }
         let unfinished = fail_unfinished(&*store).await?;
         if unfinished > 0 {
             tracing::info!(unfinished, "marked replies cut short by the last exit");
@@ -420,6 +428,10 @@ impl Host {
 
     pub fn stress(&self) -> &crate::stress::Controller {
         &self.state.stress
+    }
+
+    pub async fn game_guide(&self, id: &str) -> loki_core::slots::GameGuide {
+        crate::knowledge::screen(self.state.engine.store(), id).await
     }
 
     /// Nonblocking snapshot. Use [`Host::reserve_update`] for the final check.

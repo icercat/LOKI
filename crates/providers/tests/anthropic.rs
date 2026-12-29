@@ -413,6 +413,7 @@ async fn looks_at_pictures_and_does_side_jobs() {
         .unwrap()
         .unwrap();
     let glimpse = Glimpse {
+        guide: None,
         lively: false,
         threshold: None,
         audience: None,

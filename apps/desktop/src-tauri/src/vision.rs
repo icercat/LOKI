@@ -101,6 +101,7 @@ pub async fn look(
     manual: bool,
     recent: &crate::watch::RecentRemarks,
     styles: &[Commentary],
+    guide: Option<&loki_core::slots::GameGuide>,
 ) -> Result<ScreenReport, String> {
     let frames = if prefs.game {
         if shot.frames.len() != 3 {
@@ -191,7 +192,11 @@ pub async fn look(
         quest = games::is_quest(event);
         let reward = games::is_reward(event);
         if quest || reward {
-            loki_core::games::append_portraits(&mut evidence, &prefs.game_title);
+            if let Some(saved) = guide {
+                evidence.push_str(&saved.portraits);
+            } else {
+                loki_core::games::append_portraits(&mut evidence, &prefs.game_title);
+            }
         }
         if reward {
             evidence.push_str(
@@ -207,7 +212,14 @@ pub async fn look(
             fallback = Some(if recent.contains(line) { *other } else { *line });
         }
     }
-    let notes = if quest {
+    let notes = if let Some(saved) = guide {
+        Some(if quest {
+            saved.story.as_str()
+        } else {
+            saved.draws.as_str()
+        })
+        .filter(|s| !s.is_empty())
+    } else if quest {
         loki_core::games::screen_notes(&prefs.game_title)
     } else {
         loki_core::games::draw_rules(&prefs.game_title)
@@ -218,7 +230,7 @@ pub async fn look(
         evidence.push_str("\n以下是背景資料，僅供核對名詞。只談畫面可確認的事，避免劇透，角色或進度不明時省略。\n");
         evidence.push_str(notes);
         evidence.push('\n');
-        if !quest {
+        if !quest && guide.is_none() {
             evidence.push_str(loki_core::games::DRAW_GUIDE);
         }
         evidence.push('\n');

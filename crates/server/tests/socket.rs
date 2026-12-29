@@ -1186,18 +1186,140 @@ async fn game_chapters_are_fixed_and_imported_once() {
         let result = client.ask("settings.form", batch.clone()).await;
         assert_eq!(result["data"]["value"]["added"], expected, "{result}");
     }
-    for (game, expected) in [("hsr", 3), ("genshin", 3), ("hsr-portraits", 5)] {
+    // The initial seed already includes these. A client using the old action
+    // can restore a deleted group, but cannot create personal memories.
+    for (game, notes) in loki_core::knowledge::game_groups() {
+        let expected = notes.len();
+        assert!(expected > 0);
         let selection = json!({"action":"game_memory","value":game});
-        for count in [expected, 0] {
-            let saved = client.ask("settings.form", selection.clone()).await;
-            assert_eq!(saved["data"]["value"]["added"], count, "{saved}");
-        }
+        let saved = client.ask("settings.form", selection).await;
+        assert_eq!(saved["data"]["value"]["added"], 0, "{saved}");
+        assert_eq!(saved["data"]["value"]["skipped"], expected, "{saved}");
     }
     let invalid = json!({"action":"game_memory","value":"../other"});
     let rejected = client.ask("settings.form", invalid).await;
     assert_eq!(rejected["type"], "error");
     let list = client.ask("memory.list", Value::Null).await;
-    assert_eq!(list["data"]["items"].as_array().unwrap().len(), 13);
+    let facts = list["data"]["items"].as_array().unwrap();
+    assert_eq!(facts.len(), 2);
+    let fact = facts
+        .iter()
+        .find(|item| item["text"] == "常玩星穹鐵道")
+        .unwrap();
+    let move_note = json!({"action":"knowledge_move","value":fact["id"]});
+    let knowledge = json!({"action":"knowledge_list","value":{"query":"","offset":0}});
+    for denied in [
+        move_note.clone(),
+        knowledge.clone(),
+        json!({"action":"knowledge_import","value":["非管理員"]}),
+        json!({"action":"knowledge_remove","value":"a"}),
+    ] {
+        assert_eq!(
+            guest.ask("settings.form", denied).await["data"]["code"],
+            "forbidden"
+        );
+    }
+    let initial = client.ask("settings.form", knowledge.clone()).await;
+    let items = initial["data"]["value"]["items"].as_array().unwrap();
+    for source in [
+        "hsr",
+        "genshin",
+        "hsr-portraits",
+        "hsr-draws",
+        "genshin-draws",
+    ] {
+        assert!(
+            items.iter().any(|note| note["source"] == source),
+            "{source}"
+        );
+    }
+    let hsr = items.iter().find(|row| row["source"] == "hsr").unwrap();
+    let delete = json!({"action":"knowledge_remove","value":hsr["id"]});
+    assert_eq!(
+        client.ask("settings.form", delete).await["data"]["value"]["removed"],
+        true
+    );
+    assert_eq!(
+        client.ask("memory.list", Value::Null).await["data"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let restore = json!({"action":"game_knowledge","value":"hsr"});
+    assert_eq!(
+        client.ask("settings.form", restore).await["data"]["value"]["added"],
+        1
+    );
+    assert_eq!(
+        client.ask("settings.form", move_note).await["data"]["value"]["moved"],
+        true
+    );
+    let personal = client.ask("memory.list", Value::Null).await;
+    assert_eq!(personal["data"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(personal["data"]["items"][0]["text"], "偏好中文");
+    let result = client.ask("settings.form", knowledge).await;
+    assert!(
+        result["data"]["value"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["text"] == "常玩星穹鐵道")
+    );
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn knowledge_survives_restarting_with_memories_disabled() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path();
+    choose_storage(path);
+    HostConfig::replace_table(path, "memory", &toml::from_str("kind='off'").unwrap()).unwrap();
+    let host = start(path).await.unwrap();
+    let (mut app, _) = Client::connect(&host, OWNER).await;
+    let form = |action: &str, value: Value| json!({"action":action,"value":value});
+    let add = form(
+        "knowledge_import",
+        json!([" 霓虹船塢在北側 ", "霓虹船塢在北側"]),
+    );
+    let saved = app.ask("settings.form", add).await;
+    assert_eq!(saved["data"]["value"]["added"], 1, "{saved}");
+    assert_eq!(saved["data"]["value"]["skipped"], 1);
+    let bad = form("knowledge_import", json!(["霓虹船塢勿儲存", "  "]));
+    assert_eq!(app.ask("settings.form", bad).await["type"], "error");
+    let query = form("knowledge_list", json!({"query":"霓虹船塢","offset":0}));
+    let list = app.ask("settings.form", query.clone()).await;
+    let row = &list["data"]["value"]["items"][0];
+    assert_eq!(row["text"], "霓虹船塢在北側");
+    assert!(
+        !list["data"]["value"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["text"] == "霓虹船塢勿儲存")
+    );
+    let id = row["id"].clone();
+    let personal = app.ask("memory.list", Value::Null).await;
+    assert!(personal["data"]["items"].as_array().unwrap().is_empty());
+    drop(app);
+    host.stop().await;
+    let host = start(path).await.unwrap();
+    let (mut app, _) = Client::connect(&host, OWNER).await;
+    let list = app.ask("settings.form", query.clone()).await;
+    assert_eq!(list["data"]["value"]["items"][0]["id"], id);
+    let delete = form("knowledge_remove", id);
+    assert_eq!(
+        app.ask("settings.form", delete).await["data"]["value"]["removed"],
+        true
+    );
+    let list = app.ask("settings.form", query).await;
+    assert!(
+        !list["data"]["value"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["text"] == "霓虹船塢在北側")
+    );
     host.stop().await;
 }
 

@@ -293,7 +293,8 @@ impl Connection {
                                 continue;
                             }
                             if let ClientMessage::SettingsForm { action, value } = envelope.message {
-                                let own_form = matches!(action.as_str(), "remark_memory" | "game_memory" | "memory_import" | "tools_read" | "tools_save" | "tools_discover")
+                                let own_form = (crate::knowledge::ACTIONS.contains(&action.as_str()) ||
+                                    matches!(action.as_str(), "remark_memory" | "memory_import" | "tools_read" | "tools_save" | "tools_discover"))
                                     && peer.origin() == Origin::Host;
                                 if !own_form && !peer.can_configure(&self.state) {
                                     self.send(id, error("forbidden", "settings access required")).await?;

@@ -511,10 +511,20 @@ pub fn read_commentary<'de, D: serde::Deserializer<'de>>(
     Ok(choices)
 }
 
+/// The selected host may restrict which bundled game notes remain available.
+/// Only trusted bundled reference text is eligible for automatic screen use.
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub struct GameGuide {
+    pub story: String,
+    pub portraits: String,
+    pub draws: String,
+}
+
 /// What is on the screen right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Glimpse {
     pub game_title: String,
+    pub guide: Option<GameGuide>,
     pub lively: bool,
     pub threshold: Option<u32>,
     pub audience: Option<String>,

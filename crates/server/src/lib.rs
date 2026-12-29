@@ -10,6 +10,7 @@ pub mod forms;
 mod guard;
 mod host;
 mod inbox;
+mod knowledge;
 mod network;
 mod picture;
 pub mod prompts;

@@ -834,9 +834,29 @@ async fn glance(
     if !cycle.current() {
         return (None, Outcome::Quiet);
     }
+    let guide = if prefs.game && !is_asked_for && !matches!(&viewer, Viewer::Host { .. }) {
+        app.state::<Mutex<Shell>>()
+            .lock()
+            .await
+            .game_guide(&prefs.game_title)
+            .await
+    } else {
+        None
+    };
+    if !cycle.current() {
+        return (None, Outcome::Quiet);
+    }
     let answer = match viewer {
         Viewer::LocalVision => {
-            crate::vision::look(&shot, &prefs, is_asked_for, &seen.recent, &commentary).await
+            crate::vision::look(
+                &shot,
+                &prefs,
+                is_asked_for,
+                &seen.recent,
+                &commentary,
+                guide.as_ref(),
+            )
+            .await
         }
         Viewer::Here(onlooker) if is_asked_for => onlooker
             .describe_screen(&shot.jpeg)
@@ -844,6 +864,7 @@ async fn glance(
             .map_err(|error| explain(&error)),
         Viewer::Here(onlooker) => {
             let glimpse = Glimpse {
+                guide,
                 lively: prefs.lively,
                 threshold: Some(prefs.minimum_score()),
                 audience: prefs.game.then(loki_server::audience::live).flatten(),

@@ -268,6 +268,10 @@ impl Shell {
         &self.prefs.watch
     }
 
+    pub async fn game_guide(&self, id: &str) -> Option<loki_core::slots::GameGuide> {
+        Some(self.host.as_ref()?.game_guide(id).await)
+    }
+
     /// Where the Codex program is, when the config file says so.
     pub fn codex_program(&self) -> String {
         let config = HostConfig::load(&self.data_dir).ok();

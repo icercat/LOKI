@@ -12,6 +12,7 @@ fn table(base: &str) -> Table {
 
 fn glimpse(said: &[&str]) -> Glimpse {
     Glimpse {
+        guide: None,
         lively: false,
         threshold: None,
         audience: None,

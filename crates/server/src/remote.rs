@@ -210,6 +210,11 @@ async fn look(state: &HostState, config: &HostConfig, value: Value) -> Result<Va
     .map_err(|error| format!("設定不正確：{}", error.message))?
     .ok_or("模擬模型看不到畫面，請先連接真正的模型")?;
     let glimpse = Glimpse {
+        guide: if request.game && !manual {
+            Some(crate::knowledge::screen(state.engine.store(), &request.game_title).await)
+        } else {
+            None
+        },
         lively: request.lively,
         threshold: request.threshold,
         audience: request.game.then(crate::audience::live).flatten(),
@@ -302,20 +307,18 @@ pub(crate) async fn form(state: &HostState, action: &str, value: Value) -> Resul
     if matches!(action, "prompt_status" | "prompt_sync") {
         return prompt_form(state, action, value);
     }
+    if crate::knowledge::ACTIONS.contains(&action) {
+        return crate::knowledge::request(state, action, value).await;
+    }
     let config = HostConfig::load(folder).map_err(failed)?;
     match action {
         "tools_read" | "tools_save" => {
             crate::extensions::settings(state, action, value, config.tools.enabled)
         }
         "read" => snapshot(folder, &config),
-        "game_memory" | "memory_import" => {
+        "memory_import" => {
             let memories = state.engine.memories().ok_or("請先開啟主機記憶功能")?;
-            let mut notes: Vec<String> = if action == "game_memory" {
-                let game = value.as_str().ok_or("請選擇遊戲")?;
-                loki_core::games::memory_notes(game).ok_or("找不到指定的遊戲筆記")?
-            } else {
-                decode(value)?
-            };
+            let mut notes: Vec<String> = decode(value)?;
             if !(1..=100).contains(&notes.len()) {
                 return Err("每次可匯入 1 到 100 則記憶".into());
             }
