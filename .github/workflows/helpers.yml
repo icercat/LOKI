@@ -6,7 +6,12 @@ on:
     # Tag pushes bypass path filters and would repeat the model downloads.
     branches: ['**']
     paths:
-      - crates/helpers/**
+      - Cargo.lock
+      - crates/helpers/Cargo.toml
+      - crates/helpers/src/**
+      - '!crates/helpers/src/update.rs'
+      - '!crates/helpers/src/update/**'
+      - '!crates/helpers/src/update-key.pub'
       - crates/providers/Cargo.toml
       - crates/providers/src/built_in.rs
       - crates/providers/src/hearing.rs
@@ -22,9 +27,9 @@ permissions:
   contents: read
 
 concurrency:
-  # Both workflows share one repository-wide queue, including manual runs.
-  group: loki-ci-serial
-  queue: max
+  # A new feature-branch push can replace an older model test on that branch.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   # Fetches the voice, the hearing and the memory as the app does, and uses them. There is no
@@ -64,7 +69,11 @@ jobs:
       - run: cargo test --config target/quick.toml -p loki-providers --test built_in --locked -- --ignored --nocapture hears
       - run: cargo test --config target/quick.toml -p loki-providers --test embed_quality --locked -- --ignored --nocapture
       - run: cargo test --config target/quick.toml -p loki-providers --test built_in --locked -- --ignored --nocapture speaks
-      - name: What they said
+      - name: Report helper log names on failure
         if: failure()
         shell: pwsh
-        run: Get-ChildItem $env:LOKI_HELPERS_DIR -Filter *.log | ForEach-Object { $_.Name; Get-Content $_ -Tail 60 }
+        run: |
+          if (Test-Path -LiteralPath $env:LOKI_HELPERS_DIR) {
+            Get-ChildItem -LiteralPath $env:LOKI_HELPERS_DIR -Filter '*.log' -File |
+              Select-Object Name, Length, LastWriteTimeUtc
+          }
