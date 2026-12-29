@@ -131,6 +131,48 @@ it("sends a changed draft along with the wish", async () => {
   fireEvent.change(screen.getByLabelText("草稿"), { target: { value: "哈囉" } });
   await press("短一點");
   expect(onSend).toHaveBeenCalledWith("短一點\n\n哈囉");
+  expect(document.querySelector('[data-update-dirty="true"]')).toBeNull();
+});
+
+it("protects draft edits even on older replies and lets the reader restore or discard them", async () => {
+  const { view, onSend } = await show({ type: "draft", text: "原稿" }, false);
+  const draft = () => screen.getByLabelText<HTMLTextAreaElement>("草稿");
+  const dirty = () => document.querySelector('[data-update-dirty="true"]') !== null;
+  expect(dirty()).toBe(false);
+  fireEvent.change(draft(), { target: { value: "新版" } });
+  expect(dirty()).toBe(true);
+  fireEvent.change(draft(), { target: { value: "原稿" } });
+  expect(dirty()).toBe(false);
+  fireEvent.change(draft(), { target: { value: "" } });
+  cleanup();
+  render(view);
+  expect(draft().value).toBe("");
+  expect(dirty()).toBe(true);
+  await press("放棄修改");
+  expect(draft().value).toBe("原稿");
+  expect(dirty()).toBe(false);
+  expect(onSend).not.toHaveBeenCalled();
+});
+
+it("keeps a failed draft and protects newer edits made while a retry is pending", async () => {
+  let finish!: (ok: boolean) => void;
+  const send = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+  const { view } = await show({ type: "draft", text: "原稿", options: ["縮短"] }, true, here, send);
+  const draft = () => screen.getByLabelText<HTMLTextAreaElement>("草稿");
+  fireEvent.change(draft(), { target: { value: "第一版" } });
+  fireEvent.click(button("縮短"));
+  await act(async () => finish(false));
+  expect(document.querySelector('[data-update-dirty="true"]')).toBeTruthy();
+  fireEvent.click(button("縮短"));
+  fireEvent.change(draft(), { target: { value: "第二版" } });
+  cleanup();
+  render(view);
+  await act(async () => finish(true));
+  expect(draft().value).toBe("第二版");
+  expect(document.querySelector('[data-update-dirty="true"]')).toBeTruthy();
+  await press("放棄修改");
+  expect(draft().value).toBe("第一版");
+  expect(document.querySelector('[data-update-dirty="true"]')).toBeNull();
 });
 
 it("offers free days only", async () => {

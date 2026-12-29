@@ -44,7 +44,7 @@ function One({ component, id, ...acting }: { component: Component; id: string } 
     case "choices":
       return <Choices {...component} {...acting} />;
     case "form":
-      return <Form {...component} {...acting} />;
+      return <Form {...component} id={id} {...acting} />;
     case "timer":
       return <Timer {...component} id={id} isLive={acting.isLive} />;
     case "photos":
@@ -88,7 +88,7 @@ export function Components({ components, isOpen, id, ...acting }: Props) {
   return (
     <div className="parts">
       {components.map((component, place) => (
-        <Fence key={place}>
+        <Fence key={`${id}/${place}`}>
           <One component={component} id={`${id}/${place}`} {...acting} />
         </Fence>
       ))}

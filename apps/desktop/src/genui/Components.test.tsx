@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { useLoki } from "../state/store";
 import { Components } from "./Components";
 import { splitReply } from "./parse";
 import type { Component } from "./types";
@@ -47,6 +48,85 @@ it("sends a form as one readable message", async () => {
   await act(async () => fireEvent.click(button("排行程")));
   expect(onSend).toHaveBeenCalledWith("天數：4\n找餐廳：是");
   expect(screen.getByText("已送出")).toBeTruthy();
+});
+
+it("clears the update guard only when all form fields match their displayed defaults or are discarded", () => {
+  const onSend = show({
+    type: "form",
+    fields: [
+      { id: "n", label: "備註", value: "原文" },
+      { id: "f", label: "找餐廳", kind: "toggle" },
+      { id: "d", label: "天數", kind: "range", min: 1, max: 10, value: 50 },
+    ],
+  });
+  const note = screen.getByLabelText<HTMLInputElement>("備註");
+  const toggle = screen.getByRole("switch");
+  const dirty = () => document.querySelector('[data-update-dirty="true"]') !== null;
+  expect(dirty()).toBe(false);
+  fireEvent.click(toggle);
+  expect(dirty()).toBe(true);
+  fireEvent.change(note, { target: { value: "" } });
+  fireEvent.click(toggle);
+  expect(dirty()).toBe(true);
+  fireEvent.change(note, { target: { value: "原文" } });
+  expect(dirty()).toBe(false);
+  fireEvent.change(note, { target: { value: "新版" } });
+  fireEvent.click(toggle);
+  fireEvent.click(button("放棄修改"));
+  expect(note.value).toBe("原文");
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(dirty()).toBe(false);
+  expect(onSend).not.toHaveBeenCalled();
+});
+
+it("protects an unconfirmed form through a failed send and clears it on acceptance", async () => {
+  let finish!: (ok: boolean) => void;
+  const send = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+  show({ type: "form", fields: [{ id: "n", label: "備註" }] }, true, send);
+  const note = screen.getByLabelText<HTMLInputElement>("備註");
+  const form = note.closest("form")!;
+  fireEvent.change(note, { target: { value: "尚未送出" } });
+  fireEvent.click(button("送出"));
+  expect(form.dataset.updateDirty).toBe("true");
+  expect(screen.queryByText("已送出")).toBeNull();
+  await act(async () => finish(false));
+  expect(note.value).toBe("尚未送出");
+  expect(form.dataset.updateDirty).toBe("true");
+  fireEvent.click(button("送出"));
+  await act(async () => finish(true));
+  expect(screen.getByText("已送出")).toBeTruthy();
+  expect(form.dataset.updateDirty).toBe("false");
+});
+
+it("keeps unsent edits protected in another conversation until discarded or deleted", () => {
+  const before = useLoki.getState();
+  const conversation = { id: "a", title: "", created_at: 1, updated_at: 1 };
+  const fields = [{ id: "n", label: "備註", kind: "text" as const, options: [] }];
+  const form = <Components id="background" components={[{ type: "form", fields }]}
+    isOpen={false} isLive onSend={vi.fn()} />;
+  const note = () => screen.getByLabelText<HTMLInputElement>("備註");
+  const dirty = () => document.querySelector('[data-update-dirty="true"]');
+  try {
+    useLoki.setState({ openId: "a", conversations: [conversation] });
+    const view = render(form);
+    fireEvent.change(note(), { target: { value: "保留內容" } });
+    view.unmount();
+    useLoki.setState({ openId: "b" });
+    expect(dirty()?.textContent).toBe("");
+    useLoki.setState({ openId: "a" });
+    const reopened = render(form);
+    expect(note().value).toBe("保留內容");
+    fireEvent.click(button("放棄修改"));
+    expect(dirty()).toBeNull();
+    fireEvent.change(note(), { target: { value: "再次編輯" } });
+    reopened.unmount();
+    useLoki.setState({ openId: "b" });
+    expect(dirty()).toBeTruthy();
+    useLoki.setState({ conversations: [] });
+    expect(dirty()).toBeNull();
+  } finally {
+    useLoki.setState(before);
+  }
 });
 
 it("shows older replies as settled", () => {

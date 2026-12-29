@@ -3,6 +3,7 @@
 import { type FormEvent, useId, useState } from "react";
 import { Icon } from "../ui/Icon";
 import { Slider } from "../ui/Slider";
+import { useEditor } from "./kept";
 import { Part } from "./Part";
 import type { ComponentOf, Field } from "./types";
 
@@ -75,6 +76,7 @@ export function Choices({ prompt, options, isLive, onSend }: ComponentOf<"choice
 
 /** A map, because the model picks the ids: "constructor" is as good as any. */
 type Values = ReadonlyMap<string, string>;
+const UNCHANGED: Values = new Map();
 
 const startOf = ({ kind, value, min, max, options }: Field): string => {
   if (kind === "toggle") return value === "true" || value === "是" ? "是" : "否";
@@ -87,38 +89,48 @@ const startOf = ({ kind, value, min, max, options }: Field): string => {
   return value ?? "";
 };
 
-export function Form({ title, fields, submit, isLive, onSend }: ComponentOf<"form"> & Acting) {
-  const [edited, setEdited] = useState<Values>(new Map());
-  const [isSent, setSent] = useState(false);
+export function Form({ id, title, fields, submit, isLive, onSend }: ComponentOf<"form"> & Acting & { id: string }) {
+  const { value: edited, edit, discard, send, sending, sent, dirty } = useEditor<Values>(`${id}/form`, UNCHANGED);
+  const change = (field: Field, value: string) => {
+    const next = new Map(edited);
+    if (value === startOf(field)) next.delete(field.id);
+    else next.set(field.id, value);
+    edit(next.size ? next : UNCHANGED);
+  };
   const valueOf = (field: Field) => edited.get(field.id) ?? startOf(field);
   const lines = fields
     .filter((field) => valueOf(field).trim())
     .map((field) => `${field.label}：${valueOf(field).trim()}`);
-  const isOpen = isLive && !isSent;
+  const isOpen = isLive && !sending && sent === null;
+  const label = submit ?? "送出";
 
-  const send = async (event: FormEvent) => {
+  const submitForm = (event: FormEvent) => {
     event.preventDefault();
     if (!isOpen || !lines.length) return;
-    setSent(true);
-    if (!(await onSend(lines.join("\n")))) setSent(false);
+    void send(label, () => onSend(lines.join("\n")));
   };
 
   const foot = (
     <div className="form-foot">
-      {isSent && (
+      {dirty && (
+        <button type="button" className="button" disabled={sending} onClick={discard}>
+          放棄修改
+        </button>
+      )}
+      {sent !== null && (
         <span className="form-sent">
           <Icon name="check" size={15} />
           已送出
         </span>
       )}
       <button type="submit" className="button button-key" disabled={!isOpen || !lines.length}>
-        {submit ?? "送出"}
+        {sending ? "送出中…" : label}
       </button>
     </div>
   );
 
   return (
-    <form onSubmit={(event) => void send(event)}>
+    <form data-update-dirty={dirty || sending} onSubmit={submitForm}>
       <Part kind="form" title={title}>
         <fieldset disabled={!isOpen}>
           {fields.map((field) => (
@@ -126,7 +138,7 @@ export function Form({ title, fields, submit, isLive, onSend }: ComponentOf<"for
               key={field.id}
               field={field}
               value={valueOf(field)}
-              onChange={(value) => setEdited((known) => new Map(known).set(field.id, value))}
+              onChange={(value) => change(field, value)}
             />
           ))}
         </fieldset>
