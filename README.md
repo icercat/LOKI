@@ -446,7 +446,7 @@ LOKI_DATABASE_URL='postgres://帳號:密碼@主機/資料庫'
 
 ## 從原始碼建置
 
-一般 Windows 使用者可以直接[安裝桌面版](#安裝與更新)。開發環境需要 Rust 1.92 以上、Node.js、pnpm 和對應平台的 Tauri 建置工具。[CI](.github/workflows/ci.yml) 使用 Rust 1.93.0、Node.js 24、pnpm 10。
+一般 Windows 使用者可以直接[安裝桌面版](#安裝與更新)。開發環境需要 Rust 1.92 以上、Node.js、pnpm 和對應平台的 Tauri 建置工具。[CI](.github/workflows/ci.yml) 使用 Rust 1.93.0、Node.js 24、pnpm 11.25.0。
 
 從專案根目錄執行以下指令。若日常使用 Loki，建議在開發用終端機另設 `LOKI_DATA_DIR`，隔開正式資料和測試資料。
 
