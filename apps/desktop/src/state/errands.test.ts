@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { LookErrand } from "../lib/platform";
 import { RequestError } from "../lib/socket";
+import { usePrivacy } from "./privacy";
 
 const answerLook = vi.hoisted(() => vi.fn(async () => undefined));
 const onLookErrand = vi.hoisted(() => vi.fn());
@@ -23,8 +24,18 @@ let send: (errand: LookErrand) => void;
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  usePrivacy.setState({ paused: false, epoch: 0 });
   await followErrands();
   send = onLookErrand.mock.calls[0]?.[0];
+});
+
+it("discards outstanding pictures across a privacy pause even after resuming", async () => {
+  usePrivacy.setState({ paused: true, epoch: 1 });
+  send({ ...errand, epoch: 0 });
+  usePrivacy.setState({ paused: false, epoch: 2 });
+  send({ ...errand, epoch: 0 });
+  await vi.waitFor(() => expect(answerLook).toHaveBeenCalledTimes(2));
+  expect(request).not.toHaveBeenCalled();
 });
 
 it("brings back what the host's model said", async () => {

@@ -1,6 +1,7 @@
 import { announceCharacter, expressionOf, type CompanionEvent, type Expression } from "../lib/companion";
 import { audioOutput, deviceVoiceList, type SpeechLanguage, useAudio } from "./audioOptions";
 import { create } from "zustand";
+import { usePrivacy } from "./privacy";
 import { plainText } from "../genui/parse";
 import { isDesktop, loadSettings, onLooked, speakLocal, type VoiceSettings } from "../lib/platform";
 import { cutSentences } from "../lib/sentences";
@@ -303,7 +304,7 @@ function finishAfter(current: Reading): void {
 
 /** Something said without being asked never talks over a reply. */
 function readRemark(text: string, fixedJapanese?: string): void {
-  if (reading) return;
+  if (reading || usePrivacy.getState().paused) return;
   const current = begin(REMARK);
   current.isWhole = true;
   const { sentences } = cutSentences(plainText(text), 0, true);
@@ -331,6 +332,7 @@ export function readViewerAnswer(answer: string): void {
 
 /** Only a completed local acknowledgement can start a follow-up recording. */
 export async function acknowledgeWake(index: number, tone: () => void): Promise<boolean> {
+  if (usePrivacy.getState().paused) return false;
   const { wakeFeedback, system, volume, language } = useAudio.getState();
   const caption = wakeReplies[index];
   const text = language === "ja" ? japaneseWakeReplies[index] : caption;
@@ -379,6 +381,10 @@ export async function refreshSpeaker(): Promise<void> {
     console.warn("Cannot read local speech settings", error);
   }
 }
+
+usePrivacy.subscribe(({ paused }) => {
+  if (paused && reading?.turnId === REMARK) stopReading();
+});
 
 export async function followRemarks(): Promise<void> {
   if (!isDesktop) {

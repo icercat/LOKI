@@ -3,6 +3,7 @@ import {
   type AvatarSettings, type Look, loadSession, loadSettings, onAvatarChanged, onLooked, onWatchChanged,
 } from "../lib/platform";
 import { HostLink } from "../lib/socket";
+import { usePrivacy } from "../state/privacy";
 import { type Character, useTheme } from "../lib/theme";
 import { follow, QUIET } from "./activity";
 
@@ -78,8 +79,10 @@ export function useAvatar(): AvatarSettings {
 
 /** The eye shows for as long as the character may look at the screen. */
 export function useWatch(): { isWatching: boolean; look: Look | null } {
+  const paused = usePrivacy(state => state.paused);
   const [isWatching, setWatching] = useState(false);
   const [look, setLook] = useState<Look | null>(null);
+  useEffect(() => { if (paused) setLook(null); }, [paused]);
   useEffect(() => {
     void loadSettings().then(({ watch }) => setWatching(watch.enabled));
     const following = [
@@ -96,5 +99,5 @@ export function useWatch(): { isWatching: boolean; look: Look | null } {
       for (const each of following) void each.then((stop) => stop());
     };
   }, []);
-  return { isWatching, look };
+  return { isWatching: isWatching && !paused, look: paused ? null : look };
 }

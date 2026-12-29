@@ -28,6 +28,7 @@ import { ServerConsole } from "./ServerConsole";
 import { HostSection } from "./HostSection";
 import { MemorySection } from "./MemorySection";
 import { ModelSection } from "./ModelSection";
+import { PrivacyControl } from "./PrivacyControl";
 import { QuickSection } from "./QuickSection";
 import { StartupSection } from "./StartupSection";
 import { RemoteSettings } from "./RemoteSettings";
@@ -283,7 +284,10 @@ function PageBody({
   if (page === "remote") return <RemoteSettings />;
   if (values && page === "model") return <ModelSection saved={values.model} onApplied={adopt} />;
   if (values && page === "quick") {
-    return <QuickSection saved={values.shortcut} savedProblem={values.shortcut_problem} onSaved={reload} />;
+    return <>
+      <PrivacyControl />
+      <QuickSection saved={values.shortcut} savedProblem={values.shortcut_problem} onSaved={reload} />
+    </>;
   }
   if (values && page === "theme") {
     return <ThemeSection avatar={values.avatar} saveAvatar={saveAvatar} onApplied={adopt} />;

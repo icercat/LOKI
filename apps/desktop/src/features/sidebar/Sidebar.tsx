@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { usePrivacy } from "../../state/privacy";
 import { IS_MAC } from "../../lib/accelerator";
 import type { Conversation } from "../../protocol/Conversation";
 import { titleWords } from "../../lib/files";
@@ -63,10 +64,12 @@ export function Sidebar() {
     return byDay;
   }, [conversations]);
 
+  const privacy = usePrivacy(state => state.paused && state.epoch >= 0);
   return (
     <nav className="sidebar" aria-label="對話">
       <div className={IS_MAC ? "sidebar-bar is-mac" : "sidebar-bar"} data-tauri-drag-region />
       <p className="sidebar-name">{name}</p>
+      {privacy && <p className="setting-note" role="status" style={{ margin: "0 12px 8px" }}>隱私暫停中</p>}
       <button type="button" className="button compose" onClick={newConversation}>
         <Icon name="compose" size={16} />
         新對話

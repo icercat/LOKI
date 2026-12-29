@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { canUseCapture } from "../state/privacy";
 
 /** Where the app gets its host from. `error` is set when it could not start. */
 export interface Session {
@@ -164,6 +165,7 @@ export interface ScreenReport {
   characters?: number | null;
 }
 export interface Look {
+  epoch?: number;
   debug?: { manual: boolean; route: string; model: string; frames: number;
     ratings?: { at: number; score: number | null; threshold: number | null; decision: string }[];
     picture_id?: string | null; previous_picture_id?: string | null; captured_at?: number | null; archive_error?: string | null;
@@ -303,6 +305,7 @@ export const lookNow = () => invoke<Look>("look_now");
 
 /** A picture of the screen for the model of a remote host. */
 export interface LookErrand {
+  epoch?: number;
   game_title?: string;
   lively?: boolean;
   threshold?: number;
@@ -331,7 +334,9 @@ export const canShowScreen = () =>
 export const captureScreens = () => invoke<string[]>("capture_screens");
 export const loadLastLook = () => invoke<Look | null>("last_look");
 export const onLooked = (follow: (look: Look) => void) =>
-  listen<Look>("watch-looked", ({ payload }) => follow(payload));
+  listen<Look>("watch-looked", ({ payload }) => {
+    if (canUseCapture(payload.epoch)) follow(payload);
+  });
 export const onWatchChanged = (follow: (watch: WatchSettings) => void) =>
   listen<WatchSettings>("watch-changed", ({ payload }) => follow(payload));
 /** Rejects with a message to show when another program has the keys. */

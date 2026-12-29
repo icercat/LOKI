@@ -14,6 +14,7 @@ import "./styles/trace.css";
 import "./styles/settings.css";
 import "./styles/welcome.css";
 import { followWake } from "./state/wake";
+import { followPrivacy } from "./state/privacy";
 import { resetAudiencePanel } from "./features/settings/AudienceSection";
 import { UpdateNotice } from "./features/settings/UpdateSection";
 import { StrictMode } from "react";
@@ -30,6 +31,7 @@ import { listen } from "@tauri-apps/api/event";
 import { UpdateActivity, isUpdateDesktop } from "./state/updateActivity";
 
 if (isDesktop) {
+  void followPrivacy();
   void resetAudiencePanel().catch(() => undefined);
   followWake();
   followGameMic();

@@ -17,10 +17,12 @@ import { onQuickHidden, onQuickShown } from "../lib/platform";
 import { refreshSpeaker } from "../state/speech";
 import { cancelListening } from "../state/hearing";
 import { start } from "../state/store";
+import { followPrivacy } from "../state/privacy";
 import { UpdateActivity } from "../state/updateActivity";
 import { Quick } from "./Quick";
 import { claimQuickHome, watchHost } from "./session";
 
+void followPrivacy();
 claimQuickHome();
 void start();
 void refreshSpeaker();

@@ -1,5 +1,6 @@
 import { answerLook, isDesktop, type LookErrand, type ScreenReport, onLookErrand } from "../lib/platform";
 import { RequestError } from "../lib/socket";
+import { canUseCapture } from "./privacy";
 import { request, useLoki } from "./store";
 
 /** Longer than a host waits for its model. */
@@ -13,8 +14,9 @@ const explain = (error: unknown): string => {
   return error instanceof Error ? error.message : String(error);
 };
 
-async function lookThrough({ url, picture, model, service, game, game_title, commentary, lively, threshold }: LookErrand): Promise<ScreenReport> {
+async function lookThrough({ url, picture, model, service, game, game_title, commentary, lively, threshold, epoch }: LookErrand): Promise<ScreenReport> {
   // The picture is for the host that the user named, and for no other one.
+  if (!canUseCapture(epoch)) throw new Error("隱私狀態已變更，截圖未傳送");
   if (useLoki.getState().session?.url !== url) throw new Error("已改為連接其他主機");
   // Pre-0.3.12 servers require this field. Keep prior remarks on the Client.
   const value = { picture, said: [], model, service, game, game_title, commentary, lively, threshold };

@@ -5,6 +5,7 @@ import { useTheme } from "../../lib/theme";
 import type { Question } from "../../protocol/Question";
 import type { TurnView } from "../../protocol/TurnView";
 import { useLoki } from "../../state/store";
+import { usePrivacy } from "../../state/privacy";
 import { Dialog } from "../../ui/Dialog";
 import { Icon } from "../../ui/Icon";
 import { AskActions } from "./AskActions";
@@ -21,14 +22,17 @@ type Shots =
 
 /** Pictures of the screens, taken when the question comes up and again on request. */
 function useShots(): Shots & { retake(): void } {
+  const { paused, epoch } = usePrivacy();
   const [shots, setShots] = useState<Shots>(
     isDesktop ? { state: "taking" } : { state: "failed", problem: ELSEWHERE },
   );
   const [round, setRound] = useState(0);
   useEffect(() => {
     if (!isDesktop) return;
+    setShots({ state: "taking" });
+    if (paused) return;
     let isOver = false;
-    const show = (next: Shots) => !isOver && setShots(next);
+    const show = (next: Shots) => !isOver && epoch === usePrivacy.getState().epoch && setShots(next);
     captureScreens().then(
       (pictures) => show({ state: "taken", pictures }),
       (problem) => show({ state: "failed", problem: String(problem) }),
@@ -36,11 +40,12 @@ function useShots(): Shots & { retake(): void } {
     return () => {
       isOver = true;
     };
-  }, [round]);
+  }, [round, paused, epoch]);
   const retake = useCallback(() => {
     setShots({ state: "taking" });
     setRound((count) => count + 1);
   }, []);
+  if (paused) return { state: "failed", problem: "隱私暫停中，無法擷取或分享螢幕。", retake };
   return { ...shots, retake };
 }
 
@@ -51,6 +56,7 @@ export function ScreenCard({ turn, question }: { turn: TurnView; question: Quest
   const model = useLoki((state) => state.status?.model);
   const { ask, detail } = explainTool(question);
   const shots = useShots();
+  const paused = usePrivacy(state => state.paused);
   const [place, setPlace] = useState(0);
   const pictures = shots.state === "taken" ? shots.pictures : [];
   // One screen fewer than before, when one was unplugged.
@@ -117,7 +123,7 @@ export function ScreenCard({ turn, question }: { turn: TurnView; question: Quest
           <button
             type="button"
             className="button"
-            disabled={asked.isAnswered || shots.state === "taking"}
+            disabled={paused || asked.isAnswered || shots.state === "taking"}
             onClick={shots.retake}
           >
             重新截圖
