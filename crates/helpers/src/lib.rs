@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use catalog::{Helper, Place, Source};
-pub use run::{Running, running};
+pub use run::{PinGuard, Running, running};
 pub use store::{Store, default_folder};
-pub use vram::{Vram, vram};
+pub use vram::{MemorySample, Vram, memory_sample, vram};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
