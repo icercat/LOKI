@@ -25,6 +25,7 @@ import { FileSection } from "./FileSection";
 import { HearingSection } from "./HearingSection";
 import { DeviceAudio } from "./DeviceAudio";
 import { ServerConsole } from "./ServerConsole";
+import { ServerGrant } from "./ServerGrant";
 import { HostSection } from "./HostSection";
 import { MemorySection } from "./MemorySection";
 import { ModelSection } from "./ModelSection";
@@ -228,15 +229,7 @@ export function Settings() {
       <div className="settings-page">
         {page?.id !== "update" && <UpdateCountdown />}
         <div className="settings-body" key={page?.id} data-page={page?.id}>
-          {remote && !admin && page?.id === "host" && (
-            <section className="server-summary">
-              <h3 className="settings-heading">伺服器管理權限</h3>
-              <p className="setting-note">要從這台裝置調整模型、記憶、語音和檔案等設定，請在主機電腦的「主機與裝置 → 內建伺服器指令」逐行執行下列指令，或在獨立伺服器的終端機執行。</p>
-              {welcome?.device_id ? (
-                <code className="data server-grant">loki-server config set server.settings_device {welcome.device_id}<br />loki-server restart</code>
-              ) : <p className="setting-note">請更新伺服器至 0.3.2，並用 loki-server device list 查詢裝置 ID。</p>}
-            </section>
-          )}
+          {remote && !admin && page?.id === "host" && <ServerGrant />}
           {useServer && (!isKeptHere || needsLoad || restart || problem) && (
             <section className="server-summary">
               <div className="settings-headline server-heading">

@@ -162,6 +162,12 @@ function HostPicker({ values, onChanged }: Props) {
               onChange={(event) => setToken(event.target.value)}
             />
           </label>
+          <details className="setting-note">
+            <summary>如何取得 Loki 配對權杖？</summary>
+            <p>在提供服務的電腦開啟「設定 → 主機與裝置 → 這台電腦」。在「其他裝置」允許區網連線，輸入裝置名稱，按「新增裝置」和「複製權杖」，回到這裡貼上。</p>
+            <p>舊版獨立 Server 可在程式所在資料夾執行 <code className="data">.\loki-server.exe device add MyClient</code>，第二行就是權杖。</p>
+            <p>權杖只顯示一次，遺失請重新新增裝置。裝置 ID 和 Tailscale 金鑰都不能用來配對。</p>
+          </details>
           <div className="settings-actions">
             <button
               type="submit"

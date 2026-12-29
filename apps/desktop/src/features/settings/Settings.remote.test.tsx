@@ -150,6 +150,24 @@ it("explains how the connected device gets permission and never requests protect
   expect(request).not.toHaveBeenCalledWith(expect.objectContaining({ type: "settings.form" }), expect.anything());
 });
 
+it("shows pairing instructions and all grant commands even without a device ID", async () => {
+  state.welcome.can_configure = false;
+  const previous = state.link;
+  state.link = "refused";
+  try {
+    render(<Settings />);
+    expect(await screen.findByText("device list")).toBeTruthy();
+    expect(screen.getByText("config set server.settings_device 裝置ID")).toBeTruthy();
+    expect(screen.getByText("restart")).toBeTruthy();
+    expect(screen.getByText(".\\loki-server.exe device list")).toBeTruthy();
+    expect(screen.getByText("如何取得 Loki 配對權杖？")).toBeTruthy();
+    expect(screen.queryByText(/server.settings_device test-id/)).toBeNull();
+    expect(screen.queryByText(/請更新伺服器至 0.3.2/)).toBeNull();
+  } finally {
+    state.link = previous;
+  }
+});
+
 it("requires a new opt-in for a selected game and sends the chosen style", async () => {
   const model = { kind: "openai_compatible", model: "eyes", base_url: "http://localhost/v1", key_url: null };
   request.mockResolvedValue({ type: "settings.form", data: { value: { model } } });
