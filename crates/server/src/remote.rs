@@ -167,9 +167,11 @@ async fn download(state: &HostState, action: &str, job: Job) -> Result<Value, St
     }
     if action == "install" && !store.is_installed(&part) && !jobs.contains_key(&job) {
         let stop = state.stopping.clone();
+        let busy = state.admit(false)?;
         jobs.insert(
             job,
             tokio::spawn(async move {
+                let _busy = busy;
                 tokio::select! {
                     () = stop.cancelled() => Ok(()),
                     result = store.install(&part, |_| {}) => result.map_err(failed),

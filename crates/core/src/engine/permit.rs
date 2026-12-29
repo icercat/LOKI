@@ -555,6 +555,7 @@ mod tests {
                     waiting: Some(Waiting { question, answer }),
                 },
             );
+            assert!(!active.idle_for(Duration::ZERO));
             assert!(!active.pending_extra_tool("other", "call"));
             assert!(!active.pending_extra_tool("turn", "previous"));
             assert_eq!(
@@ -571,6 +572,8 @@ mod tests {
                     .is_some()
             );
             assert!(!active.pending_extra_tool("turn", "call"));
+            // Answering the question still leaves the tool running.
+            assert!(!active.idle_for(Duration::ZERO));
         }
     }
 }

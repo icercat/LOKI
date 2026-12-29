@@ -66,6 +66,17 @@ impl Peer {
 
 struct Closed;
 
+/// Subscriptions and progress polls can continue indefinitely without a user.
+fn passive(message: &ClientMessage) -> bool {
+    match message {
+        ClientMessage::StatusGet
+        | ClientMessage::ActivityWatch { .. }
+        | ClientMessage::ScreenOffer => true,
+        ClientMessage::SettingsForm { action, .. } => action == "helper",
+        _ => false,
+    }
+}
+
 pub(crate) async fn upgrade(
     State(state): State<Arc<HostState>>,
     headers: HeaderMap,
@@ -155,6 +166,12 @@ impl Connection {
         let ClientMessage::Hello { token, device_name } = envelope.message else {
             return Err(self.refuse("hello_expected", "send hello first").await);
         };
+        if let Err(message) = state.admit(true) {
+            self.send(envelope.request_id, error("busy", message))
+                .await?;
+            let _ = self.socket.send(Message::Close(None)).await;
+            return Err(Closed);
+        }
 
         let is_owner = self
             .state
@@ -223,6 +240,15 @@ impl Connection {
                                 continue;
                             };
                             let id = envelope.request_id;
+                            // Account for work before it can be queued, including
+                            // requests that will outlive this connection.
+                            let busy = match self.state.admit(passive(&envelope.message)) {
+                                Ok(busy) => busy,
+                                Err(message) => {
+                                    self.send(id, error("busy", message)).await?;
+                                    continue;
+                                }
+                            };
                             if let ClientMessage::SpeechTranslate { text } = envelope.message {
                                 // A user can stop reading and immediately select
                                 // another message. Drop the abandoned model call.
@@ -233,24 +259,25 @@ impl Connection {
                                 translating_id = id;
                                 let model = Arc::clone(self.state.engine.model());
                                 translations.push(async move {
-                                    match loki_core::spoken_japanese(model.as_ref(), &text).await {
+                                    let answer = match loki_core::spoken_japanese(model.as_ref(), &text).await {
                                         Ok(text) => ServerMessage::SpeechTranslated { text },
                                         Err(_) => error("translation_failed", "Japanese narration unavailable"),
-                                    }
+                                    };
+                                    (answer, busy)
                                 });
                                 continue;
                             }
                             if let ClientMessage::TranscriptGet { audio, media_type } = envelope.message {
                                 let (state, slow) = (Arc::clone(&self.state), slow.clone());
                                 tokio::spawn(async move {
-                                    let _ = slow.send((id, transcript(&state, &audio, media_type).await));
+                                    let _ = slow.send((id, transcript(&state, &audio, media_type).await, busy));
                                 });
                                 continue;
                             }
                             if let ClientMessage::PictureGet { turn_id, src, large } = envelope.message {
                                 let (state, slow) = (Arc::clone(&self.state), slow.clone());
                                 tokio::spawn(async move {
-                                    let _ = slow.send((id, picture(&state, &turn_id, &src, large).await));
+                                    let _ = slow.send((id, picture(&state, &turn_id, &src, large).await, busy));
                                 });
                                 continue;
                             }
@@ -261,7 +288,7 @@ impl Connection {
                                 tokio::spawn(async move {
                                     let answer = inbox::add(&state, part).await;
                                     drop(place);
-                                    let _ = slow.send((id, answer));
+                                    let _ = slow.send((id, answer, busy));
                                 });
                                 continue;
                             }
@@ -281,7 +308,7 @@ impl Connection {
                                             Err(detail) => error("settings_failed", &detail),
                                         },
                                     };
-                                    let _ = slow.send((id, answer));
+                                    let _ = slow.send((id, answer, busy));
                                 });
                                 continue;
                             }
@@ -289,7 +316,7 @@ impl Connection {
                                 // Asks the model service, so it must not hold up the rest.
                                 let (state, slow) = (Arc::clone(&self.state), slow.clone());
                                 tokio::spawn(async move {
-                                    let _ = slow.send((id, status(&state).await));
+                                    let _ = slow.send((id, status(&state).await, busy));
                                 });
                                 continue;
                             }
@@ -311,13 +338,14 @@ impl Connection {
                         Some(Ok(_)) => {}
                     }
                 }
-                Some((id, answer)) = slow_answers.recv() => self.send(id, answer).await?,
-                Some(answer) = translations.next(), if !translations.is_empty() => {
+                Some((id, answer, _busy)) = slow_answers.recv() => self.send(id, answer).await?,
+                Some((answer, _busy)) = translations.next(), if !translations.is_empty() => {
                     self.send(translating_id.take(), answer).await?;
                 }
                 event = events.recv() => match event {
                     Ok(event) => {
                         if let Some(message) = relayed(event, opened.as_deref(), on_stage.is_some()) {
+                            let Ok(_busy) = self.state.admit(false) else { continue };
                             self.send(None, message).await?;
                         }
                     }
@@ -366,6 +394,7 @@ pub(crate) fn error(code: &str, message: &str) -> ServerMessage {
 pub(crate) fn describe(problem: &EngineError) -> ServerMessage {
     let code = match problem {
         EngineError::EmptyMessage => "empty_message",
+        EngineError::Stopping => "busy",
         EngineError::Store(StoreError::NotFound) => "not_found",
         EngineError::Store(StoreError::NotRetryable) => "not_retryable",
         EngineError::Store(problem) => {
@@ -677,7 +706,12 @@ async fn handle(
         // Takes minutes, so the answer is an event that everybody gets.
         ClientMessage::DreamStart => {
             let engine = engine.clone();
+            let busy = match state.admit(false) {
+                Ok(busy) => busy,
+                Err(message) => return Ok(error("busy", message)),
+            };
             tokio::spawn(async move {
+                let _busy = busy;
                 match engine.dream().await {
                     // The one that is going on is news soon enough.
                     Ok(_) | Err(DreamError::Already) => {}
@@ -777,5 +811,38 @@ async fn status(state: &HostState) -> ServerMessage {
                 total_mb: vram.total_mb,
             }),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subscriptions_and_polls_do_not_count_as_user_requests() {
+        let form = |action: &str| ClientMessage::SettingsForm {
+            action: action.into(),
+            value: serde_json::Value::Null,
+        };
+        assert!(passive(&ClientMessage::StatusGet));
+        assert!(passive(&ClientMessage::ActivityWatch { actions: vec![] }));
+        assert!(passive(&ClientMessage::ScreenOffer));
+        assert!(passive(&form("helper")));
+        for message in [
+            ClientMessage::ConversationCreate,
+            ClientMessage::DreamStart,
+            ClientMessage::SpeechTranslate {
+                text: "朗讀".into(),
+            },
+            ClientMessage::TranscriptGet {
+                audio: String::new(),
+                media_type: String::new(),
+            },
+            form("install"),
+            form("look"),
+            form("save"),
+        ] {
+            assert!(!passive(&message));
+        }
     }
 }

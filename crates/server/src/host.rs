@@ -73,7 +73,54 @@ const DREAM_OUTPUT_TOKENS: u32 = 4_096;
 const MAX_TRANSCRIBING: usize = 2;
 const MAX_GREETING: usize = 16;
 
+#[derive(Default)]
+struct Activity {
+    reserved: bool,
+    in_flight: usize,
+    /// Set when startup and the last outstanding operation have both ended.
+    quiet_since: Option<Instant>,
+}
+
+impl Activity {
+    fn idle_for(&self, quiet_for: Duration) -> bool {
+        !self.reserved
+            && self.in_flight == 0
+            && self
+                .quiet_since
+                .is_some_and(|since| since.elapsed() >= quiet_for)
+    }
+}
+
+/// Move this into the task before spawning it, and keep it through delivery
+/// of the reply. Cancellation and disconnects release it too.
+#[must_use]
+pub(crate) struct Busy(Arc<Mutex<Activity>>);
+
+impl Busy {
+    fn begin(activity: &Arc<Mutex<Activity>>, passive: bool) -> Result<Option<Self>, &'static str> {
+        let mut state = activity.lock().map_err(|_| "主機忙碌中，請稍後再試。")?;
+        if state.reserved {
+            return Err("主機正在更新，請稍後再試。");
+        }
+        Ok((!passive).then(|| {
+            state.in_flight += 1;
+            Self(Arc::clone(activity))
+        }))
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        let mut activity = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        activity.in_flight -= 1;
+        if activity.in_flight == 0 {
+            activity.quiet_since = Some(Instant::now());
+        }
+    }
+}
+
 pub(crate) struct HostState {
+    activity: Arc<Mutex<Activity>>,
     pub settings_device: Option<String>,
     pub embedded_restart: std::sync::OnceLock<Arc<tokio::sync::Notify>>,
     pub data_dir: PathBuf,
@@ -100,6 +147,11 @@ pub(crate) struct HostState {
 }
 
 impl HostState {
+    /// Even passive requests must pass the gate, but they do not reset the clock.
+    pub fn admit(&self, passive: bool) -> Result<Option<Busy>, &'static str> {
+        Busy::begin(&self.activity, passive)
+    }
+
     /// Read the two small source documents again for new turns. Never
     /// replace a working prompt with partial or invalid edits.
     pub fn refresh_prompt(&self) {
@@ -191,9 +243,11 @@ fn build_dreamer(
 
 /// So that the first sentence does not wait for a model to load.
 fn warm_up(state: &Arc<HostState>) -> JoinHandle<()> {
+    let busy = state.admit(false).expect("主機啟動期間尚未開放更新");
     let transcriber = state.transcriber.clone();
     let memories = state.engine.memories().cloned();
     tokio::spawn(async move {
+        let _busy = busy;
         if let Some(memories) = memories {
             memories.warm_up().await;
         }
@@ -301,6 +355,7 @@ impl Host {
             crate::extensions::load(&data_dir, &engine);
         }
         let state = Arc::new(HostState {
+            activity: Arc::default(),
             settings_device: config.server.settings_device,
             embedded_restart: std::sync::OnceLock::new(),
             data_dir,
@@ -326,6 +381,7 @@ impl Host {
             online: Mutex::default(),
             stopping: CancellationToken::new(),
         });
+        let _startup = state.admit(false).expect("主機啟動期間尚未開放更新");
         let router = Router::new()
             .route("/health", get(|| async { "ok" }))
             .route("/v1/ws", get(socket::upgrade))
@@ -360,6 +416,34 @@ impl Host {
         self.address
     }
 
+    /// Nonblocking snapshot. Use [`Host::reserve_update`] for the final check.
+    pub fn can_update(&self, quiet_for: Duration) -> bool {
+        self.idle(quiet_for)
+            .is_some_and(|_activity| self.state.engine.is_idle_for(quiet_for))
+    }
+
+    /// Irreversibly close admission if still idle. Call only immediately
+    /// before exiting. A failed attempt leaves the current state unchanged.
+    pub fn reserve_update(&self, quiet_for: Duration) -> bool {
+        let Some(mut activity) = self.idle(quiet_for) else {
+            return false;
+        };
+        // Keep request admission locked through the engine's final check.
+        if !self.state.engine.reserve_update(quiet_for) {
+            return false;
+        }
+        activity.reserved = true;
+        true
+    }
+
+    fn idle(&self, quiet_for: Duration) -> Option<std::sync::MutexGuard<'_, Activity>> {
+        let activity = self.state.activity.try_lock().ok()?;
+        (!self.task.is_finished()
+            && !self.state.stopping.is_cancelled()
+            && activity.idle_for(quiet_for))
+        .then_some(activity)
+    }
+
     pub async fn stop(self) {
         self.warming.abort();
         if let Some(answering) = self.answering {
@@ -381,5 +465,152 @@ impl Host {
             memories.rest().await;
         }
         self.state.engine.store().release().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::{SinkExt, StreamExt};
+    use loki_core::{Origin, store::NewTurn};
+    use loki_protocol::{
+        ClientEnvelope, ClientMessage, PROTOCOL_VERSION, ServerEnvelope, ServerMessage,
+    };
+    use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
+
+    #[test]
+    fn quiet_starts_after_the_last_pending_reply_even_on_disconnect() {
+        let activity = Arc::<Mutex<Activity>>::default();
+        let idle = |duration| activity.lock().unwrap().idle_for(duration);
+        let quiet = Duration::from_secs(10);
+        assert!(!idle(Duration::ZERO));
+        drop(Busy::begin(&activity, false).unwrap());
+        assert!(!idle(quiet));
+        activity.lock().unwrap().quiet_since = Some(Instant::now() - quiet);
+        assert!(idle(quiet));
+
+        let first = Busy::begin(&activity, false).unwrap();
+        let (send, replies) = tokio::sync::mpsc::unbounded_channel();
+        assert!(send.send(Busy::begin(&activity, false).unwrap()).is_ok());
+        drop(first);
+        assert!(!idle(Duration::ZERO));
+        drop(replies);
+        assert!(idle(Duration::ZERO));
+        assert!(!idle(quiet));
+    }
+
+    async fn ready_host() -> (tempfile::TempDir, Host) {
+        let folder = tempfile::tempdir().unwrap();
+        let mut host = Host::start(HostOptions {
+            data_dir: folder.path().to_owned(),
+            listen: Some(([127, 0, 0, 1], 0).into()),
+            owner_token: Some("owner".into()),
+            allowed_origins: vec![],
+            personality: None,
+        })
+        .await
+        .unwrap();
+        (&mut host.warming).await.unwrap();
+        (folder, host)
+    }
+
+    #[tokio::test]
+    async fn host_checks_startup_contention_and_remote_work_without_subscribers() {
+        let (_folder, host) = ready_host().await;
+        assert!(!host.can_update(Duration::from_secs(60)));
+        assert!(!host.reserve_update(Duration::from_secs(60)));
+        assert!(host.can_update(Duration::ZERO));
+        {
+            let _lock = host.state.activity.lock().unwrap();
+            assert!(!host.can_update(Duration::ZERO));
+            assert!(!host.reserve_update(Duration::ZERO));
+        }
+
+        let engine = &host.state.engine;
+        let chat = engine.create_conversation().await.unwrap();
+        let turn = NewTurn {
+            turn_id: "remote",
+            conversation_id: &chat.id,
+            text: "慢慢說",
+            device: "遠端裝置",
+        };
+        engine.start_turn(&turn, Origin::Device).await.unwrap();
+        assert!(!host.can_update(Duration::ZERO));
+        assert!(!host.reserve_update(Duration::ZERO));
+        assert!(host.state.admit(false).is_ok());
+        host.stop().await;
+    }
+
+    async fn ask(
+        socket: &mut WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
+        message: ClientMessage,
+    ) -> ServerMessage {
+        let request = ClientEnvelope {
+            v: PROTOCOL_VERSION,
+            request_id: Some("test".into()),
+            message,
+        };
+        let text = serde_json::to_string(&request).unwrap();
+        socket.send(Message::Text(text.into())).await.unwrap();
+        loop {
+            if let Message::Text(text) = socket.next().await.unwrap().unwrap() {
+                let reply: ServerEnvelope = serde_json::from_str(&text).unwrap();
+                assert_eq!(reply.request_id, request.request_id);
+                return reply.message;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn reservation_rechecks_activity_and_refuses_existing_and_new_sockets() {
+        let (_folder, host) = ready_host().await;
+        let url = format!("ws://{}/v1/ws", host.address());
+        let (mut socket, _) = connect_async(url.as_str()).await.unwrap();
+        let hello = ClientMessage::Hello {
+            token: "owner".into(),
+            device_name: "測試".into(),
+        };
+        assert!(matches!(
+            ask(&mut socket, hello.clone()).await,
+            ServerMessage::Welcome { .. }
+        ));
+        assert!(host.can_update(Duration::ZERO));
+        let started = host.state.admit(false).unwrap().unwrap();
+        assert!(!host.reserve_update(Duration::ZERO));
+        drop(started);
+        assert!(matches!(
+            ask(&mut socket, ClientMessage::ScreenOffer).await,
+            ServerMessage::Ok
+        ));
+        assert!(host.reserve_update(Duration::ZERO));
+        assert!(!host.can_update(Duration::ZERO));
+        assert!(!host.reserve_update(Duration::ZERO));
+        assert!(!host.state.engine.is_idle_for(Duration::ZERO));
+        assert!(matches!(
+            host.state
+                .engine
+                .retry_turn("new", "old", "裝置", Origin::Device)
+                .await,
+            Err(loki_core::EngineError::Stopping)
+        ));
+
+        let busy = crate::socket::error("busy", "主機正在更新，請稍後再試。");
+        assert_eq!(
+            ask(&mut socket, ClientMessage::ConversationCreate).await,
+            busy
+        );
+        assert_eq!(ask(&mut socket, ClientMessage::StatusGet).await, busy);
+        assert!(
+            host.state
+                .engine
+                .store()
+                .conversations()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let (mut late, _) = connect_async(url.as_str()).await.unwrap();
+        assert_eq!(ask(&mut late, hello).await, busy);
+        host.stop().await;
     }
 }

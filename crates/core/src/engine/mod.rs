@@ -92,6 +92,8 @@ pub enum EngineError {
     Store(#[from] StoreError),
     #[error("the message is empty")]
     EmptyMessage,
+    #[error("主機正在關閉，請稍後再試。")]
+    Stopping,
 }
 
 pub struct EngineSettings {
@@ -122,10 +124,12 @@ pub struct Guard {
 }
 
 struct Active {
-    /// Set once by `shut_down`; nothing new is claimed after it.
+    /// Shutdown or an update reservation prevents new workers and dreams.
     stopping: bool,
     /// Conversations that currently have a worker.
     working: HashSet<String>,
+    /// A retired worker could not establish that its queue was empty.
+    unchecked_queues: HashSet<String>,
     running: HashMap<String, Running>,
     trusted: Trusted,
     /// What a turn found out, for the next one of its conversation to go on with.
@@ -134,22 +138,53 @@ struct Active {
     at_host: HashSet<String>,
     /// When somebody last talked or was answered.
     stirred: Instant,
+    /// Includes background work without changing when dreams are scheduled.
+    last_finished: Instant,
     /// Ends the dream that is going on.
     dreaming: Option<CancellationToken>,
 }
 
 impl Default for Active {
     fn default() -> Self {
+        let now = Instant::now();
         Self {
             stopping: false,
             working: HashSet::new(),
+            unchecked_queues: HashSet::new(),
             running: HashMap::new(),
             trusted: Trusted::default(),
             handed_over: HashMap::new(),
             at_host: HashSet::new(),
-            stirred: Instant::now(),
+            stirred: now,
+            last_finished: now,
             dreaming: None,
         }
+    }
+}
+
+impl Active {
+    fn retire(&mut self, conversation_id: &str, drained: bool) {
+        self.working.remove(conversation_id);
+        if drained {
+            self.unchecked_queues.remove(conversation_id);
+        } else {
+            self.unchecked_queues.insert(conversation_id.to_owned());
+        }
+        self.last_finished = Instant::now();
+    }
+
+    fn end_dream(&mut self) {
+        self.dreaming = None;
+        self.last_finished = Instant::now();
+    }
+
+    fn idle_for(&self, quiet_for: Duration) -> bool {
+        !self.stopping
+            && self.working.is_empty()
+            && self.unchecked_queues.is_empty()
+            && self.running.is_empty()
+            && self.dreaming.is_none()
+            && self.stirred.max(self.last_finished).elapsed() >= quiet_for
     }
 }
 
@@ -227,6 +262,36 @@ impl Engine {
         self.shared.events.subscribe()
     }
 
+    /// Workers cover queued turns, streaming, tools and pending approvals, even
+    /// after the caller disconnects. A busy lock may mean a turn is being saved.
+    pub fn is_idle_for(&self, quiet_for: Duration) -> bool {
+        self.idle(quiet_for).is_some()
+    }
+
+    /// Called with host request admission locked. A dream must claim this
+    /// same lock, so it either prevents reservation or sees `stopping`.
+    pub fn reserve_update(&self, quiet_for: Duration) -> bool {
+        let Some(mut active) = self.idle(quiet_for) else {
+            return false;
+        };
+        active.stopping = true;
+        true
+    }
+
+    fn idle(&self, quiet_for: Duration) -> Option<MutexGuard<'_, Active>> {
+        let active = self.shared.active.try_lock().ok()?;
+        (!self.shared.stop.is_cancelled() && active.idle_for(quiet_for)).then_some(active)
+    }
+
+    /// Do not persist a new turn when no worker can be started for it.
+    async fn accepting(&self) -> Result<MutexGuard<'_, Active>, EngineError> {
+        let active = self.active().await;
+        if active.stopping {
+            return Err(EngineError::Stopping);
+        }
+        Ok(active)
+    }
+
     pub async fn create_conversation(&self) -> Result<Conversation, EngineError> {
         let conversation = self.shared.parts.store.create_conversation().await?;
         self.emit(Event::ConversationChanged(conversation.clone()));
@@ -240,7 +305,7 @@ impl Engine {
         device: &str,
         text: &str,
     ) -> Result<TurnView, EngineError> {
-        let _guard = self.active().await;
+        let _guard = self.accepting().await?;
         let store = &self.shared.parts.store;
         let accepted = store.append_remark(id, device, text).await?;
         let turn = accepted.turn;
@@ -271,6 +336,7 @@ impl Engine {
             active.wake_up();
         }
         self.shared.parts.store.delete_conversation(id).await?;
+        self.active().await.unchecked_queues.remove(id);
         if let Some(memories) = self.memories() {
             memories.conversation_deleted(id).await;
         }
@@ -286,7 +352,7 @@ impl Engine {
         if new.text.trim().is_empty() {
             return Err(EngineError::EmptyMessage);
         }
-        let mut active = self.active().await;
+        let mut active = self.accepting().await?;
         active.wake_up();
         let accepted = self.shared.parts.store.accept_turn(new).await?;
         self.announce(&mut active, accepted, origin).await
@@ -299,7 +365,7 @@ impl Engine {
         device: &str,
         origin: Origin,
     ) -> Result<TurnView, EngineError> {
-        let mut active = self.active().await;
+        let mut active = self.accepting().await?;
         active.wake_up();
         let accepted = self
             .shared
@@ -512,10 +578,10 @@ impl Engine {
                     failures += 1;
                 }
                 ended => {
+                    active.retire(conversation_id, ended.is_ok());
                     if let Err(error) = ended {
                         tracing::error!(%error, "gave up reading the queue");
                     }
-                    active.working.remove(conversation_id);
                     return None;
                 }
             }
@@ -551,5 +617,60 @@ impl Engine {
             conversation_id: turn.conversation_id.clone(),
             step,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_requires_a_drained_queue_and_a_full_quiet_interval() {
+        let quiet = Duration::from_secs(10);
+        let before = Instant::now() - quiet;
+        let mut active = Active {
+            stirred: before,
+            last_finished: before,
+            ..Active::default()
+        };
+        assert!(active.idle_for(quiet));
+        active.working.insert("chat".into());
+        assert!(!active.idle_for(Duration::ZERO));
+        active.retire("chat", false);
+        assert!(!active.idle_for(Duration::ZERO));
+        active.working.insert("chat".into());
+        active.retire("chat", true);
+        assert!(active.idle_for(Duration::ZERO));
+        assert!(!active.idle_for(quiet));
+
+        active.last_finished = before;
+        active.wake_up();
+        assert!(!active.idle_for(quiet));
+        active.stopping = true;
+        assert!(!active.idle_for(Duration::ZERO));
+    }
+
+    #[test]
+    fn an_interrupted_dream_restarts_quiet_time_when_it_ends() {
+        let quiet = Duration::from_secs(10);
+        let before = Instant::now() - quiet;
+        let mut active = Active {
+            stirred: before,
+            last_finished: before,
+            ..Active::default()
+        };
+        let stop = CancellationToken::new();
+        let woken = active.begin_dream(&stop).unwrap();
+        woken.cancel();
+        assert!(!active.idle_for(Duration::ZERO));
+        active.end_dream();
+        assert_eq!(active.stirred, before);
+        assert!(active.idle_for(Duration::ZERO));
+        assert!(!active.idle_for(quiet));
+
+        // The scheduler may have already finished its preliminary idle check.
+        active.stopping = true;
+        assert!(matches!(active.begin_dream(&stop), Err(DreamError::Busy)));
+        assert!(active.dreaming.is_none());
     }
 }

@@ -94,7 +94,7 @@ impl Engine {
 
     async fn is_quiet_for(&self, length: Duration) -> bool {
         let active = self.active().await;
-        active.working.is_empty() && active.stirred.elapsed() >= length
+        !active.stopping && active.working.is_empty() && active.stirred.elapsed() >= length
     }
 
     async fn heard_until(&self) -> Result<i64, StoreError> {
@@ -124,18 +124,7 @@ impl Engine {
         let (Some(dreamer), Some(memories)) = (&self.shared.parts.dreamer, self.memories()) else {
             return Err(DreamError::Off);
         };
-        let woken = {
-            let mut active = self.active().await;
-            if active.dreaming.is_some() {
-                return Err(DreamError::Already);
-            }
-            if active.stopping || !active.working.is_empty() {
-                return Err(DreamError::Busy);
-            }
-            let woken = self.shared.stop.child_token();
-            active.dreaming = Some(woken.clone());
-            woken
-        };
+        let woken = self.active().await.begin_dream(&self.shared.stop)?;
         let mut report = DreamReport::default();
         let mut ended = Ok(());
         for _ in 0..MAX_PARTS {
@@ -154,7 +143,7 @@ impl Engine {
                 }
             }
         }
-        self.active().await.dreaming = None;
+        self.active().await.end_dream();
         // What was done before it ended is still news.
         if report == DreamReport::default() {
             ended?;
@@ -230,6 +219,21 @@ impl Engine {
 }
 
 impl super::Active {
+    pub(super) fn begin_dream(
+        &mut self,
+        stop: &CancellationToken,
+    ) -> Result<CancellationToken, DreamError> {
+        if self.dreaming.is_some() {
+            return Err(DreamError::Already);
+        }
+        if self.stopping || !self.working.is_empty() {
+            return Err(DreamError::Busy);
+        }
+        let woken = stop.child_token();
+        self.dreaming = Some(woken.clone());
+        Ok(woken)
+    }
+
     /// Somebody talks, so whatever was dreamt of is gone.
     pub(super) fn wake_up(&mut self) {
         self.stirred = Instant::now();
