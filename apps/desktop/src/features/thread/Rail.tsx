@@ -1,4 +1,5 @@
-import { moodOf } from "../../lib/mood";
+import { poseFor } from "../../lib/companion";
+import type { Mood } from "../../lib/mood";
 import { useTheme } from "../../lib/theme";
 import type { TurnView } from "../../protocol/TurnView";
 import type { Moment } from "../../state/reduce";
@@ -36,12 +37,12 @@ export function Rail({ moment: { current, branches } }: { moment: Moment }) {
   );
 }
 
-/** The character stands beside the newest answer. */
-export function Now({ turn }: { turn: TurnView }) {
+/** The character stands beside the answer in progress, then the newest one. */
+export function Now({ mood }: { mood: Mood }) {
   const character = useTheme((state) => state.character);
   return (
     <span className="rail-now">
-      <Sprite character={character} action={moodOf(turn.status)} height={44} />
+      <Sprite character={character} action={poseFor(character.actions, mood)} height={44} />
     </span>
   );
 }

@@ -4,10 +4,19 @@
 mod icon;
 mod sheet;
 
-use std::{collections::BTreeMap, fs, io, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Cursor},
+    path::PathBuf,
+};
 
+use image::ImageReader;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+#[cfg(test)]
+pub(crate) use sheet::sample_picture;
 
 pub const BUILT_IN: &str = "loki";
 const FOLDER: &str = "themes";
@@ -19,14 +28,14 @@ const APPEARANCE_MARK: &str = "{appearance}";
 
 const CLASSIC: &str = "loki-classic";
 const CLASSIC_THEME: &str = include_str!("../../themes/classic/theme.json");
-const CLASSIC_SHEET: &[u8] = include_bytes!("../../themes/classic/sheet.png");
+const CLASSIC_SHEET: &[u8] = include_bytes!("../../themes/classic/sheet-complete.png");
 
 fn is_builtin(id: &str) -> bool {
     matches!(id, BUILT_IN | CLASSIC)
 }
 
 const LOKI: &str = include_str!("../../themes/loki/theme.json");
-const LOKI_SHEET: &[u8] = include_bytes!("../../themes/loki/sheet.png");
+const LOKI_SHEET: &[u8] = include_bytes!("../../themes/loki/sheet-complete.png");
 const DEFAULT_PROMPT: &str = include_str!("../../themes/avatar-prompt.md");
 
 pub const MAX_IMAGE_BYTES: u64 = 12 * 1024 * 1024;
@@ -70,8 +79,7 @@ pub struct Palette {
 pub struct Avatar {
     pub image: String,
     pub frame: Frame,
-    /// `idle` is required. The app also looks for thinking, talking, working,
-    /// asking, happy and sad; any other name can be asked for by the model.
+    /// Only `idle` is required. Older sheets and custom themes can have fewer actions.
     pub actions: BTreeMap<String, Action>,
 }
 
@@ -121,9 +129,32 @@ fn built_in_manifest() -> Manifest {
     serde_json::from_str(LOKI).expect("checked by a test")
 }
 
-/// The timing that fits every sheet made with the prompt, which fixes the rows.
-pub fn sheet_timing() -> Avatar {
-    built_in_manifest().avatar.expect("checked by a test")
+fn dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
+    let reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|error| format!("無法讀取角色圖：{error}"))?;
+    reader
+        .into_dimensions()
+        .map_err(|error| format!("無法讀取角色圖：{error}"))
+}
+
+/// Previews and saved drafts use the same timing. Only the cut image tells us
+/// which prompt was used, since a theme may supply its own older template.
+pub fn sheet_timing(png: &[u8]) -> Result<Avatar, String> {
+    let (width, height) = dimensions(png)?;
+    if width != sheet::COLUMNS * sheet::WIDTH
+        || ![
+            sheet::LEGACY_ROWS * sheet::HEIGHT,
+            sheet::ROWS * sheet::HEIGHT,
+        ]
+        .contains(&height)
+    {
+        return Err("切好的角色圖需要 4 欄，每個動作一排，共 7 排或 16 排".into());
+    }
+    let mut avatar = built_in_manifest().avatar.expect("checked by a test");
+    avatar.image = SHEET.to_owned();
+    avatar.fit(width, height)?;
+    Ok(avatar)
 }
 
 /// The whole text for an image model.
@@ -143,7 +174,21 @@ pub fn cut_sheet(picture: &[u8]) -> Result<Vec<u8>, String> {
     if picture.len() as u64 > MAX_IMAGE_BYTES {
         return Err("圖片超過 12 MB".into());
     }
-    sheet::cut(picture)
+    let png = sheet::cut(picture)?;
+    if png.len() as u64 > MAX_IMAGE_BYTES {
+        return Err("切好的角色圖超過 12 MB，請減少紋理或簡化配色".into());
+    }
+    Ok(png)
+}
+
+/// A fresh Codex drawing always uses the current prompt. Only imports and
+/// existing drafts may intentionally contain the old seven actions.
+pub fn cut_generated_sheet(picture: &[u8]) -> Result<Vec<u8>, String> {
+    let png = cut_sheet(picture)?;
+    if dimensions(&png)?.1 != sheet::HEIGHT * sheet::ROWS {
+        return Err("Codex 畫出的動作不齊全，請重新產生 8 欄 8 排的角色圖".into());
+    }
+    Ok(png)
 }
 
 fn unsaved(error: &io::Error) -> String {
@@ -202,6 +247,19 @@ impl Manifest {
 }
 
 impl Avatar {
+    /// A custom theme may have a different frame size or only some actions.
+    /// Keep its own names and timing, but never play outside the actual image.
+    fn fit(&mut self, width: u32, height: u32) -> Result<(), String> {
+        let columns = width / self.frame.width;
+        let rows = height / self.frame.height;
+        self.actions
+            .retain(|_, action| action.frames <= columns && action.row < rows);
+        if !self.actions.contains_key("idle") {
+            return Err("角色圖缺少待機動作".into());
+        }
+        Ok(())
+    }
+
     fn check(&self) -> Result<(), String> {
         let side = 1..=MAX_SIDE;
         let fits = side.contains(&self.frame.width) && side.contains(&self.frame.height);
@@ -295,7 +353,7 @@ impl Themes {
                 CLASSIC_SHEET.to_vec(),
             ));
         }
-        let Some(avatar) = self.manifest(id)?.avatar.filter(|_| id != BUILT_IN) else {
+        let Some(mut avatar) = self.manifest(id)?.avatar.filter(|_| id != BUILT_IN) else {
             let avatar = built_in_manifest().avatar.ok_or("沒有角色圖")?;
             return Ok((avatar, LOKI_SHEET.to_vec()));
         };
@@ -305,6 +363,8 @@ impl Themes {
             return Err("角色圖超過 12 MB".into());
         }
         let bytes = fs::read(&path).map_err(|error| format!("讀不到角色圖：{error}"))?;
+        let (width, height) = dimensions(&bytes)?;
+        avatar.fit(width, height)?;
         Ok((avatar, bytes))
     }
 
@@ -362,8 +422,8 @@ impl Themes {
 
     fn give_sheet(&self, id: &str, png: &[u8]) -> Result<Theme, String> {
         let manifest = self.manifest(id)?;
-        fs::write(self.path(id)?.join(SHEET), png).map_err(|error| unsaved(&error))?;
-        let timing = sheet_timing();
+        let timing = sheet_timing(png)?;
+        fs::write(self.path(id)?.join(&timing.image), png).map_err(|error| unsaved(&error))?;
         self.make_icon(id, &timing, png)?;
         let avatar = Some(timing);
         self.write(id, &Manifest { avatar, ..manifest })?;
@@ -411,6 +471,25 @@ impl Themes {
 mod tests {
     use super::*;
 
+    const ACTIONS: [&str; 16] = [
+        "idle",
+        "thinking",
+        "talking",
+        "working",
+        "asking",
+        "happy",
+        "sad",
+        "walk",
+        "tool",
+        "listening",
+        "mischievous",
+        "amused",
+        "annoyed",
+        "confused",
+        "worried",
+        "tired",
+    ];
+
     fn draft(id: Option<&str>, name: &str) -> Draft {
         Draft {
             id: id.map(str::to_owned),
@@ -420,6 +499,119 @@ mod tests {
             personality: "Your name is Bolt.".into(),
             colors: built_in_manifest().colors,
         }
+    }
+
+    #[test]
+    fn prompt_pairs_match_both_built_in_atlases() {
+        let prompt = drawing_prompt("  一隻松鼠  ").unwrap();
+        assert!(prompt.contains("Character: 一隻松鼠."));
+        assert!(prompt.contains("8 columns and 8 rows"));
+        assert!(prompt.contains("2048x2048"));
+        assert!(prompt.contains("walk, face RIGHT"));
+        assert!(prompt.contains("tool, type on a tiny laptop"));
+        let lines: Vec<_> = prompt
+            .lines()
+            .filter(|line| line.starts_with("Row "))
+            .collect();
+        assert_eq!(lines.len(), 8);
+        for (index, pair) in ACTIONS.chunks_exact(2).enumerate() {
+            let (left, right) = lines[index].split_once(" Right ").unwrap();
+            assert!(left.starts_with(&format!("Row {} — Left {},", index + 1, pair[0])));
+            assert!(right.starts_with(&format!("{},", pair[1])));
+        }
+
+        let folder = tempfile::tempdir().unwrap();
+        let themes = Themes::new(folder.path());
+        for id in [BUILT_IN, CLASSIC] {
+            let (avatar, png) = themes.avatar(id).unwrap();
+            assert_eq!(avatar.image, "sheet-complete.png");
+            assert_eq!(avatar.frame.width, sheet::WIDTH);
+            assert_eq!(avatar.frame.height, sheet::HEIGHT);
+            assert_eq!(
+                dimensions(&png).unwrap(),
+                (sheet::WIDTH * sheet::COLUMNS, sheet::HEIGHT * sheet::ROWS)
+            );
+            assert_eq!(avatar.actions.len(), ACTIONS.len());
+            for (row, name) in ACTIONS.iter().enumerate() {
+                let action = avatar.actions[*name];
+                assert_eq!((action.row, action.frames), (row as u32, 4), "{id} {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_drawing_cannot_silently_drop_nine_actions() {
+        let raw = sample_picture(4, 7, None);
+        assert!(cut_generated_sheet(&raw).unwrap_err().contains("8 欄 8 排"));
+    }
+
+    #[test]
+    fn imports_and_drafts_follow_the_image_even_with_an_old_prompt() {
+        let folder = tempfile::tempdir().unwrap();
+        let themes = Themes::new(folder.path());
+        let made = themes.save(draft(None, "Bolt")).unwrap();
+        let path = themes.path(&made.id).unwrap();
+        fs::write(
+            path.join(PROMPT),
+            "4 columns and 7 rows. Character: {appearance}.",
+        )
+        .unwrap();
+        let built_in = built_in_manifest().avatar.unwrap();
+
+        for (columns, rows, actions) in [(4, 7, 7), (8, 8, 16)] {
+            let raw = sample_picture(columns, rows, None);
+            let imported = themes.import_sheet(&made.id, &raw).unwrap();
+            assert_eq!(
+                imported.avatar_prompt,
+                "4 columns and 7 rows. Character: a tin robot."
+            );
+            let (avatar, png) = themes.avatar(&made.id).unwrap();
+            assert_eq!(avatar.image, "sheet.png");
+            assert_eq!(imported.manifest.avatar.as_ref(), Some(&avatar));
+            assert_eq!(dimensions(&png).unwrap(), (1536, 410 * actions as u32));
+            assert_eq!(avatar, sheet_timing(&png).unwrap());
+            assert_eq!(avatar.actions.len(), actions);
+            for &name in &ACTIONS[..actions] {
+                assert_eq!(avatar.actions[name], built_in.actions[name]);
+            }
+            let copy = themes
+                .with_character(imported, "Nut".into(), "一隻松鼠".into(), &png)
+                .unwrap();
+            assert_eq!(copy.manifest.avatar.as_ref(), Some(&avatar));
+            assert!(themes.give_sheet(&made.id, &raw).is_err());
+            assert_eq!(themes.avatar(&made.id).unwrap(), (avatar, png));
+        }
+    }
+
+    #[test]
+    fn loading_a_custom_atlas_keeps_its_own_timing_and_skips_missing_rows() {
+        let folder = tempfile::tempdir().unwrap();
+        let themes = Themes::new(folder.path());
+        let made = themes.save(draft(None, "Bolt")).unwrap();
+        let mut avatar = built_in_manifest().avatar.unwrap();
+        avatar.image = "custom.png".into();
+        avatar.frame = Frame {
+            width: 48,
+            height: 48,
+        };
+        let wave = Action {
+            row: 1,
+            frames: 2,
+            fps: 3.5,
+            repeats: false,
+        };
+        avatar.actions.insert("wave".into(), wave);
+        let path = themes.path(&made.id).unwrap().join(&avatar.image);
+        fs::write(path, sample_picture(4, 7, None)).unwrap();
+        let manifest = Manifest {
+            avatar: Some(avatar),
+            ..made.manifest
+        };
+        themes.write(&made.id, &manifest).unwrap();
+        let (loaded, _) = themes.avatar(&made.id).unwrap();
+        assert_eq!(loaded.actions["wave"], wave);
+        assert_eq!(loaded.actions.len(), 8);
+        assert!(!loaded.actions.contains_key("walk"));
     }
 
     #[test]

@@ -1,9 +1,12 @@
 use std::{os::unix::fs::PermissionsExt, path::PathBuf};
 
-use image::{ImageFormat, Rgba, RgbaImage};
-
 use super::*;
-use crate::theme::{BUILT_IN, Themes};
+use crate::theme::{Avatar, BUILT_IN, Themes, sample_picture};
+
+fn preview(easel: &Easel) -> Avatar {
+    let character = serde_json::to_value(easel.character().unwrap()).unwrap();
+    serde_json::from_value(character).unwrap()
+}
 
 /// A shell script in the place of Codex, with a picture beside it to "draw".
 struct Fake {
@@ -15,17 +18,7 @@ impl Fake {
         let fake = Self {
             folder: tempfile::tempdir().unwrap(),
         };
-        // One blob per cell on magenta.
-        RgbaImage::from_fn(400, 840, |x, y| {
-            let (dx, dy) = ((x % 100) as i32 - 50, (y % 120) as i32 - 60);
-            if dx * dx + dy * dy < 900 {
-                Rgba([20, 20, 30, 255])
-            } else {
-                Rgba([255, 0, 255, 255])
-            }
-        })
-        .save_with_format(fake.at("drawn.png"), ImageFormat::Png)
-        .unwrap();
+        fs::write(fake.at("drawn.png"), sample_picture(8, 8, None)).unwrap();
         let here = fake.folder.path().display();
         fs::write(
             fake.at("codex"),
@@ -115,6 +108,8 @@ async fn draws_in_its_own_folder_and_becomes_a_theme() {
     assert_eq!((view.state, view.problem), (PetState::Done, None));
 
     let task = fake.read("task");
+    assert!(task.contains("8 columns and 8 rows"));
+    assert!(task.contains("2048x2048"));
     assert!(task.contains("Character: a \"tin\" robot; $(touch hacked)."));
     let args = fake.read("args");
     assert!(args.starts_with("exec ") && args.trim_end().ends_with(" -"));
@@ -127,15 +122,33 @@ async fn draws_in_its_own_folder_and_becomes_a_theme() {
     let data = tempfile::tempdir().unwrap();
     let themes = Themes::new(data.path());
     let sheet = easel.sheet().unwrap();
+    let avatar = preview(&easel);
+    assert_eq!(avatar.actions.len(), 16);
+    assert_eq!(avatar.actions["walk"].row, 7);
+    assert_eq!(avatar.actions["tool"].row, 8);
+    assert_eq!(avatar.actions["tired"].row, 15);
     let base = themes.get(BUILT_IN).unwrap();
     let made = themes
         .with_character(base, "Bolt".into(), "a tin robot".into(), &sheet)
         .unwrap();
     assert!(!made.built_in);
     assert_eq!(made.manifest.name, "Bolt");
-    assert_eq!(themes.avatar(&made.id).unwrap().1, *sheet);
+    let (saved, picture) = themes.avatar(&made.id).unwrap();
+    assert_eq!(saved, avatar);
+    assert_eq!(picture, *sheet);
     easel.clear().await;
     assert_eq!(easel.view().state, PetState::Idle);
+}
+
+#[test]
+fn a_manual_legacy_draft_only_previews_the_seven_rows_it_has() {
+    let easel = Easel::default();
+    easel.put(cut_sheet(&sample_picture(4, 7, None)).unwrap());
+    let avatar = preview(&easel);
+    assert_eq!(avatar.actions.len(), 7);
+    assert_eq!(avatar.actions["sad"].row, 6);
+    assert!(!avatar.actions.contains_key("walk"));
+    assert!(!avatar.actions.contains_key("tool"));
 }
 
 #[tokio::test]

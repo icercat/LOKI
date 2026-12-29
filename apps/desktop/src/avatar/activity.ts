@@ -8,6 +8,8 @@ import { isFinished } from "../state/reduce";
 /** What the character knows: the newest turn anywhere, and a gesture to make. */
 export interface Activity {
   turn: TurnView | null;
+  /** A tool can finish before the model announces its next phase. */
+  toolFinished?: boolean;
   /** Counts up, so the same gesture twice in a row plays twice. */
   gesture: { action: string; count: number } | null;
   /** What it did while nobody talked, until somebody does or has read it. */
@@ -30,8 +32,10 @@ export function follow(state: Activity, message: ServerMessage): Activity {
       const isOther = known !== null && known.id !== turn.id;
       if (isOther && !isFinished(known.status) && turn.status === "queued") return state;
       if (isOther && isFinished(turn.status)) return state;
+      // A late queue update or a replay must not restart a finished tool.
+      if (known && !isOther && (isFinished(known.status) || turn.status === "queued")) return state;
       const text = isFinished(turn.status) || isOther ? turn.reply_text : known?.reply_text;
-      return { ...state, dream: null, turn: { ...turn, reply_text: text ?? turn.reply_text } };
+      return { ...state, dream: null, toolFinished: false, turn: { ...turn, reply_text: text ?? turn.reply_text } };
     }
     case "turn.delta": {
       const { turn } = state;
@@ -40,7 +44,14 @@ export function follow(state: Activity, message: ServerMessage): Activity {
       if (offset !== turn.reply_text.length) return state;
       return { ...state, turn: { ...turn, reply_text: turn.reply_text + text } };
     }
+    case "resync":
+      // Activity observers don't get a snapshot to repair a missed ending.
+      return state.turn && !isFinished(state.turn.status) ? { ...state, turn: null } : state;
+    case "avatar.tool_finished":
+      return state.turn?.id === message.data.turn_id && state.turn.status === "running_tool"
+        ? { ...state, toolFinished: true } : state;
     case "avatar.play":
+      if (message.data.action === "tool") return state;
       return {
         ...state,
         gesture: { action: message.data.action, count: (state.gesture?.count ?? 0) + 1 },
@@ -54,7 +65,11 @@ export function follow(state: Activity, message: ServerMessage): Activity {
   }
 }
 
-export const mood = ({ turn }: Activity): Mood => moodOf(turn?.status);
+export const mood = ({ turn, toolFinished }: Activity): Mood => {
+  if (turn?.pending && !isFinished(turn.status)) return "asking";
+  if (turn?.status === "running_tool" && toolFinished) return "thinking";
+  return moodOf(turn?.status);
+};
 
 const BUBBLE_CHARS = 80;
 

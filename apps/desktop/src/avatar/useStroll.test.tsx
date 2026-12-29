@@ -8,6 +8,7 @@ const { anywhere, useStroll } = await import("./useStroll");
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 beforeEach(() => {
+  vi.clearAllMocks();
   vi.useFakeTimers();
   // Rests of the same length every time.
   vi.spyOn(Math, "random").mockReturnValue(0.5);
@@ -38,6 +39,20 @@ it("lands after a fall", async () => {
   expect(result.current?.gait).toBe("land");
   await wait(320);
   expect(result.current).toBeNull();
+});
+
+it("cancels the current route when the screen limit changes and resumes after a rest", async () => {
+  platform.walkAvatar.mockResolvedValue({ gait: "walk", direction: 1, ms: 30_000 });
+  const { result, rerender } = renderHook(({ locked }) => useStroll(true, locked), {
+    initialProps: { locked: false },
+  });
+  await wait(4_000);
+  expect(result.current?.gait).toBe("walk");
+  rerender({ locked: true });
+  expect(platform.haltAvatar).toHaveBeenCalledOnce();
+  expect(result.current).toBeNull();
+  await wait(4_000);
+  expect(platform.walkAvatar).toHaveBeenCalledTimes(2);
 });
 
 it("stops at once when it is wanted, even if it was about to set off", async () => {

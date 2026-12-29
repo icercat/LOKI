@@ -1,10 +1,11 @@
-import { audioOutput, useAudio } from "../../state/audioOptions";
+import { useAudio } from "../../state/audioOptions";
+import { ReadingLanguage, VoiceSamples } from "./ReadingLanguage";
 import { DeviceAudio } from "./DeviceAudio";
-import { useEffect, useRef, useState } from "react";
-import { applyVoice, previewLocalVoice, type VoiceSettings } from "../../lib/platform";
+import { useEffect, useState } from "react";
+import { applyVoice, type VoiceSettings } from "../../lib/platform";
 import { useHelpers } from "../../state/helpers";
 import { useTheme } from "../../lib/theme";
-import { localVoiceChanged, setAutomatic, soundOf, stopReading, useSpeech } from "../../state/speech";
+import { localVoiceChanged, setAutomatic, stopReading, useSpeech } from "../../state/speech";
 import { CopyButton } from "../../ui/CopyButton";
 import { Segments } from "../../ui/Segments";
 import { ApplyRow } from "./ApplyRow";
@@ -56,10 +57,6 @@ export function VoiceSection({ saved, onSaved }: Props) {
   const [words, setWords] = useState(active.voice ?? "");
   const [denoise, setDenoise] = useState<NonNullable<VoiceSettings["denoise"]>>(active.denoise ?? "balanced");
   const [previewing, setPreviewing] = useState(false);
-  const [previewError, setPreviewError] = useState("");
-  /** Ends the preview that is playing. */
-  const stopPlaying = useRef(() => {});
-  const attempt = useRef(0);
   const configurable = kind === "built_in" || kind === "llama_cpp";
   const custom = words.trim();
   const valid = Array.from(custom).length <= 200 && !/[\r\n]/.test(custom);
@@ -74,49 +71,6 @@ export function VoiceSection({ saved, onSaved }: Props) {
   useEffect(() => {
     setDenoise(active.denoise ?? "balanced");
   }, [active.kind, active.base_url, active.voice, active.denoise]);
-  useEffect(() => {
-    setPreviewError("");
-    setPreviewing(false);
-    return () => {
-      attempt.current++;
-      stopPlaying.current();
-    };
-  }, [kind, url, words, voice, denoise]);
-
-  const preview = async () => {
-    const id = ++attempt.current;
-    if (previewing) {
-      stopPlaying.current();
-      setPreviewing(false);
-      return;
-    }
-    stopReading();
-    setPreviewError("");
-    setPreviewing(true);
-    const finish = (problem = "") => {
-      if (id !== attempt.current) return;
-      stopPlaying.current();
-      setPreviewError(problem);
-      setPreviewing(false);
-    };
-    try {
-      const sound = await previewLocalVoice(change);
-      if (id !== attempt.current) return;
-      const address = URL.createObjectURL(soundOf(sound));
-      const audio = new Audio(address);
-      stopPlaying.current = () => {
-        audio.pause();
-        URL.revokeObjectURL(address);
-        stopPlaying.current = () => {};
-      };
-      audio.onended = () => finish();
-      audioOutput(audio)
-        .then(() => id === attempt.current ? audio.play() : undefined)
-        .catch(() => finish("無法播放試聽音訊"));
-    } catch (error) {
-      finish(String(error));
-    }
-  };
   const isOther = saved.kind === OTHER.value;
 
   return (
@@ -132,6 +86,7 @@ export function VoiceSection({ saved, onSaved }: Props) {
         value={kind}
         onChange={(next: VoiceSettings["kind"]) => setKind(next)}
       />
+      <ReadingLanguage />
       <form
         className="settings-form"
         onSubmit={(event) => {
@@ -194,15 +149,12 @@ export function VoiceSection({ saved, onSaved }: Props) {
             <span className="field-note">{custom ? "自訂聲音會取代主題描述，清空即可恢復。" : "目前跟隨主題，可直接輸入新的聲音描述。"}
               {Array.from(custom).length} / 200</span>
             {!valid && <span className="settings-error" role="alert">請使用單行文字，最多 200 個字。</span>}
-            <div className="settings-actions">
-              <button type="button" className="button button-small" disabled={isApplying || !ready ||
-                (kind === "built_in" && !isInstalled && active.kind !== kind)} onClick={() => void preview()}>
-                {previewing ? "停止試聽" : "試聽聲音"}
-              </button>
-            </div>
-            {previewError && <p role="alert" className="settings-error">{previewError}</p>}
           </div>
         )}
+        <VoiceSamples change={system ? undefined : change} themeVoice={voice} onPlaying={setPreviewing}
+          disabled={isApplying || (!system && (!ready || kind === "off" ||
+            (kind === "built_in" && !isInstalled && active.kind !== kind) ||
+            (kind === "openai_compatible" && (active.kind !== kind || change.base_url !== active.base_url))))} />
         {(kind !== "built_in" || isInstalled || active.kind === kind) && (
           <ApplyRow
             isReady={ready && !previewing}

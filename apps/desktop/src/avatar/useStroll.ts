@@ -19,8 +19,9 @@ export function anywhere(random = Math.random): number {
 }
 
 /** Goes for a walk now and then while `isFree`, and stops at once when not. */
-export function useStroll(isFree: boolean): Step {
+export function useStroll(isFree: boolean, singleScreen = true): Step {
   const [step, setStep] = useState<Step>(null);
+  // A new range cancels the native walk. Reset its animation as well.
   useEffect(() => {
     if (!isFree || prefersStill()) return;
     let isOver = false;
@@ -55,6 +56,6 @@ export function useStroll(isFree: boolean): Step {
       setStep(null);
       void haltAvatar().catch(console.error);
     };
-  }, [isFree]);
+  }, [isFree, singleScreen]);
   return step;
 }

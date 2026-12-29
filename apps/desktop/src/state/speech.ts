@@ -1,14 +1,14 @@
-import { expressionOf, type CompanionEvent } from "../lib/companion";
-import { audioOutput, deviceVoiceList, useAudio } from "./audioOptions";
+import { announceCharacter, expressionOf, type CompanionEvent, type Expression } from "../lib/companion";
+import { audioOutput, deviceVoiceList, type SpeechLanguage, useAudio } from "./audioOptions";
 import { create } from "zustand";
 import { plainText } from "../genui/parse";
 import { isDesktop, loadSettings, noteUsage, onLooked, speakLocal, type VoiceSettings } from "../lib/platform";
 import { cutSentences } from "../lib/sentences";
 import type { TurnView } from "../protocol/TurnView";
 import { isFinished } from "./reduce";
-import { notify, useLoki } from "./store";
-import { isViewerScript } from "./viewerQuestions";
-import { wakeReplies } from "../lib/wakeReplies";
+import { japaneseSpeech, notify, useLoki } from "./store";
+import { isViewerScript, japaneseViewerAnswer } from "./viewerQuestions";
+import { japaneseWakeReplies, wakeReplies } from "../lib/wakeReplies";
 
 /** In place of a turn, for a remark about the screen. */
 const REMARK = "remark";
@@ -39,6 +39,8 @@ export function localVoiceChanged(voice: VoiceSettings): void {
 
 interface Reading {
   turnId: string;
+  language: SpeechLanguage;
+  expression?: Expression;
   next: number;
   /** Sentences are fetched one at a time, in order, ahead of the playing. */
   fetched: Promise<unknown>;
@@ -63,11 +65,13 @@ export function stopReading(): void {
 }
 
 /** A browser tab uses only voices the operating system marks as local. */
-function browserVoice(): SpeechSynthesisVoice | undefined {
+function browserVoice(language: SpeechLanguage = useAudio.getState().language): SpeechSynthesisVoice | undefined {
   if (!window.speechSynthesis) return undefined;
-  const voices = deviceVoiceList();
-  return voices.find((v) => v.voiceURI === useAudio.getState().voice) ?? voices.find((voice) => /^zh[-_]TW/i.test(voice.lang)) ??
-    voices.find((voice) => /^zh/i.test(voice.lang)) ?? voices[0];
+  const voices = deviceVoiceList(language);
+  const audio = useAudio.getState();
+  const preferred = language === "ja" ? audio.japaneseVoice : audio.voice;
+  return voices.find(v => v.voiceURI === preferred) ??
+    voices.find(v => /^(zh[-_]TW|ja[-_]JP)$/i.test(v.lang)) ?? voices[0];
 }
 
 /** To be played from a blob address, the only kind the app's own policy allows. */
@@ -79,9 +83,11 @@ export function soundOf({ audio, media_type }: { audio: string; media_type: stri
 const clips = new Map<string, Blob>();
 export const synthesisMs: number[] = [];
 useAudio.subscribe((next, before) => {
-  if (next.system === before.system && next.voice === before.voice) return;
+  if (next.system === before.system && next.voice === before.voice &&
+      next.japaneseVoice === before.japaneseVoice && next.language === before.language) return;
   stopReading();
-  useSpeech.setState({ canSpeak: next.system || !!useSpeech.getState().voice && useSpeech.getState().voice?.kind !== "off" });
+  const voice = useSpeech.getState().voice;
+  useSpeech.setState({ canSpeak: isDesktop ? next.system || (!!voice && voice.kind !== "off") : !!browserVoice() });
 });
 
 function systemPhrase(text: string, voice = browserVoice()): SpeechSynthesisUtterance {
@@ -94,6 +100,13 @@ function systemPhrase(text: string, voice = browserVoice()): SpeechSynthesisUtte
   phrase.volume = volume;
   phrase.pitch = Math.min(2, pitch * (mood === "emphatic" ? 1.15 : mood === "calm" ? 0.9 : 1));
   return phrase;
+}
+
+export function systemSample(language: SpeechLanguage): SpeechSynthesisUtterance {
+  const voice = browserVoice(language);
+  if (!voice) throw new Error(language === "ja" ? "找不到本機日文語音" : "找不到本機中文語音");
+  return systemPhrase(language === "ja" ? "やっほー、ロキだよ。今日は何の話をしようか？" :
+    "嗨，我是洛基。今天想跟我聊點什麼呢？", voice);
 }
 
 async function fetchSpeech(text: string): Promise<Blob | SpeechSynthesisUtterance> {
@@ -192,7 +205,8 @@ async function play(current: Reading, sound: Blob | SpeechSynthesisUtterance, te
   }
 }
 
-function say(current: Reading, sentence: string): void {
+function say(current: Reading, sentence: string, caption = sentence): void {
+  current.expression = expressionOf(caption);
   const sound = current.fetched.then(() =>
     current.isStopped ? null : fetchSpeech(sentence),
   );
@@ -201,7 +215,7 @@ function say(current: Reading, sentence: string): void {
   sound.catch(() => undefined);
   current.played = current.played.then(async () => {
     const ready = await sound;
-    if (ready && !current.isStopped) await play(current, ready, sentence);
+    if (ready && !current.isStopped) await play(current, ready, caption);
   });
   current.played.catch(() => {
     if (current.isStopped) return;
@@ -211,9 +225,41 @@ function say(current: Reading, sentence: string): void {
   });
 }
 
+/** Wait until the model has finished its normal reply. Batch short phrases
+ * so that the same model can translate a joke and its punchline together. */
+async function inJapanese(current: Reading, sentences: string[]): Promise<void> {
+  try {
+    for (let i = 0; i < sentences.length && !current.isStopped;) {
+      let caption = sentences[i++]!;
+      while (i < sentences.length && caption.length + sentences[i]!.length < 480) {
+        caption += " " + sentences[i++]!;
+      }
+      const translated = /[\p{L}]/u.test(caption) ? await japaneseSpeech(caption) : caption;
+      if (current.isStopped) return;
+      const parts = cutSentences(plainText(translated), 0, true).sentences;
+      if (!parts.length) throw new Error("empty speech");
+      for (const part of parts) say(current, part, caption);
+      // Synthesis errors are already reported by the playback chain.
+      await current.fetched.catch(() => undefined);
+    }
+    finishAfter(current);
+  } catch {
+    if (current.isStopped) return;
+    stopReading();
+    notify("日文朗讀失敗。請確認主機已更新、聊天模型可用，或切回中文。");
+  }
+}
+
 function feed(current: Reading, turn: TurnView): void {
   if (current.isWhole) return;
   const isDone = isFinished(turn.status);
+  if (current.language === "ja") {
+    if (!isDone) return;
+    if (turn.status !== "completed") return stopReading();
+    current.isWhole = true;
+    void inJapanese(current, cutSentences(plainText(turn.reply_text), 0, true).sentences);
+    return;
+  }
   const { sentences, next } = cutSentences(plainText(turn.reply_text, !isDone), current.next, isDone);
   current.next = next;
   for (const sentence of sentences) say(current, sentence);
@@ -226,6 +272,7 @@ function begin(turnId: string): Reading {
   stopReading();
   const begun: Reading = {
     turnId,
+    language: useAudio.getState().language,
     next: 0,
     fetched: Promise.resolve(),
     played: Promise.resolve(),
@@ -244,17 +291,33 @@ export function readTurn(turn: TurnView): void {
 
 function finishAfter(current: Reading): void {
   const finish = () => {
-    if (reading === current) stopReading();
+    if (reading !== current) return;
+    stopReading();
+    // One gesture after the final phrase, based on the visible words. Do
+    // not interrupt lip sync, or carry a cancelled phrase into the next reply.
+    const emotion = current.expression;
+    if (isDesktop && emotion && emotion !== "neutral" && emotion !== "thinking") {
+      announceCharacter({ type: "avatar.expression", emotion });
+    }
   };
   current.played.then(finish, () => undefined);
 }
 
 /** Something said without being asked never talks over a reply. */
-function readRemark(text: string): void {
+function readRemark(text: string, fixedJapanese?: string): void {
   if (reading) return;
   const current = begin(REMARK);
   current.isWhole = true;
-  for (const sentence of cutSentences(plainText(text), 0, true).sentences) say(current, sentence);
+  const { sentences } = cutSentences(plainText(text), 0, true);
+  if (current.language === "ja") {
+    if (!fixedJapanese) {
+      void inJapanese(current, sentences);
+      return;
+    }
+    say(current, fixedJapanese, text);
+  } else {
+    for (const sentence of sentences) say(current, sentence);
+  }
   finishAfter(current);
 }
 
@@ -262,16 +325,18 @@ function readRemark(text: string): void {
  * again at the speech boundary. No viewer text is accepted for synthesis. */
 export function readViewerAnswer(answer: string): void {
   const { canSpeak, voice } = useSpeech.getState();
-  if (isViewerScript(answer) && canSpeak && (useAudio.getState().system || voice?.kind === "built_in")) {
-    readRemark(answer);
+  const fixed = japaneseViewerAnswer(answer);
+  if (fixed && isViewerScript(answer) && canSpeak && (useAudio.getState().system || voice?.kind === "built_in")) {
+    readRemark(answer, fixed);
   }
 }
 
 /** Only a completed local acknowledgement can start a follow-up recording. */
 export async function acknowledgeWake(index: number, tone: () => void): Promise<boolean> {
-  const text = wakeReplies[index];
-  const { wakeFeedback, system, volume, voice } = useAudio.getState();
-  if (!text || reading) return false;
+  const { wakeFeedback, system, volume, language } = useAudio.getState();
+  const caption = wakeReplies[index];
+  const text = language === "ja" ? japaneseWakeReplies[index] : caption;
+  if (!caption || !text || reading) return false;
   if (!volume || wakeFeedback === "silent") return true;
   const signal = () => {
     tone();
@@ -281,8 +346,7 @@ export async function acknowledgeWake(index: number, tone: () => void): Promise<
   const character = wakeFeedback === "character" && !system && useSpeech.getState().voice?.kind === "built_in";
   let phrase: SpeechSynthesisUtterance | undefined;
   if (!character) {
-    const local = deviceVoiceList().filter(v => /^(zh|cmn)(-|_|$)/i.test(v.lang));
-    const speaker = local.find(v => v.voiceURI === voice) ?? local.find(v => /^zh-TW/i.test(v.lang)) ?? local[0];
+    const speaker = browserVoice(language);
     if (!speaker || typeof SpeechSynthesisUtterance === "undefined") return signal();
     phrase = systemPhrase(text, speaker);
   }
@@ -294,7 +358,7 @@ export async function acknowledgeWake(index: number, tone: () => void): Promise<
     const playback = (async () => {
       const sound = phrase ?? await fetchSpeech(text);
       if (current.isStopped) return false;
-      await play(current, sound, text);
+      await play(current, sound, caption);
       return !current.isStopped;
     })();
     return await Promise.race([playback, new Promise<false>(resolve => {
@@ -308,6 +372,16 @@ export async function acknowledgeWake(index: number, tone: () => void): Promise<
   }
 }
 
+/** Main and Quick share device preferences. Only Main subscribes to remarks. */
+export async function refreshSpeaker(): Promise<void> {
+  try {
+    const voice = (await loadSettings()).voice;
+    if (JSON.stringify(voice) !== JSON.stringify(useSpeech.getState().voice)) localVoiceChanged(voice);
+  } catch (error) {
+    console.warn("Cannot read local speech settings", error);
+  }
+}
+
 export async function followRemarks(): Promise<void> {
   if (!isDesktop) {
     const refresh = () => useSpeech.setState({ canSpeak: !!browserVoice() });
@@ -315,11 +389,7 @@ export async function followRemarks(): Promise<void> {
     window.speechSynthesis?.addEventListener("voiceschanged", refresh);
     return;
   }
-  try {
-    localVoiceChanged((await loadSettings()).voice);
-  } catch (error) {
-    console.warn("Cannot read local speech settings", error);
-  }
+  await refreshSpeaker();
   await onLooked(({ outcome }) => {
     const canSpeak = useSpeech.getState().canSpeak && useSpeech.getState().automatic;
     if (outcome.kind === "said" && canSpeak) readRemark(outcome.text);
@@ -332,11 +402,18 @@ export function setAutomatic(automatic: boolean): void {
   if (!automatic) stopReading();
 }
 
+window.addEventListener("storage", ({ key, newValue }) => {
+  if (key !== READ_ALOUD) return;
+  useSpeech.setState({ automatic: newValue === "yes" });
+  if (newValue !== "yes") stopReading();
+});
+
 /** The reply that automatic reading has started, whatever became of it. */
 let begunId: string | null = null;
 
 /** Reads replies as they are written, to the device that asked. */
 useLoki.subscribe((state, before) => {
+  if (state.session !== before.session && reading?.language === "ja") stopReading();
   if (state.turns === before.turns) return;
   if (reading && reading.turnId !== REMARK) {
     const known = state.turns.find(({ id }) => id === reading?.turnId);
@@ -349,10 +426,16 @@ useLoki.subscribe((state, before) => {
   const isNew = turn.id !== before.turns.at(-1)?.id;
   if (isNew && !isFinished(turn.status) && turn.id !== reading?.turnId) stopReading();
   const isMine = turn.device === state.welcome?.device_name;
-  if (!useSpeech.getState().canSpeak || !isMine || turn.status !== "streaming") return;
+  const justCompleted = turn.status === "completed" && !isNew && !isFinished(before.turns.at(-1)!.status);
+  if (!useSpeech.getState().canSpeak || !isMine || (turn.status !== "streaming" && !justCompleted)) return;
   // Once per reply: after a failure, or when another one was picked by hand,
   // the next word must not start it again.
   if (turn.id === begunId) return;
   begunId = turn.id;
+  // Main and Quick can both have the same conversation open.
+  if (isDesktop && state.session) {
+    if (localStorage.getItem("loki.last-spoken-turn") === turn.id) return;
+    localStorage.setItem("loki.last-spoken-turn", turn.id);
+  }
   if (turn.id !== reading?.turnId) readTurn(turn);
 });

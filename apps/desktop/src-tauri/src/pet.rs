@@ -16,7 +16,9 @@ use tokio::{sync::Mutex, task::JoinHandle};
 use crate::{
     commands::{self, Character},
     shell::{Session, Shell},
-    theme::{MAX_IMAGE_BYTES, cut_sheet, drawing_prompt, plain_size, sheet_timing},
+    theme::{
+        MAX_IMAGE_BYTES, cut_generated_sheet, cut_sheet, drawing_prompt, plain_size, sheet_timing,
+    },
 };
 
 const PATIENCE: Duration = Duration::from_secs(600);
@@ -144,6 +146,11 @@ impl Easel {
             _ => Err("還沒有畫好的角色".into()),
         }
     }
+
+    fn character(&self) -> Result<Character, String> {
+        let sheet = self.sheet()?;
+        Character::new(sheet_timing(&sheet)?, &sheet)
+    }
 }
 
 const UNFINISHED: &str = "Codex 沒有畫完，請再試一次";
@@ -177,7 +184,7 @@ async fn draw(program: &CodexProgram, prompt: &str) -> Result<Vec<u8>, String> {
         return Err(why_it_ended(log.path()));
     }
     let picture = take_picture(&folder.path().join(PICTURE))?;
-    tokio::task::spawn_blocking(move || cut_sheet(&picture))
+    tokio::task::spawn_blocking(move || cut_generated_sheet(&picture))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -241,7 +248,7 @@ pub async fn pet_import(easel: State<'_, Easel>, request: Request<'_>) -> Result
 /// The finished character, ready to be shown.
 #[tauri::command]
 pub async fn pet_character(easel: State<'_, Easel>) -> Result<Character, String> {
-    Character::new(sheet_timing(), &easel.sheet()?)
+    easel.character()
 }
 
 /// Makes a theme of the finished character, like the one in use, and uses it.

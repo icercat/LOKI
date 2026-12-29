@@ -78,6 +78,7 @@ it("folds the steps of a finished reply and opens them in place", () => {
 });
 
 it("shows the newest steps while it works and folds them a moment after", () => {
+  useLoki.setState({ link: "online" });
   know(did(7, null));
   const { container, rerender } = render(<Deeds turn={turn({ status: "running_tool" })} />);
   expect(screen.getByRole("button", { name: "先前 3 步" })).toBeTruthy();
@@ -97,6 +98,32 @@ it("leaves a single step as it is, and says when it went wrong", () => {
   render(<Deeds turn={turn()} />);
   expect(lines()).toEqual(["讀 0.txt沒有成功"]);
   expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("keeps commands, URL credentials and full paths out of step text and tooltips", () => {
+  useLoki.setState({ link: "online" });
+  const calls = [
+    { name: "read_web_page", arguments: { url: "https://user:private-key@example.org/a?token=private-token" } },
+    { name: "read_file", arguments: { path: "/private-path/report.txt" } },
+    { name: "run_command", arguments: { command: "echo private-command" } },
+  ];
+  const steps = calls.flatMap((call, index): TraceStep[] => {
+    const call_id = String(index);
+    const seq = 2 * index;
+    const command = call.name === "run_command";
+    return [
+      { turn_id: "t1", seq, elapsed_ms: seq, detail: {
+        kind: "tool_requested", call: { ...call, call_id }, needs_approval: command,
+      } },
+      { turn_id: "t1", seq: seq + 1, elapsed_ms: seq + 1, detail: command
+        ? { kind: "tool_answered", call_id, answer: "once", device: "" }
+        : { kind: "tool_finished", call_id, outcome: "done", output: "" } },
+    ];
+  });
+  know(steps);
+  const { container } = render(<Deeds turn={turn({ status: "running_tool" })} />);
+  expect(lines()).toEqual(["讀 example.org", "讀 report.txt", "執行指令"]);
+  expect(container.innerHTML).not.toContain("private-");
 });
 
 it("looks up the steps of a turn that ended without words", () => {

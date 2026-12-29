@@ -37,4 +37,4 @@ audio: string, media_type: string, } } | { "type": "transcript", "data": { text:
 /**
  * Base64.
  */
-data: string, width: number, height: number, } } | { "type": "avatar.play", "data": { action: string, } } | { "type": "status", "data": { status: HostStatus, } } | { "type": "device.list", "data": { items: Array<Device>, } } | { "type": "device.added", "data": { device: Device, token: string, } } | { "type": "ok" } | { "type": "resync" } | { "type": "error", "data": { code: string, message: string, } };
+data: string, width: number, height: number, } } | { "type": "avatar.play", "data": { action: string, } } | { "type": "status", "data": { status: HostStatus, } } | { "type": "device.list", "data": { items: Array<Device>, } } | { "type": "device.added", "data": { device: Device, token: string, } } | { "type": "ok" } | { "type": "resync" } | { "type": "error", "data": { code: string, message: string, } } | { "type": "speech.translated", "data": { text: string, } } | { "type": "avatar.tool_finished", "data": { turn_id: string, } };

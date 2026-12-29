@@ -24,8 +24,10 @@ const fallback: Record<Expression, string> = {
   annoyed: "sad", confused: "asking", tired: "idle", thinking: "thinking", neutral: "idle",
 };
 export function poseFor(known: Record<string, unknown>, intent: Expression | string) {
-  const choices = [intent, fallback[intent as Expression], "idle"];
-  return choices.find((id) => id && Object.hasOwn(known, id)) ?? "idle";
+  const choices = intent === "tool"
+    ? ["tool", "working", "thinking", "idle"]
+    : [intent, fallback[intent as Expression], "idle"];
+  return choices.find((id) => id && Object.hasOwn(known, id) && known[id] != null) ?? "idle";
 }
 
 let speaker: BroadcastChannel | null = null;

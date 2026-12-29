@@ -43,6 +43,10 @@ time = "0.3"
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 xcap = "0.11"
 
+[target.'cfg(windows)'.dependencies]
+dirs = "6"
+same-file = "1"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.25"
 

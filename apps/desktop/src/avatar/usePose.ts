@@ -33,7 +33,7 @@ export function usePose(activity: Activity) {
         window.clearTimeout(resetMood);
         resetMood = window.setTimeout(() => setExpression("neutral"), 4500);
       }
-      if (data.type === "avatar.action") setRequested(data.action);
+      if (data.type === "avatar.action" && data.action !== "tool") setRequested(data.action);
     };
     return () => {
       window.clearTimeout(expiry);
@@ -57,9 +57,11 @@ export function usePose(activity: Activity) {
       bus.close();
     };
   }, []);
-  const talking = speech !== null && !turn?.pending;
+  // A sentence from before the tool call may still be playing.
+  const busy = resting === "tool" || resting === "asking";
+  const talking = speech !== null && !busy;
   const feeling = speech?.emotion ?? expression;
-  const intent = turn?.pending ? resting : listening ? "listening" : talking ? "talking" :
+  const intent = busy ? resting : listening ? "listening" : talking ? "talking" :
     isGesturing ? gesture.action : requested ?? (resting === "idle" ? feeling : resting);
   const action = poseFor(character.actions, intent === "listening" && !character.actions.listening ? "thinking" : intent);
   useEffect(() => {
@@ -69,10 +71,12 @@ export function usePose(activity: Activity) {
   }, [requested]);
 
   const onEnd = () => {
+    if (busy) return;
     if (requested) setRequested(null);
     if (isGesturing) setPlayed(gesture);
+    else if (expression !== "neutral" && intent === expression) setExpression("neutral");
     else if (turn) setMourned(turn.id);
   };
-  const key = isGesturing ? `gesture-${gesture.count}` : resting;
+  const key = !busy && isGesturing ? `gesture-${gesture.count}` : resting;
   return { action, intent, feeling, speech, talking, onEnd, key };
 }

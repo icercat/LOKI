@@ -1,10 +1,14 @@
 import { create } from "zustand";
 
+export type SpeechLanguage = "zh" | "ja";
+
 export interface AudioOptions {
   input: string;
   output: string;
   system: boolean;
   voice: string;
+  language: SpeechLanguage;
+  japaneseVoice: string;
   rate: number;
   volume: number;
   pitch: number;
@@ -19,7 +23,7 @@ export interface AudioOptions {
   source: "麥克風" | "Discord" | "媒體" | "系統音訊";
 }
 const defaults: AudioOptions = {
-  replay: false, input: "", output: "", system: false, voice: "", rate: 1, volume: 1,
+  replay: false, input: "", output: "", system: false, voice: "", language: "zh", japaneseVoice: "", rate: 1, volume: 1,
   pitch: 1, mood: "normal", local: false, wake: false, wakeAliases: [], wakeFeedback: "voice", wakeReply: -1,
   threshold: 0.025, source: "麥克風",
 };
@@ -27,6 +31,8 @@ const KEY = "loki.device-audio";
 function saved(): AudioOptions {
   try {
     const value = { ...defaults, ...JSON.parse(localStorage.getItem(KEY) ?? "{}") };
+    if (value.language !== "ja") value.language = "zh";
+    if (typeof value.japaneseVoice !== "string") value.japaneseVoice = "";
     if (!Array.isArray(value.wakeAliases) || !value.wakeAliases.every((s: unknown) => typeof s === "string")) value.wakeAliases = [];
     if (!["voice", "character", "tone", "silent"].includes(value.wakeFeedback)) value.wakeFeedback = "voice";
     return value;
@@ -43,8 +49,18 @@ window.addEventListener("storage", (event) => {
   if (event.key === KEY) useAudio.setState(saved());
 });
 
-export function deviceVoiceList() {
-  return window.speechSynthesis?.getVoices().filter((voice) => voice.localService) ?? [];
+export function matchesLanguage(voice: SpeechSynthesisVoice, language: SpeechLanguage) {
+  return (language === "ja" ? /^ja([-_]|$)/i : /^(zh|cmn)([-_]|$)/i).test(voice.lang);
+}
+
+export function deviceVoiceList(language?: SpeechLanguage) {
+  return window.speechSynthesis?.getVoices().filter((voice) =>
+    voice.localService && (!language || matchesLanguage(voice, language))) ?? [];
+}
+
+export function chooseDeviceVoice(voice: string) {
+  const field = useAudio.getState().language === "ja" ? "japaneseVoice" : "voice";
+  audioOptions({ system: true, [field]: voice });
 }
 
 export async function audioOutput(audio: HTMLAudioElement) {
@@ -68,13 +84,13 @@ export function audioCommand(text: string): string | null {
   }
   if (name === "stop") return "停止朗讀";
   if (name === "voices") {
-    return deviceVoiceList().map((v, i) => (i + 1) + ". " + v.name).join("、") || "尚未偵測到本機語音";
+    return deviceVoiceList(useAudio.getState().language).map((v, i) => (i + 1) + ". " + v.name).join("、") || "尚未偵測到這個語言的本機語音";
   }
   if (name === "voice") {
-    const voices = deviceVoiceList();
+    const voices = deviceVoiceList(useAudio.getState().language);
     const chosen = voices.find((v, i) => v.name === arg || String(i + 1) === arg);
     if (!chosen) return "請先用 /voices 列出語音";
-    audioOptions({ system: true, voice: chosen.voiceURI });
+    chooseDeviceVoice(chosen.voiceURI);
     return "已選擇 " + chosen.name;
   }
   const n = Number(arg);

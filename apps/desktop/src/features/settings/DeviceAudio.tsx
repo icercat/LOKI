@@ -1,7 +1,7 @@
 import { useReplay, eraseReplay } from "../../state/hearing";
 import { synthesisMs } from "../../state/speech";
 import { useEffect, useState } from "react";
-import { audioOptions, deviceVoiceList, useAudio } from "../../state/audioOptions";
+import { audioOptions, chooseDeviceVoice, deviceVoiceList, matchesLanguage, useAudio } from "../../state/audioOptions";
 import { MISSING_EAR, retryWake, useWake } from "../../state/wake";
 import { useHelpers } from "../../state/helpers";
 import { LocalHearingDownload } from "./HelperInstall";
@@ -23,7 +23,9 @@ export function DeviceAudio({ microphone = false, hasInstaller = false }: { micr
   const { status, paused } = useWake();
   const ready = useHelpers((state) => state.hearing?.installed === true);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
-  const [voices, setVoices] = useState(deviceVoiceList);
+  const [voices, setVoices] = useState(() => deviceVoiceList());
+  const availableVoices = voices.filter((voice) => matchesLanguage(voice, audio.language));
+  const preferred = audio.language === "ja" ? audio.japaneseVoice : audio.voice;
   const [issue, setIssue] = useState("");
   useEffect(() => {
     const refresh = () => {
@@ -96,10 +98,12 @@ export function DeviceAudio({ microphone = false, hasInstaller = false }: { micr
             isOn={audio.system} isDisabled={false} onToggle={() => audioOptions({ system: !audio.system })} />
           <label className="field">
             <span className="field-label">系統語音</span>
-            <select className="input" value={audio.voice} onChange={(e) => audioOptions({ voice: e.target.value, system: true })}>
+            <select className="input" value={availableVoices.some(v => v.voiceURI === preferred) ? preferred : ""}
+              onChange={(e) => chooseDeviceVoice(e.target.value)}>
               <option value="">自動選擇</option>
-              {voices.map((v) => <option key={v.voiceURI} value={v.voiceURI}>{v.name} · {v.lang}</option>)}
+              {availableVoices.map((v) => <option key={v.voiceURI} value={v.voiceURI}>{v.name} · {v.lang}</option>)}
             </select>
+            {audio.system && !availableVoices.length && <span className="field-note">未偵測到本機{audio.language === "ja" ? "日文" : "中文"}語音。請安裝對應語音，或關閉「優先使用系統語音」。</span>}
           </label>
           <label className="field">
             <span className="field-label">語氣</span>

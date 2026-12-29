@@ -23,7 +23,7 @@ import { screens } from "./screens";
 import type { PetView } from "../src/state/pet";
 import type { Character, Theme, ThemeDraft } from "../src/lib/theme";
 import loki from "../src-tauri/themes/loki/theme.json";
-import sheet from "../src-tauri/themes/loki/sheet.png";
+import sheet from "../src-tauri/themes/loki/sheet-complete.png";
 import prompt from "../src-tauri/themes/avatar-prompt.md?raw";
 
 /** What the shell asks of the desktop around it. */
@@ -79,7 +79,7 @@ const USAGE = {
   id: "4f0c2a9e-7d31-4b58-9a66-1e8d5c03b7f2",
   day: new Date().toISOString().slice(0, 10),
   about: {
-    version: "0.3.17",
+    version: "0.3.18",
     os: "windows",
     arch: "x86_64",
     graphics: { name: "NVIDIA GeForce RTX 5090", memory_gb: 32 },
@@ -122,7 +122,7 @@ export class DemoShell {
     files: { folders: ["D:\\notes"], write: true },
     search: { kind: "exa", base_url: "", has_key: false },
     exam: EXAM,
-    avatar: { shown: true, size: 150, roams: true, bounded: true },
+    avatar: { shown: true, size: 150, roams: true, single_screen: true, bounded: true },
     watch: { enabled: false, every_minutes: 5, model: "", service: "", host: "" },
     shortcut: "Control+Alt+KeyL",
     shortcut_problem: null,
@@ -331,6 +331,7 @@ export class DemoShell {
           shown: Boolean(args.shown),
           size: Number(args.size),
           roams: Boolean(args.roams),
+          single_screen: typeof args.singleScreen === "boolean" ? args.singleScreen : this.settings.avatar.single_screen ?? true,
           bounded: args.bounded !== false,
           pranks: Boolean(args.pranks),
         };

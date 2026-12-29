@@ -49,6 +49,8 @@ pub struct AvatarPrefs {
     pub size: u32,
     /// Whether it walks about by itself.
     pub roams: bool,
+    /// Constrain autonomous walks to the display where the user left the pet.
+    pub single_screen: bool,
     /// Keep the avatar and its bubble inside the monitor work area.
     pub bounded: bool,
     pub pranks: bool,
@@ -118,6 +120,7 @@ impl Default for AvatarPrefs {
             shown: false,
             size: 150,
             roams: true,
+            single_screen: true,
             bounded: true,
             pranks: false,
             place: None,
@@ -160,6 +163,14 @@ pub fn save_token(token: &str) -> keyring::Result<()> {
     keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_USER)?.set_password(token)
 }
 
+#[cfg(windows)]
+pub fn forget_token() -> keyring::Result<()> {
+    match keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_USER)?.delete_credential() {
+        Err(keyring::Error::NoEntry) => Ok(()),
+        result => result,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,7 +179,11 @@ mod tests {
     fn older_avatars_stay_on_screen_by_default() {
         let old: AvatarPrefs = serde_json::from_str(r#"{"shown":true,"roams":false}"#).unwrap();
         assert!(old.bounded);
+        assert!(old.single_screen);
         assert!(!old.roams);
+        let free_drag: AvatarPrefs = serde_json::from_str(r#"{"bounded":false}"#).unwrap();
+        assert!(free_drag.single_screen);
+        assert!(!free_drag.bounded);
     }
 
     #[test]
@@ -216,7 +231,8 @@ mod tests {
                 shown: true,
                 size: 200,
                 roams: false,
-                bounded: false,
+                single_screen: false,
+                bounded: true,
                 pranks: false,
                 place: Some((-40, 90)),
             },

@@ -13,9 +13,10 @@ import { useActivity, useAvatar, useWatch } from "./useActivity";
 const studio = getCurrentWindow().label === "studio";
 function Root() {
   const { activity, answer } = useActivity();
-  const { size, roams, bounded } = useAvatar();
+  const { size, roams, bounded, single_screen } = useAvatar();
   const watch = useWatch();
-  return <Avatar studio={studio} activity={activity} height={studio ? 380 : size} roams={!studio && roams} bounded={bounded} {...watch} onAnswer={answer} />;
+  return <Avatar studio={studio} activity={activity} height={studio ? 380 : size}
+    roams={!studio && roams} bounded={bounded} singleScreen={single_screen} {...watch} onAnswer={answer} />;
 }
 
 void followTheme().catch(console.error);

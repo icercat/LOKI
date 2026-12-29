@@ -42,7 +42,8 @@ export function useBubble(id: BubbleId | null, words: string, options: Options) 
   // Speech broadcasts identify the current sentence. Ignore unrelated playback
   // and don't restart the clock on each mouth animation update.
   const reading = useMemo(() => Boolean(timed && speech &&
-    (source.includes(speech) || spoken(plainText(source)).includes(speech))), [timed, source, speech]);
+    (source.includes(speech) || spoken(plainText(source)).replace(/\s/g, "").includes(speech.replace(/\s/g, "")))),
+    [timed, source, speech]);
 
   useEffect(() => {
     // A remark displaced by a conversation must not pop back up afterwards.

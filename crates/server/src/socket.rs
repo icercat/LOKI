@@ -11,6 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use futures::{StreamExt, stream::FuturesUnordered};
 use loki_core::{
     DreamError, EngineError, Event, Origin, Reply, StoreError,
     slots::{ModelError, Recording},
@@ -192,6 +193,10 @@ impl Connection {
     async fn relay(&mut self, peer: &Peer) -> Result<(), Closed> {
         let mut events = self.state.engine.subscribe();
         let (slow, mut slow_answers) = mpsc::unbounded_channel();
+        // One bounded translation per connection. Closing the socket drops
+        // the model future, and it cannot block delivery of normal chat.
+        let mut translations = FuturesUnordered::new();
+        let mut translating_id = None;
         let parts = Arc::new(Semaphore::new(MAX_PARTS));
         let stopping = self.state.stopping.clone();
         let mut check = interval(CHECK_EVERY);
@@ -218,6 +223,23 @@ impl Connection {
                                 continue;
                             };
                             let id = envelope.request_id;
+                            if let ClientMessage::SpeechTranslate { text } = envelope.message {
+                                // A user can stop reading and immediately select
+                                // another message. Drop the abandoned model call.
+                                if !translations.is_empty() {
+                                    translations.clear();
+                                    self.send(translating_id.take(), error("speech_replaced", "new narration selected")).await?;
+                                }
+                                translating_id = id;
+                                let model = Arc::clone(self.state.engine.model());
+                                translations.push(async move {
+                                    match loki_core::spoken_japanese(model.as_ref(), &text).await {
+                                        Ok(text) => ServerMessage::SpeechTranslated { text },
+                                        Err(_) => error("translation_failed", "Japanese narration unavailable"),
+                                    }
+                                });
+                                continue;
+                            }
                             if let ClientMessage::TranscriptGet { audio, media_type } = envelope.message {
                                 let (state, slow) = (Arc::clone(&self.state), slow.clone());
                                 tokio::spawn(async move {
@@ -290,6 +312,9 @@ impl Connection {
                     }
                 }
                 Some((id, answer)) = slow_answers.recv() => self.send(id, answer).await?,
+                Some(answer) = translations.next(), if !translations.is_empty() => {
+                    self.send(translating_id.take(), answer).await?;
+                }
                 event = events.recv() => match event {
                     Ok(event) => {
                         if let Some(message) = relayed(event, opened.as_deref(), on_stage.is_some()) {
@@ -391,6 +416,16 @@ fn relayed(event: Event, opened: Option<&str>, has_avatar: bool) -> Option<Serve
             conversation_id,
             step,
         },
+        // A pet subscribes across conversations. End its typing animation
+        // promptly without forwarding the trace, command or returned content.
+        Event::Step { step, .. }
+            if has_avatar
+                && matches!(&step.detail, loki_protocol::StepDetail::ToolFinished { .. }) =>
+        {
+            ServerMessage::AvatarToolFinished {
+                turn_id: step.turn_id,
+            }
+        }
         _ => return None,
     })
 }
@@ -663,6 +698,7 @@ async fn handle(
         // Answered separately because it waits for the model service.
         ClientMessage::SpeechGet { .. } => error("no_voice", "speech runs on the client"),
         ClientMessage::StatusGet
+        | ClientMessage::SpeechTranslate { .. }
         | ClientMessage::PictureGet { .. }
         | ClientMessage::FileAdd { .. }
         | ClientMessage::TranscriptGet { .. } => ServerMessage::Ok,

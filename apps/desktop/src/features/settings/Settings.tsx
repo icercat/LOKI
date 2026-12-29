@@ -1,12 +1,15 @@
 import { HostForms, serverCall, serverForms, type ServerValues } from "./HostForms";
 import { request } from "../../state/store";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { version as clientVersion } from "../../../package.json";
 import {
   isDesktop,
   loadSettings,
+  onAvatarChanged,
   onWatchChanged,
   openDataFolder,
+  setAvatar,
+  type AvatarSettings,
   type Session,
   type Settings as Values,
 } from "../../lib/platform";
@@ -32,6 +35,7 @@ import { ThemeSection } from "./ThemeSection";
 import { ToolsSection } from "./ToolsSection";
 import { UsageChoice } from "./UsageChoice";
 import { VoiceSection } from "./VoiceSection";
+import { ReadingLanguage, VoiceSamples } from "./ReadingLanguage";
 import { WatchSection } from "./WatchSection";
 
 type Page =
@@ -69,19 +73,57 @@ const PAGES: readonly { id: Page; name: string; icon: IconName; needsOwnHost?: b
 ];
 
 export function Settings() {
-  const [values, setValues] = useState<Values | null>(null);
+  const [loaded, setLoaded] = useState<Values | null>(null);
   const [chosen, setChosen] = useState<Page | null>(null);
+  const [liveAvatar, setLiveAvatar] = useState<AvatarSettings | null>(null);
+  const avatarRevision = useRef(0);
+  const values = useMemo(() => loaded && liveAvatar ? { ...loaded, avatar: liveAvatar } : loaded, [loaded, liveAvatar]);
 
   const reload = () => {
-    if (isDesktop) void loadSettings().then(setValues);
+    if (!isDesktop) return;
+    const before = avatarRevision.current;
+    void loadSettings().then(next => {
+      setLoaded(next);
+      if (avatarRevision.current === before) setLiveAvatar(null);
+    });
   };
   // Every change of the host comes with a new session.
   const session = useLoki((state) => state.session);
   useEffect(reload, [session]);
+  // The pet menu can change the avatar while another tab is open.
+  useEffect(() => {
+    if (!isDesktop) return;
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+    const follow = async () => {
+      const stop = await onAvatarChanged(avatar => {
+        if (!active) return;
+        avatarRevision.current++;
+        setLiveAvatar(avatar);
+      });
+      if (active) unsubscribe = stop;
+      else stop();
+    };
+    // Direct saves still return the current preferences without events.
+    void follow().catch(() => undefined);
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, []);
+  const saveAvatar = async (next: AvatarSettings) => {
+    const before = ++avatarRevision.current;
+    const saved = await setAvatar(next);
+    // A later menu event or slider edit takes precedence over this response.
+    if (avatarRevision.current === before) {
+      avatarRevision.current++;
+      setLiveAvatar(saved);
+    }
+  };
   // Retain the actual saved switch across tabs, including pet menu changes.
   useEffect(() => {
     if (!isDesktop) return;
-    const following = onWatchChanged(watch => setValues(current => current && { ...current, watch }));
+    const following = onWatchChanged(watch => setLoaded(current => current && { ...current, watch }));
     return () => void following.then(stop => stop());
   }, []);
   const adopt = (session: Session) => connect(session);
@@ -125,7 +167,7 @@ export function Settings() {
 
   const pages = PAGES.filter(({ id, needsOwnHost }) => {
     if (id === "voice") return true;
-    if (id === "tools") return isDesktop && (isOwnHost || admin);
+    if (id === "tools") return isDesktop;
     if (id === "audience") return isDesktop;
     if (id === "remote") return admin;
     if (id === "startup") return isDesktop && /Win/i.test(navigator.platform || navigator.userAgent);
@@ -204,6 +246,7 @@ export function Settings() {
           {(values || !isDesktop || saved) && page && !needsLoad && (
             <HostForms.Provider value={useServer ? context : null}>
               <PageBody page={page.id} values={useServer && page.id !== "host" ? shown : values}
+                saveAvatar={saveAvatar}
                 adopt={useServer ? () => undefined : adopt} reload={reload} />
             </HostForms.Provider>
           )}
@@ -216,11 +259,13 @@ export function Settings() {
 function PageBody({
   page,
   values,
+  saveAvatar,
   adopt,
   reload,
 }: {
   page: Page;
   values: Values | null;
+  saveAvatar(avatar: AvatarSettings): Promise<void>;
   adopt(session: Session): void;
   reload(): void;
 }) {
@@ -234,9 +279,18 @@ function PageBody({
   if (values && page === "quick") {
     return <QuickSection saved={values.shortcut} savedProblem={values.shortcut_problem} onSaved={reload} />;
   }
-  if (values && page === "theme") return <ThemeSection avatar={values.avatar} onApplied={adopt} />;
+  if (values && page === "theme") {
+    return <ThemeSection avatar={values.avatar} saveAvatar={saveAvatar} onApplied={adopt} />;
+  }
   if (page === "voice" && !isDesktop) {
-    return <p className="setting-note">此瀏覽器只使用這台裝置已安裝的系統語音。請用對話頁的朗讀按鈕開啟自動朗讀。</p>;
+    return (
+      <section className="settings-section">
+        <h3 className="settings-heading">朗讀 · 這台裝置</h3>
+        <ReadingLanguage />
+        <VoiceSamples />
+        <p className="setting-note">請用對話頁的朗讀按鈕開啟自動朗讀。</p>
+      </section>
+    );
   }
   if (values && page === "voice") {
     return (

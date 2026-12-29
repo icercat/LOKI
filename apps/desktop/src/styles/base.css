@@ -143,25 +143,16 @@ a:hover {
   corner-shape: superellipse(1.4);
 }
 
-/* ── Shimmer: light passes over what is on its way ─────── */
+/* Keep status text legible throughout the progress animation. */
 
 .shimmer {
-  --lit-word: light-dark(
-    color-mix(in oklab, var(--ink) 22%, var(--ground)),
-    color-mix(in oklab, var(--ink) 100%, white)
-  );
-  --word: light-dark(var(--ink-2), var(--ink-3));
-  /* Wins over whatever colour the words have. */
-  -webkit-text-fill-color: transparent;
-  background: linear-gradient(100deg, var(--word) 40%, var(--lit-word) 50%, var(--word) 60%) 100% 0 /
-    300% 100%;
-  background-clip: text;
-  animation: shimmer 2s linear infinite;
+  color: var(--ink-2);
+  animation: shimmer 2s ease-in-out infinite;
 }
 
 @keyframes shimmer {
-  to {
-    background-position: 0 0;
+  50% {
+    color: var(--ink);
   }
 }
 
@@ -196,8 +187,7 @@ a:hover {
 
 @media (forced-colors: active) {
   .shimmer {
-    -webkit-text-fill-color: currentColor;
-    background: none;
+    animation: none;
   }
 }
 

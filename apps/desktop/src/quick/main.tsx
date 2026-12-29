@@ -13,7 +13,8 @@ import "../styles/quick.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { followTheme } from "../lib/theme";
-import { onQuickHidden } from "../lib/platform";
+import { onQuickHidden, onQuickShown } from "../lib/platform";
+import { refreshSpeaker } from "../state/speech";
 import { cancelListening } from "../state/hearing";
 import { start } from "../state/store";
 import { followUsage } from "../state/usage";
@@ -22,6 +23,8 @@ import { claimQuickHome, watchHost } from "./session";
 
 claimQuickHome();
 void start();
+void refreshSpeaker();
+void onQuickShown(() => void refreshSpeaker()).catch(console.error);
 watchHost();
 void onQuickHidden(cancelListening).catch(console.error);
 void followTheme().catch(console.error);

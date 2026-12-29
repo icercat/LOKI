@@ -22,8 +22,7 @@ export function Deeds({ turn }: { turn: TurnView }) {
   const [isFolded, setFolded] = useState(isOver);
   const [isOpen, setOpen] = useState(false);
   useRecalled(turn);
-  // The card says all about the one that waits for an answer.
-  const deeds = useDeeds(turn).filter(({ state }) => state !== "asking");
+  const deeds = useDeeds(turn);
 
   const change = (apply: () => void) => smoothly(around(root.current), () => flushSync(apply));
   useEffect(() => {
@@ -56,7 +55,7 @@ export function Deeds({ turn }: { turn: TurnView }) {
       {shown.length > 0 && (
         <ol aria-live={isOver ? undefined : "polite"}>
           {shown.map((deed) => (
-            <Line key={deed.id} deed={deed} isRunning={turn.status === "running_tool"} />
+            <Line key={deed.id} deed={deed} />
           ))}
         </ol>
       )}
@@ -64,16 +63,16 @@ export function Deeds({ turn }: { turn: TurnView }) {
   );
 }
 
-function Line({ deed, isRunning }: { deed: Deed; isRunning: boolean }) {
-  const { icon, verb, object, whole, isCode, change, state } = deed;
+function Line({ deed }: { deed: Deed }) {
+  const { icon, verb, object, change, state } = deed;
   const note = DEED_NOTES[state];
-  const isNow = isRunning && state === "running";
+  const isNow = state === "running";
   return (
     <li className="deed">
       <Icon name={icon} size={16} />
-      <span className={isNow ? "deed-words shimmer" : "deed-words"} title={whole || undefined}>
-        {verb}{" "}
-        {object && <span className={isCode ? "deed-object data" : "deed-object"}>{object}</span>}
+      <span className={isNow ? "deed-words shimmer" : "deed-words"}>
+        {verb}
+        {object && <> <span className="deed-object">{object}</span></>}
       </span>
       {change && state !== "denied" && <Extent {...change} />}
       {note && <span className={`deed-note is-${state}`}>{note}</span>}

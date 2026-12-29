@@ -115,12 +115,25 @@ mod tests {
     }
 }
 
-pub fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+struct TrayScreenChoice(tauri::menu::CheckMenuItem<tauri::Wry>);
+
+pub fn sync_screen_choice(app: &tauri::AppHandle, checked: bool) {
+    use tauri::Manager;
+    if let Some(choice) = app.try_state::<TrayScreenChoice>()
+        && let Err(error) = choice.inner().0.set_checked(checked)
+    {
+        tracing::warn!(%error, "could not update the screen choice in the tray");
+    }
+}
+
+pub fn tray(app: &tauri::AppHandle, single_screen: bool) -> tauri::Result<()> {
     use tauri::{
+        Manager,
         menu::{Menu, MenuItem},
         tray::TrayIconBuilder,
     };
     let item = |id: &str, title: &str| MenuItem::with_id(app, id, title, true, None::<&str>);
+    let screen_choice = crate::avatar::screen_choice(app, single_screen)?;
     let menu = Menu::with_items(
         app,
         &[
@@ -128,6 +141,7 @@ pub fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
             &item("tray-quick", "快速對話")?,
             &item("tray-obs", "舊版 OBS 字幕視窗（開啟／關閉）")?,
             &item("tray-avatar", "顯示／隱藏桌面角色")?,
+            &screen_choice,
             &item("tray-pass", "角色滑鼠穿透")?,
             &item("tray-interact", "恢復角色互動")?,
             &item(crate::avatar::QUIT, "結束 Loki")?,
@@ -140,6 +154,7 @@ pub fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
             .menu(&menu)
             .show_menu_on_left_click(true)
             .build(app)?;
+        app.manage(TrayScreenChoice(screen_choice));
     }
     Ok(())
 }

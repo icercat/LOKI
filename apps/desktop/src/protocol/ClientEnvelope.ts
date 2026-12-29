@@ -30,4 +30,4 @@ src: string,
 /**
  * Up to 2000 pixels instead of 720 on the long side.
  */
-large: boolean, } } | { "type": "status.get" } | { "type": "settings.get", "data": { section: string, } } | { "type": "settings.set", "data": { section: string, previous: string, text: string, } } | { "type": "settings.restart" } | { "type": "settings.form", "data": { action: string, value: unknown, } } | { "type": "device.add", "data": { name: string, } } | { "type": "device.list" } | { "type": "device.revoke", "data": { id: string, } });
+large: boolean, } } | { "type": "status.get" } | { "type": "settings.get", "data": { section: string, } } | { "type": "settings.set", "data": { section: string, previous: string, text: string, } } | { "type": "settings.restart" } | { "type": "settings.form", "data": { action: string, value: unknown, } } | { "type": "device.add", "data": { name: string, } } | { "type": "device.list" } | { "type": "device.revoke", "data": { id: string, } } | { "type": "speech.translate", "data": { text: string, } });

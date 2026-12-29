@@ -1,4 +1,5 @@
 import { type ChangeEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { BUILTIN_TOOLS } from "../../lib/builtinTools";
 import { useLoki } from "../../state/store";
 import { Icon } from "../../ui/Icon";
 import { serverCall } from "./HostForms";
@@ -185,11 +186,51 @@ function ServerFields({ server, total, canDiscover, discovering, change, discove
   );
 }
 
+function BuiltinTools() {
+  return (
+    <section className="settings-section tools-panel" aria-labelledby="builtin-tools-heading">
+      <h3 className="settings-heading" id="builtin-tools-heading">內建工具</h3>
+      <p className="setting-note">內建工具無法在這裡編輯或移除。實際可用項目依主機設定、模型與裝置而定。</p>
+      <details className="rows tools-builtins" open>
+        <summary className="setting-name">
+          用途與識別碼 <span className="setting-note tools-count">{BUILTIN_TOOLS.length} 項 · 唯讀</span>
+        </summary>
+        <dl tabIndex={0} aria-label="內建工具清單">
+          {BUILTIN_TOOLS.map(({ name, label, description }) => (
+            <div key={name}>
+              <dt className="setting-name">{label} <code className="setting-note data">{name}</code></dt>
+              <dd className="setting-note">{description}</dd>
+            </div>
+          ))}
+        </dl>
+      </details>
+    </section>
+  );
+}
+
 export function ToolsSection() {
   const session = useLoki(state => state.session);
-  const host = useLoki(state => state.welcome?.host_name);
+  const welcome = useLoki(state => state.welcome);
+  const canManage = session?.mode === "embedded" || (session?.mode === "remote" && welcome?.can_configure === true);
+  const host = welcome?.host_name;
   // Never carry unpublished entries over to a different host.
-  return <ToolsEditor key={JSON.stringify([session?.mode, session?.url, host])} host={host || "目前主機"} />;
+  const editorKey = JSON.stringify([session?.mode, session?.url, host]);
+  return (
+    <>
+      <BuiltinTools />
+      <section className="settings-section tools-panel" aria-labelledby="tools-heading">
+        <div className="settings-headline">
+          <h3 className="settings-heading" id="tools-heading">自訂技能與 MCP</h3>
+          {canManage && host && <span className="setting-note">主機 · <bdi>{host}</bdi></span>}
+        </div>
+        {canManage ? (
+          <ToolsEditor key={editorKey} host={host || "目前主機"} />
+        ) : (
+          <p className="setting-note">管理自訂技能與 MCP 需要主機的設定權限。</p>
+        )}
+      </section>
+    </>
+  );
 }
 
 function ToolsEditor({ host }: { host: string }) {
@@ -225,17 +266,12 @@ function ToolsEditor({ host }: { host: string }) {
     retry(attempt + 1);
   };
 
-  if (!saved) return (
-    <section className="settings-section">
-      <h3 className="settings-heading">工具與技能</h3>
-      {problem ? (
-        <div className="settings-actions">
-          <p role="alert" className="settings-error">{problem}</p>
-          <button type="button" className="button button-small" onClick={reload}>重新讀取</button>
-        </div>
-      ) : <p className="setting-note" role="status">正在讀取工具設定…</p>}
-    </section>
-  );
+  if (!saved) return problem ? (
+    <div className="settings-actions">
+      <p role="alert" className="settings-error">{problem}</p>
+      <button type="button" className="button button-small" onClick={reload}>重新讀取</button>
+    </div>
+  ) : <p className="setting-note" role="status">正在讀取自訂工具設定…</p>;
 
   const catalog: Draft = draft ?? saved.catalog;
   const { skills, servers } = catalog;
@@ -321,12 +357,10 @@ function ToolsEditor({ host }: { host: string }) {
   };
 
   return (
-    <section className="settings-section tools-panel" aria-labelledby="tools-heading">
-      <div className="settings-headline">
-        <h3 className="settings-heading" id="tools-heading">工具與技能</h3>
-        <span className="setting-note">主機 · <bdi>{host}</bdi></span>
-      </div>
-      <p className="setting-note">工具由主機執行，每次呼叫都需要你核准。儲存後，變更會套用到這台主機的所有裝置。</p>
+    <>
+      <p className="setting-note tools-scope">
+        匯入的項目會先加入草稿，儲存後才會套用到這台主機的所有裝置。主機每次讀取技能或呼叫 MCP 工具前都會請你核准。
+      </p>
       {!saved.available && (
         <p className="tools-policy" role="status">主機尚未開放工具。可以整理清單，開放後才能探索或啟用。</p>
       )}
@@ -435,6 +469,6 @@ function ToolsEditor({ host }: { host: string }) {
             onClick={() => void save()}>{working === "save" ? "儲存中…" : "儲存到主機"}</button>
         </div>
       </div>
-    </section>
+    </>
   );
 }

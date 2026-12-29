@@ -48,6 +48,7 @@ const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 beforeEach(() => {
   vi.useFakeTimers();
+  useAudio.setState({ language: "zh", system: false });
   platform.loadSettings.mockResolvedValue({ voice: { kind: "off" }, hearing: { kind: "off" } });
 });
 afterEach(() => {
@@ -106,17 +107,46 @@ it("plays a preview from the only kind of address the app lets through", async (
     }
   });
   await show();
-  fireEvent.click(screen.getByRole("button", { name: "試聽聲音" }));
+  fireEvent.click(screen.getByRole("button", { name: "試聽中文" }));
   await wait(0);
   expect(addresses[0]).toMatch(/^blob:/);
   screen.getByRole("button", { name: "停止試聽" });
   act(() => sounds[0]?.onended?.());
 
   play.mockRejectedValueOnce(new Error("NotSupportedError"));
-  fireEvent.click(screen.getByRole("button", { name: "試聽聲音" }));
+  fireEvent.click(screen.getByRole("button", { name: "試聽日文" }));
   await wait(0);
   expect(screen.getByRole("alert").textContent).toBe("無法播放試聽音訊");
-  screen.getByRole("button", { name: "試聽聲音" });
+  screen.getByRole("button", { name: "試聽日文" });
+});
+
+it("switches previews without changing the saved narration language or playing a late result", async () => {
+  platform.helperStatus.mockResolvedValue(view({ installed: true }));
+  let release!: () => void;
+  const sound = { audio: btoa("RIFF"), media_type: "audio/wav" };
+  platform.previewLocalVoice.mockReturnValueOnce(new Promise(resolve => { release = () => resolve(sound); }))
+    .mockResolvedValue(sound);
+  const play = vi.fn(async () => undefined);
+  const pause = vi.fn();
+  vi.stubGlobal("Audio", class { play = play; pause = pause; });
+  await show();
+  fireEvent.click(screen.getByRole("radio", { name: "日文" }));
+  expect(useAudio.getState().language).toBe("ja");
+  expect(JSON.parse(localStorage.getItem("loki.device-audio")!).language).toBe("ja");
+  fireEvent.click(screen.getByRole("button", { name: "試聽日文" }));
+  fireEvent.click(screen.getByRole("button", { name: "試聽中文" }));
+  await wait(0);
+  release();
+  await wait(0);
+  expect(play).toHaveBeenCalledOnce();
+  expect(platform.previewLocalVoice.mock.calls.map(c => c[1])).toEqual(["ja", "zh"]);
+  expect(useAudio.getState().language).toBe("ja");
+  fireEvent.click(screen.getByRole("button", { name: "試聽日文" }));
+  await wait(0);
+  expect(pause).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("radio", { name: "中文" }));
+  expect(pause).toHaveBeenCalledTimes(2);
+  expect(platform.applyVoice).not.toHaveBeenCalled();
 });
 
 it("defaults VoxCPM2 to standard and stops playback when denoising changes", async () => {
@@ -128,13 +158,13 @@ it("defaults VoxCPM2 to standard and stops playback when denoising changes", asy
   await show();
   screen.getByRole("radiogroup", { name: "背景降噪" });
   screen.getByRole("radio", { name: "標準", checked: true });
-  fireEvent.click(screen.getByRole("button", { name: "試聽聲音" }));
+  fireEvent.click(screen.getByRole("button", { name: "試聽中文" }));
   await wait(0);
   expect(play).toHaveBeenCalledOnce();
   expect(platform.previewLocalVoice.mock.calls[0]?.[0]).toStrictEqual({ kind: "built_in", base_url: "" });
   fireEvent.click(screen.getByRole("radio", { name: "強力" }));
   expect(pause).toHaveBeenCalledOnce();
-  screen.getByRole("button", { name: "試聽聲音" });
+  screen.getByRole("button", { name: "試聽中文" });
   expect(platform.applyVoice).not.toHaveBeenCalled();
 });
 
@@ -152,7 +182,7 @@ it.each([
   render(<VoiceSection saved={saved} onSaved={onSaved} />);
   await wait(0);
   fireEvent.click(screen.getByRole("radio", { name: label }));
-  fireEvent.click(screen.getByRole("button", { name: "試聽聲音" }));
+  fireEvent.click(screen.getByRole("button", { name: "試聽中文" }));
   expect(platform.previewLocalVoice.mock.calls[0]?.[0]).toStrictEqual(expected);
   expect(platform.applyVoice).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "停止試聽" }));

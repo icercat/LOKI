@@ -5,7 +5,16 @@ const topics = "可以問我是誰、會做什麼，或是怎麼陪實況主玩�
 const gaming = "我會在旁邊幫實況主加油、聊聊戰況，遊戲還是由實況主自己操作。";
 const chat = "我只看得到送到面板的留言。要不要唸出回覆，由實況主決定。";
 
-const scripts = new Set([greeting, identity, capabilities, topics, gaming, chat]);
+// Both columns are authored locally. Viewer text cannot be a translation request.
+const scripts = new Map([
+  [greeting, "やっほー、ロキだよ！ 配信に来てくれてありがとう！"],
+  [identity, "ボクはロキ。配信者の相棒のAIだよ。みんなとおしゃべりしながら配信を見てるんだ。"],
+  [capabilities, "配信者とおしゃべりしたり、ゲーム画面が見えるときは、ちょっとツッコミを入れたりもできるよ。"],
+  [topics, "ボクのことや、何ができるのか、ゲーム中はどうやって配信に参加してるのか、聞いてみてね。"],
+  [gaming, "ボクは隣で応援したり、戦況を実況したりするよ。ゲームを操作するのは配信者本人だよ。"],
+  [chat, "ボクに見えるのはパネルに届いたコメントだけ。返事を読み上げるかどうかは配信者が決めるよ。"],
+]);
+export const japaneseViewerAnswer = (answer: string) => scripts.get(answer);
 export function isViewerScript(answer: string): boolean {
   return scripts.has(answer);
 }

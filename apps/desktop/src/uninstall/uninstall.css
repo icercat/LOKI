@@ -1,0 +1,222 @@
+#root {
+  padding: var(--gap);
+}
+
+.uninstall {
+  --pad: clamp(16px, 3.6vw, 24px);
+  display: grid;
+  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  height: 100%;
+  max-width: calc(var(--measure) + 2 * var(--pad));
+  margin: auto;
+  border-radius: var(--r-sheet);
+  background: var(--sheet);
+  box-shadow: var(--e2);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.uninstall header,
+.uninstall footer,
+.entry-heading,
+.uninstall-confirm {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.uninstall header {
+  padding: 18px var(--pad) 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.uninstall h1 {
+  margin-bottom: 3px;
+  color: var(--ink);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  outline: none;
+}
+
+.uninstall-body {
+  min-height: 0;
+  padding: 16px var(--pad) 20px;
+  overflow: auto;
+  scroll-padding: 12px;
+  outline-offset: -3px;
+}
+
+.uninstall-body > * + * {
+  margin-top: 18px;
+}
+
+.entry-heading,
+.uninstall-confirm {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.uninstall h2 {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.entry-list {
+  margin-top: 8px;
+  border-radius: var(--r-card);
+  background: var(--raised);
+  box-shadow: var(--e1);
+}
+
+.entry-list li + li {
+  border-top: 1px solid var(--line);
+}
+
+.entry-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  padding: 9px 12px;
+}
+
+.entry-list li:first-child .entry-row {
+  border-start-start-radius: var(--r-card);
+  border-start-end-radius: var(--r-card);
+}
+
+.entry-list li:last-child .entry-row {
+  border-end-start-radius: var(--r-card);
+  border-end-end-radius: var(--r-card);
+}
+
+.entry-row:has(:enabled):hover {
+  background: var(--wash);
+}
+
+.entry-row:has(:checked) {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.entry-row input {
+  width: 17px;
+  height: 17px;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+
+.entry-details {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.entry-name {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.entry-path,
+.entry-blocked,
+.uninstall-messages span {
+  white-space: break-spaces;
+  user-select: text;
+}
+
+.entry-path.data {
+  font-size: 12.5px;
+  font-variant-ligatures: none;
+}
+
+.entry-blocked,
+.irreversible,
+.folder-warning,
+.uninstall-messages {
+  color: var(--negative);
+}
+
+.folder-warning,
+.uninstall-messages li {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.uninstall-messages,
+.uninstall-cancelled {
+  padding: 10px 12px;
+  border-radius: var(--r-control);
+  background: var(--negative-bg);
+}
+
+.uninstall-messages li:first-child {
+  margin-top: 0;
+}
+
+.uninstall-cancelled {
+  background: var(--tray);
+}
+
+.uninstall-confirm {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.uninstall-confirm input {
+  width: 140px;
+}
+
+.uninstall footer {
+  flex-wrap: wrap;
+  padding: 14px var(--pad);
+  border-top: 1px solid var(--line);
+  gap: 10px;
+}
+
+.uninstall footer .button:first-child {
+  margin-right: auto;
+}
+
+.uninstall .button {
+  height: auto;
+  min-height: 34px;
+  padding-block: 5px;
+  white-space: normal;
+  text-align: center;
+}
+
+.uninstall .button-small {
+  min-height: 28px;
+  padding-block: 3px;
+}
+
+@media (max-height: 480px) {
+  .uninstall header,
+  .uninstall-body,
+  .uninstall footer {
+    padding-block: 10px;
+  }
+
+  .uninstall h1 {
+    font-size: 19px;
+  }
+}
+
+@media (forced-colors: active) {
+  .uninstall .button,
+  .uninstall .input,
+  .entry-list {
+    border: 1px solid ButtonText;
+  }
+
+  .uninstall .input:focus {
+    outline: 2px solid Highlight;
+  }
+}

@@ -295,6 +295,37 @@ button.rail-stop[aria-pressed="true"] {
   color: var(--ink-2);
 }
 
+/* The same line stays above the main and quick inputs, outside the scroll area. */
+.tool-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-width: 0;
+  padding: 0 15px 8px;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+  color: var(--ink-2);
+}
+
+.composer-wrap .tool-status {
+  max-width: var(--measure);
+  margin: 0 auto;
+  padding: 0 0 10px;
+}
+
+.tool-status > svg {
+  flex: none;
+}
+
+.tool-status-names {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 400;
+}
+
 .failure {
   display: flex;
   gap: 12px;

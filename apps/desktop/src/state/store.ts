@@ -79,6 +79,15 @@ function ask(...question: Parameters<HostLink["request"]>): Promise<ServerMessag
   return link ? link.request(...question) : Promise.reject(new RequestError("offline", ""));
 }
 
+/** Direct response only. Never post a translation as a conversation turn. */
+export async function japaneseSpeech(text: string): Promise<string> {
+  const answer = await ask({ type: "speech.translate", data: { text } }, 40_000);
+  if (answer.type !== "speech.translated" || !answer.data.text.trim() || answer.data.text.length > 2400) {
+    throw new Error("無法取得日文朗讀文字");
+  }
+  return answer.data.text;
+}
+
 /** Runs an action and shows a notice if the host refuses it. */
 async function attempt<T>(action: () => Promise<T>): Promise<T | null> {
   try {

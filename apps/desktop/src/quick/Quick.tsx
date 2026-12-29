@@ -1,7 +1,9 @@
 import { type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Answer, Waiting } from "../features/thread/Answer";
+import { Answer, ToolStatus, Waiting } from "../features/thread/Answer";
 import { LetGo } from "../features/thread/following";
 import { Said } from "../features/thread/Said";
+import { useTurnActivity } from "../features/thread/useTurnActivity";
+import { poseFor } from "../lib/companion";
 import {
   getQuickWake,
   hideQuick,
@@ -11,10 +13,8 @@ import {
   sizeQuick,
 } from "../lib/platform";
 import { useTheme } from "../lib/theme";
-import { moodOf } from "../lib/mood";
 import { wakeReplies } from "../lib/wakeReplies";
 import { useHearing } from "../state/hearing";
-import { isFinished } from "../state/reduce";
 import { useNotice } from "../state/notice";
 import { retryTurn, stopTurn, useLoki } from "../state/store";
 import { Icon } from "../ui/Icon";
@@ -86,9 +86,8 @@ export function Quick() {
   const isOnline = useLoki((state) => state.link === "online");
   const notice = useNotice();
   const startError = useLoki((state) => state.session?.error ?? null);
-  const last = turns.at(-1);
-  const running = last && !isFinished(last.status) ? last.id : null;
-  const placeholder = usePlaceholder(name, isOnline, running !== null);
+  const { running, mood, tool } = useTurnActivity(turns);
+  const placeholder = usePlaceholder(name, isOnline, running !== undefined);
 
   // The window is built hidden, so nothing takes focus until it is shown.
   useEffect(() => {
@@ -184,6 +183,7 @@ export function Quick() {
             : wakeReply}
         </p>
       )}
+      <ToolStatus tool={tool} />
       <form
         className="quick-bar"
         onSubmit={(event) => {
@@ -192,7 +192,7 @@ export function Quick() {
         }}
       >
         <span className="quick-face">
-          <Sprite character={character} action={moodOf(last?.status)} height={42} />
+          <Sprite character={character} action={poseFor(character.actions, mood)} height={42} />
         </span>
         <textarea
           ref={field}

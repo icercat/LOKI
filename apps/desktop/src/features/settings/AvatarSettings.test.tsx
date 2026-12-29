@@ -1,0 +1,110 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { AvatarSettings } from "../../lib/platform";
+import { Settings } from "./Settings";
+
+const shell = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  load: vi.fn(),
+  follow: vi.fn<(receive: (avatar: AvatarSettings) => void) => Promise<() => void>>(),
+  stop: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/core", async original => ({
+  ...await original<typeof import("@tauri-apps/api/core")>(),
+  invoke: shell.invoke,
+}));
+vi.mock("../../lib/platform", async original => ({
+  ...await original<typeof import("../../lib/platform")>(),
+  isDesktop: true,
+  loadSettings: shell.load,
+  onAvatarChanged: shell.follow,
+  onWatchChanged: async () => () => {},
+}));
+vi.mock("../../lib/theme", async original => ({
+  ...await original<typeof import("../../lib/theme")>(),
+  listThemes: async () => [],
+}));
+vi.mock("./HostSection", () => ({ HostSection: () => null }));
+vi.mock("./UsageChoice", () => ({ UsageChoice: () => null }));
+vi.mock("./PetMaker", () => ({ PetMaker: () => null }));
+vi.mock("./ObsSection", () => ({ ObsSection: () => null }));
+vi.mock("./PromptSyncSection", () => ({ PromptSyncSection: () => null }));
+
+const initial: AvatarSettings = { shown: true, size: 150, roams: false, bounded: true };
+const label = "只在目前螢幕走動";
+const toggle = (name: string) => screen.getByRole<HTMLButtonElement>("switch", { name });
+const checked = (name: string) => toggle(name).getAttribute("aria-checked");
+async function tab(name: string) {
+  const button = await screen.findByRole("button", { name });
+  await act(async () => { fireEvent.click(button); });
+}
+
+beforeEach(() => {
+  shell.load.mockResolvedValue({ mode: "remote", avatar: initial });
+  shell.follow.mockResolvedValue(shell.stop);
+});
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+});
+
+it("defaults to one display even while still and saves it independently of work-area bounds", async () => {
+  shell.follow.mockRejectedValueOnce(new Error("Events unavailable"));
+  render(<Settings />);
+  await tab("主題");
+  expect(checked("四處走動")).toBe("false");
+  expect(checked(label)).toBe("true");
+  expect(toggle(label).disabled).toBe(false);
+  expect(screen.getByText(/手動拖到另一個螢幕.*相鄰螢幕/)).toBeTruthy();
+
+  const across = { ...initial, single_screen: false };
+  shell.invoke.mockResolvedValueOnce(across);
+  await act(async () => { fireEvent.click(toggle(label)); });
+  expect(shell.invoke).toHaveBeenCalledWith("set_avatar", expect.objectContaining({
+    singleScreen: false, bounded: true, roams: false,
+  }));
+  expect(shell.invoke.mock.calls[0]?.[1]).not.toHaveProperty("single_screen");
+  expect(checked(label)).toBe("false");
+  expect(checked("限制在螢幕內")).toBe("true");
+
+  shell.invoke.mockResolvedValueOnce({ ...across, bounded: false });
+  await act(async () => { fireEvent.click(toggle("限制在螢幕內")); });
+  expect(shell.invoke).toHaveBeenLastCalledWith("set_avatar", expect.objectContaining({ bounded: false }));
+  expect(shell.invoke.mock.calls.at(-1)?.[1]).not.toHaveProperty("singleScreen");
+  await tab("主機與裝置");
+  await tab("主題");
+  expect(checked(label)).toBe("false");
+  expect(checked("限制在螢幕內")).toBe("false");
+  shell.invoke.mockResolvedValueOnce({ ...initial, bounded: false, single_screen: true });
+  await act(async () => { fireEvent.click(toggle(label)); });
+  expect(shell.invoke).toHaveBeenLastCalledWith("set_avatar", expect.objectContaining({ singleScreen: true }));
+});
+
+it("follows menu changes across tabs with one subscription and hides the option with the avatar", async () => {
+  const { unmount } = render(<Settings />);
+  await tab("主題");
+  await tab("主機與裝置");
+  const receive = shell.follow.mock.calls[0]![0];
+  act(() => receive({ ...initial, single_screen: false }));
+  await tab("主題");
+  expect(checked(label)).toBe("false");
+  act(() => receive({ ...initial, single_screen: true }));
+  expect(checked(label)).toBe("true");
+  act(() => receive({ ...initial, shown: false }));
+  expect(screen.queryByRole("switch", { name: label })).toBeNull();
+  expect(shell.follow).toHaveBeenCalledOnce();
+  await act(async () => unmount());
+  expect(shell.stop).toHaveBeenCalledOnce();
+});
+
+it("keeps a newer menu change when a previous size change returns late", async () => {
+  render(<Settings />);
+  await tab("主題");
+  let finish!: (avatar: AvatarSettings) => void;
+  shell.invoke.mockReturnValueOnce(new Promise<AvatarSettings>(resolve => { finish = resolve; }));
+  fireEvent.change(screen.getByRole("slider", { name: "大小" }), { target: { value: "170" } });
+  act(() => shell.follow.mock.calls[0]![0]({ ...initial, size: 170, single_screen: false }));
+  await act(async () => finish({ ...initial, size: 170, single_screen: true }));
+  expect(checked(label)).toBe("false");
+});

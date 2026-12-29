@@ -587,6 +587,28 @@ async fn a_minute_of_talking_fits_and_a_host_that_cannot_hear_says_so() {
 }
 
 #[tokio::test]
+async fn translation_is_a_direct_request_and_does_not_create_a_chat_or_audio() {
+    let folder = tempfile::tempdir().unwrap();
+    let host = start(folder.path()).await.unwrap();
+    let (mut client, _) = Client::connect(&host, OWNER).await;
+    let before = client.ask("conversation.list", Value::Null).await;
+    let answer = client
+        .ask("speech.translate", json!({"text":"字".repeat(601)}))
+        .await;
+    assert_eq!(answer["data"]["code"], "translation_failed");
+    assert!(answer["data"].get("audio").is_none());
+    let after = client.ask("conversation.list", Value::Null).await;
+    assert_eq!(before["data"], after["data"]);
+    assert!(
+        client
+            .skipped
+            .iter()
+            .all(|msg| msg["type"] != "turn.status")
+    );
+    host.stop().await;
+}
+
+#[tokio::test]
 async fn secrets_never_reach_the_disk_in_the_clear() {
     const KEY: &str = "sk-very-secret-key";
     let folder = TempDir::new().unwrap();
@@ -637,19 +659,30 @@ async fn an_avatar_follows_every_conversation_and_can_be_asked_to_move() {
     let (mut owner, _) = Client::connect(&host, OWNER).await;
     let conversation = owner.new_conversation().await;
     owner.say(&conversation, "t1", "開心一點").await;
+    let mut played = false;
+    let mut ended = false;
     loop {
         let message = avatar.next().await.expect("the avatar to be told");
+        assert_ne!(
+            message["type"], "turn.step",
+            "the avatar never needs tool output"
+        );
         if message["type"] == "avatar.play" {
             assert_eq!(message["data"]["action"], "happy");
+            played = true;
+        }
+        if message["type"] == "avatar.tool_finished" {
+            assert_eq!(message["data"], json!({"turn_id":"t1"}));
+            ended = true;
+        }
+        let turn = &message["data"]["turn"];
+        if message["type"] == "turn.status" && turn["id"] == "t1" && !turn["finished_at"].is_null()
+        {
+            assert!(turn["reply_text"].as_str().unwrap().contains("跳"));
             break;
         }
     }
-    assert!(
-        avatar.finished("t1").await["reply_text"]
-            .as_str()
-            .unwrap()
-            .contains("跳")
-    );
+    assert!(played && ended);
     host.stop().await;
 }
 

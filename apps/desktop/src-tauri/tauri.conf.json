@@ -36,7 +36,11 @@
     "copyright": "© 2026 Suko Kuo",
     "macOS": { "entitlements": "entitlements.plist" },
     "windows": {
-      "nsis": { "installMode": "currentUser", "languages": ["TradChinese", "English"] }
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["TradChinese", "English"],
+        "installerHooks": "nsis/startup.nsh"
+      }
     },
     "icon": [
       "icons/32x32.png",

@@ -22,6 +22,18 @@ pub fn monitor_at(app: &AppHandle, x: i32, y: i32) -> Option<Monitor> {
     monitors.into_iter().find(|monitor| holds(monitor, point))
 }
 
+/// The foot belongs to the character, never to the current mouse position.
+/// Per-display physical coordinates can overlap on mixed-scale macOS desktops.
+pub fn monitor_for_window(window: &WebviewWindow, (x, y): (i32, i32)) -> Option<Monitor> {
+    let y = y.saturating_sub(40);
+    if let Some(current) = window.current_monitor().ok().flatten()
+        && holds(&current, (f64::from(x), f64::from(y)))
+    {
+        return Some(current);
+    }
+    monitor_at(window.app_handle(), x, y)
+}
+
 /// The pointer in a screen's own pixels. macOS reports it in the main screen's.
 fn pointer_on((x, y): (f64, f64), reported: f64, scale: f64) -> (f64, f64) {
     (x / reported * scale, y / reported * scale)

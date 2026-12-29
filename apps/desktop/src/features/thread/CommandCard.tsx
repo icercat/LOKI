@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { explainTool, RISKS } from "../../lib/explain";
+import { COMMAND, explainTool, RISKS } from "../../lib/explain";
 import { useTheme } from "../../lib/theme";
 import type { Question } from "../../protocol/Question";
 import type { TraceStep } from "../../protocol/TraceStep";
@@ -63,7 +63,7 @@ export function BlockedCommands({ turnId }: { turnId: string }) {
       (step) =>
         step.detail.kind === "tool_requested" && step.detail.call.call_id === detail.call_id,
     )?.detail;
-    if (asked?.kind !== "tool_requested") return null;
+    if (asked?.kind !== "tool_requested" || asked.call.name !== COMMAND) return null;
     return <BlockedCard key={seq} command={explainTool(asked.call).detail} why={detail.output} />;
   });
 }

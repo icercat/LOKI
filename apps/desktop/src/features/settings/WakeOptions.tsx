@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { wakeListenSetting } from "../../lib/platform";
-import { wakeReplies } from "../../lib/wakeReplies";
+import { japaneseWakeReplies, wakeReplies } from "../../lib/wakeReplies";
 import { audioOptions, useAudio } from "../../state/audioOptions";
 import { useHearing } from "../../state/hearing";
 import { useSpeech } from "../../state/speech";
@@ -78,7 +78,7 @@ function WakeDictation() {
 }
 
 export function WakeOptions() {
-  const { wakeAliases, wakeFeedback, wakeReply } = useAudio();
+  const { wakeAliases, wakeFeedback, wakeReply, language } = useAudio();
   const [aliases, setAliases] = useState(() => wakeAliases.join("、"));
   const [example, setExample] = useState("");
   const [saved, setSaved] = useState(false);
@@ -113,11 +113,13 @@ export function WakeOptions() {
             <select className="input" value={wakeReply} onChange={event =>
               audioOptions({ wakeReply: Number(event.target.value) })}>
               <option value={-1}>輪替使用，不連續重複</option>
-              {wakeReplies.map((reply, i) => <option value={i} key={reply}>{reply}</option>)}
+              {wakeReplies.map((reply, i) => <option value={i} key={reply}>
+                {language === "ja" ? japaneseWakeReplies[i] + " · " + reply : reply}
+              </option>)}
             </select>
           </label>
           {voice && <p className="setting-note">{wakeFeedback === "character" &&
-            "使用內建朗讀時會套用角色聲音。未啟用或已選擇優先使用系統語音時，改用系統語音。"}找不到本機中文系統語音時改播提示音。</p>}
+              "使用內建朗讀時會套用角色聲音。未啟用或已選擇優先使用系統語音時，改用系統語音。"}跟隨朗讀語言，找不到對應的本機系統語音時改播提示音。</p>}
         </div>
       </div>
       <WakeDictation />

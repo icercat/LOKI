@@ -15,7 +15,7 @@
     }
   },
   "avatar": {
-    "image": "sheet.png",
+    "image": "sheet-complete.png",
     "frame": {
       "width": 384,
       "height": 410
@@ -62,6 +62,60 @@
         "frames": 4,
         "fps": 5.0,
         "loop": true
+      },
+      "walk": {
+        "row": 7,
+        "frames": 4,
+        "fps": 8,
+        "loop": true
+      },
+      "tool": {
+        "row": 8,
+        "frames": 4,
+        "fps": 6,
+        "loop": true
+      },
+      "listening": {
+        "row": 9,
+        "frames": 4,
+        "fps": 3,
+        "loop": true
+      },
+      "mischievous": {
+        "row": 10,
+        "frames": 4,
+        "fps": 4,
+        "loop": false
+      },
+      "amused": {
+        "row": 11,
+        "frames": 4,
+        "fps": 5,
+        "loop": false
+      },
+      "annoyed": {
+        "row": 12,
+        "frames": 4,
+        "fps": 4,
+        "loop": false
+      },
+      "confused": {
+        "row": 13,
+        "frames": 4,
+        "fps": 3.5,
+        "loop": false
+      },
+      "worried": {
+        "row": 14,
+        "frames": 4,
+        "fps": 4,
+        "loop": false
+      },
+      "tired": {
+        "row": 15,
+        "frames": 4,
+        "fps": 2.5,
+        "loop": false
       }
     }
   }

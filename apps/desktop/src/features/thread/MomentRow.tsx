@@ -2,6 +2,7 @@ import { memo } from "react";
 import { plainText } from "../../genui/parse";
 import { STAGES } from "../../lib/explain";
 import { clock, number, seconds } from "../../lib/format";
+import type { Mood } from "../../lib/mood";
 import type { TurnView } from "../../protocol/TurnView";
 import { isFinished, type Moment } from "../../state/reduce";
 import { readTurn, stopReading, useSpeech } from "../../state/speech";
@@ -17,9 +18,10 @@ import { RemarkPicture } from "./RemarkPicture";
 interface Props {
   moment: Moment;
   isLast: boolean;
+  mood?: Mood;
 }
 
-export const MomentRow = memo(function MomentRow({ moment, isLast }: Props) {
+export const MomentRow = memo(function MomentRow({ moment, isLast, mood }: Props) {
   const { current } = moment;
   if (isRemarkThread(current.conversation_id) && !current.user_text) {
     return (
@@ -39,18 +41,18 @@ export const MomentRow = memo(function MomentRow({ moment, isLast }: Props) {
       </div>
       <Rail moment={moment} />
       <Answer turn={current} isLive={isLast && current.status === "completed"} />
-      <Foot turn={current} isNow={isLast && !isCut} canRetry={isLast && isCut} />
+      <Foot turn={current} mood={isCut ? undefined : mood} canRetry={isLast && isCut} />
     </li>
   );
 });
 
 interface FootProps {
   turn: TurnView;
-  isNow: boolean;
+  mood?: Mood;
   canRetry: boolean;
 }
 
-function Foot({ turn, isNow, canRetry }: FootProps) {
+function Foot({ turn, mood, canRetry }: FootProps) {
   const isInspecting = useLoki((state) => state.inspecting === turn.id);
   const facts = isFinished(turn.status)
     ? [
@@ -66,7 +68,7 @@ function Foot({ turn, isNow, canRetry }: FootProps) {
 
   return (
     <div className="moment-foot">
-      {isNow && <Now turn={turn} />}
+      {mood && <Now mood={mood} />}
       <Waiting turn={turn} />
       {canRetry && (
         <button type="button" className="button button-key" onClick={() => void retryTurn(turn)}>

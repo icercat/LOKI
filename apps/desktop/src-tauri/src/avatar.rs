@@ -8,7 +8,7 @@ use std::{
 use tauri::{
     AppHandle, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
-    menu::{ContextMenu, Menu, MenuItem},
+    menu::{CheckMenuItem, ContextMenu, Menu, MenuItem},
 };
 
 use crate::{place, prefs::AvatarPrefs};
@@ -17,9 +17,10 @@ const LABEL: &str = "avatar";
 pub const OPEN: &str = "avatar-open";
 /// Starts or stops the glances at the screen.
 pub const WATCH: &str = "avatar-watch";
-/// Lets it walk about, or stay where it is.
 pub const PRANK: &str = "avatar-prank";
+/// Lets it walk about, or stay where it is.
 pub const ROAM: &str = "avatar-roam";
+pub const SINGLE_SCREEN: &str = "avatar-single-screen";
 pub const HIDE: &str = "avatar-hide";
 pub const QUIT: &str = "avatar-quit";
 /// From the edge of the screen, when it appears for the first time.
@@ -41,6 +42,8 @@ struct Standing {
     /// Where this module last put the window. Any other place is a drag.
     put: Option<(i32, i32)>,
     has_bubble: bool,
+    roams: bool,
+    single_screen: bool,
     bounded: bool,
     size: u32,
     /// The walk under way, if any, and how many there were.
@@ -48,6 +51,16 @@ struct Standing {
     outings: u64,
     /// When somebody last moved it by hand.
     dragged: Option<Instant>,
+}
+
+/// A reservation made before looking up monitors. A drag or settings change
+/// can invalidate it while the window manager is answering.
+pub struct WalkStart {
+    pub id: u64,
+    pub foot: (i32, i32),
+    pub height: f64,
+    pub bounded: bool,
+    pub single_screen: bool,
 }
 
 impl Stand {
@@ -63,23 +76,24 @@ impl Stand {
         self.with(|standing| standing.bounded)
     }
 
-    /// Its foot and its height, when it may go somewhere now.
-    pub fn ready_to_go(&self, left_alone: Duration) -> Option<((i32, i32), f64)> {
+    pub fn begin_outing(&self, left_alone: Duration) -> Option<WalkStart> {
         self.with(|standing| {
             let is_held = standing
                 .dragged
                 .is_some_and(|dragged| dragged.elapsed() < left_alone);
-            let is_free = !is_held && !standing.has_bubble && standing.outing.is_none();
-            let foot = standing.foot.filter(|_| is_free)?;
-            Some((foot, f64::from(standing.size)))
-        })
-    }
-
-    pub fn begin_outing(&self) -> u64 {
-        self.with(|standing| {
+            if !standing.roams || is_held || standing.has_bubble || standing.outing.is_some() {
+                return None;
+            }
+            let foot = standing.foot?;
             standing.outings += 1;
             standing.outing = Some(standing.outings);
-            standing.outings
+            Some(WalkStart {
+                id: standing.outings,
+                foot,
+                height: f64::from(standing.size),
+                bounded: standing.bounded,
+                single_screen: standing.single_screen,
+            })
         })
     }
 
@@ -172,6 +186,8 @@ pub fn show(app: &AppHandle, prefs: AvatarPrefs) -> tauri::Result<()> {
         let stand = app.state::<Stand>();
         stand.with(|standing| {
             standing.size = prefs.size;
+            standing.roams = prefs.roams;
+            standing.single_screen = prefs.single_screen;
             standing.bounded = prefs.bounded;
             standing.outing = None;
         });
@@ -181,11 +197,18 @@ pub fn show(app: &AppHandle, prefs: AvatarPrefs) -> tauri::Result<()> {
     let standing = Standing {
         foot: prefs.place,
         size: prefs.size,
+        roams: prefs.roams,
+        single_screen: prefs.single_screen,
         bounded: prefs.bounded,
         ..Standing::default()
     };
     let size = extent(standing);
-    app.state::<Stand>().with(|current| *current = standing);
+    app.state::<Stand>().with(|current| {
+        *current = Standing {
+            outings: current.outings,
+            ..standing
+        };
+    });
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("avatar.html".into()))
         .title("Loki")
         .inner_size(size.width, size.height)
@@ -243,6 +266,7 @@ fn remember_place(window: &WebviewWindow) {
 }
 
 pub fn close(app: &AppHandle) -> tauri::Result<()> {
+    app.state::<Stand>().halt();
     window(app).map_or(Ok(()), |window| window.destroy())
 }
 
@@ -326,7 +350,7 @@ fn fit(window: &WebviewWindow, stand: &Stand) -> tauri::Result<()> {
     let standing = stand.with(|standing| *standing);
     let mut monitor = standing
         .foot
-        .and_then(|(x, y)| place::monitor_at(window.app_handle(), x, y - 40));
+        .and_then(|foot| place::monitor_for_window(window, foot));
     if standing.bounded && monitor.is_none() {
         monitor = window.current_monitor()?;
         if monitor.is_none() {
@@ -365,6 +389,17 @@ fn fit(window: &WebviewWindow, stand: &Stand) -> tauri::Result<()> {
     window.set_size(size)
 }
 
+pub fn screen_choice(app: &AppHandle, checked: bool) -> tauri::Result<CheckMenuItem<tauri::Wry>> {
+    CheckMenuItem::with_id(
+        app,
+        SINGLE_SCREEN,
+        "只在目前螢幕走動",
+        true,
+        checked,
+        None::<&str>,
+    )
+}
+
 pub fn menu(
     app: &AppHandle,
     name: &str,
@@ -397,6 +432,7 @@ pub fn menu(
                 }
                 .into(),
             )?,
+            &screen_choice(app, prefs.single_screen)?,
             &item(
                 PRANK,
                 if prefs.pranks {
@@ -423,9 +459,9 @@ pub fn spot(app: &AppHandle) -> Option<(i32, i32)> {
 /// left, top, right and bottom, from 0 to 1.
 pub fn shade(app: &AppHandle) -> Option<[f32; 4]> {
     let standing = app.state::<Stand>().with(|standing| *standing);
-    window(app)?;
+    let window = window(app)?;
     let (x, y) = standing.foot?;
-    let monitor = place::monitor_at(app, x, y - 40)?;
+    let monitor = place::monitor_for_window(&window, (x, y))?;
     let size: PhysicalSize<f64> = extent(standing).to_physical(monitor.scale_factor());
     let (at, all) = (monitor.position(), monitor.size());
     let across = |x: f64| ((x - f64::from(at.x)) / f64::from(all.width)) as f32;
@@ -442,6 +478,33 @@ pub fn shade(app: &AppHandle) -> Option<[f32; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_screens_cancels_the_old_route_without_disabling_roaming() {
+        let stand = Stand::default();
+        stand.with(|s| {
+            s.roams = true;
+            s.size = 150;
+            s.foot = Some((400, 900));
+        });
+        let old = stand.begin_outing(Duration::ZERO).unwrap();
+        stand.halt();
+        stand.with(|s| {
+            s.single_screen = true;
+            s.foot = Some((-400, 900));
+        });
+        let new = stand.begin_outing(Duration::ZERO).unwrap();
+        assert!(new.single_screen);
+        assert!(!new.bounded);
+        assert_eq!(new.foot, (-400, 900));
+        assert!(!stand.step(old.id, (500, 900), (425, 750), || panic!("stale move")));
+        assert_eq!(stand.place(), Some(new.foot));
+        stand.end_outing(old.id);
+        assert!(stand.begin_outing(Duration::ZERO).is_none());
+        stand.end_outing(new.id);
+        stand.with(|s| s.roams = false);
+        assert!(stand.begin_outing(Duration::ZERO).is_none());
+    }
 
     #[test]
     fn keeps_the_entire_window_inside_a_secondary_work_area() {

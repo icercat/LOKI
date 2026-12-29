@@ -10,7 +10,7 @@ const LOOK_AGAIN_MS = 2_000;
 
 /** What the model may ask for: moves that end by themselves. */
 const gestures = (actions: Character["actions"]) =>
-  Object.keys(actions).filter((name) => actions[name]?.loop === false);
+  Object.keys(actions).filter((name) => name !== "tool" && actions[name]?.loop === false);
 
 /** Follows the host. A changed setting starts it anew at another address, so
  *  every reconnection asks the shell where it is now. */

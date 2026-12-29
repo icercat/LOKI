@@ -14,7 +14,10 @@ export function DrawElsewhere({ title, prompt, isBusy, onPick }: Props) {
   return (
     <div className="token">
       <p className="setting-name">{title}</p>
-      <p className="setting-note">把提示詞貼到圖片產生工具，再匯入產生的圖</p>
+      <p className="setting-note">
+        把下方提示詞貼到繪圖工具，再匯入一張圖片。新版使用 8 欄 × 8 排的正方形圖（建議 2048 × 2048 像素），
+        每排左右各一個動作，每個動作 4 格，共 16 個動作。舊版提示詞產生的 4 欄 × 7 排圖片也能匯入。
+      </p>
       <pre className="prompt data">{prompt}</pre>
       <div className="settings-actions">
         <CopyButton label="複製提示詞" text={prompt} />

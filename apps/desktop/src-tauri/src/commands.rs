@@ -269,12 +269,18 @@ pub async fn local_vram() -> Option<loki_helpers::Vram> {
 pub async fn preview_local_voice(
     shell: Shared<'_>,
     change: VoiceSettings,
+    language: Option<String>,
 ) -> Result<Spoken, String> {
     if change.kind != voice::BUILT_IN && change.kind != "llama_cpp" {
         return Err("請選擇內建服務或 llama.cpp".into());
     }
     let provider = shell.lock().await.preview_speaker(change)?;
-    render_speech(&*provider, "嗨，我是洛基。今天想跟我聊點什麼呢？").await
+    let sample = if language.as_deref() == Some("ja") {
+        "やっほー、ロキだよ。今日は何の話をしようか？"
+    } else {
+        "嗨，我是洛基。今天想跟我聊點什麼呢？"
+    };
+    render_speech(&*provider, sample).await
 }
 
 async fn render_speech(
@@ -461,37 +467,56 @@ pub async fn delete_theme(
 #[tauri::command]
 pub async fn set_avatar(
     app: AppHandle,
-    shell: Shared<'_>,
     shown: bool,
     size: u32,
     roams: bool,
     pranks: Option<bool>,
     bounded: Option<bool>,
+    single_screen: Option<bool>,
 ) -> Result<AvatarPrefs, String> {
+    update_avatar(&app, |prefs| {
+        prefs.shown = shown;
+        prefs.size = size.clamp(*avatar::SIZES.start(), *avatar::SIZES.end());
+        prefs.roams = roams;
+        prefs.bounded = bounded.unwrap_or(prefs.bounded);
+        prefs.single_screen = single_screen.unwrap_or(prefs.single_screen);
+        prefs.pranks = pranks.unwrap_or(prefs.pranks);
+    })
+    .await
+}
+
+/// Settings, the pet menu and the tray all change the same device preference.
+pub(crate) async fn update_avatar(
+    app: &AppHandle,
+    change: impl FnOnce(&mut AvatarPrefs) + Send,
+) -> Result<AvatarPrefs, String> {
+    let shell = app.state::<Mutex<Shell>>();
     let mut shell = shell.lock().await;
-    let place = app.state::<avatar::Stand>().place();
-    let prefs = AvatarPrefs {
-        shown,
-        roams,
-        bounded: bounded.unwrap_or(shell.avatar().bounded),
-        pranks: shown && pranks.unwrap_or(shell.avatar().pranks),
-        size: size.clamp(*avatar::SIZES.start(), *avatar::SIZES.end()),
-        place: place.or(shell.avatar().place),
-    };
-    shell.save_avatar(prefs)?;
-    if !prefs.pranks {
-        crate::prank::dismiss(&app);
+    let mut prefs = shell.avatar();
+    let previous_screen = prefs.single_screen;
+    change(&mut prefs);
+    prefs.pranks &= prefs.shown;
+    prefs.place = app.state::<avatar::Stand>().place().or(prefs.place);
+    let saved = shell.save_avatar(prefs);
+    // A native checkbox toggles before its click handler. Restore the actual
+    // saved value even if writing the preferences failed.
+    if previous_screen != prefs.single_screen {
+        crate::startup::sync_screen_choice(app, shell.avatar().single_screen);
     }
-    let done = if shown {
-        avatar::show(&app, prefs)
+    saved?;
+    if !prefs.pranks {
+        crate::prank::dismiss(app);
+    }
+    let done = if prefs.shown {
+        avatar::show(app, prefs)
     } else {
-        avatar::close(&app)
+        avatar::close(app)
     };
-    done.map_err(|error| format!("無法顯示角色：{error}"))?;
-    watch::refresh(&app);
+    watch::refresh(app);
     if let Err(error) = app.emit("avatar-changed", prefs) {
         tracing::warn!(%error, "a window missed the new size");
     }
+    done.map_err(|error| format!("無法顯示角色：{error}"))?;
     Ok(prefs)
 }
 

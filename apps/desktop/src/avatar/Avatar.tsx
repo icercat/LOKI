@@ -19,6 +19,7 @@ interface Props {
   height: number;
   /** Whether it may walk about. */
   roams: boolean;
+  singleScreen?: boolean;
   bounded?: boolean;
   isWatching: boolean;
   /** The last glance at the screen that led to a remark. */
@@ -26,7 +27,9 @@ interface Props {
   onAnswer(allow: boolean): Promise<void>;
 }
 
-export function Avatar({ studio = false, activity, height, roams, bounded = true, isWatching, look, onAnswer }: Props) {
+export function Avatar({
+  studio = false, activity, height, roams, bounded = true, singleScreen = true, isWatching, look, onAnswer,
+}: Props) {
   const { theme, character } = useTheme();
   const { turn, dream } = activity;
   const { action, intent, feeling, speech, talking, onEnd, key: poseKey } = usePose(activity);
@@ -35,13 +38,14 @@ export function Avatar({ studio = false, activity, height, roams, bounded = true
   const words = studio && speech ? speech.text : null;
 
   // Time exactly what Words displays, even for a failed turn or a card-only reply.
-  const key = turn && `${turn.id}:${turn.pending?.call_id ?? ""}`;
+  const key = turn && `${turn.id}:${turn.pending?.call_id ?? (intent === "tool" ? "tool" : "")}`;
   const reply = useMemo(() => {
     if (studio || !turn || turn.pending) return "";
+    if (intent === "tool") return "正在使用工具";
     if (turn.error) return TURN_ERRORS[turn.error.kind].title;
     if (!turn.reply_text.trim()) return "";
     return lastWords(turn.reply_text) || "整理好了，點一下查看";
-  }, [studio, turn]);
+  }, [studio, turn, intent]);
   const conversation = useBubble(!studio && (reply || turn?.pending) ? key : null, reply, {
     waiting: !!turn && (!!turn.pending || !isFinished(turn.status)),
     speech: speech?.text,
@@ -64,7 +68,8 @@ export function Avatar({ studio = false, activity, height, roams, bounded = true
 
   // It stands still for the pointer, or nobody could click it.
   const [isTouched, setTouched] = useState(false);
-  const step = useStroll(!studio && roams && action === "idle" && !hasBubble && !isTouched && !drag.held);
+  const freeToWalk = !studio && roams && action === "idle" && intent !== "tool" && !hasBubble && !isTouched && !drag.held;
+  const step = useStroll(freeToWalk, singleScreen);
   const canWalk = character.actions.walk !== undefined;
   const gait = step && (canWalk && step.gait === "walk" ? "stride" : step.gait);
 

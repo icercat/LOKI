@@ -19,6 +19,49 @@
   font-variant-numeric: tabular-nums;
 }
 
+.tools-builtins summary {
+  padding: 12px 0;
+  cursor: pointer;
+}
+
+.tools-builtins summary span {
+  margin-left: 6px;
+  white-space: nowrap;
+}
+
+.tools-builtins dl {
+  max-height: min(34vh, 300px);
+  overflow-y: auto;
+  padding-right: 8px;
+  margin: 0;
+  scrollbar-gutter: stable;
+}
+
+.tools-builtins dd {
+  margin: 3px 0 0;
+}
+
+.tools-builtins dl > div {
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
+}
+
+.tools-builtins dt {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 2px 12px;
+}
+
+.tools-builtins code {
+  user-select: all;
+}
+
+.tools-scope {
+  margin-bottom: 12px;
+}
+
 .tools-content,
 .tools-editor,
 .tools-import {

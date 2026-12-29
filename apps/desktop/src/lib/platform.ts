@@ -126,6 +126,8 @@ export interface AvatarSettings {
   size: number;
   /** Whether it walks about by itself. */
   roams: boolean;
+  /** Only autonomous walks are limited to the current display. Defaults to true. */
+  single_screen?: boolean;
   bounded?: boolean;
   pranks?: boolean;
 }
@@ -238,8 +240,8 @@ export const applyMemory = (change: MemoryChange) =>
 export const applyVoice = (change: VoiceSettings) => invoke<void>("apply_voice", { change });
 export const localVram = () =>
   invoke<{ card: string; used_mb: number; total_mb: number } | null>("local_vram");
-export const previewLocalVoice = (change: VoiceSettings) =>
-  invoke<{ audio: string; media_type: string }>("preview_local_voice", { change });
+export const previewLocalVoice = (change: VoiceSettings, language: "zh" | "ja" = "zh") =>
+  invoke<{ audio: string; media_type: string }>("preview_local_voice", { change, language });
 export const speakLocal = (text: string) =>
   invoke<{ audio: string; media_type: string }>("speak_local", { text });
 export const applyHearing = (change: HearingSettings) =>
@@ -291,8 +293,11 @@ export const pickFolder = () => invoke<string | null>("pick_folder");
 export const examineReviewer = () =>
   invoke<{ exam: Exam; session: Session }>("examine_reviewer");
 export const previewPrank = () => invoke<void>("preview_prank");
-export const setAvatar = ({ shown, size, roams, pranks, bounded }: AvatarSettings) =>
-  invoke<AvatarSettings>("set_avatar", { shown, size, roams, pranks, bounded });
+export const setAvatar = ({ shown, size, roams, pranks, bounded, single_screen: singleScreen }: AvatarSettings) =>
+  invoke<AvatarSettings>("set_avatar", {
+    shown, size, roams, pranks, bounded,
+    ...(singleScreen === undefined ? {} : { singleScreen }),
+  });
 export const gameWindows = () => invoke<Array<[[number, number], string]>>("game_windows");
 export const setWatch = (watch: WatchSettings) => invoke<WatchSettings>("set_watch", { watch });
 export const lookNow = () => invoke<Look>("look_now");

@@ -19,7 +19,6 @@ import {
   takeAttachments,
   useAttachments,
 } from "../../state/attachments";
-import { isFinished } from "../../state/reduce";
 import { readDraft, saveDraft, sendMessage, stopTurn, useLoki } from "../../state/store";
 import { Icon } from "../../ui/Icon";
 import { SendKeys } from "../../ui/SendKeys";
@@ -27,6 +26,7 @@ import { TalkButton } from "../../ui/TalkButton";
 import { useHeard } from "../../ui/useHeard";
 import { AttachButton } from "./AttachButton";
 import { Attachments } from "./Attachments";
+import { activeTurn } from "./useTurnActivity";
 
 const IME_KEY = 229;
 
@@ -48,7 +48,7 @@ export function Composer({ conversationId, isCatching = false }: Props) {
   const field = useRef<HTMLTextAreaElement>(null);
   const name = useTheme((state) => state.theme.name);
   const isOnline = useLoki((state) => state.link === "online");
-  const running = useLoki((state) => state.turns.find((turn) => !isFinished(turn.status))?.id);
+  const running = useLoki((state) => activeTurn(state.turns)?.id);
   const files = useAttachments(attachmentsOf(conversationId));
 
   useEffect(() => field.current?.focus(), []);

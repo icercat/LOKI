@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import loki from "../../src-tauri/themes/loki/theme.json";
-import lokiSheet from "../../src-tauri/themes/loki/sheet.png";
+import lokiSheet from "../../src-tauri/themes/loki/sheet-complete.png";
 import { isDesktop, type Session } from "./platform";
 
 export interface Palette {

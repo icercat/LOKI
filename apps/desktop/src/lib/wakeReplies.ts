@@ -10,6 +10,18 @@ export const wakeReplies: readonly string[] = Object.freeze([
   "我在這兒！",
 ]);
 
+/** Keep the same index and visible reply. A wake never waits on translation. */
+export const japaneseWakeReplies: readonly string[] = Object.freeze([
+  "はーい！",
+  "ん？ 呼んだ？",
+  "はいはーい、どうしたの？",
+  "いるよ。何の話をしよっか？",
+  "はいっ！ 今日の任務は何かな？",
+  "ボクのこと、呼んだ？",
+  "聞こえてるよ。どうしたの？",
+  "ここにいるよ！",
+]);
+
 export function nextWakeReply(previous: number): number {
   const count = wakeReplies.length;
   if (previous < 0 || previous >= count) return 0;

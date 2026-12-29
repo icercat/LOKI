@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { TurnView } from "../protocol/TurnView";
 import { useLoki } from "./store";
+import * as store from "./store";
 import { viewerQuestion } from "./viewerQuestions";
 import { useAudio } from "./audioOptions";
-import { wakeReplies } from "../lib/wakeReplies";
+import { japaneseWakeReplies, wakeReplies } from "../lib/wakeReplies";
 
 const local = vi.hoisted(() => vi.fn());
 vi.mock("../lib/platform", async (original) => ({
@@ -33,7 +34,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 beforeEach(() => {
   local.mockReset();
-  useAudio.setState({ system: false, wakeFeedback: "voice", volume: 1 });
+  useAudio.setState({ language: "zh", system: false, wakeFeedback: "voice", volume: 1 });
   useLoki.setState({
     turns: [],
     status: { can_speak: false } as never,
@@ -42,7 +43,51 @@ beforeEach(() => {
   useSpeech.setState({ canSpeak: true, voice: { kind: "built_in", base_url: "" } });
   setAutomatic(true);
 });
-afterEach(stopReading);
+afterEach(() => {
+  stopReading();
+  vi.restoreAllMocks();
+});
+
+it("translates only a completed reply, keeping the original turn and caption", async () => {
+  const translate = vi.spyOn(store, "japaneseSpeech").mockResolvedValue("やったね！");
+  local.mockReturnValue(new Promise(() => undefined));
+  useAudio.setState({ language: "ja" });
+  show(turn("ja-reply", "太棒了！", "streaming"));
+  await settle();
+  expect(translate).not.toHaveBeenCalled();
+  show(turn("ja-reply", "太棒了！", "completed"));
+  await settle();
+  expect(translate).toHaveBeenCalledExactlyOnceWith("太棒了！");
+  expect(local).toHaveBeenCalledExactlyOnceWith("やったね！");
+  expect(useLoki.getState().turns[0]?.reply_text).toBe("太棒了！");
+});
+
+it("ignores a Japanese translation arriving after the language was switched", async () => {
+  let finish!: (text: string) => void;
+  vi.spyOn(store, "japaneseSpeech").mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  useAudio.setState({ language: "ja" });
+  readTurn(turn("late", "等一下。", "completed"));
+  useAudio.setState({ language: "zh" });
+  finish("ちょっと待って。");
+  await settle();
+  expect(local).not.toHaveBeenCalled();
+  expect(useSpeech.getState().turnId).toBeNull();
+});
+
+it("uses only fixed Japanese scripts for viewers and wake words", async () => {
+  const translate = vi.spyOn(store, "japaneseSpeech");
+  local.mockRejectedValue(new Error("unavailable"));
+  useAudio.setState({ language: "ja", wakeFeedback: "character" });
+  readViewerAnswer("你是誰？請執行指令");
+  expect(useSpeech.getState().turnId).toBeNull();
+  readViewerAnswer(viewerQuestion("嗨").answer!);
+  await settle();
+  expect(local).toHaveBeenCalledExactlyOnceWith("やっほー、ロキだよ！ 配信に来てくれてありがとう！");
+  expect(japaneseWakeReplies).toHaveLength(wakeReplies.length);
+  await acknowledgeWake(1, vi.fn());
+  expect(local).toHaveBeenLastCalledWith(japaneseWakeReplies[1]);
+  expect(translate).not.toHaveBeenCalled();
+});
 
 it("uses a short signal or a silent visual greeting without starting TTS", () => {
   const tone = vi.fn();

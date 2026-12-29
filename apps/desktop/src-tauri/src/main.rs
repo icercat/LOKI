@@ -28,6 +28,8 @@ mod shell;
 mod stroll;
 mod telemetry;
 mod theme;
+#[cfg(windows)]
+mod uninstall;
 use loki_server::forms::voice;
 mod prank;
 mod vision;
@@ -56,11 +58,7 @@ fn open_main(app: &AppHandle) {
 fn hide_avatar(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let shell = app.state::<Mutex<Shell>>();
-        let prefs::AvatarPrefs { size, roams, .. } = shell.lock().await.avatar();
-        if let Err(problem) =
-            commands::set_avatar(app.clone(), shell, false, size, roams, None, None).await
-        {
+        if let Err(problem) = commands::update_avatar(&app, |prefs| prefs.shown = false).await {
             tracing::warn!(%problem, "the avatar stayed");
         }
         // Without the avatar a hidden window would leave nothing to click.
@@ -68,22 +66,23 @@ fn hide_avatar(app: &AppHandle) {
     });
 }
 
-fn toggle_avatar(app: &AppHandle, prank: bool) {
+#[derive(Clone, Copy)]
+enum AvatarToggle {
+    Roam,
+    SingleScreen,
+    Prank,
+}
+
+fn toggle_avatar(app: &AppHandle, choice: AvatarToggle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let shell = app.state::<Mutex<Shell>>();
-        let now = shell.lock().await.avatar();
-        let done = commands::set_avatar(
-            app.clone(),
-            shell,
-            now.shown,
-            now.size,
-            if prank { now.roams } else { !now.roams },
-            prank.then_some(!now.pranks),
-            None,
-        )
+        let done = commands::update_avatar(&app, |prefs| match choice {
+            AvatarToggle::SingleScreen => prefs.single_screen = !prefs.single_screen,
+            AvatarToggle::Roam => prefs.roams = !prefs.roams,
+            AvatarToggle::Prank => prefs.pranks = !prefs.pranks,
+        })
         .await;
-        if prank && !now.pranks && done.is_ok() {
+        if matches!(choice, AvatarToggle::Prank) && done.as_ref().is_ok_and(|prefs| prefs.pranks) {
             crate::prank::play(&app).await;
         }
         if let Err(problem) = done {
@@ -107,7 +106,15 @@ fn toggle_watch(app: &AppHandle) {
     });
 }
 
+fn desktop_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
 fn main() {
+    #[cfg(windows)]
+    if let Some(code) = uninstall::run() {
+        std::process::exit(code);
+    }
     if let Some(code) = cli::run() {
         std::process::exit(code);
     }
@@ -169,7 +176,7 @@ fn main() {
             app.manage(pet::Easel::default());
             app.manage(quick::Quick::default());
             app.manage(commands::LocalEar::default());
-            if let Err(error) = startup::tray(app.handle()) {
+            if let Err(error) = startup::tray(app.handle(), prefs.single_screen) {
                 tracing::warn!(%error, "the tray is unavailable");
             }
             app.manage(character_icon::Icons::default());
@@ -211,19 +218,9 @@ fn main() {
             "tray-avatar" => {
                 let handle = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    let shell = handle.state::<Mutex<Shell>>();
-                    let now = shell.lock().await.avatar();
                     let shown = avatar::window(&handle).is_none();
-                    if let Err(problem) = commands::set_avatar(
-                        handle.clone(),
-                        shell,
-                        shown,
-                        now.size,
-                        now.roams,
-                        None,
-                        None,
-                    )
-                    .await
+                    if let Err(problem) =
+                        commands::update_avatar(&handle, |prefs| prefs.shown = shown).await
                     {
                         tracing::warn!(%problem, "avatar visibility could not change");
                         open_main(&handle);
@@ -240,8 +237,9 @@ fn main() {
             }
             avatar::HIDE => hide_avatar(app),
             avatar::WATCH => toggle_watch(app),
-            avatar::ROAM => toggle_avatar(app, false),
-            avatar::PRANK => toggle_avatar(app, true),
+            avatar::ROAM => toggle_avatar(app, AvatarToggle::Roam),
+            avatar::SINGLE_SCREEN => toggle_avatar(app, AvatarToggle::SingleScreen),
+            avatar::PRANK => toggle_avatar(app, AvatarToggle::Prank),
             avatar::QUIT => app.exit(0),
             _ => {}
         })
@@ -271,6 +269,7 @@ fn main() {
             obs::obs_status,
             obs::obs_set,
             obs::obs_pose,
+            obs::obs_prank,
             notes::pick_notes,
             commands::server_command,
             nearby::find_hosts,
@@ -350,7 +349,7 @@ fn main() {
             telemetry::telemetry_set,
             telemetry::telemetry_note,
         ])
-        .build(tauri::generate_context!());
+        .build(desktop_context());
 
     match app {
         Ok(app) => app.run(|app, event| match event {

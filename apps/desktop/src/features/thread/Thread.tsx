@@ -11,11 +11,13 @@ import { Icon } from "../../ui/Icon";
 import { Keys } from "../../ui/Keys";
 import { Sprite } from "../../ui/Sprite";
 import { useDrop } from "../../ui/useDrop";
+import { ToolStatus } from "./Answer";
 import { Composer } from "./Composer";
 import { LetGo } from "./following";
 import { MomentRow } from "./MomentRow";
 import { Trust } from "./Trust";
 import { useFollow } from "./useFollow";
+import { useTurnActivity } from "./useTurnActivity";
 
 /** The pretend model has a scripted answer for each of these. */
 const REHEARSALS = ["你是誰？", "現在幾點？", "讀一個網頁", "假裝斷線"];
@@ -28,6 +30,7 @@ export function Thread() {
   const loaded = useLoki((state) => state.loaded);
   const isScripted = useLoki((state) => state.status?.model_slot === "scripted");
   const moments = useMemo(() => momentsOf(turns), [turns]);
+  const { turnId, mood, tool } = useTurnActivity(turns);
 
   const newest = moments.at(-1)?.position;
   const { scroller, onScroll, isAway, toEnd, letGo } = useFollow([openId, loaded, newest], turns);
@@ -53,6 +56,7 @@ export function Thread() {
                   key={moment.position}
                   moment={moment}
                   isLast={moment.position === newest}
+                  mood={moment.current.id === turnId ? mood : undefined}
                 />
               ))}
             </ol>
@@ -70,6 +74,7 @@ export function Thread() {
             最新訊息
           </button>
         )}
+        <ToolStatus tool={tool} />
         <Composer key={openId} conversationId={openId} isCatching={drop.isOver} />
       </div>
     </main>

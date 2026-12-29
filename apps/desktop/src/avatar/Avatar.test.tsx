@@ -64,6 +64,14 @@ it("counts visible graphemes, with a ten second floor and forty second cap", () 
   expect(bubbleDurationMs("字".repeat(500))).toBe(40_000);
 });
 
+it("shows a tool indication without exposing the call and returns to the reply", () => {
+  const { rerender } = render(reply("", { status: "running_tool" }));
+  expect(displayed()).toBe("正在使用工具");
+  fireEvent.click(screen.getByRole("button", { name: "正在使用工具" }));
+  rerender(reply("查到了。"));
+  expect(displayed()).toBe("查到了。");
+});
+
 it("times the actual reply button after streaming finishes, excluding markup and hidden code", () => {
   const text = "[早安](https://example.org)\n```js\n" + "x".repeat(200) + "\n```";
   const { rerender } = render(reply(text, { status: "streaming" }));

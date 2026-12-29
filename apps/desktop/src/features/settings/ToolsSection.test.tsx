@@ -1,15 +1,17 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { BUILTIN_TOOLS } from "../../lib/builtinTools";
 import type { Catalog, RemoteTool } from "./toolImport";
 import { ToolsSection } from "./ToolsSection";
 
 const call = vi.hoisted(() => vi.fn());
+const state = vi.hoisted(() => ({
+  session: { mode: "remote", url: "wss://example.invalid" },
+  welcome: { host_name: "工作室", can_configure: true },
+}));
 vi.mock("./HostForms", () => ({ serverCall: call }));
 vi.mock("../../state/store", () => ({
-  useLoki: (select: (state: object) => unknown) => select({
-    session: { mode: "remote", url: "wss://example.invalid" },
-    welcome: { host_name: "工作室" },
-  }),
+  useLoki: (select: (value: typeof state) => unknown) => select(state),
 }));
 
 const empty: Catalog = { skills: [], servers: [] };
@@ -37,12 +39,53 @@ async function save(catalog: Catalog) {
 }
 
 beforeEach(() => {
+  state.session.mode = "remote";
+  state.welcome.can_configure = true;
   vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Unexpected network request")));
 });
 afterEach(() => {
   cleanup();
   call.mockReset();
   vi.unstubAllGlobals();
+});
+
+it("shows the full read-only catalog without requesting private settings on a remote device", () => {
+  state.welcome.can_configure = false;
+  render(<ToolsSection />);
+  const catalog = screen.getByRole("region", { name: "內建工具" });
+  const list = within(catalog);
+  expect(catalog.querySelector("details")?.open).toBe(true);
+  for (const { name, label, description } of BUILTIN_TOOLS) {
+    expect(list.getByText(name).tagName).toBe("CODE");
+    expect(list.getByText(label)).toBeTruthy();
+    expect(list.getByText(description)).toBeTruthy();
+  }
+  expect(screen.getByText(/需要主機的設定權限/)).toBeTruthy();
+  expect(document.querySelector("button, input, textarea, select")).toBeNull();
+  expect(call).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("keeps built-ins separate from even a same-named skill on the embedded host", async () => {
+  state.session.mode = "embedded";
+  state.welcome.can_configure = false;
+  await open({ skills: [{ ...skill, name: "read_file" }], servers: [] });
+  const catalog = screen.getByRole("region", { name: "內建工具" });
+  fireEvent.click(within(catalog).getByText(/用途與識別碼/));
+  expect(catalog.querySelector("button, input, textarea, select")).toBeNull();
+  expect(button("儲存到主機").disabled).toBe(true);
+  fireEvent.click(button("移除技能 read_file"));
+  await save(empty);
+  expect(within(catalog).getByText("read_file")).toBeTruthy();
+});
+
+it("keeps built-ins available while custom settings load and after a read failure", async () => {
+  call.mockRejectedValueOnce({ code: "offline" });
+  render(<ToolsSection />);
+  expect(screen.getByText("current_time")).toBeTruthy();
+  expect((await screen.findByRole("alert")).textContent).toContain("未連線");
+  expect(screen.getByText("run_command")).toBeTruthy();
+  expect(call.mock.calls).toEqual([["tools_read"]]);
 });
 
 it("validates manually entered skill names, descriptions and UTF-8 bytes before saving", async () => {

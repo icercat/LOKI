@@ -17,6 +17,7 @@ pub use engine::{
     Snapshot, Trusts,
 };
 pub use memory::Memories;
+pub use once::spoken_japanese;
 pub use review::{ModelReviewer, REVIEW_RULES};
 pub use store::{Store, StoreError};
 

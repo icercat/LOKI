@@ -143,6 +143,8 @@ pub enum ClientMessage {
     DeviceList,
     #[serde(rename = "device.revoke")]
     DeviceRevoke { id: String },
+    #[serde(rename = "speech.translate")]
+    SpeechTranslate { text: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -276,6 +278,10 @@ pub enum ServerMessage {
     Resync,
     #[serde(rename = "error")]
     Error { code: String, message: String },
+    #[serde(rename = "speech.translated")]
+    SpeechTranslated { text: String },
+    #[serde(rename = "avatar.tool_finished")]
+    AvatarToolFinished { turn_id: String },
 }
 
 #[cfg(test)]

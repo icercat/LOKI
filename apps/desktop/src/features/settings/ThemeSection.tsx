@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { type CSSProperties, useCallback, useEffect, useState } from "react";
-import { type AvatarSettings, type Session, isDesktop, onAvatarChanged, previewPrank, setAvatar } from "../../lib/platform";
+import { type AvatarSettings, type Session, isDesktop, previewPrank } from "../../lib/platform";
 import {
   type Character,
   chooseTheme,
@@ -16,6 +16,7 @@ import { Sprite } from "../../ui/Sprite";
 import { PetMaker } from "./PetMaker";
 import { ObsSection } from "./ObsSection";
 import { PromptSyncSection } from "./PromptSyncSection";
+import { SwitchRow } from "./SwitchRow";
 import { ThemeEditor } from "./ThemeEditor";
 import { useApply } from "./useApply";
 
@@ -23,10 +24,11 @@ const SIZES = { min: 100, max: 280, step: 10 };
 
 interface Props {
   avatar: AvatarSettings;
+  saveAvatar(avatar: AvatarSettings): Promise<void>;
   onApplied(session: Session): void;
 }
 
-export function ThemeSection({ avatar, onApplied }: Props) {
+export function ThemeSection({ avatar, saveAvatar, onApplied }: Props) {
   const current = useTheme((state) => state.theme);
   const [themes, setThemes] = useState<readonly Theme[]>([]);
   const [editing, setEditing] = useState<Theme | "new" | null>(null);
@@ -115,7 +117,7 @@ export function ThemeSection({ avatar, onApplied }: Props) {
         </h3>
         <PetMaker onUsed={() => void refresh().catch(() => undefined)} />
       </section>
-      <AvatarSettingsRows saved={avatar} />
+      <AvatarSettingsRows avatar={avatar} saveAvatar={saveAvatar} />
       {isDesktop && <ObsSection />}
     </>
   );
@@ -142,18 +144,15 @@ function Preview({ theme }: { theme: Theme }) {
   );
 }
 
-function AvatarSettingsRows({ saved }: { saved: AvatarSettings }) {
-  const [avatar, setShown] = useState(saved);
+function AvatarSettingsRows({ avatar, saveAvatar }: Pick<Props, "avatar" | "saveAvatar">) {
+  // Only send the screen preference from its own switch. The pet menu can
+  // change it independently while another control is being adjusted.
+  const { single_screen: singleScreen = true, ...otherSettings } = avatar;
   const [problem, setProblem] = useState<string | null>(null);
-  useEffect(() => {
-    if (!isDesktop) return;
-    const subscription = onAvatarChanged(setShown);
-    return () => { void subscription.then((stop) => stop()); };
-  }, []);
-  const change = async (next: AvatarSettings) => {
+  const change = async (patch: Partial<AvatarSettings>) => {
     setProblem(null);
     try {
-      setShown(await setAvatar(next));
+      await saveAvatar({ ...otherSettings, ...patch });
     } catch (error) {
       setProblem(String(error));
     }
@@ -174,7 +173,7 @@ function AvatarSettingsRows({ saved }: { saved: AvatarSettings }) {
             role="switch"
             aria-checked={avatar.shown}
             aria-labelledby="avatar-shown"
-            onClick={() => void change({ ...avatar, shown: !avatar.shown })}
+            onClick={() => void change({ shown: !avatar.shown })}
           />
         </div>
         {avatar.shown && (
@@ -188,15 +187,24 @@ function AvatarSettingsRows({ saved }: { saved: AvatarSettings }) {
               role="switch"
               aria-checked={avatar.roams}
               aria-labelledby="avatar-roams"
-              onClick={() => void change({ ...avatar, roams: !avatar.roams })}
+              onClick={() => void change({ roams: !avatar.roams })}
             />
           </div>
+        )}
+        {avatar.shown && (
+          <SwitchRow
+            name="只在目前螢幕走動"
+            note="開啟時仍可手動拖到另一個螢幕，之後只在那裡走動。關閉後可走到相鄰螢幕。"
+            isOn={singleScreen}
+            isDisabled={false}
+            onToggle={() => void change({ single_screen: !singleScreen })}
+          />
         )}
         {avatar.shown && (
           <div className="setting-row">
             <div>
               <p className="setting-name" id="avatar-bounded">限制在螢幕內</p>
-              <p className="setting-note">走動或拖曳時，角色和對話泡泡會停在桌面邊緣。可拖到其他螢幕。</p>
+              <p className="setting-note">避免角色和對話泡泡超出螢幕工作區邊緣。跨螢幕走動由上方選項控制。</p>
             </div>
             <button
               type="button"
@@ -204,7 +212,7 @@ function AvatarSettingsRows({ saved }: { saved: AvatarSettings }) {
               role="switch"
               aria-checked={avatar.bounded ?? true}
               aria-labelledby="avatar-bounded"
-              onClick={() => void change({ ...avatar, bounded: !(avatar.bounded ?? true) })}
+              onClick={() => void change({ bounded: !(avatar.bounded ?? true) })}
             />
           </div>
         )}
@@ -222,7 +230,7 @@ function AvatarSettingsRows({ saved }: { saved: AvatarSettings }) {
             </div>
             <button type="button" className="switch" role="switch"
               aria-checked={!!avatar.pranks} aria-labelledby="avatar-pranks"
-              onClick={() => void change({ ...avatar, pranks: !avatar.pranks })} />
+              onClick={() => void change({ pranks: !avatar.pranks })} />
           </div>
         )}
         {avatar.shown && (
@@ -245,7 +253,7 @@ function AvatarSettingsRows({ saved }: { saved: AvatarSettings }) {
             <Slider
               {...SIZES}
               value={avatar.size}
-              onChange={(event) => void change({ ...avatar, size: Number(event.target.value) })}
+              onChange={(event) => void change({ size: Number(event.target.value) })}
             />
           </label>
         )}
