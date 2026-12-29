@@ -32,6 +32,7 @@ import { ModelSection } from "./ModelSection";
 import { PrivacyControl } from "./PrivacyControl";
 import { QuickSection } from "./QuickSection";
 import { StartupSection } from "./StartupSection";
+import { StressSection } from "./StressSection";
 import { RemoteSettings } from "./RemoteSettings";
 import { SearchSection } from "./SearchSection";
 import { ThemeSection } from "./ThemeSection";
@@ -174,7 +175,7 @@ export function Settings() {
     if (id === "voice") return true;
     if (id === "tools") return isDesktop;
     if (id === "audience") return isDesktop;
-    if (id === "remote") return admin;
+    if (id === "remote") return isDesktop || admin;
     if (id === "startup") return isDesktop && /Win/i.test(navigator.platform || navigator.userAgent);
     if (id === "update") return isUpdateDesktop();
     if (id === "watch") return isOwnHost || admin || (isDesktop && !!values);
@@ -242,7 +243,13 @@ export function Settings() {
               {needsLoad && !problem && <p role="status">正在讀取伺服器設定…</p>}
             </section>
           )}
-          {page && (page.id === "update" || values || !isDesktop || saved) && !needsLoad && (
+          {page?.id === "remote" ? (
+            <>
+              {admin && <RemoteSettings />}
+              {isDesktop && (values ? <StressSection watch={values.watch} />
+                : <p className="setting-note" role="status">正在讀取本機的看圖設定…</p>)}
+            </>
+          ) : page && (page.id === "update" || values || !isDesktop || saved) && !needsLoad && (
             <HostForms.Provider value={useServer ? context : null}>
               <PageBody page={page.id} values={useServer && page.id !== "host" ? shown : values}
                 saveAvatar={saveAvatar}
@@ -274,7 +281,6 @@ function PageBody({
   if (page === "update") return <UpdateSection />;
   if (page === "tools") return <ToolsSection />;
   if (page === "audience") return <AudienceSection />;
-  if (page === "remote") return <RemoteSettings />;
   if (values && page === "model") return <ModelSection saved={values.model} onApplied={adopt} />;
   if (values && page === "quick") {
     return <>

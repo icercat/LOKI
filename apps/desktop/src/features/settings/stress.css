@@ -1,0 +1,80 @@
+.stress .settings-headline {
+  margin-bottom: 6px;
+}
+
+.stress-device {
+  margin-top: 14px;
+  padding-block: 12px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.stress-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 12px;
+}
+
+.stress-header h4 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.stress-device .settings-error {
+  margin-top: 6px;
+}
+
+.stress-board {
+  display: grid;
+  gap: 8px;
+  margin: 4px 0 12px;
+}
+
+.stress-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 124px), 1fr));
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.stress-stats dt {
+  font-size: 13px;
+  color: var(--ink-3);
+}
+
+.stress-stats dd {
+  color: var(--ink);
+  font-weight: 500;
+  text-wrap: balance;
+}
+
+.stress-model {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  gap: 3px 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.stress-device ul {
+  margin-top: 6px;
+}
+
+.stress-model:last-child {
+  padding-bottom: 0;
+}
+
+.stress-model [data-state="ready"] { color: var(--positive); }
+.stress-model [data-state="failed"],
+.stress-model [data-state="evicted"] { color: var(--negative); }
+
+.stress-amount {
+  text-align: right;
+  color: var(--ink);
+}
+
+.stress-detail {
+  grid-column: 1 / -1;
+}
