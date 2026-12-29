@@ -12,6 +12,7 @@ export interface Snapshot {
   current: string;
   available: string | null;
   automatic: boolean;
+  rapid_checks: boolean;
   channel: Channel;
   phase: "idle" | "checking" | "available" | "downloading" | "ready" | "installing" | "failed";
   reason: string | null;
@@ -43,7 +44,9 @@ let watchers = 0;
 let generation = 0;
 let disconnect: (() => void) | undefined;
 
-async function run(command: Command, options?: Pick<Snapshot, "automatic" | "channel">) {
+type Preferences = Pick<Snapshot, "automatic" | "channel"> & { rapidChecks: boolean };
+
+async function run(command: Command, options?: Preferences) {
   const { snapshot, pending } = useView.getState();
   // An incoming countdown must be actionable even during a slow initial read.
   if (pending && !(pending === "update_status" && command === "update_postpone")) return;
@@ -197,7 +200,10 @@ function status(view: Snapshot, pending: Command | null) {
 
 function UpdateControls({ view }: { view: Snapshot }) {
   const pending = useView(state => state.pending);
-  const { automatic, channel, phase, reason, last_checked, install_at, snooze_until } = view;
+  const { automatic, rapid_checks: rapidChecks, channel, phase, reason, last_checked, install_at, snooze_until } = view;
+  const configure = (change: Partial<Preferences>) =>
+    void run("update_configure", { automatic, channel, rapidChecks, ...change });
+  const interval = rapidChecks ? "10 分鐘" : "6 小時";
   // Changing preferences also cancels an in-flight automatic check or download.
   const locked = !!pending || phase === "installing";
   const download = phase === "available" && allowed(view);
@@ -206,9 +212,14 @@ function UpdateControls({ view }: { view: Snapshot }) {
   return (
     <>
       <div className="rows">
-        <SwitchRow name="自動更新" note="啟動時檢查，之後每 6 小時檢查一次。關閉後仍可手動更新。"
+        <SwitchRow name="自動更新"
+          note={automatic ? `啟動時檢查，之後每 ${interval}檢查一次。` : "已停止自動檢查，仍可手動更新。"}
           isOn={automatic} isDisabled={locked}
-          onToggle={() => void run("update_configure", { automatic: !automatic, channel })} />
+          onToggle={() => configure({ automatic: !automatic })} />
+        <SwitchRow name="開發期間每 10 分鐘檢查"
+          note={automatic ? "暫時縮短檢查間隔。安裝仍會等到閒置且 OBS 已關閉。" : "開啟自動更新後可使用，原本的選擇會保留。"}
+          isOn={rapidChecks} isDisabled={locked || !automatic}
+          onToggle={() => configure({ rapidChecks: !rapidChecks })} />
         <div className="setting-row">
           <div>
             <label className="setting-name" htmlFor="update-channel">更新頻道</label>
@@ -216,9 +227,7 @@ function UpdateControls({ view }: { view: Snapshot }) {
           </div>
           <div className="row-actions">
             <select className="input" id="update-channel" value={channel} disabled={locked}
-              onChange={event => void run("update_configure", {
-                automatic, channel: event.target.value === "preview" ? "preview" : "stable",
-              })}>
+              onChange={event => configure({ channel: event.target.value === "preview" ? "preview" : "stable" })}>
               <option value="stable">穩定版（預設）</option>
               <option value="preview">預覽版與穩定版</option>
             </select>

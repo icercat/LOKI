@@ -34,7 +34,7 @@ vi.mock("../../lib/platform", async original => ({
 }));
 
 const idle: Snapshot = {
-  current: "0.3.19", available: null, automatic: true, channel: "stable", phase: "idle",
+  current: "0.3.19", available: null, automatic: true, rapid_checks: false, channel: "stable", phase: "idle",
   reason: null, last_checked: null, install_at: null, snooze_until: null, supported: true,
 };
 const ready: Snapshot = { ...idle, phase: "ready", available: "0.3.20" };
@@ -117,15 +117,65 @@ it("preserves the opt-out across channel changes and prepares a manual preview f
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   expect(shell.invoke.mock.calls).toEqual([
     ["update_status"],
-    ["update_configure", { automatic: false, channel: "stable" }],
-    ["update_configure", { automatic: false, channel: "preview" }],
+    ["update_configure", { automatic: false, channel: "stable", rapidChecks: false }],
+    ["update_configure", { automatic: false, channel: "preview", rapidChecks: false }],
     ["update_check"], ["update_prepare"],
   ]);
 });
 
+const rapidName = "開發期間每 10 分鐘檢查";
+
+it("switches the local interval and preserves it across a channel change and automatic opt-out", async () => {
+  const fast = { ...idle, rapid_checks: true };
+  const preview: Snapshot = { ...fast, channel: "preview" };
+  shell.invoke.mockResolvedValueOnce(idle).mockResolvedValueOnce(fast).mockResolvedValueOnce(preview)
+    .mockResolvedValueOnce({ ...preview, automatic: false }).mockResolvedValueOnce(preview)
+    .mockResolvedValueOnce({ ...preview, rapid_checks: false });
+  render(<UpdateSection />);
+  const rapid = await screen.findByRole<HTMLButtonElement>("switch", { name: rapidName });
+  const automatic = screen.getByRole("switch", { name: "自動更新" });
+  expect(rapid.getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByText(/每 6 小時檢查一次/)).toBeTruthy();
+  await act(async () => { fireEvent.click(rapid); });
+  expect(rapid.getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByText(/每 10 分鐘檢查一次/)).toBeTruthy();
+  expect(screen.queryByText(/每 6 小時檢查一次/)).toBeNull();
+  await act(async () => {
+    fireEvent.change(screen.getByRole("combobox", { name: "更新頻道" }), { target: { value: "preview" } });
+  });
+  await act(async () => { fireEvent.click(automatic); });
+  expect(rapid.disabled).toBe(true);
+  expect(rapid.getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByText(/已停止自動檢查/)).toBeTruthy();
+  await act(async () => { fireEvent.click(automatic); });
+  expect(rapid.disabled).toBe(false);
+  expect(screen.getByText(/每 10 分鐘檢查一次/)).toBeTruthy();
+  await act(async () => { fireEvent.click(rapid); });
+  expect(screen.getByText(/每 6 小時檢查一次/)).toBeTruthy();
+  expect(shell.invoke.mock.calls).toEqual([
+    ["update_status"],
+    ["update_configure", { automatic: true, channel: "stable", rapidChecks: true }],
+    ["update_configure", { automatic: true, channel: "preview", rapidChecks: true }],
+    ["update_configure", { automatic: false, channel: "preview", rapidChecks: true }],
+    ["update_configure", { automatic: true, channel: "preview", rapidChecks: true }],
+    ["update_configure", { automatic: true, channel: "preview", rapidChecks: false }],
+  ]);
+  expect(shell.serverCall).not.toHaveBeenCalled();
+});
+
+it("keeps the saved interval if the local preference write fails", async () => {
+  shell.invoke.mockResolvedValueOnce({ ...idle, rapid_checks: true }).mockRejectedValueOnce("拒絕寫入");
+  render(<UpdateSection />);
+  const rapid = await screen.findByRole<HTMLButtonElement>("switch", { name: rapidName });
+  fireEvent.click(rapid);
+  expect((await screen.findByRole("alert")).textContent).toContain("拒絕寫入");
+  expect(rapid.getAttribute("aria-checked")).toBe("true");
+  expect(rapid.disabled).toBe(false);
+});
+
 it("keeps completion events that arrive before the initial checking and downloading replies", async () => {
   render(<UpdateSection />);
-  await screen.findByRole("switch");
+  await screen.findByRole("switch", { name: "自動更新" });
   const late = () => {
     let resolve!: (value: Snapshot) => void;
     shell.invoke.mockImplementationOnce(() => new Promise<Snapshot>(done => { resolve = done; }));
@@ -147,7 +197,7 @@ it("keeps completion events that arrive before the initial checking and download
 
 it("never offers another series or a preview on stable", async () => {
   render(<UpdateSection />);
-  await screen.findByRole("switch");
+  await screen.findByRole("switch", { name: "自動更新" });
   for (const channel of ["stable", "preview"] as const) {
     changed({ ...idle, channel, phase: "available", available: "4.0.0" });
     expect(screen.queryByText(/4\.0\.0/)).toBeNull();
@@ -173,10 +223,12 @@ it("recovers from a failed read, shows progress and reports the backend failure"
   render(<UpdateSection />);
   expect((await screen.findByRole("alert")).textContent).toContain("目前無法讀取");
   fireEvent.click(button("重新讀取"));
-  const toggle = await screen.findByRole<HTMLButtonElement>("switch");
+  const toggle = await screen.findByRole<HTMLButtonElement>("switch", { name: "自動更新" });
+  const rapid = screen.getByRole<HTMLButtonElement>("switch", { name: rapidName });
   for (const phase of ["checking", "downloading", "installing"] as const) {
     changed({ ...ready, phase });
     expect(toggle.disabled).toBe(phase === "installing");
+    expect(rapid.disabled).toBe(phase === "installing");
     expect(screen.queryByRole("button", { name: "檢查更新" })).toBeNull();
   }
   changed({ ...idle, phase: "failed", reason: "簽章無效" });
