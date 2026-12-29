@@ -4,6 +4,7 @@
 mod catalog;
 mod run;
 mod store;
+pub mod update;
 mod vram;
 
 use serde::{Deserialize, Serialize};
