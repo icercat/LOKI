@@ -69,6 +69,38 @@ pub struct Sqlite {
 }
 
 impl Sqlite {
+    /// Inspect without migrating or creating the user's database. A schema
+    /// number alone is insufficient if an interrupted migration or another
+    /// application left different tables in this file.
+    pub fn matches_release(path: &Path, expected: usize) -> rusqlite::Result<bool> {
+        use rusqlite::OpenFlags;
+        if expected == 0 || expected > MIGRATIONS.len() {
+            return Ok(false);
+        }
+        let actual = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        actual.pragma_update(None, "trusted_schema", false)?;
+        if version_of(&actual)? != expected {
+            return Ok(false);
+        }
+        let reference = Connection::open_in_memory()?;
+        for sql in &MIGRATIONS[..expected] {
+            reference.execute_batch(sql)?;
+        }
+        fn schema(db: &Connection) -> rusqlite::Result<Vec<String>> {
+            db.prepare("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type, name")?
+                .query_map([], |row| Ok(row.get::<_,String>(0)?.replace("\r\n", "\n")))?
+                .collect()
+        }
+        Ok(schema(&actual)? == schema(&reference)?
+            && actual.query_row("PRAGMA quick_check(1)", [], |row| row.get::<_, String>(0))?
+                == "ok"
+            && actual
+                .prepare("PRAGMA foreign_key_check")?
+                .query([])?
+                .next()?
+                .is_none())
+    }
+
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         Ok(Self::prepare(Connection::open(path).map_err(Fail::from)?)?)
     }
@@ -116,6 +148,28 @@ adapter!(Sqlite;);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_checks_schema_and_integrity_without_creating_or_migrating() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("test.db");
+        let check = || Sqlite::matches_release(&path, 4).unwrap_or(false);
+        assert!(!check() && !path.exists());
+        let db = Connection::open(&path).unwrap();
+        for sql in &MIGRATIONS[..4] {
+            db.execute_batch(sql).unwrap();
+        }
+        for v in [3, 5, 4] {
+            db.pragma_update(None, "user_version", v).unwrap();
+            assert_eq!(check(), v == 4);
+            assert_eq!(version_of(&db).unwrap(), v);
+        }
+        db.execute_batch("DROP TABLE knowledge_seeds").unwrap();
+        assert!(!check());
+        drop(db);
+        std::fs::write(&path, b"corrupted").unwrap();
+        assert!(!check());
+    }
 
     #[test]
     fn several_can_open_a_new_file_at_once() {

@@ -156,6 +156,34 @@ impl HostConfig {
         data_dir.join(CONFIG_FILE)
     }
 
+    /// No database and no WAL is a valid client-only profile. Never connect
+    /// to an external database or run migrations in the recovery process.
+    pub fn compatible_for_recovery(data_dir: &Path, schema: usize) -> bool {
+        if !matches!(
+            Self::look(data_dir).map(|c| c.storage),
+            Ok(StorageConfig::Sqlite {})
+        ) {
+            return false;
+        }
+        let database = data_dir.join(loki_stores::DATABASE_FILE);
+        match database.symlink_metadata() {
+            Ok(m) if m.is_file() => {
+                loki_stores::Sqlite::matches_release(&database, schema).unwrap_or(false)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                ["loki.db-wal", "loki.db-shm", "loki.db-journal"]
+                    .iter()
+                    .all(|name| {
+                        data_dir
+                            .join(name)
+                            .symlink_metadata()
+                            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+                    })
+            }
+            _ => false,
+        }
+    }
+
     /// Writes a commented default on first run.
     pub fn load(data_dir: &Path) -> Result<Self, ConfigError> {
         let path = Self::path(data_dir);
@@ -330,6 +358,24 @@ pub(crate) fn secret_from(secrets: &HashMap<String, String>, name: &str) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_never_initializes_an_empty_client_or_assumes_postgres_is_compatible() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let allowed = || HostConfig::compatible_for_recovery(path, 4);
+        assert!(allowed());
+        assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+        fs::write(path.join("loki.db-wal"), b"partial").unwrap();
+        assert!(!allowed());
+        fs::remove_file(path.join("loki.db-wal")).unwrap();
+        fs::write(
+            HostConfig::path(path),
+            "[storage]\nkind = 'postgres'\nurl_env = 'DATABASE'\n[model]\n",
+        )
+        .unwrap();
+        assert!(!allowed());
+    }
 
     #[test]
     fn storage_is_sqlite_unless_the_file_says_otherwise() {
