@@ -13,6 +13,7 @@ pub struct Line {
 }
 
 pub struct State {
+    pub sync_prompts: bool = false
     pub host_open: bool = false
     pub host: loki.host_panel.Panel = loki.host_panel.Panel.new()
     pub can_probe: bool = false
@@ -52,6 +53,7 @@ pub struct State {
 }
 
 pub enum Msg {
+    SyncPrompts
     SwitchHostSettings
     HostSettings { edit: loki.host_panel.Msg }
     Probe
@@ -571,6 +573,10 @@ pub fn draw(state: State, mut v: ui.View<Msg>) {
         v.col("host-settings", ui.Box { h: .Fill, style: canvas, gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
             let back = control(mut v, p.raised, p.ink)
             v.button_box("back", "返回這台裝置", .Hug, .Fixed(36.0), back, .SwitchHostSettings)
+            let hint = type_style(mut v, 13.0, ui.FACE_REGULAR, p.muted)
+            v.button_box("sync", if state.sync_prompts { "每次發話前同步角色 · 已開啟" } else { "每次發話前同步角色 · 已關閉" },
+                .Hug, .Fixed(36.0), back, .SyncPrompts)
+            v.text_box("scope", "僅限這次連線。首次會以本機個性與系統提示詞覆蓋主機，並在主機備份舊版。之後若主機另有修改，會停下來保留雙方版本。", .Fill, .Hug, hint)
             loki.host_panel.draw(mut v, state.host, width - 32.0, host_edit)
         }
         return

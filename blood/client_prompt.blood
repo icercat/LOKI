@@ -1,0 +1,87 @@
+namespace loki.client
+
+// Per-pairing, per-session opt-in. Never transmit local files in response to
+// a server request. Only a message submitted by the user can start this flow.
+priv struct PromptTransfer {
+    base: str = ""
+    waiting: str = ""
+    docs: str = ""
+    revision: str = ""
+}
+
+priv fn begin_chat(mut c: Client) {
+    if c.view.active.is_empty() { queue(mut c, "create", "conversation.create", "") }
+    else { send_text(mut c) }
+}
+
+priv fn prepare_prompt(mut c: Client) {
+    if !c.view.sync_prompts {
+        begin_chat(mut c)
+        return
+    }
+    if !c.remote || !c.privileged || !c.local_ready || !c.online || !c.transfer.waiting.is_empty() {
+        c.failed("角色同步尚未就緒，訊息已保留。")
+        return
+    }
+    c.serial += 1
+    c.transfer.waiting = "sync-local-${c.serial}"
+    c.on_device(c.transfer.waiting, "settings.form", r#"{"action":"prompt_get","value":null}"#)
+}
+
+priv fn complete_transfer(mut c: Client) {
+    c.transfer = PromptTransfer { base: c.transfer.revision.clone() }
+    begin_chat(mut c)
+}
+
+priv fn transfer_reply(mut c: Client, msg: loki.engine.Request, local: bool) {
+    let tag = msg.request_id ?? ""
+    if !tag.starts_with("sync-") || tag != c.transfer.waiting || local != tag.starts_with("sync-local-") { return }
+    if !c.view.sync_prompts || !c.view.busy || !c.privileged || !c.remote || !c.online || c.submitted.is_empty() {
+        c.failed("同步已中斷，請確認主機連線。")
+        return
+    }
+    let reason = "無法核對角色版本，訊息已保留。請檢查主機權限或關閉同步。"
+    if msg.kind != "settings.form" {
+        c.failed(reason)
+        return
+    }
+    let .Ok(v) = try msg.data.get("value") else {
+        c.failed(reason)
+        return
+    }
+    let rev = loki.engine.field(v, "revision")
+    if rev.len() != 64 || !std.enc.is_lower_hex(rev) {
+        c.failed(reason)
+        return
+    }
+    if local {
+        let .Ok(docs) = try v.get("docs") else {
+            c.failed(reason)
+            return
+        }
+        let persona = loki.engine.field(docs, "personality")
+        let prompt = loki.engine.field(docs, "system_prompt")
+        if loki.identity.revision(persona, prompt) != rev || persona.len() > 65536 || prompt.len() > 65536 {
+            c.failed(reason)
+            return
+        }
+        c.transfer.docs = "{\"personality\":${std.json.encode(persona)},\"system_prompt\":${std.json.encode(prompt)}}"
+        c.transfer.revision = rev.clone()
+        let key = "sync-status-${c.serial}"
+        c.transfer.waiting = key.clone()
+        form(mut c, key, "prompt_status", "null")
+        return
+    }
+    if rev == c.transfer.revision {
+        complete_transfer(mut c)
+        return
+    }
+    if !tag.starts_with("sync-status-") || (!c.transfer.base.is_empty() && rev != c.transfer.base) {
+        c.failed("主機角色在別處變更。已保留兩邊內容與草稿，請先核對角色，或關閉這次連線的同步。")
+        return
+    }
+    let key = "sync-write-${c.serial}"
+    c.transfer.waiting = key.clone()
+    let pair = std.mem.take(mut c.transfer.docs)
+    form(mut c, key, "prompt_sync", "{\"expected\":\"$rev\",\"docs\":$pair}")
+}

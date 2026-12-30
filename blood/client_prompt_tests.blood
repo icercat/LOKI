@@ -1,0 +1,43 @@
+namespace loki.client
+
+priv fn returned(id: str, value: str) -> loki.engine.Request {
+    let data = "{\"value\":$value}"
+    let assert .Ok(response) = try std.json.decode<loki.engine.Request>(loki.engine.envelope(.Some(id.clone()), "settings.form", data))
+    move response
+}
+
+test "prompt transfer is opt-in, ignores a spoofed local response, waits for acknowledgement and blocks a changed host" {
+    let c = paired()
+    c.local_ready = true
+    c.view.host_open = true
+    c.event(.SyncPrompts)
+    assert !c.view.sync_prompts
+    c.privileged = true
+    c.event(.SyncPrompts)
+    assert c.view.sync_prompts
+    c.view.host_open = false
+    let local = loki.identity.revision("僅客戶端", "規則")
+    let server = loki.identity.revision("主機", "")
+    let snapshot = "{\"revision\":\"$local\",\"docs\":{\"personality\":\"僅客戶端\",\"system_prompt\":\"規則\"}}"
+    c.event(.Draft { text: "第一則" })
+    c.event(.Send)
+    assert c.outbox.is_empty() && c.local.len() == 1
+    let data = returned(c.transfer.waiting, snapshot)
+    c.receive(std.json.encode(data))
+    assert c.outbox.is_empty()
+    assert c.local_response(data)
+    assert c.outbox.len() == 1 && c.outbox[0].contains("prompt_status") && !c.outbox[0].contains("僅客戶端")
+    let remote = "{\"revision\":\"$server\"}"
+    c.receive(std.json.encode(returned(c.transfer.waiting, remote)))
+    assert c.outbox.len() == 2 && c.outbox[1].contains("prompt_sync") && c.outbox[1].contains("規則")
+    c.receive(std.json.encode(returned(c.transfer.waiting, "{\"revision\":\"$local\"}")))
+    assert c.outbox[2].contains("conversation.create") && c.transfer.docs.is_empty()
+    c.view.busy = false
+    c.outbox.clear()
+    c.event(.Draft { text: "第二則" })
+    c.event(.Send)
+    assert c.local_response(returned(c.transfer.waiting, snapshot))
+    c.receive(std.json.encode(returned(c.transfer.waiting, remote)))
+    assert c.view.draft == "第二則" && !c.view.busy && c.view.warning.contains("變更")
+    assert c.outbox.len() == 1 && c.transfer.docs.is_empty()
+}

@@ -3,6 +3,7 @@ namespace loki.client
 // UI state is independent from both transports. The view only knows display
 // values. Pairing secrets and the transcript store stay off the rendering thread.
 pub struct Client {
+    priv transfer: PromptTransfer = PromptTransfer {}
     pub obs: Option<loki.controls.Command> = .None
     pub local_control: bool = false
     pub system: Vec<loki.machine.Msg> = []
@@ -109,6 +110,13 @@ priv fn select_next(mut c: Client) {
 }
 
 pub fn Client.event(mut c: Client, move msg: loki.view.Msg) {
+    if msg is .SyncPrompts {
+        if c.view.host_open && c.privileged && c.online && c.local_ready && c.remote && !c.view.busy {
+            c.view.sync_prompts = !c.view.sync_prompts
+            c.transfer = PromptTransfer {}
+        }
+        return
+    }
     if msg is .SwitchHostSettings {
         if c.view.host_open { c.view.host_open = false
             return }
@@ -209,7 +217,7 @@ pub fn Client.event(mut c: Client, move msg: loki.view.Msg) {
     if !c.online { return }
     c.view.warning = ""
     match move msg {
-        .SwitchHostSettings | .HostSettings { .. } => {}
+        .SyncPrompts | .SwitchHostSettings | .HostSettings { .. } => {}
         .Advanced | .Control { .. } => {}
         .Probe => {
             if !c.privileged || !c.view.probing.is_empty() || c.view.model.is_empty() { return }
@@ -263,8 +271,7 @@ pub fn Client.event(mut c: Client, move msg: loki.view.Msg) {
             c.view.draft = ""
             c.view.busy = true
             if c.view.page == "chat" {
-                if c.view.active.is_empty() { queue(mut c, "create", "conversation.create", "") }
-                else { send_text(mut c) }
+                prepare_prompt(mut c)
             } else {
                 let action = if c.view.page == "memory" { "memory_import" } else { "knowledge_import" }
                 let batch: Vec<str> = [text]
@@ -369,6 +376,9 @@ priv fn line(mut s: loki.view.State, row: Row) {
 }
 
 pub fn Client.failed(mut c: Client, why: str) {
+    if !c.transfer.waiting.is_empty() {
+        c.transfer = PromptTransfer { base: c.transfer.base.clone() }
+    }
     c.view.question = .None
     c.view.busy = false
     if c.view.draft.is_empty() { c.view.draft = c.submitted.clone() }
@@ -379,6 +389,10 @@ pub fn Client.failed(mut c: Client, why: str) {
 
 priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, std.NotFound } {
     let tag = msg.request_id ?? ""
+    if tag.starts_with("sync-") {
+        transfer_reply(mut c, msg, false)
+        return
+    }
     if tag == "memory-file" {
         if !c.view.machine_open { return }
         c.view.panel.files_message = "匯入失敗，請檢查主機權限與記憶設定。"
