@@ -1,6 +1,7 @@
 """Private loopback bridge. Raw media is accepted only as explicit in-memory data."""
 import base64
 import binascii
+import gc
 from collections import OrderedDict
 from email.parser import BytesHeaderParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,6 +20,7 @@ from inference import MODEL, Omni
 PORT = 18094
 MAX_MEDIA = 2 * 1024 * 1024
 MAX_REQUEST = 7 * 1024 * 1024
+IDLE_SECONDS = 600
 Image.MAX_IMAGE_PIXELS = 16_000_000
 
 
@@ -222,6 +224,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.local() and self.path == "/health":
             return self.reply({"status": "ok", "model": MODEL, "loaded": self.server.model is not None,
+                               "idle_unload_seconds": IDLE_SECONDS,
                                "generations": self.server.generations, "busy": self.server.busy.locked(),
                                "last": self.server.last})
         if self.local() and self.path == "/v1/models":
@@ -321,6 +324,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(wav)
                 return self.chat(data)
             finally:
+                self.server.activity = time.monotonic()
                 self.server.busy.release()
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             return
@@ -347,6 +351,7 @@ class Server(ThreadingHTTPServer):
         self.model = model
         self.generations = 0
         self.last = None
+        self.activity = time.monotonic()
         self.slots = threading.BoundedSemaphore(8)
         super().__init__(address, Handler)
 
@@ -368,6 +373,17 @@ class Server(ThreadingHTTPServer):
 
     def service_actions(self):
         self.playback.expire()
+        if self.model is None or time.monotonic() - self.activity < IDLE_SECONDS:
+            return
+        if self.busy.acquire(blocking=False):
+            try:
+                if time.monotonic() - self.activity >= IDLE_SECONDS:
+                    self.model = None
+                    gc.collect()
+                    import torch
+                    torch.cuda.empty_cache()
+            finally:
+                self.busy.release()
 
 
 if __name__ == "__main__":

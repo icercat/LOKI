@@ -5,6 +5,7 @@ import json
 import threading
 import time
 import unittest
+from unittest.mock import patch, Mock
 import wave
 
 from PIL import Image
@@ -67,6 +68,16 @@ class TestBridge(unittest.TestCase):
         self.host.playback.items["A"] = (time.monotonic() - 1, wav())
         self.assertEqual(self.request({"turn_id": "A"}, "omni/audio")[0], 404)
         self.assertEqual(self.host.generations, 1)
+
+    def test_idle_release_never_unloads_an_active_model(self):
+        with patch.dict("sys.modules", {"torch": Mock()}):
+            with self.host.busy:
+                self.host.activity -= 601
+                self.host.service_actions()
+                self.assertIsNotNone(self.host.model)
+            self.host.service_actions()
+            self.assertIsNone(self.host.model)
+            self.assertEqual(self.host.generations, 0)
 
     def test_respects_silent_mode_and_rejects_browser_requests(self):
         body = sample()
