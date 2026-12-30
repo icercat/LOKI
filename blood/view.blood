@@ -455,6 +455,37 @@ priv fn approval(question: loki.tools.Question, mut v: ui.View<Msg>, p: Palette)
     }
 }
 
+/// Count actually laid-out response nodes. Keep no model text or UI JSON
+/// in diagnostics, including on clicks, repeated frames and tab changes.
+pub fn check_layout(mut s: State, scene: ui.Scene<Msg>) {
+    if s.lines.is_empty() { return }
+    let last = s.lines.len() - 1
+    if s.lines[last].user { return }
+    let body = ui.key("loki").child("layout").child("main").child("chat-${s.active}").child("body").index(last)
+    let row = s.lines[last]
+    let n = row.text.char_count()
+    let visible: u64 = 0
+    let buttons: u64 = 0
+    let total: u64 = 0
+    if row.parts.is_empty() && scene.rect_of(body.child("text")) is .Some(r) && r.w > 0.0 && r.h > 0.0 {
+        visible = n
+    }
+    for i in 0..row.parts.len() {
+        let part = row.parts[i]
+        let name = if part.kind == "prose" { "prose-$i" } else { "component-$i" }
+        let element = body.child(name)
+        if scene.rect_of(element) is .Some(box) && box.w > 0.0 && box.h > 0.0 {
+            visible += loki.components.plain(part).char_count()
+        }
+        total += part.options.len()
+        for j in 0..part.options.len() {
+            if scene.rect_of(element.child("choice-$j")) is .Some(b) && b.w > 0.0 && b.h > 0.0 { buttons += 1 }
+        }
+    }
+    let malformed = row.parts.is_empty() && row.text.contains("```ui")
+    s.diagnostics.rendered(n, visible, total, buttons, malformed)
+}
+
 pub fn draw(state: State, mut v: ui.View<Msg>) {
     let p = Palette {}
     let width = v.width()

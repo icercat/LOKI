@@ -229,6 +229,11 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
             scene.invalidate()
         }
         let frame = scene.step_host_with(client, mut sh, draw)
+        if client.check_reply && !client.view.configuring && !client.view.advanced &&
+            !client.view.machine_open && client.view.page == "chat" && !client.view.busy {
+            loki.view.check_layout(mut client.view, scene)
+            client.check_reply = false
+        }
         if !(frame is .Idle) || sh.has_pending_submit() {
             let active = scene.wants_frame()
             let _ = sh.present(mut scene, frame, active)

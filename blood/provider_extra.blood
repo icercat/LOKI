@@ -191,6 +191,9 @@ pub fn measured(provider: str, cfg: loki.context.Settings, messages: [loki.model
 
 pub fn complete(provider: str, cfg: loki.context.Settings, messages: [loki.model.Message])
     -> Result<str, str> needs { http.Client } {
+    if provider == "openai_compatible" {
+        return loki.model.complete(cfg.port, cfg.model, messages, cfg.max_output)
+    }
     let metrics = loki.model.Metrics {}
     measured(provider, cfg, messages, mut metrics)
 }

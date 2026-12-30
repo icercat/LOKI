@@ -479,8 +479,10 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
             }
             host.current.open = room.conversation.id.clone()
             let snapshot = room.to_owned()
+            snapshot.trusted_ms = host.calls.session.remaining(host.current.caller, host.current.open, now)
             for waiting in host.calls.waiting {
-                if waiting.turn.conversation_id == host.current.open && waiting.caller == host.current.caller {
+                if waiting.turn.conversation_id == host.current.open && waiting.caller == host.current.caller &&
+                    host.calls.session.awaiting(waiting.caller, waiting.turn.id) {
                     let pending = waiting.turn.clone()
                     pending.status = "awaiting_approval"
                     pending.pending = .Some(waiting.question.clone())

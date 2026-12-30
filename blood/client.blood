@@ -29,6 +29,7 @@ pub struct Client {
     priv units: u64 = 0
     priv missed: bool = false
     pub ready: bool = false
+    pub check_reply: bool = false
     priv chat_draft: str = ""
     priv memory_draft: str = ""
     priv knowledge_draft: str = ""
@@ -448,6 +449,7 @@ priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, 
                 c.view.choices.clear()
                 line(mut c.view, turn)
             }
+            c.check_reply = true
             c.view.busy = false
         }
         "turn.delta" => grow(mut c, std.json.decode<Delta>(msg.data.encode())?)

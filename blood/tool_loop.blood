@@ -311,6 +311,15 @@ pub fn Session.end_trust(mut s: Session, caller: str, room: str) -> str {
     s.tools.end_trust(caller, room)
 }
 
+pub fn Session.remaining(mut s: Session, caller: str, room: str, now: u64) -> Option<u64> {
+    let raw = s.tools.trust(caller, room, now)
+    std.json.Cursor.new(raw).opt_u64("trusted_ms") ?? .None
+}
+
+pub fn Session.awaiting(s: Session, caller: str, turn: str) -> bool {
+    s.tools.pending(caller, turn).is_some()
+}
+
 pub fn Session.disconnect(mut s: Session, caller: str) {
     s.tools.disconnect(caller)
     let i = s.waiting.len()

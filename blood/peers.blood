@@ -114,6 +114,11 @@ priv fn greet(mut host: Host, req: Request) -> str needs { std.sys.Fs, std.sys.C
     } else {
         return problem(req.request_id, "unauthorized", "無法配對這台裝置")
     }
+    if host.connection == 0 {
+        let stamp = std.sys.Clock.wall()
+        let offset = std.sys.Clock.zone_offset(stamp) ?? 0
+        host.calls.session = loki.tool_loop.Session.new_at(clock_ms(), offset / 60)
+    }
     host.connection += 1
     host.current.caller = "peer-${host.connection}"
     let admin = host.journal.devices.admin(host.current.id)
