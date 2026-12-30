@@ -9,6 +9,7 @@ const HELP: &str = "Loki desktop CLI
   loki-desktop.exe --version
   loki-desktop.exe status
   loki-desktop.exe status --versions
+  loki-desktop.exe status --reply-check TITLE_PREFIX
   loki-desktop.exe memory list
   loki-desktop.exe memory import FILE [--dry-run]
 UTF-8 .txt / .md / .json, up to 100 facts of 500 characters each.
@@ -44,6 +45,7 @@ pub fn run() -> Option<i32> {
 enum Command {
     Status,
     Versions,
+    CheckReplies(String),
     List,
     Import(Vec<String>),
 }
@@ -54,6 +56,9 @@ fn dispatch(args: &[&str]) -> Result<String, String> {
         ["--version" | "-V"] => return Ok(format!("Loki {}", env!("CARGO_PKG_VERSION"))),
         ["status"] => Command::Status,
         ["status", "--versions"] => Command::Versions,
+        ["status", "--reply-check", prefix] if !prefix.trim().is_empty() => {
+            Command::CheckReplies(prefix.trim().to_owned())
+        }
         ["memory", "list"] => Command::List,
         ["memory", "import", file, "--dry-run"] | ["memory", "import", "--dry-run", file] => {
             let notes = notes::read(file.as_ref())?;
@@ -154,6 +159,7 @@ async fn ask(socket: &mut Socket, kind: &str, data: Value) -> Result<Value, Stri
             let expected = match kind {
                 "hello" => "welcome",
                 "status.get" => "status",
+                "conversation.open" => "conversation.snapshot",
                 _ => kind,
             };
             if reply["type"] != expected {
@@ -163,6 +169,61 @@ async fn ask(socket: &mut Socket, kind: &str, data: Value) -> Result<Value, Stri
         }
     }
     Err("主機已中斷連線".into())
+}
+
+/// Only export sizes and counts. Never copy prompts, answers, IDs or choice labels.
+fn reply_sizes(turn: &Value) -> Option<Value> {
+    let text = turn["reply_text"].as_str()?;
+    let mut ui = false;
+    let mut choices = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.eq_ignore_ascii_case("```ui") || line.eq_ignore_ascii_case("~~~ui") {
+            ui = true;
+        } else if line == "```" || line == "~~~" {
+            ui = false;
+        } else if ui
+            && let Ok(item) = serde_json::from_str::<Value>(line)
+            && item["type"] == "choices"
+            && let Some(options) = item["options"].as_array()
+        {
+            choices.push(options.len());
+        }
+    }
+    Some(json!({
+        "attempt": turn["attempt"].as_u64(),
+        "completed": turn["status"] == "completed",
+        "reply_chars": text.chars().count(),
+        "output_tokens": turn["usage"]["output_tokens"].as_u64(),
+        "choice_counts": choices,
+    }))
+}
+
+async fn check_replies(socket: &mut Socket, prefix: &str) -> Result<Value, String> {
+    let list = ask(socket, "conversation.list", Value::Null).await?;
+    let items = list["items"].as_array().ok_or("無法讀取對話清單")?;
+    let mut reports = Vec::new();
+    for id in items
+        .iter()
+        .filter(|item| {
+            item["title"]
+                .as_str()
+                .is_some_and(|t| t.starts_with(prefix))
+        })
+        .filter_map(|item| item["id"].as_str())
+        .take(2)
+    {
+        let snapshot = ask(socket, "conversation.open", json!({"id":id})).await?;
+        let turns = snapshot["turns"].as_array().ok_or("無法讀取對話")?;
+        reports.push(
+            turns
+                .iter()
+                .rev()
+                .take(3)
+                .filter_map(reply_sizes)
+                .collect::<Vec<_>>(),
+        );
+    }
+    Ok(json!({"snapshots": reports}))
 }
 
 async fn call(url: &str, token: &str, name: &str, command: Command) -> Result<Value, String> {
@@ -178,6 +239,9 @@ async fn call(url: &str, token: &str, name: &str, command: Command) -> Result<Va
         .await?;
         let result = match command {
             Command::Status => hello,
+            Command::CheckReplies(prefix) => check_replies(&mut socket, &prefix)
+                .await
+                .map_err(|_| "對話檢查失敗，請確認主機連線".to_owned())?,
             Command::Versions => {
                 let status = ask(&mut socket, "status.get", Value::Null).await?;
                 let version = status["status"]["version"]
@@ -210,4 +274,23 @@ async fn call(url: &str, token: &str, name: &str, command: Command) -> Result<Va
     })
     .await
     .map_err(|_| "主機回應逾時，請查看狀態再重試")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reply_check_reports_only_counts_and_completion() {
+        let reply = "你好🌙\n```ui\n{\"type\":\"choices\",\"options\":[\"coffee\",\"tea\"]}\n```";
+        let input = json!({"status":"completed","user_text":"secret","reply_text":reply,
+            "attempt":2,"usage":{"output_tokens":42},"id":"private"});
+        assert_eq!(
+            reply_sizes(&input),
+            Some(json!({
+                "completed":true,"attempt":2,"reply_chars":reply.chars().count(),
+                "choice_counts":[2],"output_tokens":42
+            }))
+        );
+    }
 }

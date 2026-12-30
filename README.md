@@ -218,10 +218,13 @@ $loki = "$env:LOCALAPPDATA\Loki\loki-desktop.exe"
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 & $loki --version | Out-Host
 & $loki status --versions | Out-Host
+& $loki status --reply-check "對話標題開頭" | Out-Host
 & $loki status | Out-Host
 & $loki memory list | Out-Host
 & $loki memory import ".\個人偏好.md" --dry-run | Out-Host
 ```
+
+`--reply-check` 會從主機讀取標題開頭吻合的前兩段對話，各檢查最後三次回答。輸出只含嘗試次數、完成狀態、回覆總字數（含格式）、輸出 token 數與標準 `ui` 區塊內的選項數，不印出原文。請使用不敏感的標題開頭，避免把私人內容留在指令歷史中。
 
 `--dry-run` 只在本機解析並預覽。確認要匯入全部內容後，移除 `--dry-run` 再執行。回傳的 JSON 會列出 `added` 和 `skipped`，失敗時結束碼為 1。
 
