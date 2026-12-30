@@ -1,0 +1,163 @@
+namespace loki.winaudio
+
+// No tests provide lokiaudio.WinMM. This device exposes deterministic samples
+// and counters so that even an accidental standby open fails a test.
+priv service Calls {
+    fn counts() -> (u64, u64, u64, u64, u64)
+}
+
+@derive(Copy)
+priv struct Counts {
+    plays: u64 = 0
+    stops: u64 = 0
+    starts: u64 = 0
+    finishes: u64 = 0
+    discards: u64 = 0
+}
+
+priv fn release_counts(move store: std.sync.Shared<std.sync.Mutex<Counts>>) {
+    std.sync.Shared.release_mutex(move store)
+}
+
+priv layer Synthetic(mode: str): lokiaudio.Device, Calls {
+    let store: std.sync.Shared<std.sync.Mutex<Counts>> = std.sync.Shared.new_mutex<Counts>(Counts {})
+    defer release_counts(store)
+
+    fn play(pcm: [u8], rate: u32, channels: u16, bits: u16, encoding: u16) -> u32 {
+        std.sync.Shared.with_mutex<Counts, ()>(store, |mut n: Counts| { n.plays += 1 })
+        if mode == "unavailable" { return 1 }
+        if pcm.len() != 4 || pcm[0] != 255 || pcm[3] != 128 ||
+            rate != 16000 || channels != 1 || bits != 16 || encoding != 1 { return 1 }
+        0
+    }
+    fn stop() { std.sync.Shared.with_mutex<Counts, ()>(store, |mut n: Counts| { n.stops += 1 }) }
+    fn start() -> u32 {
+        std.sync.Shared.with_mutex<Counts, ()>(store, |mut n: Counts| { n.starts += 1 })
+        if mode == "unavailable" { 1 } else { 0 }
+    }
+    fn ready() -> bool { mode == "full" }
+    fn finish(mut dst: [u8]) -> u32 {
+        std.sync.Shared.with_mutex<Counts, ()>(store, |mut n: Counts| { n.finishes += 1 })
+        if dst.len() != 1_920_000 { return std.u32.MAX }
+        if mode == "silent" { return 4 }
+        dst[0] = 255
+        dst[1] = 127
+        dst[3] = 128
+        if mode == "full" { dst[1_919_999] = 123 }
+        match mode {
+            "full" => 1_920_000
+            "empty" => 0
+            "odd" => 3
+            "oversize" => 1_920_002
+            "failed" => std.u32.MAX
+            _ => 4
+        }
+    }
+    fn discard() { std.sync.Shared.with_mutex<Counts, ()>(store, |mut n: Counts| { n.discards += 1 }) }
+    fn counts() -> (u64, u64, u64, u64, u64) {
+        std.sync.Shared.with_mutex<Counts, (u64, u64, u64, u64, u64)>(store, |mut n: Counts| {
+            (n.plays, n.stops, n.starts, n.finishes, n.discards)
+        })
+    }
+}
+
+priv fn sample() -> str {
+    // 16000 Hz, mono, PCM16. Two samples: +32767 and -32768.
+    std.enc.base64_str(b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data\x04\0\0\0\xff\x7f\0\x80", .Standard)
+}
+
+test "push to talk only on press, stop on release and play both speech JSON and raw WAV" {
+    provide { Synthetic("ok") } {
+        let a = Audio.new()
+        assert !a.enabled() && !a.recording() && !a.record_ready()
+        assert a.record_stop().is_err() && a.play(sample()).is_err()
+        let (p, q, r, f, d) = Calls.counts()
+        assert p + q + r + f + d == 0
+        a.set_enabled(true)
+        let assert .Ok(started) = a.record_start()
+        assert started == r#"{"recording":true}"# && a.recording()
+        assert a.record_start().is_err() && a.play(sample()).is_err()
+        let assert .Ok(data) = a.record_stop()
+        assert !a.recording() && a.record_stop().is_err()
+        let assert .Ok(clip) = try std.json.decode<Sound>(data)
+        assert clip.media_type == "audio/wav" && clip.audio == sample()
+        assert a.play(data).is_ok() && a.play(clip.audio).is_ok()
+        a.stop()
+        a.set_enabled(false)
+        assert a.play(data).is_err()
+        let (plays, stops, starts, finishes, drops) = Calls.counts()
+        assert plays == 2 && stops == 3 && starts == 1 && finishes == 1 && drops == 0
+    }
+}
+
+test "privacy pause discards input including an already full buffer, blocks playback and never auto-resumes" {
+    provide { Synthetic("full") } {
+        let a = Audio.new()
+        a.set_enabled(true)
+        assert a.record_start().is_ok() && a.record_ready()
+        a.set_paused(true)
+        assert !a.recording() && !a.record_ready() && a.record_stop().is_err()
+        assert a.record_start().is_err() && a.play(sample()).is_err()
+        a.set_paused(false)
+        assert !a.recording() && a.record_stop().is_err()
+        let (plays, stops, starts, finishes, drops) = Calls.counts()
+        assert plays == 0 && stops == 2 && starts == 1 && finishes == 0 && drops == 1
+        assert a.record_start().is_ok()
+        a.record_cancel()
+        assert !a.recording() && a.record_stop().is_err()
+    }
+}
+
+test "60 seconds fit the transcript payload and the last complete sample is preserved" {
+    provide { Synthetic("full") } {
+        let a = Audio.new()
+        assert a.record_start().is_ok() && a.record_ready()
+        let assert .Ok(data) = a.record_stop()
+        assert data.len() < 2_700_000
+        let assert .Ok(clip) = try std.json.decode<Sound>(data)
+        let assert .Ok(b) = try std.enc.base64_decode_vec(clip.audio, .Standard)
+        let assert .Some(header) = wav(b)
+        assert header.end - header.start == 1_920_000 && b.len() == 1_920_044
+        assert b[1_920_043] == 123
+        assert header.rate == 16000 && header.bits == 16 && header.channels == 1
+        assert std.bytes.load_u32_le(b, 4) == 1_920_036 && std.bytes.load_u32_le(b, 40) == 1_920_000
+    }
+}
+
+test "unavailable microphone or speakers and empty or damaged recordings return recoverable errors" {
+    provide { Synthetic("unavailable") } {
+        let a = Audio.new()
+        a.set_enabled(true)
+        assert a.record_start().is_err() && !a.recording()
+        assert a.record_stop().is_err() && a.play(sample()).is_err()
+    }
+    for mode in ["empty", "odd", "silent", "oversize", "failed"] {
+        provide { Synthetic(mode) } {
+            let a = Audio.new()
+            assert a.record_start().is_ok()
+            assert a.record_stop().is_err() && !a.recording()
+            assert a.record_start().is_ok()
+            a.record_cancel()
+        }
+    }
+}
+
+test "malformed WAV, MIME mismatch and overflowing chunk lengths never reach playback" {
+    provide { Synthetic("ok") } {
+        let a = Audio.new()
+        a.set_enabled(true)
+        let bad = std.json.encode(Sound { audio: sample(), media_type: "audio/mpeg" })
+        for data in ["", "{}", "UklG!!!", "UklGRg==", bad] {
+            assert a.play(data).is_err()
+        }
+        let assert .Ok(raw) = try std.enc.base64_decode_vec(sample(), .Standard)
+        let offsets: Vec<u64> = [0, 4, 8, 12, 19, 20, 22, 27, 28, 32, 34, 36, 43]
+        for i in offsets {
+            let b = raw.clone()
+            b[i] = 255
+            assert a.play(std.enc.base64_str(b, .Standard)).is_err()
+        }
+        let (plays, _, _, _, _) = Calls.counts()
+        assert plays == 0
+    }
+}

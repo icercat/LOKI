@@ -1,0 +1,177 @@
+namespace loki.winaudio
+
+// One controller for the foreground desktop. No wake listener, filesystem,
+// network, or speech model. Only record_start can open the microphone.
+priv const MAX_WAV: u64 = 16 * 1024 * 1024
+priv const PCM_BYTES: u64 = 16_000 * 2 * 60
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Sound {
+    audio: str
+    media_type: str
+}
+
+@derive(Copy)
+priv struct Clip {
+    rate: u32
+    channels: u16
+    bits: u16
+    encoding: u16
+    start: u64
+    end: u64
+}
+
+// Walk RIFF chunks, including optional metadata and their word padding.
+// Never give WinMM the original untrusted header or a filename.
+priv fn wav(b: [u8]) -> Option<Clip> {
+    if b.len() < 44 || b.len() > MAX_WAV || !std.bytes.starts_with(b, "RIFF") ||
+        std.bytes.load_u32_le(b, 4).to_u64() != b.len() - 8 ||
+        !std.bytes.starts_with(b[8..], "WAVE") { return .None }
+    let at: u64 = 12
+    let fmt: u64 = 0
+    let start: u64 = 0
+    let end: u64 = 0
+    while at < b.len() {
+        if at + 8 > b.len() { return .None }
+        let size = std.bytes.load_u32_le(b, at + 4).to_u64()
+        let payload = at + 8
+        if payload + size > b.len() { return .None }
+        if std.bytes.starts_with(b[at..], "fmt ") {
+            if fmt != 0 || size < 16 { return .None }
+            fmt = payload
+        } else if std.bytes.starts_with(b[at..], "data") {
+            if start != 0 || size == 0 { return .None }
+            start = payload
+            end = start + size
+        }
+        at = payload + size + size % 2
+    }
+    if at != b.len() || fmt == 0 || start == 0 { return .None }
+    let encoding = std.bytes.load_u16_le(b, fmt)
+    let channels = std.bytes.load_u16_le(b, fmt + 2)
+    let rate = std.bytes.load_u32_le(b, fmt + 4)
+    let bits = std.bytes.load_u16_le(b, fmt + 14)
+    if channels < 1 || channels > 2 || rate < 8000 || rate > 192000 ||
+        bits == 0 || bits > 32 || bits % 8 != 0 || !(encoding == 1 || (encoding == 3 && bits == 32)) {
+        return .None
+    }
+    let align = channels * (bits / 8)
+    if std.bytes.load_u16_le(b, fmt + 12) != align ||
+        std.bytes.load_u32_le(b, fmt + 8) != rate * align.to_u32() ||
+        (end - start) % align.to_u64() != 0 { return .None }
+    .Some(Clip { rate, channels, bits, encoding, start, end })
+}
+
+// Keep the controller affine. An implicit copy could retain stale privacy state.
+pub struct Audio {
+    priv enabled: bool = false
+    priv paused: bool = false
+    priv recording: bool = false
+}
+
+pub fn Audio.new() -> Audio { Audio {} }
+
+pub fn Audio.enabled(a: Audio) -> bool { a.enabled }
+
+pub fn Audio.recording(a: Audio) -> bool { a.recording }
+
+pub fn Audio.set_enabled(mut a: Audio, on: bool) needs { lokiaudio.Device } {
+    a.enabled = on
+    if !on { lokiaudio.Device.stop() }
+}
+
+pub fn Audio.stop(a: Audio) needs { lokiaudio.Device } {
+    if !a.recording { lokiaudio.Device.stop() }
+}
+
+pub fn Audio.record_cancel(mut a: Audio) needs { lokiaudio.Device } {
+    a.recording = false
+    lokiaudio.Device.discard()
+}
+
+/// Call on every privacy transition and with true on desktop shutdown.
+/// Resuming never starts playback or recording.
+pub fn Audio.set_paused(mut a: Audio, paused: bool) needs { lokiaudio.Device } {
+    a.paused = paused
+    if paused {
+        a.record_cancel()
+        a.stop()
+    }
+}
+
+priv fn play_wav(encoded: str) -> Result<(), str> needs { lokiaudio.Device } {
+    if encoded.len() > std.enc.base64_encoded_len(MAX_WAV, .Standard) { return .Err("朗讀音訊過大") }
+    let raw = std.enc.base64_decode_vec_with(encoded, .Standard, .Strict) ?? return .Err("朗讀音訊編碼錯誤")
+    let info = wav(raw) ?? return .Err("WAV 格式不完整或不支援")
+    let rc = lokiaudio.Device.play(raw[info.start..info.end], info.rate, info.channels, info.bits, info.encoding)
+    if rc != 0 { return .Err("無法播放朗讀，請檢查喇叭或耳機") }
+    .Ok(())
+}
+
+/// Accept either the JSON returned by speak_local or the base64 WAV alone.
+/// Playback is asynchronous. A new valid clip replaces the previous one.
+pub fn Audio.play(a: Audio, data: str) -> Result<(), str> needs { lokiaudio.Device } {
+    if a.paused { return .Err("隱私暫停中，無法朗讀") }
+    if !a.enabled { return .Err("朗讀已關閉") }
+    if a.recording { return .Err("錄音中，請先結束錄音") }
+    if data.len() > std.enc.base64_encoded_len(MAX_WAV, .Standard) + 1024 { return .Err("朗讀音訊過大") }
+    if data.starts_with("UklG") { return play_wav(data) }
+    let sound = std.json.decode<Sound>(data) ?? return .Err("朗讀音訊格式錯誤")
+    if sound.media_type != "audio/wav" { return .Err("請將朗讀服務的輸出格式設為 WAV") }
+    play_wav(sound.audio)
+}
+
+/// Wire only to a deliberate push-to-talk press, never to startup or a timer.
+pub fn Audio.record_start(mut a: Audio) -> Result<str, str> needs { lokiaudio.Device } {
+    if a.paused { return .Err("隱私暫停中，無法錄音") }
+    if a.recording { return .Err("已經在錄音了") }
+    a.stop()
+    if lokiaudio.Device.start() != 0 { return .Err("無法開始錄音，請檢查麥克風與存取權限") }
+    a.recording = true
+    .Ok(r#"{"recording":true}"#)
+}
+
+/// Check on a UI tick to collect a completed 60-second recording. The
+/// native worker enforces the time limit even if the UI cannot tick.
+pub fn Audio.record_ready(a: Audio) -> bool needs { lokiaudio.Device } {
+    a.recording && !a.paused && lokiaudio.Device.ready()
+}
+
+priv fn recording_json(mut b: std.bytes.Bytes, n: u64) -> Result<str, str> {
+    if n == 0 { return .Err("沒有錄到聲音，請按住麥克風再說話") }
+    if n > PCM_BYTES || n % 2 != 0 || n + 44 > b.len() { return .Err("錄音不完整，請再試一次") }
+    let audible = for sample in b.view_of()[44..44 + n] {
+        if sample != 0 { break true }
+    } else { false }
+    if !audible { return .Err("沒有錄到聲音，請檢查麥克風是否靜音") }
+    b.put_u32_le(4, (n + 36).to_u32())
+    b.put_u32_le(40, n.to_u32())
+    let audio = std.enc.base64_str(b.view_of()[0..44 + n], .Standard)
+    .Ok(std.json.encode(Sound { audio, media_type: "audio/wav" }))
+}
+
+/// Release returns the exact transcript.get payload. On privacy pause,
+/// focus loss or cancellation call record_cancel instead to drop all bytes.
+pub fn Audio.record_stop(mut a: Audio) -> Result<str, str> needs { lokiaudio.Device } {
+    if a.paused || !a.recording { return .Err("目前沒有錄音") }
+    a.recording = false
+    let b = std.bytes.Bytes.with_capacity(44 + PCM_BYTES)
+    defer { b.zeroize() }
+    b.push_str("RIFF")
+    b.push_u32_le(0)
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(1)
+    b.push_u16_le(1)
+    b.push_u32_le(16000)
+    b.push_u32_le(32000)
+    b.push_u16_le(2)
+    b.push_u16_le(16)
+    b.push_str("data")
+    b.push_u32_le(0)
+    b.resize(44 + PCM_BYTES, 0)
+    let dst = b.slice_mut(44, 44 + PCM_BYTES)
+    let n = lokiaudio.Device.finish(mut dst)
+    recording_json(mut b, n.to_u64())
+}

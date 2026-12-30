@@ -1,0 +1,11 @@
+Package {
+    name: "lokiaudio"
+    caps: []
+    ffi: .Some { value: Ffi {
+        symbols: ["loki_audio_*"]
+        windows: Link {
+            c_sources: ["winmm.c"]
+            libs: ["winmm"]
+        }
+    } }
+}

@@ -1,0 +1,33 @@
+namespace lokiaudio
+
+// Slices are borrowed only for the duration of each call. The driver never
+// sees a Blood allocation or a pointer into the UI process's message buffers.
+pub extern service WinMM {
+    fn play(pcm: [u8], rate: u32, channels: u16, bits: u16, encoding: u16) -> u32 = "loki_audio_play"
+    fn stop() = "loki_audio_stop"
+    fn start() -> u32 = "loki_audio_start"
+    fn ready() -> bool = "loki_audio_ready"
+    fn finish(mut dst: [u8]) -> u32 = "loki_audio_finish"
+    fn discard() = "loki_audio_discard"
+}
+
+// Tests provide an in-memory Device and never provide WinMM.
+pub service Device {
+    fn play(pcm: [u8], rate: u32, channels: u16, bits: u16, encoding: u16) -> u32
+    fn stop()
+    fn start() -> u32
+    fn ready() -> bool
+    fn finish(mut dst: [u8]) -> u32
+    fn discard()
+}
+
+pub layer Windows: Device needs { WinMM } {
+    fn play(pcm: [u8], rate: u32, channels: u16, bits: u16, encoding: u16) -> u32 {
+        WinMM.play(pcm, rate, channels, bits, encoding)
+    }
+    fn stop() { WinMM.stop() }
+    fn start() -> u32 { WinMM.start() }
+    fn ready() -> bool { WinMM.ready() }
+    fn finish(mut dst: [u8]) -> u32 { WinMM.finish(mut dst) }
+    fn discard() { WinMM.discard() }
+}
