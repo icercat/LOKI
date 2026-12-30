@@ -1,5 +1,17 @@
 namespace loki.engine
 
+test "model selection survives an actual in-memory SQLite reopen and malformed edits leave it unchanged" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let assert .Some(h) = Host.open("")
+        assert !h.select("not-yet-authenticated")
+        let _ = h.handle(r#"{"v":1,"type":"hello","data":{"device_name":"local","token":""}}"#)
+        assert h.select("local:one")
+        assert !h.select("invalid\nmodel") && h.settings.model == "local:one"
+        let assert .Some(reopened) = Host.open("")
+        assert reopened.settings.model == "local:one"
+    }
+}
+
 test "Codex is off by default and a remote device cannot trigger account inspection" {
     provide { std.sys.Process.Test, std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let h = test_host("pair")

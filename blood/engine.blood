@@ -156,10 +156,18 @@ pub fn Host.model(host: Host) -> str { host.settings.model.clone() }
 
 // The desktop may select an advertised model. A paired peer never changes
 // the provider, model, permissions or the location of the host's journal.
-pub fn Host.select(mut host: Host, name: str) -> bool {
-    if !owner(host) || name.trim().is_empty() || name.len() > 256 { return false }
-    if host.settings.model != name { host.journal.exam = .None }
-    host.settings.model = name.clone()
+pub fn Host.select(mut host: Host, name: str) -> bool needs { std.sys.Fs } {
+    if !owner(host) || host.codex.enabled() || name.trim().is_empty() || name.len() > 256 { return false }
+    for c in name.chars() { if c < 32 || (c >= 127 && c <= 159) { return false } }
+    let next = host.journal.clone()
+    let model = host.settings.clone()
+    if model.model != name { next.exam = .None }
+    model.model = name.clone()
+    if !model.valid() { return false }
+    next.preferences = .Some(model.clone())
+    if !save(host.path, next) { return false }
+    host.journal = move next
+    host.settings = move model
     true
 }
 
@@ -645,6 +653,7 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
         }
         "settings.form" if field(req.data, "action") == "models" => {
             if !manager(host) { return problem(id, "forbidden", "只有本機可以選擇模型") }
+            if host.codex.enabled() { return envelope(id, "settings.form", r#"{"value":[]}"#) }
             let names = std.json.encode(loki.model.models(host.settings.port))
             envelope(id, "settings.form", "{\"value\":$names}")
         }

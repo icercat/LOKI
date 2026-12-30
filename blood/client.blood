@@ -526,7 +526,7 @@ priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, 
             else { c.view.here = loki.engine.usage(status) }
             let model = loki.engine.field(status, "model")
             if model != c.view.model { c.view.capabilities = "" }
-            if !model.is_empty() { c.view.model = move model }
+            c.view.model = move model
         }
         "conversation.list" if tag == "chats" => {
             let list = std.json.decode<Items>(msg.data.encode())?
