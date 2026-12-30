@@ -6,12 +6,18 @@ pub struct Item {
 }
 
 pub struct Line {
+    pub turn_id: str = ""
     pub user: bool
     pub text: str
     pub parts: Vec<loki.components.Part> = []
 }
 
 pub struct State {
+    pub viewing: str = ""
+    pub source_room: str = ""
+    pub displayed: str = ""
+    pub preview: Option<loki.archive_view.Picture> = .None
+    pub secondary: bool = false
     pub advanced: bool = false
     pub controls: loki.controls.Panel = loki.controls.Panel.new()
     pub panel: loki.machine.Panel = loki.machine.Panel {}
@@ -41,6 +47,7 @@ pub struct State {
 }
 
 pub enum Msg {
+    Archive { id: str }
     Advanced
     Control { action: loki.controls.Msg }
     System { child: loki.machine.Msg }
@@ -253,6 +260,15 @@ priv fn component(move event: loki.components.Event) -> Msg {
     .Component { event: move event }
 }
 
+pub fn State.reviewable(s: State, id: str) -> bool {
+    if s.secondary || s.paused || s.page != "chat" || !s.active.starts_with("remarks-") ||
+        s.advanced || s.machine_open || s.configuring || !id.starts_with("remark-") || id.len() != 39 { return false }
+    for row in s.lines {
+        if !row.user && row.turn_id == id { return true }
+    }
+    false
+}
+
 priv fn conversation(s: State, mut v: ui.View<Msg>, p: Palette, width: f32) {
     let body = v.style(ui.Style {
         font: ui.Font { line_height: 26.0, ..ui.Font.sized(16.0, ui.FACE_REGULAR) }
@@ -275,6 +291,15 @@ priv fn conversation(s: State, mut v: ui.View<Msg>, p: Palette, width: f32) {
                     v.text_box("text", line.text, .Fill, .Hug, body)
                 } else {
                     loki.components.render(mut v, line.parts, body, width, !s.busy && i + 1 == s.lines.len(), component)
+                }
+                if !s.secondary && !s.paused && s.active.starts_with("remarks-") && line.turn_id.starts_with("remark-") {
+                    let selected = s.viewing == line.turn_id && s.active == s.source_room
+                    let style = control(mut v, p.raised, p.ink)
+                    v.button_box("archive", if selected { "收起截圖" } else { "查看本機截圖" }, .Hug, .Fixed(34.0),
+                        style, .Archive { id: line.turn_id.clone() })
+                    if selected && s.displayed == line.turn_id && s.preview is .Some(picture) {
+                        picture.draw(mut v, width, 440.0)
+                    }
                 }
             }
         }

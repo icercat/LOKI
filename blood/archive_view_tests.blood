@@ -1,0 +1,137 @@
+namespace loki.archive_view
+
+// Hand-built baseline JPEGs. A single Huffman DC code for zero and one
+// for +4, an AC end-of-block code, and a quantizer of eight give known RGB.
+priv fn synthetic(w: u16, h: u16, color: bool, restart: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u16_be(0xffd8)
+    out.push_bytes([255, 225, 0, 4, 12, 34])
+    out.push_u16_be(0xffdb)
+    out.push_u16_be(67)
+    out.push_byte(0)
+    for _ in 0..64 { out.push_byte(8) }
+    out.push_u16_be(0xffc0)
+    out.push_u16_be(if color { 17 } else { 11 })
+    out.push_byte(8)
+    out.push_u16_be(h)
+    out.push_u16_be(w)
+    if color {
+        out.push_bytes([3, 1, 34, 0, 2, 17, 0, 3, 17, 0])
+    } else {
+        out.push_bytes([1, 1, 17, 0])
+    }
+    out.push_u16_be(0xffc4)
+    out.push_u16_be(39)
+    out.push_bytes([0, 1, 1])
+    for _ in 0..14 { out.push_byte(0) }
+    out.push_bytes([0, 3, 16, 1])
+    for _ in 0..16 { out.push_byte(0) }
+    if restart { out.push_bytes([255, 221, 0, 4, 0, 1]) }
+    out.push_u16_be(0xffda)
+    if color {
+        out.push_bytes([0, 12, 3, 1, 0, 2, 0, 3, 0, 0, 63, 0])
+        out.push_bytes([0, 40])
+    } else {
+        out.push_bytes([0, 8, 1, 1, 0, 0, 63, 0, 63])
+        if restart { out.push_bytes([255, 208, 63]) }
+    }
+    out.push_u16_be(0xffd9)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn uri(bytes: [u8]) -> str {
+    "data:image/jpeg;base64,${std.enc.base64_str(bytes, .Standard)}"
+}
+
+test "archive grayscale, restart and edge-clipped 4:2:0 decode to opaque RGBA" {
+    let gray = synthetic(13, 8, false, true)
+    let assert .Some((mono, w, h)) = loki.attachments.archive_pixels(uri(gray))
+    assert w == 13 && h == 8 && mono.len() == w * h * 4
+    for i in 0..w * h {
+        let at = i * 4
+        assert mono[at] == 128 && mono[at + 1] == 128 && mono[at + 2] == 128 && mono[at + 3] == 255
+    }
+    let color = synthetic(13, 9, true, false)
+    let assert .Some((rgba, width, height)) = loki.attachments.archive_pixels(uri(color))
+    assert width == 13 && height == 9 && rgba.len() == width * height * 4
+    for i in 0..width * height {
+        let at = 4 * i
+        assert rgba[at] == 134 && rgba[at + 1] == 125 && rgba[at + 2] == 128 && rgba[at + 3] == 255
+    }
+}
+
+test "render only a complete bounded archive JPEG URI" {
+    let bytes = synthetic(8, 8, false, false)
+    let base64 = std.enc.base64_str(bytes, .Standard)
+    for bad in ["", "file:///screen.jpg", "https://invalid.test/image.jpg", base64.clone(),
+                "data:image/png;base64,$base64", "data:image/jpeg;base64,$base64!",
+                "data:image/jpeg;base64,AA==", "data:image/jpeg;base64,${std.text.repeat("A", 1040004)}"] {
+        assert loki.attachments.archive_pixels(bad).is_none()
+    }
+    for n in 0..bytes.len() {
+        assert loki.attachments.archive_pixels(uri(bytes.view_of()[0..n])).is_none()
+    }
+    // Also keep EOI intact while truncating arbitrary segments and scan data.
+    for n in 0..bytes.len() - 2 {
+        let partial = bytes.slice(0, n)
+        partial.push(255)
+        partial.push(217)
+        assert loki.attachments.archive_pixels(uri(partial)).is_none()
+    }
+    let wrong_marker = synthetic(13, 8, false, true)
+    let marker = wrong_marker.len() - 4
+    wrong_marker[marker] = 209
+    assert loki.attachments.archive_pixels(uri(wrong_marker)).is_none()
+    assert loki.attachments.archive_pixels(uri(synthetic(0, 8, false, false))).is_none()
+    assert loki.attachments.archive_pixels(uri(synthetic(1441, 8, false, false))).is_none()
+    assert loki.attachments.archive_pixels(uri(synthetic(8, 1441, false, false))).is_none()
+}
+
+priv fn panel(value: Option<Picture>, mut v: ui.View<u8>) {
+    v.col("preview", ui.Box {}) { mut v =>
+        if value is .Some(picture) { picture.draw(mut v, 320.0, 180.0) }
+    }
+}
+
+test "windowless native view keeps aspect ratio and removes the image after pause" {
+    let p = Picture { image: ui.ImageId { raw: 7 }, width: 960, height: 480 }
+    assert p.size(320.0, 180.0) == ui.Size.new(320.0, 160.0)
+    assert p.size(1500.0, 900.0) == ui.Size.new(960.0, 480.0)
+    assert p.size(-1.0, 0.0) == ui.Size.new(0.0, 0.0)
+    let tall = Picture { image: p.image, width: 360, height: 1080 }
+    assert tall.size(320.0, 180.0) == ui.Size.new(60.0, 180.0)
+    let current: Option<Picture> = .Some(p)
+    let scene = ui.Scene.open<u8>(16, 350.0, 200.0)
+    let shell = ui.FakeShell {}
+    let win = ui.Window.headless(.Dark)
+    let _ = scene.step_with(current, mut shell, ui.OutlineText {}, panel)
+    let key = ui.key("preview").child("archive-picture")
+    let assert .Some(rect) = scene.rect_of(key)
+    assert rect.w == 320.0 && rect.h == 160.0
+    assert ui.lint_layout(scene, ui.LayoutLintConfig {}).is_empty()
+    win.encode(scene, .Paint)
+    assert win.core.fb.images.len() == 1 && win.core.fb.images[0].image == 7
+    // Window.headless has no native handle. No display, GPU, file or network.
+    provide { ui.WindowHost } {
+        clear(mut win, mut current)
+        clear(mut win, mut current)
+        assert current.is_none()
+    }
+    scene.invalidate()
+    let _ = scene.step_with(current, mut shell, ui.OutlineText {}, panel)
+    win.encode(scene, .Paint)
+    assert scene.rect_of(key).is_none() && win.core.fb.images.is_empty()
+}
+
+test "bad data or an unavailable upload slot cannot leave a stale selection" {
+    provide { ui.WindowHost } {
+        let win = ui.Window.headless(.Dark)
+        let old = Picture { image: ui.ImageId { raw: 1 }, width: 1, height: 1 }
+        let current: Option<Picture> = .Some(old)
+        assert !replace(mut win, mut current, "data:image/jpeg;base64,AA==") && current.is_none()
+        let valid = uri(synthetic(8, 8, false, false))
+        current = .Some(old)
+        assert !replace(mut win, mut current, valid) && current.is_none()
+        assert show(mut win, valid).is_none()
+    }
+}

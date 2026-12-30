@@ -8,6 +8,28 @@ priv fn paired() -> Client {
     c
 }
 
+test "screenshot preview selects only a local completed remark in this window and sends no request" {
+    let c = paired()
+    let id = "remark-00112233445566778899aabbccddeeff"
+    c.view.active = "remarks-1"
+    c.receive(r#"{"v":1,"type":"conversation.snapshot","data":{"conversation":{"id":"remarks-1"},"turns":[{"id":"remark-00112233445566778899aabbccddeeff","user_text":"","reply_text":"出貨了","status":"completed","conversation_id":"remarks-1"}]}}"#)
+    c.outbox.clear()
+    c.event(.Archive { id: id.clone() })
+    assert c.view.viewing == id && c.view.source_room == "remarks-1"
+    c.event(.Archive { id: id.clone() })
+    assert c.view.viewing.is_empty()
+    c.view.secondary = true
+    c.event(.Archive { id: id.clone() })
+    c.view.secondary = false
+    c.view.paused = true
+    c.event(.Archive { id: id.clone() })
+    c.view.paused = false
+    c.event(.Archive { id: "remark-ffeeddccbbaa99887766554433221100" })
+    c.view.active = "chat"
+    c.event(.Archive { id: id.clone() })
+    assert c.view.viewing.is_empty() && c.outbox.is_empty()
+}
+
 test "UTF-16 deltas preserve the first two characters and tolerate duplicate delivery" {
     let c = paired()
     c.event(.Draft { text: "晚餐吃什麼？" })

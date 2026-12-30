@@ -106,6 +106,8 @@ priv struct Quick {
 }
 
 priv fn quick_step(mut popup: Quick, mut c: loki.client.Client, dirty: bool) -> bool needs { ui.WindowHost } {
+    c.view.secondary = true
+    defer { c.view.secondary = false }
     if dirty { popup.scene.invalidate() }
     let frame = popup.scene.step_host_with(c, mut popup.window, draw)
     if !(frame is .Idle) || popup.window.has_pending_submit() {
@@ -116,6 +118,28 @@ priv fn quick_step(mut popup: Quick, mut c: loki.client.Client, dirty: bool) -> 
     let events = std.buf.filled<ui.engine.HostEvent>(16, empty)
     let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 16)
     popup.window.poll_inputs_with(0, mut into, mut popup.scene, mut c, ui.OutlineText {}, draw, dispatch)
+}
+
+priv fn preview(runtime: Runtime, mut s: loki.view.State, mut window: ui.Window, online: bool) -> bool
+    needs { ui.WindowHost, std.sys.Fs } {
+    if s.viewing.is_empty() && s.displayed.is_empty() { return false }
+    if online && s.active == s.source_room && s.reviewable(s.viewing) {
+        if s.displayed == s.viewing { return false }
+        if runtime.archive is .Some(store) && store.picture(s.active, s.viewing) is .Ok(.Some(frame)) {
+            if s.preview is .None { s.preview = loki.archive_view.show(mut window, frame.jpeg) }
+            else { let _ = loki.archive_view.replace(mut window, mut s.preview, frame.jpeg) }
+            if s.preview is .Some(_) {
+                s.displayed = s.viewing.clone()
+                return true
+            }
+        }
+        s.warning = "這台裝置找不到對應的截圖，或圖片無法讀取。"
+    }
+    loki.archive_view.clear(mut window, mut s.preview)
+    s.viewing = ""
+    s.displayed = ""
+    s.source_room = ""
+    true
 }
 
 pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sink<str>, Options)) -> bool) -> u8
@@ -136,6 +160,7 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
     defer dispose(mut runtime)
     let popups: Vec<Quick> = []
     let client = loki.client.Client.new(!url.is_empty(), std.sys.Clock.wall().ns.to_u64())
+    client.view.secondary = quick
     let target = Options { url: move url, token: move token }
     if mode == "--share" {
         if client.remote { return 2 }
@@ -244,6 +269,7 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
             popups.clear()
             scene.invalidate()
         }
+        if preview(runtime, mut client.view, mut sh, client.online) { scene.invalidate() }
         let frame = scene.step_host_with(client, mut sh, draw)
         if client.check_reply && !client.view.configuring && !client.view.advanced &&
             !client.view.machine_open && client.view.page == "chat" && !client.view.busy {
@@ -259,6 +285,7 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
         if !sh.poll_inputs_with(wait, mut into, mut scene, mut client, ui.OutlineText {}, draw, dispatch) { break }
     }
+    loki.archive_view.clear(mut sh, mut client.view.preview)
     if !popups.is_empty() { popups[0].window.close() }
     send.close()
     inbox.close()

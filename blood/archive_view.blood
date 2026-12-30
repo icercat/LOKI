@@ -1,0 +1,62 @@
+namespace loki.archive_view
+
+/// Window-local display state. Keep one Option<Picture> in the view, never in
+/// the journal, a chat message or a shared device session.
+@derive(Copy, std.Eq)
+pub struct Picture {
+    pub image: ui.ImageId
+    pub width: u64
+    pub height: u64
+}
+
+/// Clear before a pause, room/identity change, failed archive lookup or close.
+/// Invalidate the scene after changing the image, even when the slot is reused.
+pub fn clear(mut win: ui.Window, mut current: Option<Picture>) needs { ui.WindowHost } {
+    if current is .Some(previous) { win.release_image(previous.image) }
+    current = .None
+}
+
+/// Call only on explicit selection, with Archive.picture(...).jpeg for the
+/// still-selected turn. Failure must not leave a different screenshot visible.
+pub fn replace(mut win: ui.Window, mut current: Option<Picture>, data: str) -> bool needs { ui.WindowHost } {
+    let .Some((rgba, width, height)) = loki.attachments.archive_pixels(data) else {
+        clear(mut win, mut current)
+        return false
+    }
+    defer { rgba.zeroize() }
+    let slot = if current is .Some(previous) { previous.image } else { ui.ImageId.none() }
+    let image = win.replace_image(slot, rgba, width, height)
+    if image.is_none() {
+        clear(mut win, mut current)
+        return false
+    }
+    current = .Some(Picture { image, width, height })
+    true
+}
+
+/// First selection only. Use replace for subsequent selections on this window.
+pub fn show(mut win: ui.Window, data: str) -> Option<Picture> needs { ui.WindowHost } {
+    let current: Option<Picture> = .None
+    let _ = replace(mut win, mut current, data)
+    current
+}
+
+/// Contain the full frame without cropping, stretching or enlarging it.
+pub fn Picture.size(p: Picture, max_w: f32, max_h: f32) -> ui.Size {
+    if p.width == 0 || p.height == 0 || !std.f32.is_finite(max_w) || !std.f32.is_finite(max_h) ||
+        max_w <= 0.0 || max_h <= 0.0 { return ui.Size.new(0.0, 0.0) }
+    let width = p.width.to_f32()
+    let height = p.height.to_f32()
+    let scale = std.num.min(1.0, std.num.min(max_w / width, max_h / height))
+    ui.Size.new(width * scale, height * scale)
+}
+
+/// A leaf for an existing native ui.View. No upload or archive access during
+/// layout. The parent supplies the available logical width and height.
+pub fn Picture.draw<Msg>(p: Picture, mut v: ui.View<Msg>, max_w: f32, max_h: f32, key: str = "archive-picture") {
+    if p.image.is_none() || p.image.is_external() { return }
+    let size = p.size(max_w, max_h)
+    if size.w <= 0.0 || size.h <= 0.0 { return }
+    v.image(key, size, p.image)
+    v.describe_image("本機保存的畫面截圖，${p.width} × ${p.height} 像素")
+}

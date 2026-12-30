@@ -192,6 +192,11 @@ pub fn Client.event(mut c: Client, move msg: loki.view.Msg) {
     match move msg {
         .Advanced | .Control { .. } => {}
         .Decide { .. } | .Diagnostic { .. } | .System { .. } => {}
+        .Archive { id } => {
+            if !c.view.reviewable(id) { return }
+            c.view.source_room = c.view.active.clone()
+            c.view.viewing = if c.view.viewing == id { "" } else { move id }
+        }
         .Component { event } => {
             let end = c.view.lines.len()
             if end == 0 || c.view.lines[end - 1].user || c.view.page != "chat" { return }
@@ -331,7 +336,8 @@ priv fn line(mut s: loki.view.State, row: Row) {
     if row.status == "failed" { s.warning = "回覆失敗，請查看過程或重試。" }
     if !row.reply_text.is_empty() {
         let answer = loki.choices.display(row.reply_text)
-        s.lines.push(loki.view.Line { user: false, text: move answer.text, parts: move answer.parts })
+        let id = if row.status == "completed" && row.conversation_id == s.active { row.id.clone() } else { "" }
+        s.lines.push(loki.view.Line { user: false, turn_id: move id, text: move answer.text, parts: move answer.parts })
         s.choices = move answer.options
     }
 }
