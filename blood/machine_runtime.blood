@@ -3,6 +3,7 @@ namespace loki.desktop
 // Owned by the main window only. This file never dispatches remote commands
 // to desktop effects. All changes originate in the local UI or system tray.
 priv struct Runtime {
+    dialogs: loki.dialogs.Dialogs
     companion: loki.companion_host.Runtime = loki.companion_host.Runtime.new()
     standby: loki.wake_live.Controller
     screen: loki.screen_flow.Flow = loki.screen_flow.Flow.new()
@@ -22,7 +23,7 @@ priv fn start(window: u64, url: str, token: str, live: bool) -> Runtime
     needs { std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Fs, lokitray.Device, lokiicon.Device } {
     let folder = loki.engine.folder()
     let root = std.sys.Fs.resolve(folder) ?? folder.clone()
-    let runtime = Runtime { dir: root.clone(), standby: loki.wake_live.Controller.new(root) }
+    let runtime = Runtime { dir: root.clone(), standby: loki.wake_live.Controller.new(root), dialogs: loki.dialogs.Dialogs.new(root, live) }
     runtime.screen.bind(url, token)
     if live {
         if (try std.sys.Fs.make_dir_all(root)).is_ok() {
@@ -94,7 +95,7 @@ priv fn visibility(mut c: loki.client.Client, visible: bool) {
 }
 
 priv fn operation(mut r: Runtime, mut c: loki.client.Client, item: loki.machine.Msg, now: u64, mono: u64)
-    needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, lokilogin.Device, lokiwake.Input } {
+    needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, lokilogin.Device, lokiwake.Input, lokidialog.Device } {
     if item is .Wake { action } {
         let _ = r.standby.control(action, c.view.panel.guard, mono)
         c.view.panel.wake = r.standby.status()
@@ -110,7 +111,43 @@ priv fn operation(mut r: Runtime, mut c: loki.client.Client, item: loki.machine.
             let _ = r.standby.load()
             c.view.panel.wake = r.standby.status()
         }
-        "close" => c.view.machine_open = false
+        "close" | "cancel-import" => {
+            c.view.machine_open = name != "close"
+            c.view.panel.importing.clear()
+            c.view.panel.files_message = ""
+        }
+        "profile-folder" => {
+            if !c.view.machine_open { return }
+            if r.dialogs.open_data_folder() is .Err(why) { c.view.panel.files_message = why.clone() }
+        }
+        "select-folder" => {
+            if !c.view.machine_open || c.remote { return }
+            c.view.panel.files_message = match r.dialogs.pick_folder() {
+                .Err(problem) => move problem
+                .Ok(.None) => ""
+                .Ok(.Some(path)) => "本機路徑（尚未授權）　$path"
+            }
+        }
+        "pick-memory" => {
+            if !c.view.machine_open || !c.privileged || !c.online || c.view.paused { return }
+            c.view.panel.importing.clear()
+            c.view.panel.files_message = ""
+            match r.dialogs.pick_memory_file() {
+                .Err(problem) => c.view.panel.files_message = move problem
+                .Ok(.None) => {}
+                .Ok(.Some(path)) => match loki.cli.notes(path) {
+                    .Err(problem) => c.view.panel.files_message = move problem
+                    .Ok(lines) => c.view.panel.importing = move lines
+                }
+            }
+        }
+        "confirm-import" => {
+            if !c.view.machine_open || !c.privileged || !c.online || c.view.paused || p.importing.is_empty() { return }
+            let rows = std.mem.take(mut c.view.panel.importing)
+            let command = "{\"action\":\"memory_import\",\"value\":${std.json.encode(rows)}}"
+            c.outbox.push(loki.engine.envelope(.Some("memory-file"), "settings.form", command))
+            c.view.panel.files_message = "等待主機確認…"
+        }
         "privacy" => c.voice_event("privacy")
         "pet" => visibility(mut c, !p.pet)
         "theme" => r.companion.toggle_theme()
@@ -264,7 +301,7 @@ priv fn panel_status(mut r: Runtime, mut c: loki.client.Client) {
 
 priv fn service(mut r: Runtime, mut c: loki.client.Client, now: u64, mono: u64) -> str
     needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, lokiwake.Input,
-        lokitray.Device, lokiicon.Device, lokicapture.Device, lokilogin.Device } {
+        lokitray.Device, lokiicon.Device, lokicapture.Device, lokilogin.Device, lokidialog.Device } {
     let before = r.screen.summary()
     r.changed = false
     if std.mem.replace(mut c.obs, .None) is .Some(cmd) {
@@ -275,6 +312,10 @@ priv fn service(mut r: Runtime, mut c: loki.client.Client, now: u64, mono: u64) 
         r.changed = true
     }
     if r.privacy.poll_privacy().is_some() { c.voice_event("privacy") }
+    if !c.online || !c.view.machine_open || c.view.paused {
+        c.view.panel.importing.clear()
+        c.view.panel.files_message = ""
+    }
     let pose = if c.view.paused { "idle" } else if c.view.recording { "listening" }
         else if c.view.question.is_some() { "asking" } else if c.view.voice_wait { "talking" }
         else if c.view.busy { "thinking" } else { "idle" }

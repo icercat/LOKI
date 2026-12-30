@@ -1,0 +1,126 @@
+namespace loki.dialogs
+
+// Synthetic results only. These layers never provide Win32 and expose no
+// filesystem, process, network or UI service.
+priv fn reply(mut out: [u8], text: str) -> i32 {
+    if text == "invalid-utf8" {
+        out[0] = 255
+        return 1
+    }
+    if text == "overflow" { return out.len().to_i32() + 1 }
+    if text.len() > out.len() { return -1 }
+    for i in 0..text.len() { out[i] = text.byte(i) }
+    text.len().to_i32()
+}
+
+priv layer Selection(move dir: str, move file: str): lokidialog.Device {
+    fn folder(mut out: [u8]) -> i32 { reply(mut out, dir) }
+    fn memory(mut out: [u8]) -> i32 { reply(mut out, file) }
+    fn profile(path: [u8]) -> bool {
+        // Selecting a folder or memory file must never rebind this root.
+        assert std.bytes.eq(path, "F:\\隔離測試\\Profile A")
+        true
+    }
+}
+
+priv layer Error(code: i32): lokidialog.Device {
+    fn folder(mut out: [u8]) -> i32 { code }
+    fn memory(mut out: [u8]) -> i32 { code }
+    fn profile(path: [u8]) -> bool { false }
+}
+
+priv layer NoEffects: lokidialog.Device {
+    fn folder(mut out: [u8]) -> i32 {
+        assert false
+        -1
+    }
+    fn memory(mut out: [u8]) -> i32 {
+        assert false
+        -1
+    }
+    fn profile(path: [u8]) -> bool {
+        assert false
+        false
+    }
+}
+
+test "a GUI choice returns an absolute unicode path and never changes the isolated profile" {
+    provide { Selection("D:/玩具/遊戲 🎮/", "E:\\匯入\\筆記 一.MD") } {
+        let d = Dialogs.new("F:/隔離測試/Profile A/", true)
+        assert d.open_data_folder().is_ok()
+        assert d.pick_folder() == .Ok(.Some("D:\\玩具\\遊戲 🎮"))
+        assert d.pick_memory_file() == .Ok(.Some("E:\\匯入\\筆記 一.MD"))
+        assert d.open_data_folder().is_ok()
+    }
+}
+
+test "constructing and disabled smoke or quick windows never call native services" {
+    provide { NoEffects } {
+        let d = Dialogs.new("F:/synthetic/test", false)
+        assert d.open_data_folder().is_err()
+        assert d.pick_folder().is_err()
+        assert d.pick_memory_file().is_err()
+        let _ = Dialogs.new("F:/synthetic/test", true)
+    }
+}
+
+test "ambiguous roots refuse to reach the native opener" {
+    provide { NoEffects } {
+        for path in ["","profiles/blood","/root","F:relative","F:/","F:/test/..","F:/x/./y","F:/x//y",
+            "F:/test /data","F:/test./data","F:/data:stream","F:/x/COM1.txt","F:/x/lpt².json",
+            "F:/x/CONOUT$","F:/x/NUl","F:/bad?","F:/bad*","F:/x\u{0}y","F:/x\ny","F:/x\u{202e}abc",
+            "\\\\host\\share","\\\\?\\F:\\data","\\\\.\\pipe\\name","shell:desktop","file:///F:/data",
+            "https://invalid.test/","F:/x\" --argument","中文路徑","F:/aaa/\\bbb"] {
+            assert Dialogs.new(path,true).open_data_folder().is_err()
+        }
+        let huge = std.text.repeat("界", 256)
+        assert Dialogs.new("F:/$huge",true).open_data_folder().is_err()
+    }
+}
+
+test "cancellation does not become an error or fall back to opening the profile" {
+    provide { Selection("", "") } {
+        let d = Dialogs.new("F:/synthetic/cancel", true)
+        assert d.pick_folder() == .Ok(.None)
+        assert d.pick_memory_file() == .Ok(.None)
+    }
+}
+
+test "native errors and invalid buffer replies do not return paths" {
+    let d = Dialogs.new("F:/synthetic/test", true)
+    for code in [-1i32, -2i32, -3i32, -4i32, -10i32] {
+        provide { Error(code) } {
+            assert d.open_data_folder().is_err()
+            assert d.pick_folder().is_err()
+            assert d.pick_memory_file().is_err()
+        }
+    }
+    provide { Selection("invalid-utf8","overflow") } {
+        assert d.pick_folder().is_err()
+        assert d.pick_memory_file().is_err()
+    }
+    provide { Selection("overflow","invalid-utf8") } {
+        assert d.pick_folder().is_err()
+        assert d.pick_memory_file().is_err()
+    }
+    provide { Error(-3) } {
+        let assert .Err(why) = d.pick_memory_file()
+        assert why.contains("1 MiB")
+    }
+}
+
+test "memory selection accepts only the CLI formats and rejects disguised and nonlocal paths" {
+    let d = Dialogs.new("F:/synthetic/profile", true)
+    for ext in ["txt","Md","JSON"] {
+        provide { Selection("", "F:/測試/筆記.$ext") } {
+            assert d.pick_memory_file() == .Ok(.Some("F:\\測試\\筆記.$ext"))
+        }
+    }
+    for file in ["A:/x.txt.exe","A:/x.txt.lnk","A:/x.txt/","F:/dir/file","F:/test/NUL.txt","A:/x.json:txt",
+        "A:/x\u{0}.txt","F:/dir/../x.md","A:/x.txt ","//machine/share/x.txt","file:///A:/x.md","A:/x\u{202e}.txt"] {
+        provide { Selection("//machine/share", file.clone()) } {
+            assert d.pick_folder().is_err()
+            assert d.pick_memory_file().is_err()
+        }
+    }
+}

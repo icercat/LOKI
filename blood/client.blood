@@ -379,6 +379,17 @@ pub fn Client.failed(mut c: Client, why: str) {
 
 priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, std.NotFound } {
     let tag = msg.request_id ?? ""
+    if tag == "memory-file" {
+        if !c.view.machine_open { return }
+        c.view.panel.files_message = "匯入失敗，請檢查主機權限與記憶設定。"
+        if msg.kind == "settings.form" {
+            let value = msg.data.get("value")?
+            let added = value.get("added")?.as_u64() ?? 0
+            let skipped = value.get("skipped")?.as_u64() ?? 0
+            c.view.panel.files_message = "已新增 $added 則記憶，跳過 $skipped 則。"
+        }
+        return
+    }
     if tag.starts_with("host-") {
         if !c.remote || !c.privileged { return }
         if msg.kind == "settings.form" && (try msg.data.get("value")) is .Ok(value) {
@@ -482,6 +493,7 @@ priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, 
             c.privileged = !c.remote || (std.json.Cursor.new(msg.data.encode()).bool_or("can_configure", false) ?? false)
             c.view.panel.remote = .Some(c.remote)
             c.view.can_probe = c.privileged
+            c.view.panel.can_import = c.privileged
             if !c.remote { c.service = "blood:local" }
             else if c.privileged { form(mut c, "vision-service", "read", "null") }
             c.view.status = if c.remote { "已連線 · ${loki.engine.field(msg.data, "host_name")}" } else { "內建主機 · Blood" }

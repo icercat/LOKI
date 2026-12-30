@@ -163,7 +163,7 @@ ui('networking', 'find_hosts', 'discovery_udp:find_hosts discovery_udp:Answering
 ui('networking', 'server_command', 'cli:execute', '確認命令白名單、回覆與桌面入口');
 ui('prefs', 'settings', 'prefs_view_ui:draw settings:preferences', '逐欄核對主機與裝置設定的歸屬');
 ui('prefs', 'prompt_profile', 'settings:prompt_form identity:Sync.apply', '核對 prompt_sync、衝突、備份與復原');
-ui('prefs', 'open_data_folder pick_folder', '', '核對桌面選檔及資料夾權限');
+ui('prefs', 'open_data_folder pick_folder', 'dialogs:Dialogs.open_data_folder dialogs:Dialogs.pick_folder', '核對桌面選檔及資料夾權限');
 ui('provider', 'list_models', 'model:models', '驗證各供應商的目錄與失敗訊息');
 ui('provider', 'apply_model', 'settings:change provider_extra:measured', '核對端點、金鑰來源與不同模型協定');
 ui('provider', 'probe_model model_capabilities', 'probe:form probe_verify:run', '實際探測工具、看圖、串流和上下文能力');

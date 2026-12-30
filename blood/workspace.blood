@@ -1,4 +1,4 @@
 Workspace {
     members: [".", "platform/audio", "platform/capture", "platform/tray",
-              "platform/login", "platform/login/icon", "platform/wake", "platform/shortcut"]
+              "platform/login", "platform/login/icon", "platform/wake", "platform/shortcut", "platform/dialog"]
 }

@@ -2,6 +2,9 @@ namespace loki.machine
 
 // Local projection only. The host owns permission, session identity and all effects.
 pub struct Panel {
+    pub can_import: bool = false
+    pub importing: Vec<str> = []
+    pub files_message: str = ""
     pub title: str = ""
     pub styles: Vec<str> = ["normal"]
     pub ratings: Vec<loki.screen_feedback.Rating> = []
@@ -197,6 +200,22 @@ priv fn desktop<M>(mut v: ui.View<M>, s: Panel, p: Palette, wrap: fn(move Msg) -
     button(mut v, "login_pet", "只顯示桌寵", if s.login == "pet" || s.login == "classic" { p.selected } else { p.basic }, wrap)
     v.end(move modes)
     v.end(move login)
+    let files = section(mut v, "files", "本機資料與記憶匯入", p)
+    button(mut v, "profile-folder", "開啟 Blood 資料夾", p.basic, wrap)
+    if s.remote == .Some(false) { button(mut v, "select-folder", "查看本機資料夾路徑", p.basic, wrap) }
+    if !s.paused {
+        if !s.files_message.is_empty() { v.text_box("info", s.files_message, .Fill, .Hug, p.body) }
+        if s.can_import && s.importing.is_empty() {
+            button(mut v, "pick-memory", "選擇記憶檔並預覽", p.basic, wrap)
+        } else if s.can_import {
+            let target = if s.remote == .Some(true) { "已配對的遠端主機" } else { "這台電腦" }
+            v.text_box("target", "確認後會將 ${s.importing.len()} 則文字傳給$target。", .Fill, .Hug, p.alert)
+            for i in 0..s.importing.len() { v.text_box("entry-$i", s.importing[i], .Fill, .Hug, p.body) }
+            button(mut v, "confirm-import", "確認匯入", p.primary, wrap)
+            button(mut v, "cancel-import", "取消", p.basic, wrap)
+        }
+    }
+    v.end(move files)
 }
 
 priv fn screening<M>(mut v: ui.View<M>, s: Panel, p: Palette, wrap: fn(move Msg) -> M) {

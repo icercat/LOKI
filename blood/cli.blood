@@ -100,7 +100,7 @@ priv fn json_facts(mut facts: Vec<str>, body: str) -> Result<(), str> {
     .Ok(())
 }
 
-priv fn notes(path: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
+pub fn notes(path: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
     let ext = std.text.ascii_lower_str(std.path.extension(path) ?? "")
     if ext != "md" && ext != "txt" && ext != "json" { return .Err("請選擇 .md、.txt 或 .json 檔案。") }
     let body = read_text(path, 1048576)?

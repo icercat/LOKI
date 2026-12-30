@@ -1,0 +1,21 @@
+namespace lokidialog
+
+// Main UI thread only. A selection returns its exact UTF-8 byte count,
+// zero for cancellation, or a negative error. There is no generic opener.
+pub extern service Win32 {
+    fn folder(mut out: [u8]) -> i32 = "loki_dialog_folder"
+    fn memory(mut out: [u8]) -> i32 = "loki_dialog_memory"
+    fn profile(path: [u8]) -> bool = "loki_dialog_profile"
+}
+
+pub service Device {
+    fn folder(mut out: [u8]) -> i32
+    fn memory(mut out: [u8]) -> i32
+    fn profile(path: [u8]) -> bool
+}
+
+pub layer Windows: Device needs { Win32 } {
+    fn folder(mut out: [u8]) -> i32 { Win32.folder(mut out) }
+    fn memory(mut out: [u8]) -> i32 { Win32.memory(mut out) }
+    fn profile(path: [u8]) -> bool { Win32.profile(path) }
+}

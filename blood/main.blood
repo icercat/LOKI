@@ -65,6 +65,7 @@ pub fn main() -> u8 {
             }
             "" | "--share" | "--smoke" | "--quick" | "--quick-smoke" => provide {
                 ui.WindowHost, lokiaudio.WinMM, lokiaudio.Windows, lokicapture.Win32, lokicapture.Windows,
+                lokidialog.Win32, lokidialog.Windows,
                 lokitray.Shell, lokitray.Windows, lokilogin.Win32, lokilogin.Windows,
                 lokiicon.Win32, lokiicon.Windows, lokiwake.WinMM, lokiwake.Windows, lokishortcut.Win32, lokishortcut.Windows
             } {

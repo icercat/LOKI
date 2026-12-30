@@ -1,0 +1,100 @@
+namespace loki.dialogs
+
+priv const CAP: u64 = 16384
+priv const LOCAL_ONLY: str = "請從本機主視窗操作。"
+priv const INVALID_FOLDER: str = "請選擇本機的一般資料夾，請勿使用網路路徑、磁碟根目錄或捷徑。"
+priv const INVALID_FILE: str = "請選擇本機的一般記憶檔案，支援 .txt、.md 或 .json。"
+priv const UNAVAILABLE: str = "無法開啟選取視窗，請稍後再試。"
+
+priv fn valid_part(part: str) -> bool {
+    if part.is_empty() || part.ends_with(".") || part.ends_with(" ") { return false }
+    let units: u64 = 0
+    for c in part.chars() {
+        if c < 32 || c == 127 || c == ':' || c == '*' || c == '?' || c == '<' ||
+            c == '>' || c == '"' || c == '|' || (c >= 0x202a && c <= 0x202e) ||
+            (c >= 0x2066 && c <= 0x2069) { return false }
+        units += if c > 65535 { 2 } else { 1 }
+        if units > 255 { return false }
+    }
+    let stem = std.text.ascii_lower_str(part.split(".")[0].trim())
+    match stem {
+        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$" => false
+        _ => {
+            if stem.starts_with("com") || stem.starts_with("lpt") {
+                let suffix = stem[3..stem.len()]
+                if suffix == "¹" || suffix == "²" || suffix == "³" ||
+                    (suffix.len() == 1 && std.text.is_ascii_digit(suffix.byte(0))) { return false }
+            }
+            true
+        }
+    }
+}
+
+// Reject ambiguous components before any effect. The Win32 adapter also
+// checks the drive type, each ancestor and the final opened object's identity.
+priv fn local_path(input: str, file: bool) -> Option<str> {
+    if input.len() < 4 || input.len() > CAP || !std.text.is_ascii_alpha(input.byte(0)) ||
+        input.byte(1) != ':' || (input.byte(2) != '/' && input.byte(2) != '\\') { return .None }
+    let path = input.replace("/", "\\")
+    if !file && path.ends_with("\\") { path = path[0..path.len() - 1].clone() }
+    if path.len() < 4 { return .None }
+    let parts = path[3..path.len()].clone().split("\\")
+    for part in parts {
+        if !valid_part(part) { return .None }
+    }
+    if file {
+        let extension = std.path.extension_in(.Windows, path) ?? return .None
+        match std.text.ascii_lower_str(extension) {
+            "txt" | "md" | "json" => ()
+            _ => return .None
+        }
+    }
+    .Some(move path)
+}
+
+/// Construct once from the host's resolved private profile, with live set
+/// only for the local main window. Nothing opens during construction.
+pub struct Dialogs {
+    priv profile: Option<str>
+    priv live: bool
+}
+
+pub fn Dialogs.new(root: str, live: bool) -> Dialogs {
+    Dialogs { live, profile: if live { local_path(root, false) } else { .None } }
+}
+
+/// No path argument is accepted from the action, a peer or the model.
+pub fn Dialogs.open_data_folder(d: Dialogs) -> Result<(), str> needs { lokidialog.Device } {
+    if !d.live { return .Err(LOCAL_ONLY) }
+    let .Some(root) = d.profile else { return .Err("目前的個人資料夾不是有效的本機完整路徑。") }
+    if !lokidialog.Device.profile(root) { return .Err("無法開啟目前的個人資料夾，請確認資料夾存在且可存取。") }
+    .Ok(())
+}
+
+priv fn select(d: Dialogs, file: bool) -> Result<Option<str>, str> needs { lokidialog.Device } {
+    if !d.live { return .Err(LOCAL_ONLY) }
+    let bytes = std.bytes.Bytes.new()
+    bytes.resize(CAP, 0)
+    let dst = bytes.slice_mut(0, CAP)
+    let size = if file { lokidialog.Device.memory(mut dst) } else { lokidialog.Device.folder(mut dst) }
+    if size == 0 { return .Ok(.None) }
+    if size == -4 { return .Err(LOCAL_ONLY) }
+    if size == -3 { return .Err("記憶檔案不可超過 1 MiB。") }
+    let invalid = if file { INVALID_FILE } else { INVALID_FOLDER }
+    if size == -2 { return .Err(invalid) }
+    if size < 0 || size.to_u64() > CAP { return .Err(UNAVAILABLE) }
+    let selected = bytes.to_str_range(0, size.to_u64()) ?? return .Err(invalid)
+    let .Some(path) = local_path(selected, file) else { return .Err(invalid) }
+    .Ok(.Some(move path))
+}
+
+/// Main-thread button actions only. Cancelling is a successful empty result.
+pub fn Dialogs.pick_folder(d: Dialogs) -> Result<Option<str>, str> needs { lokidialog.Device } {
+    select(d, false)
+}
+
+/// Select one text memory file. Selection neither reads nor imports it.
+/// The importer must still perform its bounded no-follow read and validation.
+pub fn Dialogs.pick_memory_file(d: Dialogs) -> Result<Option<str>, str> needs { lokidialog.Device } {
+    select(d, true)
+}

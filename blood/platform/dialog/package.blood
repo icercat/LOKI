@@ -1,0 +1,11 @@
+Package {
+    name: "lokidialog"
+    caps: []
+    ffi: .Some { value: Ffi {
+        symbols: ["loki_dialog_folder", "loki_dialog_memory", "loki_dialog_profile"]
+        windows: Link {
+            c_sources: ["picker.c"]
+            libs: ["user32", "ole32", "shell32", "uuid"]
+        }
+    } }
+}

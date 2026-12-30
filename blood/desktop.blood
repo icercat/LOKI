@@ -144,7 +144,7 @@ priv fn preview(runtime: Runtime, mut s: loki.view.State, mut window: ui.Window,
 
 pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sink<str>, Options)) -> bool) -> u8
     needs { ui.WindowHost, std.sys.Threads, std.sys.Clock, std.sys.Env, lokiaudio.Device, std.sys.Process, lokishortcut.Device,
-        std.sys.Fs, std.sys.Random, lokitray.Device, lokiicon.Device, lokicapture.Device, lokilogin.Device, lokiwake.Input } {
+        std.sys.Fs, std.sys.Random, lokitray.Device, lokiicon.Device, lokicapture.Device, lokilogin.Device, lokiwake.Input, lokidialog.Device } {
     let audio = loki.winaudio.Audio.new()
     defer audio.set_paused(true)
     let mode = std.sys.Env.arg(0) ?? ""
