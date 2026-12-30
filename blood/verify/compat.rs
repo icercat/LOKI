@@ -4,7 +4,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr, TcpListener},
     path::Path,
     process::Stdio,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use loki_protocol::{
@@ -20,8 +20,6 @@ use tokio::{
 
 const TOKEN: &str = "loki-compat-loopback-fixture";
 const LIMIT: Duration = Duration::from_secs(10);
-const WARMUP: usize = 5;
-const SAMPLES: usize = 31;
 
 async fn reference(home: &Path) -> Host {
     fs::write(
@@ -159,7 +157,7 @@ impl Relay {
         }
     }
 
-    async fn ask(&mut self, message: Request) -> (Reply, Duration) {
+    async fn ask(&mut self, message: Request) -> Reply {
         self.serial += 1;
         let id = format!("req-{:03}", self.serial);
         let mut bytes = serde_json::to_vec(&ClientEnvelope {
@@ -171,7 +169,6 @@ impl Relay {
         bytes.push(b'\n');
         timeout(LIMIT, async {
             // End-to-end through stdio, relay and loopback, including v1 response decoding.
-            let start = Instant::now();
             self.child
                 .stdin
                 .as_mut()
@@ -179,17 +176,15 @@ impl Relay {
                 .write_all(&bytes)
                 .await
                 .unwrap();
-            let reply = self.receive(&id).await;
-            (reply, start.elapsed())
+            self.receive(&id).await
         })
         .await
         .unwrap_or_else(|_| panic!("timeout waiting for {id}"))
     }
 
-    async fn empty_list(&mut self) -> Duration {
-        let (reply, elapsed) = self.ask(Request::ConversationList).await;
+    async fn empty_list(&mut self) {
+        let reply = self.ask(Request::ConversationList).await;
         assert_eq!(reply, Reply::ConversationList { items: vec![] });
-        elapsed
     }
 }
 
@@ -214,29 +209,37 @@ async fn exercise(label: &str, addr: SocketAddr, owner_expected: bool) {
     assert_eq!(owner, owner_expected);
     assert!(!can_configure);
 
-    for _ in 0..WARMUP {
-        relay.empty_list().await;
-    }
-    let mut samples = [Duration::ZERO; SAMPLES];
-    for sample in &mut samples {
-        *sample = relay.empty_list().await;
-    }
-
-    let (created, _) = relay.ask(Request::ConversationCreate).await;
+    relay.empty_list().await;
+    let Reply::Status { status } = relay.ask(Request::StatusGet).await else {
+        panic!("{label}: missing host status")
+    };
+    assert!(!status.host_name.is_empty());
+    assert!(status.context_tokens > 0);
+    assert!(status.version.starts_with("0.3."));
+    assert_eq!(relay.ask(Request::ScreenOffer).await, Reply::Ok);
+    assert_eq!(
+        relay
+            .ask(Request::ActivityWatch {
+                actions: vec!["idle".into(), "talking".into()]
+            })
+            .await,
+        Reply::Ok
+    );
+    let created = relay.ask(Request::ConversationCreate).await;
     let Reply::ConversationChanged { conversation } = created else {
         panic!("{label}: expected conversation.changed, got {created:?}");
     };
     let id = conversation.id.clone();
     assert!(!id.is_empty() && conversation.title.is_empty());
     assert_eq!(
-        relay.ask(Request::ConversationList).await.0,
+        relay.ask(Request::ConversationList).await,
         Reply::ConversationList {
             items: vec![conversation.clone()]
         }
     );
     let open = Request::ConversationOpen { id: id.clone() };
     assert_eq!(
-        relay.ask(open.clone()).await.0,
+        relay.ask(open.clone()).await,
         Reply::ConversationSnapshot {
             conversation,
             turns: vec![],
@@ -244,12 +247,33 @@ async fn exercise(label: &str, addr: SocketAddr, owner_expected: bool) {
             files_ms: None,
         }
     );
+    let uploaded = relay
+        .ask(Request::FileAdd {
+            conversation_id: id.clone(),
+            name: "測試.txt".to_owned(),
+            data: "YWJj".to_owned(),
+            path: None,
+        })
+        .await;
+    let Reply::FileAdded { path } = uploaded else {
+        panic!("{label}: file.add returned {uploaded:?}")
+    };
+    assert!(!path.is_empty());
+    let appended = relay
+        .ask(Request::FileAdd {
+            conversation_id: id.clone(),
+            name: "測試.txt".to_owned(),
+            data: "ZGVm".to_owned(),
+            path: Some(path.clone()),
+        })
+        .await;
+    assert_eq!(appended, Reply::FileAdded { path });
     assert_eq!(
-        relay.ask(Request::ConversationDelete { id }).await.0,
+        relay.ask(Request::ConversationDelete { id }).await,
         Reply::Ok
     );
     relay.empty_list().await;
-    let (missing, _) = relay.ask(open).await;
+    let missing = relay.ask(open).await;
     assert!(
         matches!(&missing, Reply::Error { code, .. } if code == "not_found"),
         "{label}: reopening deleted conversation returned {missing:?}"
@@ -261,16 +285,9 @@ async fn exercise(label: &str, addr: SocketAddr, owner_expected: bool) {
         .unwrap();
     assert!(status.success(), "relay exited with {status}");
 
-    samples.sort_unstable();
-    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
     println!(
-        "{label} welcome owner={owner}, list/create/open/delete + not_found OK, {} broadcasts, \
-         empty conversation.list warmup={WARMUP} n={SAMPLES} ms min={:.3} p50={:.3} p95={:.3} max={:.3}",
-        relay.events,
-        ms(samples[0]),
-        ms(samples[SAMPLES / 2]),
-        ms(samples[(95 * SAMPLES).div_ceil(100) - 1]),
-        ms(samples[SAMPLES - 1]),
+        "{label} v1 welcome/status/screen.offer/activity.watch/list/create/open/file.add/delete/not_found passed, {} events",
+        relay.events
     );
 }
 
