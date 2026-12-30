@@ -6,7 +6,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { performance } from "node:perf_hooks";
 
 const model = "mock-loki";
 const device = "測試端 🦊";
@@ -188,9 +187,7 @@ async function chat(request, room, text, { finish = "stop", references = [] } = 
   const reply = finish === "length" ? "TRUNCATED-PARTIAL" : "回覆「" + turn_id + "」\n🌙";
   const before = calls;
   expected = { text, reply, finish, references, turns: room.turns };
-  const start = performance.now();
   const { turn } = await request("turn.start", { turn_id, conversation_id: room.id, text }, "turn.status");
-  const ms = performance.now() - start;
   assert.equal(calls, before + 1, turn_id + " must make one model call");
   assert.equal(turn.id, turn_id);
   assert.equal(turn.conversation_id, room.id);
@@ -209,7 +206,6 @@ async function chat(request, room, text, { finish = "stop", references = [] } = 
     assert.equal(turn.error ?? null, null);
   }
   room.turns.push(turn);
-  return ms;
 }
 
 async function retry(request, room) {
@@ -245,17 +241,16 @@ async function exercise(exe, root) {
   const home = await mkdtemp(join(root, "home-"));
   const other = await mkdtemp(join(root, "other-"));
   const launch = (profile, run) => session(exe, root, profile, run);
-  const warm = [];
-  let room, removed, cold;
+  let room, removed;
   await launch(home, async request => {
     assert.deepEqual((await request("conversation.list")).items, []);
     await verifyNotes(request, false);
     room = await create(request);
-    cold = await chat(request, room, '雪狐 🦊 "霧"\\北\n第二行 café');
+    await chat(request, room, '雪狐 🦊 "霧"\\北\n第二行 café');
     await retry(request, room);
     await verifyRoom(request, room);
 
-    for (let i = 1; i <= 9; i++) warm.push(await chat(request, room, "第 " + i + " 次追問"));
+    for (let i = 1; i <= 9; i++) await chat(request, room, "第 " + i + " 次追問");
     await chat(request, room, "模擬輸出截斷", { finish: "length" });
     await chat(request, room, "截斷後繼續對話");
     await verifyRoom(request, room);
@@ -286,7 +281,6 @@ async function exercise(exe, root) {
     await verifyRoom(request, room);
     await verifyNotes(request, true);
   });
-  return { cold, median: warm.toSorted((a, b) => a - b)[4] };
 }
 
 async function main() {
@@ -295,11 +289,10 @@ async function main() {
   }
   const exe = resolve(process.argv[2]);
   const root = await mkdtemp(join(tmpdir(), "loki-blood-host-"));
-  let timing;
   try {
     server.listen(0, "127.0.0.1");
     await once(server, "listening", { signal: AbortSignal.timeout(5000) });
-    timing = await exercise(exe, root);
+    await exercise(exe, root);
   } finally {
     try {
       const stopped = new Promise(done => server.close(done));
@@ -311,8 +304,6 @@ async function main() {
   }
   if (modelError) throw modelError;
   console.log("Blood host V1 passed (" + calls + " mock completions, 3 launches)");
-  console.log("turn.start round trip: cold " + timing.cold.toFixed(2) +
-    " ms, median of 9 warm turns " + timing.median.toFixed(2) + " ms");
 }
 
 try {

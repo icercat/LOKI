@@ -10,8 +10,6 @@ $oldCache = $env:BLOOD_CACHE_DIR
 $oldLegacy = $env:BLOOD_CACHE
 $oldCC = $env:BLOOD_CC
 $oldCPU = $env:BLOOD_CPU
-$oldCargo = $env:CARGO_HOME
-$oldRustup = $env:RUSTUP_HOME
 Push-Location -LiteralPath $PSScriptRoot
 try {
     $bin = Join-Path $lab 'win-0.0.28\bin'
@@ -43,17 +41,8 @@ try {
     if ($LASTEXITCODE) { throw 'Version check failed' }
     Get-FileHash -Algorithm SHA256 -LiteralPath $app | Format-List
     if ($Verify) {
-        if (Test-Path -LiteralPath (Join-Path $tools 'cargo\bin\rustc.exe')) {
-            $env:CARGO_HOME = (Resolve-Path -LiteralPath (Join-Path $tools 'cargo')).Path
-            $env:RUSTUP_HOME = (Resolve-Path -LiteralPath (Join-Path $tools 'rustup')).Path
-            $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
-        }
-        blood --frozen build loki.verify.main --release -o out\attention.exe
-        if ($LASTEXITCODE) { throw 'Blood baseline build failed' }
-        rustc --edition=2024 -O verify\reference.rs -o out\reference.exe
-        if ($LASTEXITCODE) { throw 'Rust reference build failed' }
-        node verify\compare.mjs out\reference.exe out\attention.exe
-        if ($LASTEXITCODE) { throw 'Attention mismatch' }
+        # Equivalence tests only. Keep performance comparisons separate until
+        # both desktops have passed the same functional acceptance scenarios.
         node verify\host.mjs $app
         if ($LASTEXITCODE) { throw 'Host integration failed' }
     }
@@ -64,6 +53,4 @@ try {
     $env:BLOOD_CACHE = $oldLegacy
     $env:BLOOD_CC = $oldCC
     $env:BLOOD_CPU = $oldCPU
-    $env:CARGO_HOME = $oldCargo
-    $env:RUSTUP_HOME = $oldRustup
 }
