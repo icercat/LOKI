@@ -1,0 +1,108 @@
+namespace loki.extensions
+
+// Reject duplicate decoded keys (including alternate escapes) before typed
+// decoding. Bound recursion and the work on any one untrusted schema.
+priv fn unique(node: std.json.DocNode, depth: u64) -> bool {
+    if depth > 64 || ((node.is_array() || node.is_object()) && node.len() > 4096) { return false }
+    if node.is_object() {
+        let names = Set.new<str>()
+        let fields = node.fields()
+        while fields.next(node) is .Some(field) {
+            if !names.insert(field.key_str()) || !unique(field.value, depth + 1) { return false }
+        }
+    } else if node.is_array() {
+        let items = node.elems()
+        while items.next(node) is .Some(item) {
+            if !unique(item, depth + 1) { return false }
+        }
+    }
+    true
+}
+
+priv fn checked_json(value: str, max: u64) -> Result<std.json.Doc, str> {
+    if value.len() > max { return .Err("工具資料超過大小限制") }
+    let doc = std.json.Doc.parse(value) ?? return .Err(INVALID)
+    if !unique(doc.root(), 0) { return .Err("工具設定有重複欄位或結構過於複雜") }
+    .Ok(move doc)
+}
+
+priv fn sorted_schema(node: std.json.DocNode, mut out: std.json.Writer) {
+    if node.is_object() {
+        let keys: Vec<str> = []
+        let fields = node.fields()
+        while fields.next(node) is .Some(field) { keys.push(field.key_str()) }
+        keys.sort()
+        out.begin_object()
+        for key in keys {
+            if node.get(key) is .Some(value) {
+                out.key(key)
+                sorted_schema(value, mut out)
+            }
+        }
+        out.end_object()
+    } else if node.is_array() {
+        out.begin_array()
+        let it = node.elems()
+        while it.next(node) is .Some(value) { sorted_schema(value, mut out) }
+        out.end_array()
+    } else {
+        out.value(node.to_value())
+    }
+}
+
+priv fn public_host(host: str) -> bool {
+    if host.starts_with("[") && host.ends_with("]") {
+        let ip = std.sys.Ipv6Addr.parse(host[1..host.len() - 1]) ?? return false
+        let b = ip.octets()
+        let a = b[0].to_u64() * 256 + b[1].to_u64()
+        let sub = b[2].to_u64() * 256 + b[3].to_u64()
+        return a >= 0x2000 && a < 0x4000 && a != 0x2002 &&
+            !(a == 0x2001 && (sub < 0x200 || sub == 0xdb8)) && !(a == 0x3fff && sub < 0x1000)
+    }
+    if (try std.sys.Ipv4Addr.parse(host)) is .Ok(ip) {
+        let b = ip.octets()
+        return !(b[0] == 0 || b[0] == 10 || b[0] == 127 || b[0] >= 224 ||
+            (b[0] == 100 && b[1] >= 64 && b[1] < 128) || (b[0] == 169 && b[1] == 254) ||
+            (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+            (b[0] == 192 && (b[1] == 168 || (b[1] == 0 && (b[2] == 0 || b[2] == 2)) ||
+                (b[1] == 88 && b[2] == 99))) ||
+            (b[0] == 198 && (b[1] == 18 || b[1] == 19 || (b[1] == 51 && b[2] == 100))) ||
+            (b[0] == 203 && b[1] == 0 && b[2] == 113))
+    }
+    if host.len() > 253 || !host.contains(".") { return false }
+    for suffix in [".localhost", ".local", ".localdomain", ".lan", ".home", ".internal", ".intranet", ".corp", ".onion", ".arpa"] {
+        if host.ends_with(suffix) { return false }
+    }
+    for label in host.split(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for i in 0..label.len() {
+            if !std.text.is_ascii_alnum(label.byte(i)) && label.byte(i) != 45 { return false }
+        }
+    }
+    true
+}
+
+// Returns true only for literal loopback HTTP. Public HTTPS is inert
+// catalog data; the list adapter must never contact or export it.
+priv fn endpoint(raw: str) -> Option<bool> {
+    if raw.len() > 4096 || raw.contains("\\") || raw.contains("?") || raw.contains("#") { return .None }
+    for c in raw.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || std.text.is_whitespace(c) ||
+            (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) ||
+            (c >= 0x2060 && c <= 0x206f) || c == 0xfeff { return .None }
+    }
+    let start = (raw.find("://") ?? return .None) + 3
+    let rest = raw[start..].clone()
+    let end = rest.find("/") ?? rest.len()
+    let auth = std.text.ascii_lower_str(rest[0..end].clone())
+    if auth.is_empty() || auth.ends_with(":") || auth.contains("@") || auth.contains("%") { return .None }
+    let url = std.url.parse(raw) ?? return .None
+    if !url.userinfo.is_empty() || url.port == .Some(0) || url.query.is_some() || url.fragment.is_some() {
+        return .None
+    }
+    let host = url.host
+    if url.scheme == "https" && public_host(host) { return .Some(false) }
+    if url.scheme == "http" && (host == "localhost" || host == "127.0.0.1" || host == "[::1]") &&
+        (auth == host || auth.starts_with("$host:")) { return .Some(true) }
+    .None
+}

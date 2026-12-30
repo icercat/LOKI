@@ -257,7 +257,19 @@ async function exercise(exe, root) {
 
     const approval = { turn_id: room.turns[0].id, call_id: "mock-call", allow: true };
     assert.equal((await request("turn.approve", approval, "error")).code, "unsupported");
-    await request("settings.form", { action: "tools_read", value: null }, "error");
+    const tools = await form(request, "tools_read", null);
+    assert.match(tools.revision, /^[a-f0-9]{64}$/);
+    assert.deepEqual(tools.catalog, {skills: [], servers: []});
+    assert.equal(tools.available, false);
+    assert.equal((await request("settings.form", { action: "tools_save", value: {
+      previous: "0".repeat(64), catalog: tools.catalog
+    } }, "error")).code, "invalid_tools");
+    const imported = await form(request, "tools_import", {format: "skill",
+      source: "---\nname: sample\ndescription: Offline test\n---\nSynthetic description."});
+    assert.equal(imported.added, 1);
+    const updated = await form(request, "tools_read", null);
+    assert.notEqual(updated.revision, tools.revision);
+    assert.equal(updated.catalog.skills[0].enabled, false);
     assert.deepEqual(await form(request, "memory_import", [memory]), { added: 1, skipped: 0 });
     assert.deepEqual(await form(request, "knowledge_import", [knowledge]), { added: 1, skipped: 0 });
     await verifyNotes(request, true);

@@ -1,0 +1,125 @@
+namespace loki.extensions
+
+// A pure request/reply boundary. No filesystem, process, credentials,
+// headers, cookies or live HTTP client. Only initialize and tools/list exist.
+pub struct ListRequest {
+    pub url: str
+    pub protocol: str
+    pub json: str
+}
+
+pub struct ListReply {
+    pub status: u16
+    pub body: str = ""
+}
+
+priv const BAD_REPLY: str = "MCP 伺服器回應格式不正確"
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Probe { url: str }
+
+@derive(std.Json)
+priv struct Listed {
+    name: str
+    description: str = ""
+    @std.Json(rename: "inputSchema")
+    schema: std.json.Value
+}
+
+@derive(std.Json)
+priv struct Page {
+    tools: Vec<Listed>
+    @std.Json(rename: "nextCursor")
+    next: Option<str> = .None
+}
+
+priv fn result(response: ListReply, id: u64) -> Result<std.json.Value, str> {
+    if response.status != 200 || response.body.len() > 1048576 { return .Err(BAD_REPLY) }
+    let doc = checked_json(response.body, 1048576)?
+    let root = doc.root()
+    if root.get("method").is_some() || root.get("error").is_some() { return .Err(BAD_REPLY) }
+    let .Some(version) = root.get("jsonrpc") else { return .Err(BAD_REPLY) }
+    let .Some(key) = root.get("id") else { return .Err(BAD_REPLY) }
+    let .Some(data) = root.get("result") else { return .Err(BAD_REPLY) }
+    if version.as_str() != .Some("2.0") || key.as_u64() != .Some(id) || !data.is_object() { return .Err(BAD_REPLY) }
+    .Ok(data.to_value())
+}
+
+// Both transports use the same sequence. ID 1 initializes, ID 0 denotes
+// the notification (no JSON-RPC id), and IDs 2 through 9 list pages.
+priv struct Listing {
+    url: str
+    version: str = ""
+    id: u64 = 1
+    params: str = "{}"
+    items: Vec<RemoteTool> = []
+    names: Set<str> = Set.new()
+    cursors: Vec<str> = []
+    size: u64 = 2
+}
+
+priv fn begin_listing(value: str, available: bool) -> Result<Listing, str> {
+    if !available { return .Err("主機已停用工具") }
+    let doc = checked_json(value, 8192)?
+    let probe = doc.decode<Probe>() ?? return .Err(INVALID)
+    if endpoint(probe.url) != .Some(true) { return .Err("只能探索本機 HTTP 的 MCP 清單") }
+    .Ok(Listing { url: probe.url })
+}
+
+priv fn listing_request(s: Listing) -> ListRequest {
+    let json = match s.id {
+        1 => r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"loki","version":"0.3.24"}}}"#
+        0 => r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+        _ => "{\"jsonrpc\":\"2.0\",\"id\":${s.id},\"method\":\"tools/list\",\"params\":${s.params}}"
+    }
+    ListRequest { url: s.url.clone(), protocol: s.version.clone(), json }
+}
+
+priv fn advance_listing(mut s: Listing, reply: ListReply) -> Result<Option<str>, str> {
+    if s.id == 0 {
+        if reply.status != 202 && reply.status != 204 { return .Err("MCP 伺服器未確認初始化通知") }
+        s.id = 2
+        return .Ok(.None)
+    }
+    let data = result(reply, s.id)?
+    if s.id == 1 {
+        let field = data.get("protocolVersion") ?? return .Err(BAD_REPLY)
+        let version = field.as_str() ?? return .Err(BAD_REPLY)
+        if version != "2025-06-18" && version != "2025-03-26" { return .Err("MCP 伺服器版本不相容") }
+        let caps = data.get("capabilities") ?? return .Err(BAD_REPLY)
+        let offered = caps.get("tools") ?? return .Err(BAD_REPLY)
+        if !offered.is_object() { return .Err("MCP 伺服器未提供工具功能") }
+        s.version = version
+        s.id = 0
+        return .Ok(.None)
+    }
+    let page = std.json.decode<Page>(data.encode()) ?? return .Err(BAD_REPLY)
+    if s.items.len() + page.tools.len() > 256 { return .Err("MCP 工具數量超過限制") }
+    for entry in page.tools {
+        let tool = RemoteTool {
+            name: entry.name.clone(), description: entry.description.clone(), parameters: entry.schema.clone()
+        }
+        if !tool_ok(tool) || !s.names.insert(tool.name.clone()) { return .Err(REMOTE) }
+        s.size += std.json.encode(tool).len()
+        if !s.items.is_empty() { s.size += 1 }
+        if s.size > LIMIT { return .Err("服務提供的工具清單過大") }
+        s.items.push(move tool)
+    }
+    let .Some(cursor) = page.next else { return .Ok(.Some(std.json.encode(s.items))) }
+    if cursor.len() > 4096 || s.cursors.contains(cursor) { return .Err("MCP 工具清單分頁資訊無效") }
+    if s.id >= 9 { return .Err("MCP 工具清單超過分頁限制") }
+    s.params = "{\"cursor\":${std.json.encode(cursor)}}"
+    s.cursors.push(move cursor)
+    s.id += 1
+    .Ok(.None)
+}
+
+priv fn discover(value: str, available: bool, exchange: Option<fn(ListRequest) -> ListReply>) -> Result<str, str> {
+    let state = begin_listing(value, available)?
+    let .Some(post) = exchange else { return .Err("尚未提供本機 MCP 工具清單連線") }
+    loop {
+        let reply = post(listing_request(state))
+        if advance_listing(mut state, reply)? is .Some(data) { return .Ok(move data) }
+    }
+}

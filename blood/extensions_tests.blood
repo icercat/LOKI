@@ -1,0 +1,175 @@
+namespace loki.extensions
+
+priv const EMPTY_REV: str = "341b731bbccbac663b86652d572a51bc10800c533823b52029f52e782b24fe6e"
+priv const WRITTEN: str = "07c61cdea71737c166c11f16061c9926798b70f7a22aec47212213f0c6b3eaca"
+priv const FIXTURE: str = r#"{"skills":[{"name":"read-doc","description":"說明","body":"合成文件","enabled":true}],"servers":[{"name":"demo","url":"http://127.0.0.1:9901/mcp","enabled":true,"tools":[{"name":"find.item","description":"find","parameters":{"type":"object","properties":{"key":{"type":"string"}}}}]}]}"#
+priv const LOCAL: str = r#"{"url":"http://127.0.0.1:9901/mcp"}"#
+
+priv fn change(previous: str, catalog: str) -> str {
+    "{\"previous\":\"$previous\",\"catalog\":$catalog}"
+}
+
+test "catalog revisions match pretty Rust fixtures, stay stable across reload and reject stale writes" {
+    let c = Catalog.new()
+    let assert .Ok(read) = c.apply("tools_read", "null", false)
+    assert read.contains(EMPTY_REV) && read.contains("\"available\":false")
+    let assert .Ok(saved) = c.apply("tools_save", change(EMPTY_REV, FIXTURE), false)
+    assert saved.contains(WRITTEN)
+    let loaded = std.json.decode<Catalog>(std.json.encode(c))?
+    let assert .Ok(same) = loaded.apply("tools_save", change(WRITTEN, FIXTURE), false)
+    assert same == saved
+    assert loaded.apply("tools_save", change(EMPTY_REV, r#"{"skills":[],"servers":[]}"#), true).is_err()
+    let assert .Ok(current) = loaded.apply("tools_read", "null", true)
+    assert current.contains(WRITTEN) && current.contains("\"available\":true")
+}
+
+test "strict definitions reject unknown fields, name collisions, invalid shapes and oversized content without mutation" {
+    let c = Catalog.new()
+    for bad in [
+        "{}", FIXTURE.replace("read-doc", "3wrong"), FIXTURE.replace("合成文件", "　"),
+        FIXTURE.replace("說明", "字".repeat(301)), FIXTURE.replace("合成文件", "a".repeat(16385)),
+        FIXTURE.replace("說明", "a\\u0000b"), FIXTURE.replace("find.item", "bad name"),
+        FIXTURE.replace("find.item", "a".repeat(129)), FIXTURE.replace("find.item", ""),
+        FIXTURE.replace("find", "a".repeat(2001)),
+        FIXTURE.replace("object", "array"), FIXTURE.replace("string", "x".repeat(32769)),
+        FIXTURE.replace("\"body\":", "\"exec\":false,\"body\":"),
+        FIXTURE.replace("\"url\":", "\"headers\":{},\"url\":"),
+        FIXTURE.replace("\"type\":\"object\"", "\"type\":\"object\",\"\\u0074ype\":\"object\""),
+        r#"{"skills":[],"servers":[{"name":"ok","url":"http://localhost","enabled":true,"tools":[]}]}"#,
+        r#"{"skills":[],"servers":[{"name":"ok","url":"http://localhost","tools":[{"name":"a.b","description":"","parameters":{"type":"object"}},{"name":"a_b","description":"","parameters":{"type":"object"}}]}]}"#
+    ] {
+        assert c.apply("tools_save", change(EMPTY_REV, bad), true).is_err()
+        assert std.json.encode(c) == std.json.encode(Catalog.new())
+    }
+    let alias = identifier("demo", "abcd".repeat(32))
+    assert alias.len() == 64 && alias == identifier("demo", "abcd".repeat(32))
+}
+
+test "OpenClaw and Claude maps discard permissions, preselected tools and transport metadata" {
+    let assert .Ok(c) = import_json(r#"{"mcp":{"servers":{"docs":{"transport":"streamable-http","url":"http://localhost:9200/mcp","enabled":true,"requestTimeoutMs":15000,"toolFilter":{"include":["read"]}}}},"mcpServers":{"other":{"type":"http","url":"https://mcp.example.org/mcp"}}}"#)
+    assert c.servers.len() == 2 && c.servers[1].name == "docs"
+    for server in c.servers { assert !server.enabled && server.tools.is_empty() }
+    let assert .Ok(local) = import_json(FIXTURE)
+    assert !local.skills[0].enabled && !local.servers[0].enabled && local.servers[0].tools.is_empty()
+    for bad in [
+        r#"{"mcpServers":{"docs":{"command":"ignored","url":"http://localhost"}}}"#,
+        r#"{"mcp":{"servers":{"docs":{"transport":"stdio","url":"http://localhost"}}}}"#,
+        r#"{"mcp":{"servers":{"docs":{"url":"http://localhost","env":{}}}}}"#,
+        r#"{"mcpServers":{"docs":{"url":"http://localhost"},"\u0064ocs":{"url":"http://localhost"}}}"#,
+        r#"{"mcpServers":{"docs":{"name":"other","url":"http://localhost"}}}"#,
+        r#"{"mcp":{"servers":{},"auth":{}}}"#
+    ] { assert import_json(bad).is_err() }
+}
+
+test "URL checks allow literal loopback HTTP and inert public HTTPS definitions only" {
+    for url in ["http://localhost", "http://LOCALHOST:8080/mcp", "http://[::1]:9999", "http://127.0.0.1:1/mcp"] {
+        assert endpoint(url) == .Some(true)
+    }
+    for url in ["https://mcp.example.org/mcp", "https://8.8.8.8/mcp", "https://[2606:4700:4700::1111]/mcp"] {
+        assert endpoint(url) == .Some(false)
+    }
+    for bad in ["http://127.1", "http://2130706433", "http://0177.0.0.1", "http://127.0.0.2",
+        "https://10.1.2.3", "https://169.254.169.254", "http://localhost:0", "https://127.0.0.1",
+        "http://localhost#fragment", "https://printer.lan", "https://localhost", "https://[::1]",
+        "https://100.64.1.1", "https://[2001:db8::1]", "https://router.local", "https://[fd00::1]",
+        "https://@example.org", "http://localhost/mcp?", "http://user@localhost", "file:///mcp"] {
+        assert endpoint(bad).is_none()
+    }
+}
+
+priv fn stub(req: ListRequest) -> ListReply {
+    if req.url != "http://127.0.0.1:9901/mcp" { return ListReply { status: 403 } }
+    if req.json.contains("\"initialize\"") {
+        return ListReply { status: 200, body: r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}"# }
+    }
+    if req.protocol != "2025-06-18" { return ListReply { status: 400 } }
+    if req.json.contains("notifications/initialized") { return ListReply { status: 202 } }
+    if req.json.contains("tools/list") {
+        if req.json.contains("\"cursor\":\"p2\"") {
+            return ListReply { status: 200, body: r#"{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"beta","inputSchema":{"type":"object"}}]}}"# }
+        }
+        return ListReply { status: 200, body: r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"alpha","description":"示範","inputSchema":{"type":"object"}}],"nextCursor":"p2"}}"# }
+    }
+    ListReply { status: 400 }
+}
+
+test "discovery uses only injected loopback listing, checks availability and does not change the catalog" {
+    let c = Catalog.new()
+    assert c.apply("tools_discover", LOCAL, false, .Some(stub)).is_err()
+    assert c.apply("tools_discover", LOCAL, true).is_err()
+    assert c.apply("tools_discover", r#"{"url":"https://mcp.example.org/mcp"}"#, true, .Some(stub)).is_err()
+    let assert .Ok(list) = c.apply("tools_discover", LOCAL, true, .Some(stub))
+    let tools = std.json.decode<Vec<RemoteTool>>(list)?
+    assert tools.len() == 2 && tools[0].name == "alpha" && tools[1].description.is_empty()
+    assert c.skills.is_empty() && c.servers.is_empty()
+}
+
+test "SKILL markdown is inert, disabled and ignores nested metadata without dropping body indentation" {
+    let raw = "\u{feff}---\r\nname: 'hello-world' # note\r\ndescription: >-\r\n  第一行\r\n  第二行\r\nmetadata:\r\n  openclaw:\r\n    install: []\r\n---\r\n\r\n    保留縮排\r\n# 標題\r\n"
+    let assert .Ok(c) = import_skill(raw)
+    assert c.skills.len() == 1 && !c.skills[0].enabled && c.servers.is_empty()
+    assert c.skills[0].name == "hello-world" && c.skills[0].description == "第一行 第二行"
+    assert c.skills[0].body == "    保留縮排\n# 標題"
+    let assert .Ok(q) = import_skill("---\nname: abc\ndescription: \"說明 # 內容\"\n---\n內文")
+    assert q.skills[0].description == "說明 # 內容"
+    for bad in ["", "---\nname: a\ndescription: test\n---\n", raw.replace("name:", "name: a\nname:"),
+        raw.replace("metadata:", "command-dispatch: tool"), raw.replace("description:", "headers:"),
+        raw.replace("hello-world", "Invalid"), raw.replace(">-", "!tag"),
+        raw.replace("保留縮排", "\u{0}"), "x".repeat(262145)] {
+        assert import_skill(bad).is_err()
+    }
+}
+
+priv fn replay(req: ListRequest) -> ListReply {
+    if !req.json.contains("tools/list") { return stub(req) }
+    if !req.json.contains("cursor") { return stub(req) }
+    ListReply { status: 200, body: r#"{"jsonrpc":"2.0","id":3,"result":{"tools":[],"nextCursor":"p2"}}"# }
+}
+
+priv fn mismatch(req: ListRequest) -> ListReply {
+    if !req.json.contains("tools/list") { return stub(req) }
+    ListReply { status: 200, body: r#"{"jsonrpc":"2.0","id":5,"error":{"message":"do not echo this"}}"# }
+}
+
+test "repeated cursors, wrong JSON-RPC IDs and unsolicited methods are rejected without echoing content" {
+    let c = Catalog.new()
+    assert c.apply("tools_discover", LOCAL, true, .Some(replay)).is_err()
+    let assert .Err(why) = c.apply("tools_discover", LOCAL, true, .Some(mismatch))
+    assert !why.contains("do not echo")
+    let message = r#"{"jsonrpc":"2.0","id":1,"method":"unrelated","result":{}}"#
+    assert result(ListReply { status: 200, body: message }, 1).is_err()
+    assert result(ListReply { status: 302, body: "unrelated" }, 1).is_err()
+    assert c.apply("tools_discover", r#"{"url":"http://localhost/mcp","extra":true}"#, true, .Some(stub)).is_err()
+}
+
+test "limits include disabled entries, Unicode character counts and escaped catalog bytes" {
+    let c = Catalog.new()
+    let body = "字".repeat(5461)
+    for i in 0..16 {
+        c.skills.push(Skill { name: "s$i", description: "😀".repeat(300), body: "${body}!" })
+    }
+    assert c.valid()
+    c.skills.push(Skill { name: "overflow", description: "a", body: "a" })
+    assert !c.valid()
+    c.skills.clear()
+    for i in 0..9 {
+        c.servers.push(Server { name: "m$i", url: "http://localhost", tools: [] })
+    }
+    assert !c.valid()
+    c.servers.truncate(1)
+    for i in 0..16 {
+        c.servers[0].tools.push(RemoteTool {
+            name: "a$i", description: "", parameters: std.json.Value.parse(r#"{"type":"object"}"#)?
+        })
+    }
+    assert c.valid()
+    c.servers[0].tools.push(RemoteTool {
+        name: "overflow", description: "", parameters: std.json.Value.parse(r#"{"type":"object"}"#)?
+    })
+    assert !c.valid()
+    c.servers.clear()
+    for i in 0..16 {
+        c.skills.push(Skill { name: "c$i", description: "a", body: "\"".repeat(16384) })
+    }
+    assert !c.valid()
+}

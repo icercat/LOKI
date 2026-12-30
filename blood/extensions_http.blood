@@ -1,0 +1,142 @@
+namespace loki.extensions
+
+priv const BODY_LIMIT: u64 = 1048576
+priv const TRANSPORT: str = "無法取得本機 MCP 清單，請檢查服務是否已啟動"
+priv const OVERSIZE: str = "MCP 回應超過大小限制"
+
+// Use the literal lookup transport even for "localhost". Rebuild the
+// authority from an allowlist once; no page, header or error can change it.
+priv fn literal_url(input: str) -> Result<str, str> {
+    let u = std.url.parse(input) ?? return .Err(ADDRESS)
+    let host = match u.host {
+        "localhost" | "127.0.0.1" => "127.0.0.1"
+        "[::1]" => "[::1]"
+        _ => return .Err(ADDRESS)
+    }
+    let port = u.port ?? 80
+    .Ok("http://$host:$port${u.path}")
+}
+
+// Reserve 12 s for the two startup messages and at most 30 s for eight
+// pages. Each operation has its own absolute bound, including body reads.
+priv fn transport_request(state: Listing, session: str, closing: bool) -> Result<http.ClientRequest, str> {
+    let ms: u64 = if closing { 1000 } else if state.id < 2 { 6000 } else { 3750 }
+    let timeout = http.ClientTimeout {
+        connect_ms: std.num.min(ms, 5000), headers_ms: ms, idle_ms: ms, total_ms: ms
+    }
+    let req = if closing {
+        http.ClientRequest.delete(state.url)
+    } else {
+        let message = listing_request(state)
+        if message.json.len() > 262144 { return .Err("MCP 要求超過大小限制") }
+        let post = http.ClientRequest.post(state.url).with_json_body(message.json)
+        post.with_header("content-type", "application/json") ?? return .Err(BAD_REPLY)
+    }
+    req = req.with_header("accept", "application/json, text/event-stream") ?? return .Err(BAD_REPLY)
+    if !state.version.is_empty() {
+        req = req.with_header("mcp-protocol-version", state.version) ?? return .Err(BAD_REPLY)
+    }
+    if !session.is_empty() {
+        req = req.with_header("mcp-session-id", session) ?? return .Err(BAD_REPLY)
+    }
+    .Ok(req.with_timeout(timeout).with_max_response_bytes(BODY_LIMIT))
+}
+
+priv fn session_id(headers: http.ClientHeaders) -> Result<str, str> {
+    let ids = headers.get_all("mcp-session-id")
+    if ids.is_empty() { return .Ok("") }
+    if ids.len() != 1 || ids[0].is_empty() || ids[0].len() > 1024 { return .Err(BAD_REPLY) }
+    for c in ids[0].chars() {
+        if c < 33 || c > 126 { return .Err(BAD_REPLY) }
+    }
+    .Ok(ids[0].clone())
+}
+
+priv fn streaming(headers: http.ClientHeaders) -> Result<bool, str> {
+    let lengths = headers.get_all("content-length")
+    if lengths.len() > 1 { return .Err(BAD_REPLY) }
+    if lengths.len() == 1 {
+        let n = std.num.parse_u64(lengths[0].trim()) ?? return .Err(BAD_REPLY)
+        if n > BODY_LIMIT { return .Err(OVERSIZE) }
+    }
+    let types = headers.get_all("content-type")
+    if types.len() != 1 { return .Err(BAD_REPLY) }
+    let mime = std.text.ascii_lower_str(types[0].split(";")[0].trim())
+    match mime {
+        "application/json" => .Ok(false)
+        "text/event-stream" => .Ok(true)
+        _ => .Err(BAD_REPLY)
+    }
+}
+
+// Stop at the first complete matching SSE response even if the stream
+// stays open. Count every byte, including heartbeats and unrelated events.
+priv fn read_rpc(mut body: http.BodyHandle, sse: bool, id: u64) -> Result<str, str> needs { http.Client } {
+    let remaining = BODY_LIMIT
+    let buffer = std.bytes.Bytes.new()
+    let parser = http.SseParser.new()
+    loop {
+        let part = http.Client.read_body(mut body, std.num.min(16384, remaining + 1)) ?? return .Err(TRANSPORT)
+        if part.data.len() > remaining { return .Err(OVERSIZE) }
+        if !part.done && part.data.is_empty() { return .Err(BAD_REPLY) }
+        remaining -= part.data.len()
+        if sse {
+            let at: u64 = 0
+            while at < part.data.len() {
+                let event = parser.step(part.data, mut at) ?? return .Err(BAD_REPLY)
+                let .Some(item) = event else { break }
+                if item.data.trim().is_empty() { continue }
+                let doc = checked_json(item.data, BODY_LIMIT)?
+                let root = doc.root()
+                if root.get("method").is_some() { continue }
+                if root.get("id") is .Some(key) && key.as_u64() == .Some(id) {
+                    return .Ok(item.data.clone())
+                }
+            }
+        } else {
+            buffer.push_bytes(part.data)
+        }
+        if part.done { break }
+    }
+    if sse { return .Err(BAD_REPLY) }
+    .Ok(buffer.to_str() ?? return .Err(BAD_REPLY))
+}
+
+priv fn send_listing(state: Listing, mut session: str) -> Result<ListReply, str> needs { http.Client } {
+    let req = transport_request(state, session, false)?
+    let opened = http.Client.open(req) ?? return .Err(TRANSPORT)
+    let (status, headers, body) = http.OpenedResponse.into_parts(move opened)
+    defer http.Client.close_body_quiet(move body)
+    if status >= 300 && status < 400 { return .Err("MCP 不允許重新導向") }
+    if state.id == 0 { return .Ok(ListReply { status }) }
+    if status != 200 { return .Err(TRANSPORT) }
+    if state.id == 1 { session = session_id(headers)? }
+    let text = read_rpc(mut body, streaming(headers)?, state.id)?
+    .Ok(ListReply { status, body: text })
+}
+
+// Best-effort MCP session termination, only for a session that acknowledged
+// initialization. Never follow Location, inspect an error body or retry.
+priv fn end_session(state: Listing, session: str) needs { http.Client } {
+    if session.is_empty() || state.id < 2 { return }
+    let .Ok(req) = transport_request(state, session, true) else { return }
+    let .Ok(response) = try http.Client.open(req) else { return }
+    let (_, _, body) = http.OpenedResponse.into_parts(move response)
+    http.Client.close_body_quiet(move body)
+}
+
+/// Explicit local-owner action only. Supply a single-hop http.Client without
+/// redirect, retry, authorization or cookie middleware. No tools are invoked.
+pub fn discover_local(value: str, available: bool) -> Result<str, str> needs { http.Client } {
+    let state = begin_listing(value, available)?
+    state.url = literal_url(state.url)?
+    let session = ""
+    defer {
+        end_session(state, session)
+        session.zeroize()
+    }
+    loop {
+        let reply = send_listing(state, mut session)?
+        if advance_listing(mut state, reply)? is .Some(data) { return .Ok(move data) }
+    }
+}

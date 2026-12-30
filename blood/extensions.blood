@@ -1,0 +1,172 @@
+namespace loki.extensions
+
+// Local-only settings values. The caller keeps the catalog in its own
+// journal, commits an edited copy first and never broadcasts a snapshot.
+priv const LIMIT: u64 = 512 * 1024
+priv const INVALID: str = "工具資料格式不正確"
+priv const NAME: str = "名稱限 1 至 24 個字元，須以小寫英文字母開頭，只能使用小寫英文字母、數字、底線或連字號。"
+priv const REMOTE: str = "MCP 工具名稱重複、過長或輸入格式不支援"
+priv const ADDRESS: str = "MCP 只接受本機 HTTP 或公開 HTTPS 網址，不可包含帳密、查詢參數或片段"
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Skill {
+    name: str
+    description: str
+    body: str
+    enabled: bool = false
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RemoteTool {
+    name: str
+    description: str
+    parameters: std.json.Value
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Server {
+    name: str
+    url: str
+    enabled: bool = false
+    tools: Vec<RemoteTool>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Catalog {
+    priv skills: Vec<Skill>
+    priv servers: Vec<Server>
+}
+
+pub fn Catalog.new() -> Catalog { Catalog { skills: [], servers: [] } }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Edit {
+    previous: str
+    catalog: Catalog
+}
+
+priv fn valid_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 24 || !std.text.is_ascii_lower(name.byte(0)) { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) && c != 45 && c != 95 { return false }
+    }
+    true
+}
+
+priv fn visible(text: str) -> bool {
+    for c in text.chars() { if !std.text.is_whitespace(c) { return true } }
+    false
+}
+
+priv fn printable(text: str, multiline: bool) -> bool {
+    for c in text.chars() {
+        if multiline && (c == 9 || c == 10 || c == 13) { continue }
+        if c < 32 || (c >= 127 && c <= 159) { return false }
+    }
+    true
+}
+
+priv fn identifier(server: str, name: str) -> str {
+    let normalized = name.replace(".", "_")
+    let alias = "mcp_${server}__$normalized"
+    if alias.len() <= 64 { return alias }
+    let hash = std.enc.hex_32(std.crypto.sha256(alias))
+    "${alias[0..51]}_${hash[0..12]}"
+}
+
+priv fn tool_ok(tool: RemoteTool) -> bool {
+    if tool.name.is_empty() || tool.name.len() > 128 || tool.description.char_count() > 2000 ||
+        !printable(tool.description, true) || !tool.parameters.is_object() { return false }
+    for i in 0..tool.name.len() {
+        let b = tool.name.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != 46 && b != 95 && b != 45 { return false }
+    }
+    let ty = tool.parameters.get("type") ?? return false
+    ty.as_str() == .Some("object") && tool.parameters.encode().len() <= 32768
+}
+
+priv fn validate(c: Catalog) -> Result<(), str> {
+    let count: u64 = 0
+    for server in c.servers { count += server.tools.len() }
+    if c.skills.len() > 16 || c.servers.len() > 8 || count > 16 {
+        return .Err("最多 16 個技能、8 個 MCP 服務及 16 個已選工具")
+    }
+    let names: Vec<str> = []
+    for skill in c.skills {
+        if !valid_name(skill.name) { return .Err(NAME) }
+        let id = "skill_${skill.name}"
+        if names.contains(id) || skill.body.len() > 16384 || !visible(skill.body) ||
+            !printable(skill.body, true) || !visible(skill.description) ||
+            skill.description.char_count() > 300 || !printable(skill.description, true) {
+            return .Err("請檢查技能說明、內容長度及重複項目")
+        }
+        names.push(move id)
+    }
+    for server in c.servers {
+        if !valid_name(server.name) { return .Err(NAME) }
+        if endpoint(server.url).is_none() { return .Err(ADDRESS) }
+        let id = "server_${server.name}"
+        if names.contains(id) || (server.enabled && server.tools.is_empty()) {
+            return .Err("請檢查 MCP 服務名稱並選擇要啟用的工具")
+        }
+        names.push(move id)
+        for item in server.tools {
+            if !tool_ok(item) { return .Err(REMOTE) }
+            let alias = identifier(server.name, item.name)
+            if names.contains(alias) { return .Err(REMOTE) }
+            names.push(move alias)
+        }
+    }
+    .Ok(())
+}
+
+// serde_json::Value sorts object keys; the surrounding Rust structs keep
+// their declared field order. Normalize only the arbitrary input schemas.
+priv fn canonical(c: Catalog) -> Result<(Catalog, str), str> {
+    validate(c)?
+    let saved = c.clone()
+    for server in mut saved.servers {
+        for tool in mut server.tools {
+            let doc = checked_json(tool.parameters.encode(), 32768)?
+            let out = std.json.Writer.new()
+            sorted_schema(doc.root(), mut out)
+            tool.parameters = std.json.Value.parse(out.finish()) ?? return .Err(REMOTE)
+        }
+    }
+    let raw = std.json.encode(saved)
+    if raw.len() > LIMIT { return .Err("工具清單超過 512 KiB") }
+    let pretty = std.json.format_pretty_with(raw, std.json.PrettyOptions { max_output: LIMIT })
+        ?? return .Err("工具清單超過 512 KiB")
+    if pretty.len() > LIMIT { return .Err("工具清單超過 512 KiB") }
+    let revision = std.enc.hex_32(std.crypto.sha256(pretty))
+    .Ok((move saved, move revision))
+}
+
+pub fn Catalog.valid(c: Catalog) -> bool { canonical(c).is_ok() }
+
+priv fn snapshot(c: Catalog, revision: str, available: bool) -> str {
+    "{\"revision\":\"$revision\",\"catalog\":${std.json.encode(c)},\"available\":$available}"
+}
+
+/// Handle the inner settings.form value. Reads and saves are local even
+/// when globally disabled. Discovery never implicitly selects a tool.
+pub fn Catalog.apply(mut c: Catalog, action: str, value: str, available: bool,
+    exchange: Option<fn(ListRequest) -> ListReply> = .None) -> Result<str, str> {
+    if action == "tools_discover" { return discover(value, available, exchange) }
+    if action != "tools_read" && action != "tools_save" { return .Err("不支援這個工具設定操作") }
+    let (old, revision) = canonical(c)?
+    if action == "tools_read" { return .Ok(snapshot(old, revision, available)) }
+    let doc = checked_json(value, LIMIT + 16384)?
+    let edit = doc.decode<Edit>() ?? return .Err(INVALID)
+    if edit.previous != revision { return .Err("工具清單已變更，請重新讀取") }
+    let (next, updated) = canonical(edit.catalog)?
+    let result = snapshot(next, updated, available)
+    if updated != revision { c = move next }
+    .Ok(move result)
+}

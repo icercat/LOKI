@@ -1,0 +1,178 @@
+namespace loki.extensions
+
+// All requests end at Client.Stub. Change the fixture on each open to
+// model initialization, notification, two pages and optional termination.
+priv const ASK: str = r#"{"url":"http://localhost:8901/mcp"}"#
+priv const HELLO: str = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}"#
+priv const PAGE_ONE: str = r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"read.note","description":"合成文件","inputSchema":{"type":"object"}}],"nextCursor":"page-2"}}"#
+priv const PAGE_TWO: str = r#"{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"search","inputSchema":{"type":"object"}}]}}"#
+
+priv fn fixture_reply(mode: str, i: u64) -> http.StubReply {
+    let h = http.ClientHeaders.new()
+    let status: u16 = 200
+    let data = ""
+    let kind = "application/json; charset=utf-8"
+    match i {
+        0 => {
+            data = HELLO
+            if mode != "plain" {
+                h.set("mcp-session-id", "synthetic-session") ?? return .Ok { status: 500 }
+            }
+            match mode {
+                "redirect" => {
+                    status = 307
+                    h.set("location", "https://remote.example/mcp") ?? return .Ok { status: 500 }
+                }
+                "duplicate" => h.append("mcp-session-id", "other") ?? return .Ok { status: 500 }
+                "session" => h.set("mcp-session-id", "two words") ?? return .Ok { status: 500 }
+                "version" => data = HELLO.replace("2025-06-18", "unsupported")
+                "mime" => kind = "text/html"
+                "oversize" => h.set("content-length", "1048577") ?? return .Ok { status: 500 }
+                "overflow" => data = "x".repeat(1048577)
+                _ => ()
+            }
+        }
+        1 => status = if mode == "bad-notify" { 200 } else { 202 }
+        2 => {
+            data = PAGE_ONE
+            if mode == "sse" {
+                kind = "Text/Event-Stream; charset=UTF-8"
+                data = ": comment\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\r\n\r\ndata: {\"id\":77}\n\ndata: $PAGE_ONE\r\n\r\ndata: invalid\n\n"
+            }
+            if mode == "error" { data = r#"{"jsonrpc":"2.0","id":2,"error":{"message":"private diagnostic"}}"# }
+            if mode == "loop" { data = PAGE_ONE.replace("page-2", "repeat") }
+        }
+        3 => {
+            data = PAGE_TWO
+            if mode == "loop" { data = r#"{"jsonrpc":"2.0","id":3,"result":{"tools":[],"nextCursor":"repeat"}}"# }
+        }
+        _ => status = 405
+    }
+    h.set("content-type", kind) ?? return .Ok { status: 500 }
+    .Ok { status, headers: h, body: std.bytes.of_str(data) }
+}
+
+priv layer Sequence(mode: str): http.Client needs { http.Client, http.ClientStubCtrl } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        http.ClientStubCtrl.set_default_reply(.Some(fixture_reply(mode, http.ClientStubCtrl.request_count())))
+        http.Client.open(req)?
+    }
+    ..
+}
+
+test "local listing pins localhost and carries only negotiated headers across pages and cleanup" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty().with_chunk_size(3)), Sequence("sse") } {
+        let assert .Ok(json) = discover_local(ASK, true)
+        let tools = std.json.decode<Vec<RemoteTool>>(json)?
+        assert tools.len() == 2 && tools[0].name == "read.note" && tools[0].description == "合成文件"
+        assert tools[1].name == "search" && tools[1].description.is_empty()
+        assert !json.contains("synthetic-session")
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 5
+        for i in 0..sent.len() {
+            let req = sent[i]
+            assert req.url == "http://127.0.0.1:8901/mcp"
+            assert req.max_response_bytes == 1048576 && req.timeout.total_ms <= 6000
+            assert !req.headers.contains("authorization") && !req.headers.contains("cookie")
+            assert req.headers.get("accept") == .Some("application/json, text/event-stream")
+            if i == 0 {
+                assert !req.headers.contains("mcp-session-id") && !req.headers.contains("mcp-protocol-version")
+            } else {
+                assert req.headers.get("mcp-session-id") == .Some("synthetic-session")
+                assert req.headers.get("mcp-protocol-version") == .Some("2025-06-18")
+            }
+            if i < 4 {
+                assert req.method == .Post && req.headers.get("content-type") == .Some("application/json")
+                let assert .Json { data } = req.body
+                let methods = ["initialize", "notifications/initialized", "tools/list", "tools/list"]
+                let parsed = std.json.Doc.parse(data)?
+                let assert .Some(method) = parsed.root().get("method")
+                assert method.as_str() == .Some(methods[i].clone())
+                if i == 3 { assert data.contains("\"cursor\":\"page-2\"") }
+            } else {
+                assert req.method == .Delete && req.body.is_empty() && req.timeout.total_ms == 1000
+            }
+        }
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "sessionless IPv6 loopback lists pages without cleanup or session headers" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), Sequence("plain") } {
+        assert discover_local(r#"{"url":"http://[::1]/mcp"}"#, true).is_ok()
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 4
+        for req in requests {
+            assert req.url == "http://[::1]:80/mcp" && !req.headers.contains("mcp-session-id")
+        }
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "disabled, remote, ambiguous and credential-shaped probes cannot open a request" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        assert discover_local(ASK, false).is_err()
+        for bad in ["http://10.1.2.3/mcp", "https://mcp.example.org/mcp", "https://localhost/mcp",
+            "http://127.1/mcp", "http://127.0.0.2/mcp", "http://user@localhost/", "http://localhost/mcp?k=x",
+            "http://[::ffff:127.0.0.1]/mcp", "http://localhost:0/", "http://localhost@elsewhere.invalid/"] {
+            let probe = std.json.encode(Probe { url: bad.clone() })
+            assert discover_local(probe, true).is_err()
+        }
+        assert discover_local(r#"{"url":"http://localhost","headers":{}}"#, true).is_err()
+        assert discover_local(r#"{"url":"http://localhost","\u0075rl":"http://localhost"}"#, true).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "redirects, duplicate headers, invalid negotiation, oversized replies and replayed cursors fail closed" {
+    for mode in ["redirect", "duplicate", "session", "version", "mime", "oversize", "overflow", "bad-notify", "error", "loop"] {
+        provide { http.Client.Stub(http.ClientStubConfig.empty()), Sequence(mode) } {
+            let assert .Err(message) = discover_local(ASK, true)
+            assert !message.contains("synthetic-session") && !message.contains("private diagnostic")
+            assert http.ClientStubCtrl.open_body_count() == 0
+            let expected: u64 = match mode {
+                "bad-notify" => 2
+                "error" => 4
+                "loop" => 5
+                _ => 1
+            }
+            assert http.ClientStubCtrl.request_count() == expected
+        }
+    }
+}
+
+test "appending Markdown and OpenClaw definitions is atomic, disabled and preserves prior selections" {
+    let c = std.json.decode<Catalog>(FIXTURE)?
+    let markdown = "---\nname: new-doc\ndescription: 合成說明\n---\n不會執行的文件"
+    let assert .Ok(added) = c.append(markdown, true)
+    assert added.contains("\"skills\":1") && !added.contains("不會執行")
+    let assert .Ok(receipt) = c.append(r#"{"mcp":{"servers":{"local":{"url":"http://127.0.0.1:8032","enabled":true,"tools":[{}]}}}}"#, false)
+    assert receipt.contains("\"servers\":1") && !receipt.contains("127.0.0.1")
+    assert c.servers.len() == 2 && c.skills.len() == 2
+    assert c.servers[0].enabled && c.servers[0].tools.len() == 1 && c.skills[0].enabled
+    assert !c.servers[1].enabled && !c.skills[1].enabled && c.servers[1].tools.is_empty()
+    let before = std.json.encode(c)
+    assert c.append(markdown, true).is_err()
+    assert c.append(markdown.replace("new-doc", "demo"), true).is_err()
+    assert c.append(r#"{"servers":[{"name":"ok","url":"http://localhost"},{"name":"local","url":"http://localhost"}]}"#, false).is_err()
+    assert c.append(r#"{"servers":[{"name":"bad","command":"ignored"}]}"#, false).is_err()
+    assert std.json.encode(c) == before
+    let restored = std.json.decode<Catalog>(before)?
+    let assert .Ok(read) = restored.apply("tools_read", "null", true)
+    let doc = std.json.Doc.parse(receipt)?
+    let assert .Some(field) = doc.root().get("revision")
+    let assert .Some(revision) = field.as_str()
+    assert revision.len() == 64 && read.contains(revision)
+}
+
+test "combined import limits apply across batches and rollback leaves all original entries intact" {
+    let c = Catalog.new()
+    for i in 0..15 {
+        c.skills.push(Skill { name: "s$i", description: "既有資料", body: "說明", enabled: true })
+    }
+    let before = std.json.encode(c)
+    let pair = r#"{"skills":[{"name":"first","description":"一","body":"a"},{"name":"second","description":"二","body":"b"}]}"#
+    assert c.append(pair, false).is_err() && std.json.encode(c) == before
+    assert c.append("---\nname: last\ndescription: 合成資料\n---\n內容", true).is_ok()
+    assert c.skills.len() == 16 && c.skills[0].enabled && !c.skills[15].enabled
+}

@@ -20,6 +20,7 @@ priv struct Journal {
     devices: loki.devices.Registry = loki.devices.Registry.new()
     games_seeded: bool = false
     tools_enabled: bool = false
+    extensions: loki.extensions.Catalog = loki.extensions.Catalog.new()
     policy: loki.policies.Settings = loki.policies.Settings.new()
     memories: bool = true
     embeddings: loki.notes.EmbeddingSettings = loki.notes.EmbeddingSettings {}
@@ -378,6 +379,29 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
         "settings.form" if gpu_request(field(req.data, "action")) => video_settings(mut host, req, now)
         "turn.cancel" | "trust.end" => resolve_call(mut host, req, now)
         "turn.approve" if host.journal.tools_enabled => resolve_call(mut host, req, now)
+        "settings.form" if field(req.data, "action") == "tools_read" || field(req.data, "action") == "tools_save" ||
+            field(req.data, "action") == "tools_discover" || field(req.data, "action") == "tools_import" => {
+            if !owner(host) { return problem(id, "forbidden", "請在本機管理外部工具清單") }
+            let action = field(req.data, "action")
+            let value = req.data.get("value") ?? return invalid(id)
+            let next = host.journal.clone()
+            let result = if action == "tools_discover" {
+                loki.extensions.discover_local(value.encode(), next.tools_enabled)
+            } else if action == "tools_import" {
+                next.extensions.append(field(value, "source"), field(value, "format") == "skill")
+            } else {
+                next.extensions.apply(action, value.encode(), next.tools_enabled)
+            }
+            match move result {
+                .Err(why) => problem(id, "invalid_tools", why)
+                .Ok(data) => {
+                    let answer = envelope(id, "settings.form", "{\"value\":$data}")
+                    if action == "tools_read" || action == "tools_discover" { return answer }
+                    if !next.extensions.valid() { return invalid(id) }
+                    host.commit(move next, answer, id)
+                }
+            }
+        }
         "settings.form" if field(req.data, "action") == "builtin_tools" => {
             if !owner(host) { return problem(id, "forbidden", "請從主機管理工具") }
             let next = host.journal.clone()
