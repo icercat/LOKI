@@ -12,6 +12,8 @@ pub struct Line {
 }
 
 pub struct State {
+    pub advanced: bool = false
+    pub controls: loki.controls.Panel = loki.controls.Panel.new()
     pub panel: loki.machine.Panel = loki.machine.Panel {}
     pub machine_open: bool = false
     pub diagnostics: loki.diagnostics.State = loki.diagnostics.State.new()
@@ -39,6 +41,8 @@ pub struct State {
 }
 
 pub enum Msg {
+    Advanced
+    Control { action: loki.controls.Msg }
     System { child: loki.machine.Msg }
     Diagnostic { child: loki.diagnostics.Msg }
     Decide { call: str, allow: bool }
@@ -429,6 +433,7 @@ priv fn confirmation(s: State, mut v: ui.View<Msg>, p: Palette) {
 }
 
 priv fn preference(move edit: loki.preferences.Msg) -> Msg { .Preference { edit: move edit } }
+priv fn advanced_action(move action: loki.controls.Msg) -> Msg { .Control { action: move action } }
 priv fn machine_action(move child: loki.machine.Msg) -> Msg { .System { child: move child } }
 
 priv fn diagnostic(move child: loki.diagnostics.Msg) -> Msg { .Diagnostic { child: move child } }
@@ -464,11 +469,20 @@ pub fn draw(state: State, mut v: ui.View<Msg>) {
         }
         return
     }
+    if state.advanced {
+        v.col("advanced", ui.Box { h: .Fill, style: canvas, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+            let back = control(mut v, p.raised, p.ink)
+            v.button_box("back", "返回設定", .Hug, .Fixed(36.0), back, .Advanced)
+            loki.controls.draw(mut v, state.controls, width - 28.0, advanced_action)
+        }
+        return
+    }
     if state.configuring {
         v.col("settings", ui.Box { h: .Fill, style: canvas, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
             let device = control(mut v, p.raised, p.ink)
             v.button_box("device", "桌面角色、看螢幕、喚醒與 OBS", .Fill, .Fixed(38.0), device,
                 .System { child: .Action { name: "open" } })
+            v.button_box("advanced", "進階設定 · 顯存、記憶、工具與直播", .Fill, .Fixed(38.0), device, .Advanced)
             if !state.warning.is_empty() {
                 let ink = type_style(mut v, 14.0, ui.FACE_REGULAR, p.negative)
                 v.text_box("error", state.warning, .Fill, .Hug, ink)

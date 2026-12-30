@@ -1,0 +1,69 @@
+namespace loki.engine
+
+@derive(std.Json)
+priv struct ChangeRef { id: str, kind: str, at: u64 }
+
+@derive(std.Json)
+priv struct Changes { changes: Vec<ChangeRef> }
+
+priv fn dream_control(mut host: Host, req: Request) -> str
+    needs { std.sys.Clock, std.sys.Fs, http.Client } {
+    let id = req.request_id
+    if !manager(host) { return problem(id, "forbidden", "需要主機管理權") }
+    let value = req.data.get("value") ?? return invalid(id)
+    let op = field(value, "op")
+    let report = "null"
+    match op {
+        "read" => {}
+        "save" => {
+            let before = value.get("previous") ?? return invalid(id)
+            if before.as_bool() != .Some(host.journal.dreams) { return problem(id, "conflict", "請重讀主機設定") }
+            let enabled = value.get("enabled") ?? return invalid(id)
+            let next = host.journal.clone()
+            next.dreams = enabled.as_bool() ?? return invalid(id)
+            if !save(host.path, next) { return problem(id, "storage", "無法儲存") }
+            host.journal = move next
+        }
+        "start" | "undo" => {
+            if !owner(host) { return problem(id, "forbidden", "只有主機可整理及復原記憶") }
+            let kind = if op == "undo" { "dream.undo" } else { "dream.start" }
+            let request = envelope(id, kind, value.encode())
+            let result = host.handle(request)
+            let packet = std.json.decode<Request>(result) ?? return invalid(id)
+            if packet.kind == "error" { return result }
+            if packet.kind == "dreamt" { report = (packet.data.get("report") ?? return invalid(id)).encode() }
+        }
+        _ => return invalid(id)
+    }
+    let j = host.journal
+    let listing = j.notes.memory_list("null", j.dreams) ?? return invalid(id)
+    let changes = std.json.decode<Changes>(listing) ?? return invalid(id)
+    let list = std.json.encode(changes.changes)
+    let data = "{\"enabled\":${j.dreams},\"memory\":${j.memories},\"idle_minutes\":${j.idle_minutes},\"changes\":$list,\"report\":$report}"
+    envelope(id, "settings.form", "{\"value\":$data}")
+}
+
+namespace loki.companion_host
+
+pub fn Runtime.control(mut r: Runtime, input: str) -> Result<str, str>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let v = std.json.Value.parse(input) ?? return .Err("invalid_settings")
+    let task = loki.engine.field(v, "op")
+    let action = match task {
+        "read" => "status"
+        "play" => match loki.engine.field(v, "effect") {
+            "flip" => "prank_flip"
+            "trio" => "prank_trio"
+            "teleport" => "prank_teleport"
+            _ => return .Err("invalid_settings")
+        }
+        "stop" => "prank_stop"
+        "enable" | "disable" | "prank_enable" | "prank_disable" => task.clone()
+        _ => return .Err("invalid_settings")
+    }
+    let _ = r.obs(action)
+    if r.suspended { return .Err("unavailable") }
+    let on = r.bridge.enabled()
+    let prank = std.json.encode(r.bridge.status())
+    .Ok("{\"enabled\":$on,\"prank\":$prank}")
+}

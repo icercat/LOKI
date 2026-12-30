@@ -1,0 +1,177 @@
+namespace loki.controls
+
+// Admit only replies for the one exact request. The parent may strip its
+// "controls-" transport prefix first. An old device or page cannot replace
+// an in-flight result simply by responding with the same action name.
+priv fn take_request(mut p: Panel, tag: str) -> Option<Action> {
+    if p.waiting.is_empty() || (tag != p.waiting && tag != "controls-${p.waiting}") { return .None }
+    p.waiting = ""
+    std.mem.replace(mut p.pending, .None)
+}
+
+priv fn store_budget(mut g: Graphics, data: str, save: bool) -> bool {
+    let b = std.json.decode<Budget>(data) ?? return false
+    if b.reserve_mb > 1048576 || (b.free_mb ?? 0) > 4294967295 { return false }
+    if save && amount(g.draft) != .Some(b.reserve_mb) { return false }
+    g.draft = "${b.reserve_mb}"
+    g.budget = .Some(b)
+    true
+}
+
+priv fn role(name: str) -> str {
+    match name {
+        "聊天" | "看圖" | "聊天、看圖" | "本機聽寫" | "語音喚醒" | "朗讀" | "嵌入" | "記憶" => name.clone()
+        _ => "模型"
+    }
+}
+
+priv fn store_report(mut g: Graphics, data: str, op: Stress) -> bool {
+    let report = std.json.decode<Report>(data) ?? return false
+    if report.models.len() > 64 || (op == .Stop && report.active) { return false }
+    if report.vram is .Some(v) {
+        if v.total_mb == 0 || v.total_mb > 4294967295 || v.free_mb > v.total_mb || v.used_mb > v.total_mb { return false }
+    }
+    for row in mut report.models {
+        row.role = role(row.role)
+        match row.state {
+            "queued" | "loading" | "ready" | "skipped" | "failed" | "evicted" => ()
+            _ => return false
+        }
+        if row.source is .Some(src) && src != "ollama" && src != "process" && src != "delta" { row.source = .None }
+    }
+    if !report.active { g.owner = "" }
+    g.uncertain = false
+    // A poll after the 60-second lease returns a blank snapshot. Keep the
+    // final measurements visible, explicitly labelled as stopped.
+    if !report.active && report.models.is_empty() && report.vram.is_none() && g.report is .Some(last) {
+        let previous = last.clone()
+        previous.active = false
+        g.report = .Some(move previous)
+    } else {
+        g.report = .Some(move report)
+    }
+    true
+}
+
+priv fn valid_change(id: str) -> bool {
+    if id.is_empty() || id.len() > 100 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != 45 && c != 95 { return false }
+    }
+    true
+}
+
+priv fn store_dream(mut p: Panel, data: str, a: Action) -> bool {
+    let d = std.json.decode<Dream>(data) ?? return false
+    if d.idle_minutes > 1440 || d.changes.len() > 300 { return false }
+    let ids: Vec<str> = []
+    for row in d.changes {
+        if !valid_change(row.id) || ids.contains(row.id) || row.at > 9223372036854 { return false }
+        if row.kind != "added" && row.kind != "merged" && row.kind != "conflict" { return false }
+        ids.push(row.id.clone())
+    }
+    if a is .SetDream { enabled } && d.enabled != enabled { return false }
+    if a is .Undo { id } && ids.contains(id) { return false }
+    p.dreams = .Some(move d)
+    p.offset = 0
+    true
+}
+
+priv fn store_chat(mut p: Panel, data: str, a: Action) -> bool {
+    let c = std.json.decode<Chat>(data) ?? return false
+    if !c.untrusted || c.total > 80 || c.twitch > c.total || c.youtube > c.total || c.twitch + c.youtube != c.total ||
+        c.questions > c.total || c.known > c.questions || c.greetings > c.total - c.questions ||
+        (!c.enabled && (c.online || c.total != 0)) { return false }
+    if a is .SetChat { enabled } && c.enabled != enabled { return false }
+    p.chat = .Some(c)
+    true
+}
+
+priv fn store_obs(mut p: Panel, data: str, a: Action) -> bool {
+    let o = std.json.decode<Obs>(data) ?? return false
+    if o.prank.remaining_ms > 4000 || o.prank.ready_in_ms > 10000 { return false }
+    if o.prank.active is .Some(name) && (!valid_effect(name) || !o.enabled || !o.prank.enabled) { return false }
+    if a is .SetObs { enabled } && o.enabled != enabled { return false }
+    if a is .Pranks { enabled } && o.prank.enabled != enabled { return false }
+    p.obs = .Some(move o)
+    true
+}
+
+priv fn accept(mut p: Panel, a: Action, data: str) -> bool {
+    if data.len() > 262144 { return false }
+    match a {
+        .Budget { local, save } => if local { store_budget(mut p.desktop, data, save) }
+            else { store_budget(mut p.server, data, save) }
+        .Test { local, op } => if local { store_report(mut p.desktop, data, op) }
+            else { store_report(mut p.server, data, op) }
+        .ReadDream | .SetDream { .. } | .Dream | .Undo { .. } => store_dream(mut p, data, a)
+        .ReadTools | .SetTools { .. } => {
+            let flag = std.json.decode<bool>(data) ?? return false
+            if a is .SetTools { enabled } && enabled != flag { return false }
+            p.tools = .Some(flag)
+            true
+        }
+        .ReadChat | .RefreshChat | .SetChat { .. } | .ClearChat => store_chat(mut p, data, a)
+        .ReadObs | .SetObs { .. } | .Pranks { .. } | .Play | .Stop => store_obs(mut p, data, a)
+    }
+}
+
+priv fn unsuccessful(mut p: Panel, a: Action, detail: str) {
+    p.error = true
+    // If an acknowledgement was lost, never start a second test or advance
+    // the first one. Only an explicit stop may reuse that exact owner ID.
+    if a is .Test { local, op } {
+        let refused = op == .Start && (detail == "forbidden" || detail == "busy" ||
+            detail == "invalid_settings" || detail == "這台裝置沒有管理權限" ||
+            detail == "此電腦已有另一個壓力測試進行中")
+        if local {
+            if refused { p.desktop.owner = "" }
+            p.desktop.uncertain = !refused
+        } else {
+            if refused { p.server.owner = "" }
+            p.server.uncertain = !refused
+        }
+    }
+    p.status = match detail {
+        "forbidden" | "這台裝置沒有管理權限" | "請從主機管理工具" => "這項操作需要主機管理權限。"
+        "此電腦已有另一個壓力測試進行中" => "這台電腦已有其他測試進行中，請稍後再試。"
+        "busy" => "主機忙碌中，請稍後重試。"
+        "invalid_settings" | "VRAM 預留設定已變更，請重新讀取。" => "設定可能已變更，請重新讀取再儲存。"
+        "invalid_change" => "整理紀錄已變更，請重新讀取。"
+        "no_dreams" => "請先開啟記憶整理並選擇主機模型。"
+        "dream_failed" => "整理未完成，請確認主機模型和可用顯存。"
+        "stream_failed" => "無法更新計數，請確認本機 OneComme 已啟動。"
+        "invalid_reply" => "回傳資料不完整，請重新讀取或確認程式版本。"
+        _ => "操作未完成，請確認連線與管理權限後再試。"
+    }
+}
+
+pub fn Panel.failed(mut p: Panel, tag: str, detail: str) {
+    let .Some(a) = take_request(mut p, tag) else { return }
+    unsuccessful(mut p, a, detail)
+}
+
+pub fn Panel.receive(mut p: Panel, tag: str, result: str) {
+    let .Some(a) = take_request(mut p, tag) else { return }
+    if !accept(mut p, a, result) {
+        unsuccessful(mut p, a, "invalid_reply")
+        return
+    }
+    p.error = false
+    p.status = match a {
+        .Budget { save: true, .. } => "已儲存顯存預留額度。"
+        .Test { local, op } => {
+            if side(p, local).owner.is_empty() { "測試已停止，保留最後一次讀數。" }
+            else if op == .Start { "已排入測試，按「執行下一步」開始載入。" }
+            else { "已更新測試報告。" }
+        }
+        .Dream => "記憶整理完成。"
+        .Undo { .. } => "已復原這筆整理紀錄。"
+        .ClearChat => "已清空本機留言。"
+        .SetDream { .. } | .SetTools { .. } | .SetChat { .. } | .SetObs { .. } | .Pranks { .. } => "已更新設定。"
+        .Play => "已播放觀眾特效。"
+        .Stop => "已停止特效。"
+        _ => "已讀取最新狀態。"
+    }
+}

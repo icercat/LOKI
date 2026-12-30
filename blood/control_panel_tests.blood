@@ -1,0 +1,296 @@
+namespace loki.controls
+
+// Only inspect command proposals and supply synthetic JSON. This fixture
+// contains no device adapter, job runner, network or live OBS integration.
+priv const BUDGET: str = r#"{"reserve_mb":2048,"free_mb":1024,"reason":"private"}"#
+priv const RUNNING: str = r#"{"active":true,"peak_used_mb":5000,"min_free_mb":2000,"vram":{"total_mb":8000,"used_mb":5000,"free_mb":2500,"card":"private-card"},"models":[{"role":"聊天","state":"ready","name":"secret","detail":"private","vram_mb":4100,"source":"ollama"},{"role":"private","state":"queued"}]}"#
+priv const DREAM: str = r#"{"enabled":true,"memory":true,"idle_minutes":30,"changes":[{"id":"n001","kind":"merged","at":1700000000000},{"id":"n002","kind":"added","at":1700000000000}],"report":{"added":1,"merged":2,"conflicts":0}}"#
+priv const COUNTS: str = r#"{"enabled":true,"online":true,"untrusted":true,"total":12,"twitch":7,"youtube":5,"questions":5,"known":2,"greetings":3}"#
+priv const OBS: str = r#"{"enabled":true,"prank":{"enabled":true,"active":null,"remaining_ms":0,"ready_in_ms":0}}"#
+
+priv fn fresh() -> Panel {
+    let p = Panel.new()
+    p.session = 42
+    move p
+}
+
+priv fn send(mut p: Panel, move a: Action) -> Command {
+    let assert .Some(cmd) = p.event(.Request { action: move a })
+    move cmd
+}
+
+priv fn accept_click(mut p: Panel, move a: Action) -> Command {
+    assert p.event(.Request { action: move a }).is_none()
+    assert p.confirmation.is_some() && !p.busy()
+    let assert .Some(cmd) = p.event(.Confirm)
+    move cmd
+}
+
+test "server and desktop reads are inert, separate and protected against stale replies" {
+    let p = fresh()
+    assert p.event(.Page { page: .Graphics }).is_none()
+    assert p.event(.Request { action: .Budget { local: false, save: true } }).is_none()
+    let read = send(mut p, .Budget { local: false, save: false })
+    assert !read.local && read.name == "vram_budget" && read.value == r#"{"op":"read"}"#
+    p.receive("mismatched", BUDGET)
+    assert p.busy() && p.server.budget.is_none()
+    assert p.event(.Side { local: true }).is_none() && !p.local
+    p.receive("controls-${read.tag}", BUDGET)
+    assert !p.busy() && p.server.draft == "2048"
+    assert p.event(.Amount { local: false, text: "4096" }).is_none()
+    let save = send(mut p, .Budget { local: false, save: true })
+    assert save.value == r#"{"op":"save","previous":2048,"reserve_mb":4096}"#
+    p.receive(read.tag, BUDGET)
+    assert p.busy()
+    p.failed(save.tag, "invalid_settings")
+    assert p.error && p.server.draft == "4096" && p.status.contains("重新讀取")
+    assert p.event(.Side { local: true }).is_none()
+    let other = send(mut p, .Budget { local: true, save: false })
+    assert other.local && other.name == "local_vram_budget" && other.value == read.value
+    p.receive(other.tag, r#"{"reserve_mb":0,"free_mb":null}"#)
+    assert p.desktop.draft == "0" && p.server.draft == "4096"
+    assert p.event(.Request { action: .Budget { local: false, save: true } }).is_none()
+    for bad in ["", "-1", " 10", "2.0", "1048577", "１２", "secret"] {
+        let _ = p.event(.Amount { local: true, text: bad.clone() })
+        assert p.event(.Request { action: .Budget { local: true, save: true } }).is_none()
+    }
+    let _ = p.event(.Amount { local: true, text: "1048576" })
+    let commit = send(mut p, .Budget { local: true, save: true })
+    assert commit.local && commit.value == r#"{"op":"save","previous":0,"reserve_mb":1048576}"#
+    p.receive(commit.tag, r#"{"reserve_mb":1048576,"free_mb":null}"#)
+    assert !p.error && !p.busy()
+}
+
+test "stress proposals require deliberate confirmation and every step preserves its own side and owner" {
+    let p = fresh()
+    let start = Action.Test { local: false, op: .Start }
+    assert p.event(.Confirm).is_none()
+    assert p.event(.Request { action: .Test { local: false, op: .Advance } }).is_none()
+    assert p.event(.Request { action: start.clone() }).is_none()
+    assert p.event(.Cancel).is_none() && p.event(.Confirm).is_none()
+    let cmd = accept_click(mut p, start)
+    let owner = p.server.owner.clone()
+    assert cmd.name == "vram_stress" && !cmd.local && owner.len() >= 16 && owner.len() <= 64
+    assert cmd.value == "{\"op\":\"start\",\"id\":\"$owner\"}"
+    assert p.event(.Request { action: .Test { local: false, op: .Stop } }).is_none()
+    p.receive(cmd.tag, RUNNING)
+    let assert .Some(report) = p.server.report
+    assert report.active && report.models[1].role == "模型" && report.peak_used_mb == .Some(5000)
+    assert !std.json.encode(report).contains("private") && !std.json.encode(report).contains("secret")
+    assert p.event(.Request { action: .Test { local: false, op: .Start } }).is_none()
+    let read = send(mut p, .Budget { local: false, save: false })
+    assert read.name == "vram_budget" && !read.value.contains("poll")
+    p.receive(read.tag, BUDGET)
+    let poll = send(mut p, .Test { local: false, op: .Advance })
+    assert poll.value == "{\"op\":\"poll\",\"id\":\"$owner\"}"
+    p.receive(poll.tag, RUNNING)
+    let _ = p.event(.Side { local: true })
+    let local = accept_click(mut p, .Test { local: true, op: .Start })
+    assert local.local && local.name == "local_vram_stress" && p.desktop.owner != owner
+    p.receive(local.tag, RUNNING)
+    let stop = send(mut p, .Test { local: true, op: .Stop })
+    assert stop.local && stop.value.contains(p.desktop.owner)
+    p.receive(stop.tag, r#"{"active":false,"models":[]}"#)
+    assert p.desktop.owner.is_empty() && p.server.owner == owner
+    let assert .Some(last) = p.desktop.report
+    assert !last.active && last.peak_used_mb == .Some(5000)
+    let _ = p.event(.Side { local: false })
+    let finish = send(mut p, .Test { local: false, op: .Stop })
+    assert !finish.local && finish.value == "{\"op\":\"stop\",\"id\":\"$owner\"}"
+}
+
+test "lost acknowledgement never causes another start or a poll" {
+    let p = Panel.new()
+    assert p.event(.Request { action: .Test { local: false, op: .Start } }).is_none()
+    assert p.confirmation.is_none()
+    p.session = 100
+    let cmd = accept_click(mut p, .Test { local: false, op: .Start })
+    let id = p.server.owner.clone()
+    p.failed("controls-${cmd.tag}", "private-untrusted-message")
+    assert p.server.uncertain && !p.status.contains("private")
+    assert p.event(.Request { action: .Test { local: false, op: .Start } }).is_none()
+    assert p.event(.Request { action: .Test { local: false, op: .Advance } }).is_none()
+    let stop = send(mut p, .Test { local: false, op: .Stop })
+    assert stop.value.contains(id)
+    p.receive(stop.tag, r#"{"active":false}"#)
+    assert !p.server.uncertain && p.server.owner.is_empty()
+}
+
+test "dream reads contain no memory request, save is separate, and undo is restricted to a visible ID" {
+    let p = fresh()
+    let _ = p.event(.Page { page: .Host })
+    assert p.event(.Request { action: .Dream }).is_none()
+    let read = send(mut p, .ReadDream)
+    assert read.name == "dream_control" && !read.local && read.value == r#"{"op":"read"}"#
+    p.receive(read.tag, DREAM.replace(r#""enabled":true"#, r#""enabled":false"#))
+    assert p.event(.Request { action: .Dream }).is_none()
+    let save = send(mut p, .SetDream { enabled: true })
+    assert save.value == r#"{"op":"save","previous":false,"enabled":true}"#
+    p.receive(save.tag, DREAM)
+    let dream = accept_click(mut p, .Dream)
+    assert dream.value == r#"{"op":"start"}"# && !dream.local
+    p.receive(dream.tag, DREAM)
+    assert p.event(.Request { action: .Undo { id: "unknown" } }).is_none()
+    assert p.confirmation.is_none()
+    let undo = accept_click(mut p, .Undo { id: "n002" })
+    assert undo.value == r#"{"op":"undo","change_id":"n002"}"#
+    p.receive(undo.tag, r#"{"enabled":true,"memory":true,"idle_minutes":30,"changes":[]}"#)
+    assert !p.error
+    assert p.event(.Request { action: .Undo { id: "n002" } }).is_none() && p.confirmation.is_none()
+}
+
+test "tool settings only read a boolean and never request an actual tool" {
+    let p = fresh()
+    let _ = p.event(.Page { page: .Host })
+    assert p.event(.Request { action: .SetTools { enabled: true } }).is_none()
+    let read = send(mut p, .ReadTools)
+    assert read.name == "builtin_tools" && !read.local && read.value == "null"
+    p.receive(read.tag, "false")
+    let enable = accept_click(mut p, .SetTools { enabled: true })
+    assert enable.name == "builtin_tools" && enable.value == "true"
+    p.receive(enable.tag, "true")
+    let disable = send(mut p, .SetTools { enabled: false })
+    assert disable.value == "false"
+    p.failed(disable.tag, "forbidden")
+    assert p.tools == .Some(true) && p.error
+}
+
+test "OneComme reads counters only and OBS requests expose only three explicit effect choices" {
+    let p = fresh()
+    let _ = p.event(.Page { page: .Broadcast })
+    let chat = send(mut p, .ReadChat)
+    assert chat.local && chat.name == "stream_chat" && chat.value == r#"{"op":"read"}"#
+    p.receive(chat.tag, COUNTS)
+    let update = send(mut p, .RefreshChat)
+    assert update.value == r#"{"op":"refresh"}"#
+    p.receive(update.tag, COUNTS.replace("12", "70"))
+    assert p.error
+    let off = send(mut p, .SetChat { enabled: false })
+    assert off.local && off.value == r#"{"enabled":false}"#
+    p.receive(off.tag, r#"{"enabled":false,"online":false,"untrusted":true,"total":0,"twitch":0,"youtube":0,"known":0,"questions":0,"greetings":0}"#)
+    assert p.event(.Request { action: .RefreshChat }).is_none()
+    let obs = send(mut p, .ReadObs)
+    assert obs.local && obs.name == "obs_control" && obs.value == r#"{"op":"read"}"#
+    p.receive(obs.tag, OBS)
+    let _ = p.event(.Effect { name: "not-an-effect" })
+    assert p.effect == "trio"
+    let _ = p.event(.Effect { name: "flip" })
+    let play = send(mut p, .Play)
+    assert play.local && play.value == r#"{"op":"play","effect":"flip"}"#
+    p.receive(play.tag, r#"{"enabled":true,"prank":{"enabled":true,"active":"flip","remaining_ms":4000,"ready_in_ms":10000}}"#)
+    assert p.event(.Request { action: .Play }).is_none()
+    let stop = send(mut p, .Stop)
+    assert stop.value == r#"{"op":"stop"}"#
+    p.receive(stop.tag, OBS.replace(r#""ready_in_ms":0"#, r#""ready_in_ms":7000"#))
+    assert p.event(.Request { action: .Play }).is_none()
+}
+
+priv enum Parent { Command { child: Msg } }
+
+priv struct Fixture {
+    panel: Panel
+    commands: Vec<Command> = []
+}
+
+priv fn wrap(move child: Msg) -> Parent { .Command { child: move child } }
+
+priv fn sample(f: Fixture, mut v: ui.View<Parent>) {
+    let width = v.width()
+    v.col("parent", ui.Box { h: .Fill }) { mut v =>
+        draw(mut v, f.panel, width, wrap)
+    }
+}
+
+priv fn observe(mut f: Fixture, move msg: Parent, move cmds: ui.Cmds<Parent>) -> ui.Cmds<Parent> {
+    match move msg {
+        .Command { child } => {
+            if f.panel.event(move child) is .Some(cmd) { f.commands.push(move cmd) }
+        }
+    }
+    move cmds
+}
+
+priv fn reply(mut p: Panel, move action: Action, data: str) {
+    let cmd = send(mut p, move action)
+    p.receive(cmd.tag, data)
+    assert !p.error
+}
+
+test "native panel reflows narrow and desktop layouts without issuing a single command from draw" {
+    for width in [224.0f32, 360.0, 712.0, 1100.0] {
+        let f = Fixture { panel: fresh() }
+        let scene = ui.Scene.open<Parent>(256, width, 690.0)
+        let shell = ui.FakeShell {}
+        reply(mut f.panel, .Budget { local: false, save: false }, BUDGET)
+        let run = accept_click(mut f.panel, .Test { local: false, op: .Start })
+        f.panel.receive(run.tag, RUNNING)
+        for tab in [Page.Graphics, Page.Host, Page.Broadcast] {
+            let _ = f.panel.event(.Page { page: tab })
+            if tab == .Host {
+                reply(mut f.panel, .ReadDream, DREAM)
+                reply(mut f.panel, .ReadTools, "false")
+            } else if tab == .Broadcast {
+                reply(mut f.panel, .ReadObs, OBS)
+                reply(mut f.panel, .ReadChat, COUNTS)
+            }
+            scene.invalidate()
+            let _ = scene.step_with(f, mut shell, ui.OutlineText {}, sample)
+            assert ui.lint_layout(scene, ui.LayoutLintConfig {}).is_empty()
+            assert f.commands.is_empty()
+            let key = match tab { .Graphics => "server", .Host => "host", .Broadcast => "broadcast" }
+            let assert .Some(area) = scene.rect_of(ui.key("parent").child("controls").child(key))
+            assert area.h > 450.0
+        }
+    }
+}
+
+test "embedded button events distinguish local edits, reads, commits and stress confirmation" {
+    let f = Fixture { panel: fresh() }
+    let scene = ui.Scene.open<Parent>(256, 680.0, 1000.0)
+    let shell = ui.FakeShell {}
+    let root = ui.key("parent").child("controls")
+    let content = root.child("server").child("content")
+    let budget = content.child("budget")
+    let _ = scene.step_with(f, mut shell, ui.OutlineText {}, sample)
+    scene.input_with(mut f, .Activate { id: budget.child("header").child("read") }, sample, observe)
+    assert f.commands.len() == 1 && f.commands[0].value == r#"{"op":"read"}"#
+    f.panel.receive(f.commands[0].tag, BUDGET)
+    scene.invalidate()
+    let _ = scene.step_with(f, mut shell, ui.OutlineText {}, sample)
+    scene.input_with(mut f, .Activate { id: budget.child("presets").child("4096") }, sample, observe)
+    assert f.commands.len() == 1 && f.panel.server.draft == "4096"
+    let _ = scene.step_with(f, mut shell, ui.OutlineText {}, sample)
+    scene.input_with(mut f, .Activate { id: budget.child("edit").child("save") }, sample, observe)
+    assert f.commands.len() == 2 && f.commands[1].value.contains(r#""previous":2048"#)
+    f.panel.receive(f.commands[1].tag, r#"{"reserve_mb":4096,"free_mb":12000}"#)
+    scene.invalidate()
+    let _ = scene.step_with(f, mut shell, ui.OutlineText {}, sample)
+    scene.input_with(mut f, .Activate { id: content.child("stress").child("start") }, sample, observe)
+    assert f.commands.len() == 2 && f.panel.confirmation.is_some()
+    let _ = scene.step_with(f, mut shell, ui.OutlineText {}, sample)
+    let confirm = root.child("confirmation").child("actions").child("confirm")
+    assert scene.rect_of(confirm).is_some()
+    scene.input_with(mut f, .Activate { id: confirm }, sample, observe)
+    assert f.commands.len() == 3 && f.commands[2].name == "vram_stress"
+    assert f.commands[2].value.contains(r#""op":"start""#)
+    f.panel.receive(f.commands[2].tag, RUNNING)
+    scene.invalidate()
+    let _ = scene.step_with(f, mut shell, ui.OutlineText {}, sample)
+    assert f.commands.len() == 3
+    scene.input_with(mut f, .Activate { id: root.child("pages").child("stream") }, sample, observe)
+    assert f.panel.page == .Broadcast && f.commands.len() == 3
+}
+
+test "a refused start is not a running job and cannot stop another controller" {
+    let p = fresh()
+    for reason in ["busy", "forbidden", "此電腦已有另一個壓力測試進行中"] {
+        let start = accept_click(mut p, .Test { local: false, op: .Start })
+        p.failed(start.tag, reason)
+        assert !p.busy() && !p.server.uncertain && p.server.owner.is_empty()
+        assert p.event(.Request { action: .Test { local: false, op: .Stop } }).is_none()
+    }
+    reply(mut p, .Budget { local: false, save: false }, BUDGET)
+    let _ = p.event(.Amount { local: false, text: "1024" })
+    let _ = p.event(.Amount { local: false, text: std.text.repeat("1", 50) })
+    assert p.event(.Request { action: .Budget { local: false, save: true } }).is_none()
+}

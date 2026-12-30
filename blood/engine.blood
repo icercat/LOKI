@@ -302,6 +302,7 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
     let now = clock_ms()
     if host.activity_ms == 0 || req.kind == "turn.start" || req.kind == "turn.retry" { host.activity_ms = now }
     match req.kind {
+        "settings.form" if field(req.data,"action") == "dream_control" => dream_control(mut host, req)
         "settings.form" if field(req.data, "action").starts_with("prompt_") => prompt_form(mut host, req)
         "settings.form" if field(req.data, "action") == "stream_chat" => {
             if !owner(host) { return problem(id, "forbidden", "直播留言只供本機查看") }

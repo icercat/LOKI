@@ -1,0 +1,396 @@
+namespace loki.controls
+
+@derive(Copy)
+priv struct Look {
+    heading: ui.StyleId
+    body: ui.StyleId
+    muted: ui.StyleId
+    number: ui.StyleId
+    warning: ui.StyleId
+    card: ui.StyleId
+    normal: ui.StyleId
+    chosen: ui.StyleId
+    primary: ui.StyleId
+    disabled: ui.StyleId
+    field: ui.StyleId
+    narrow: bool
+    wide: bool
+    locked: bool
+}
+
+priv fn appearance<M>(mut v: ui.View<M>, width: f32, locked: bool) -> Look {
+    let ink = ui.Color.from_rgb(0xf3f4f6, 1.0)
+    let muted = ui.Color.from_rgb(0xb2b9c4, 1.0)
+    let gold = ui.Color.from_rgb(0xffd84d, 1.0)
+    let dark = ui.Color.from_rgb(0x131519, 1.0)
+    let edge = ui.Color.from_rgb(0xffffff, 0.12)
+    let button = ui.Style {
+        font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center), radius: 8.0, pad: ui.Insets.xy(9.0, 8.0)
+        bg: .Some(ui.Color.from_rgb(0x32363e, 1.0)), color: .Some(ink)
+        hover_bg: .Some(ui.Color.from_rgb(0x424851, 1.0)), border: .Some(edge), border_w: 1.0
+        pressed_border: .Some(gold)
+    }
+    Look {
+        heading: v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD), color: .Some(ink) })
+        body: v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_MEDIUM), color: .Some(ink) })
+        muted: v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(muted) })
+        number: v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(gold) })
+        warning: v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(ui.Color.from_rgb(0xffa3a8, 1.0)) })
+        card: v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(0x23262c, 1.0)), radius: 12.0, border: .Some(edge), border_w: 1.0
+            pad: ui.Insets.all(if width < 380.0 { 11.0 } else { 16.0 })
+        })
+        normal: v.style(button)
+        chosen: v.style(ui.Style {
+            color: .Some(gold), border: .Some(gold), bg: .Some(ui.Color.from_rgb(0x413a23, 1.0)), ..button
+        })
+        primary: v.style(ui.Style {
+            color: .Some(dark), bg: .Some(gold), hover_bg: .Some(ui.Color.from_rgb(0xffe68c, 1.0)), ..button
+        })
+        disabled: v.style(ui.Style {
+            color: .Some(muted), bg: .Some(ui.Color.from_rgb(0x282b32, 1.0)), hover_bg: .None, ..button
+        })
+        field: v.style(ui.Style {
+            color: .Some(ink), font: ui.Font.sized(15.0, ui.FACE_REGULAR), caret_ink: .Some(gold)
+            bg: .Some(dark), radius: 8.0, pad: ui.Insets.xy(11.0, 0.0), border: .Some(edge), border_w: 1.0
+        })
+        narrow: width < 340.0, wide: width >= 510.0, locked
+    }
+}
+
+priv fn line<M>(mut v: ui.View<M>, key: str, text: str, style: ui.StyleId) {
+    if !text.is_empty() { v.text_box(key, text, .Fill, .Hug, style) }
+}
+
+priv fn button<M>(mut v: ui.View<M>, key: str, title: str, width: ui.Sizing, style: ui.StyleId,
+    enabled: bool, look: Look, move msg: M) {
+    v.button_box(key, title, width, .Fixed(36.0), if enabled { style } else { look.disabled }, move msg)
+    if !enabled { v.describe(ui.DISABLED, "") }
+}
+
+priv fn request<M>(mut v: ui.View<M>, p: Panel, key: str, label: str, move a: Action,
+    style: ui.StyleId, look: Look, wrap: fn(move Msg) -> M) {
+    let enabled = !look.locked && permitted(p, a)
+    button(mut v, key, label, .Hug, style, enabled, look, wrap(.Request { action: move a }))
+}
+
+priv fn switch_row<M>(mut v: ui.View<M>, p: Panel, key: str, label: str, on: bool, move a: Action,
+    look: Look, wrap: fn(move Msg) -> M) {
+    let group = v.open_row(key, ui.Box { gap: 8.0, align: .Center })
+    line(mut v, "label", label, look.body)
+    let enabled = !look.locked && permitted(p, a)
+    button(mut v, "toggle", if on { "已開啟" } else { "已關閉" }, .Fixed(76.0),
+        if on { look.chosen } else { look.normal }, enabled, look, wrap(.Request { action: move a }))
+    v.describe_label(label)
+    v.describe_switch(on)
+    v.end(move group)
+}
+
+priv fn start_card<M>(mut v: ui.View<M>, key: str, look: Look) -> ui.Group {
+    v.open_col(key, ui.Box { gap: 11.0, style: look.card })
+}
+
+priv fn heading<M>(mut v: ui.View<M>, p: Panel, title: str, move read: Action, look: Look, wrap: fn(move Msg) -> M) {
+    let group = v.open_row("header", ui.Box { align: .Center, gap: 8.0 })
+    line(mut v, "title", title, look.heading)
+    request(mut v, p, "read", "讀取", move read, look.normal, look, wrap)
+    v.end(move group)
+}
+
+priv fn split<M>(mut v: ui.View<M>, key: str, stack: bool) -> ui.Group {
+    if stack { v.open_col(key, ui.Box { gap: 8.0 }) }
+    else { v.open_row(key, ui.Box { gap: 10.0, align: .Center }) }
+}
+
+priv fn fact<M>(mut v: ui.View<M>, key: str, label: str, text: str, look: Look) {
+    v.col(key, ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+        line(mut v, "label", label, look.muted)
+        line(mut v, "value", text, look.number)
+    }
+}
+
+priv fn mib(n: Option<u64>) -> str {
+    if n is .Some(value) { "$value MiB" } else { "未取得" }
+}
+
+priv fn budget<M>(mut v: ui.View<M>, p: Panel, g: Graphics, look: Look, wrap: fn(move Msg) -> M) {
+    let local = p.local
+    let card = start_card(mut v, "budget", look)
+    heading(mut v, p, "預留顯存", .Budget { local, save: false }, look, wrap)
+    line(mut v, "hint", "可用顯存低於預留量時會暫緩背景工作。設為 0 可取消預留。", look.muted)
+    if g.budget is .Some(b) {
+        let metrics = split(mut v, "metrics", look.narrow)
+        fact(mut v, "free", "目前可用", mib(b.free_mb), look)
+        fact(mut v, "saved", "已預留", mib(.Some(b.reserve_mb)), look)
+        v.end(move metrics)
+        if b.free_mb is .Some(free) && free < b.reserve_mb {
+            line(mut v, "low", "可用顯存不足，背景工作已暫緩。", look.warning)
+        }
+        let edit = split(mut v, "edit", look.narrow)
+        if look.locked {
+            line(mut v, "amount", "${g.draft} MiB", look.body)
+        } else {
+            let field_key = if local { "local-amount" } else { "server-amount" }
+            v.field(field_key, "預留量（MiB）", g.draft, ui.FieldSpec { h: .Fixed(38.0), style: look.field }) { move text =>
+                wrap(.Amount { local, text: move text })
+            }
+        }
+        if !look.narrow { v.text("unit", "MiB", look.muted) }
+        request(mut v, p, "save", "儲存額度", .Budget { local, save: true }, look.primary, look, wrap)
+        v.end(move edit)
+        if amount(g.draft).is_none() {
+            line(mut v, "invalid", "請輸入 0 到 1,048,576 之間的整數，單位為 MiB。", look.warning)
+        }
+        if !look.narrow {
+            v.row("presets", ui.Box { gap: 6.0 }) { mut v =>
+                for choice in ["0", "1024", "2048", "4096"] {
+                    button(mut v, choice, choice, .Fill, if g.draft == choice { look.chosen } else { look.normal },
+                        !look.locked, look, wrap(.Amount { local, text: choice.clone() }))
+                }
+            }
+        }
+    } else {
+        line(mut v, "read-first", "先讀取這台電腦的可用顯存與預留額度，再調整設定。", look.body)
+    }
+    v.end(move card)
+}
+
+priv fn model_state(name: str) -> str {
+    match name {
+        "queued" => "等待載入"
+        "loading" => "正在載入"
+        "ready" => "已載入"
+        "skipped" => "無法確認常駐狀態"
+        "evicted" => "已移出顯存"
+        _ => "載入失敗"
+    }
+}
+
+priv fn measurements<M>(mut v: ui.View<M>, r: Report, look: Look) {
+    let metrics = split(mut v, "metrics", !look.wide)
+    fact(mut v, "peak", "最高用量", mib(r.peak_used_mb), look)
+    fact(mut v, "minimum", "最低可用", mib(r.min_free_mb), look)
+    if r.vram is .Some(sample) {
+        fact(mut v, "free", "最後可用", mib(.Some(sample.free_mb)), look)
+    }
+    v.end(move metrics)
+    if r.vram is .Some(sample) {
+        line(mut v, "used", "已用 ${sample.used_mb} / ${sample.total_mb} MiB", look.muted)
+    } else { line(mut v, "missing", "主機尚未提供顯存讀數。", look.muted) }
+    for i in 0..r.models.len() {
+        let m = r.models[i]
+        let origin = match m.source ?? "" {
+            "delta" => " · 全卡差值估算"
+            "process" => " · 程序用量"
+            "ollama" => " · Ollama"
+            _ => ""
+        }
+        let used = if m.vram_mb is .Some(value) { " · $value MiB" } else { "" }
+        let note = "${m.role} · ${model_state(m.state)}$used$origin"
+        let failed = m.state == "failed" || m.state == "evicted"
+        line(mut v, "model-$i", note, if failed { look.warning } else { look.body })
+    }
+}
+
+priv fn stress<M>(mut v: ui.View<M>, p: Panel, g: Graphics, look: Look, wrap: fn(move Msg) -> M) {
+    let local = p.local
+    let card = start_card(mut v, "stress", look)
+    let title = if g.uncertain { "等待確認" } else if !g.owner.is_empty() { "進行中" }
+        else if g.report.is_some() { "已停止" } else { "未啟動" }
+    line(mut v, "title", "顯存壓力測試 · $title", look.heading)
+    if g.uncertain {
+        line(mut v, "uncertain", "未收到可靠的測試狀態。請先停止這次測試，再重新開始。", look.warning)
+    } else {
+        line(mut v, "hint", "開始後須手動執行每一步，可能載入模型並佔用顯存。超過 60 秒未操作，測試會失效。", look.muted)
+    }
+    if g.owner.is_empty() {
+        request(mut v, p, "start", "開始測試", .Test { local, op: .Start }, look.normal, look, wrap)
+        if p.session == 0 { line(mut v, "session", "連線尚未就緒，請稍後再試。", look.muted) }
+    } else {
+        let controls = split(mut v, "run", look.narrow)
+        if !g.uncertain { request(mut v, p, "advance", "執行下一步", .Test { local, op: .Advance }, look.primary, look, wrap) }
+        request(mut v, p, "stop", "停止測試", .Test { local, op: .Stop }, look.normal, look, wrap)
+        v.end(move controls)
+    }
+    if g.report is .Some(r) { measurements(mut v, r, look) }
+    v.end(move card)
+}
+
+priv fn graphics<M>(mut v: ui.View<M>, p: Panel, look: Look, wrap: fn(move Msg) -> M) {
+    v.row("sides", ui.Box { gap: 8.0 }) { mut v =>
+        for (key, name, local) in [("server", "主機電腦", false), ("desktop", "本機桌面", true)] {
+            button(mut v, key, name, .Fill, if p.local == local { look.chosen } else { look.normal },
+                !look.locked, look, wrap(.Side { local }))
+        }
+    }
+    let other = side(p, !p.local)
+    if !other.owner.is_empty() {
+        let note = if p.local { "主機端有尚未結束的測試。" } else { "本機桌面有尚未結束的測試。" }
+        line(mut v, "elsewhere", note, look.warning)
+    }
+    let g = side(p, p.local)
+    budget(mut v, p, g, look, wrap)
+    stress(mut v, p, g, look, wrap)
+}
+
+priv fn change_label(c: Change) -> str {
+    let verb = match c.kind { "added" => "新增", "merged" => "合併", _ => "衝突" }
+    let time = std.time.format_rfc3339(std.time.Timestamp { ns: c.at.to_i64() * 1000000 })
+    "$verb · ${time[0..10]} ${time[11..16]} UTC"
+}
+
+priv fn dream_changes<M>(mut v: ui.View<M>, p: Panel, d: Dream, look: Look, wrap: fn(move Msg) -> M) {
+    let count = d.changes.len()
+    if count == 0 {
+        line(mut v, "empty", "目前沒有可復原的整理紀錄。", look.muted)
+        return
+    }
+    line(mut v, "recent", "可復原的紀錄 · $count 筆", look.body)
+    let end = std.num.min(p.offset + PAGE_SIZE, count)
+    for i in p.offset..end {
+        let c = d.changes[i]
+        let row = v.open_row_ix(i, ui.Box { gap: 8.0, align: .Center })
+        line(mut v, "type", change_label(c), look.muted)
+        request(mut v, p, "undo", "復原", .Undo { id: c.id.clone() }, look.normal, look, wrap)
+        v.end(move row)
+    }
+    if count > PAGE_SIZE {
+        let pages = v.open_row("pagination", ui.Box { gap: 6.0 })
+        button(mut v, "newer", "上一頁", .Hug, look.normal, !look.locked && p.offset > 0, look, wrap(.Newer))
+        button(mut v, "older", "下一頁", .Hug, look.normal, !look.locked && end < count, look, wrap(.Older))
+        v.end(move pages)
+    }
+}
+
+priv fn host<M>(mut v: ui.View<M>, p: Panel, look: Look, wrap: fn(move Msg) -> M) {
+    let dreams = start_card(mut v, "dreams", look)
+    heading(mut v, p, "記憶整理", .ReadDream, look, wrap)
+    if p.dreams is .Some(d) {
+        switch_row(mut v, p, "enabled", "閒置時自動整理", d.enabled, .SetDream { enabled: !d.enabled }, look, wrap)
+        if !d.memory {
+            line(mut v, "memory-off", "請先在主機開啟個人記憶。", look.warning)
+        } else {
+            line(mut v, "when", "閒置 ${d.idle_minutes} 分鐘後可自動整理。手動整理會使用主機模型。", look.muted)
+        }
+        request(mut v, p, "start", "現在整理", .Dream, look.normal, look, wrap)
+        if d.report is .Some(r) {
+            line(mut v, "result", "新增 ${r.added} · 合併 ${r.merged} · 衝突 ${r.conflicts}", look.number)
+        }
+        dream_changes(mut v, p, d, look, wrap)
+    } else {
+        line(mut v, "hint", "讀取主機的整理設定和變更紀錄。這裡只顯示類型與時間，不會讀取記憶原文。", look.muted)
+    }
+    v.end(move dreams)
+    let tools = start_card(mut v, "tools", look)
+    heading(mut v, p, "內建工具", .ReadTools, look, wrap)
+    line(mut v, "info", "允許主機模型提出時間、計算或附件讀取請求。變更開關不會直接執行工具。", look.muted)
+    if p.tools is .Some(on) {
+        switch_row(mut v, p, "enabled", "允許工具請求", on, .SetTools { enabled: !on }, look, wrap)
+    }
+    v.end(move tools)
+}
+
+priv fn chat<M>(mut v: ui.View<M>, p: Panel, look: Look, wrap: fn(move Msg) -> M) {
+    let block = start_card(mut v, "chat", look)
+    heading(mut v, p, "OneComme 留言統計", .ReadChat, look, wrap)
+    line(mut v, "info", "僅在本機接收 Twitch 和 YouTube 的公開留言。這裡只顯示數量，不執行指令或回覆觀眾。", look.muted)
+    if p.chat is .Some(c) {
+        switch_row(mut v, p, "listen", "接收觀眾留言", c.enabled, .SetChat { enabled: !c.enabled }, look, wrap)
+        if c.enabled {
+            let title = if c.online { "已連線" } else { "尚未連線" }
+            line(mut v, "connection", "$title · 最近 10 分鐘 · ${c.total} 則", look.number)
+            line(mut v, "platforms", "Twitch ${c.twitch} · YouTube ${c.youtube}", look.body)
+            line(mut v, "counts", "觀眾提問 ${c.questions} · 常見問題 ${c.known} · 問候 ${c.greetings}", look.muted)
+            let actions = split(mut v, "actions", look.narrow)
+            request(mut v, p, "refresh", "更新統計", .RefreshChat, look.normal, look, wrap)
+            request(mut v, p, "clear", "清空本機留言", .ClearChat, look.normal, look, wrap)
+            v.end(move actions)
+        }
+    }
+    v.end(move block)
+}
+
+priv fn obs<M>(mut v: ui.View<M>, p: Panel, look: Look, wrap: fn(move Msg) -> M) {
+    let block = start_card(mut v, "obs", look)
+    heading(mut v, p, "OBS 角色來源", .ReadObs, look, wrap)
+    line(mut v, "hint", "同步本機角色造型和動作。首次使用請在 OBS 的腳本設定中加入 loki.lua。", look.muted)
+    if p.obs is .Some(o) {
+        switch_row(mut v, p, "source", "顯示漫步角色", o.enabled, .SetObs { enabled: !o.enabled }, look, wrap)
+        if o.enabled {
+            switch_row(mut v, p, "pranks", "開啟觀眾惡作劇", o.prank.enabled, .Pranks { enabled: !o.prank.enabled }, look, wrap)
+            if o.prank.enabled {
+                v.row("effects", ui.Box { gap: 5.0 }) { mut v =>
+                    for (key, label) in [("trio", "分身"), ("teleport", "瞬移"), ("flip", "倒掛")] {
+                        button(mut v, key, label, .Fill, if p.effect == key { look.chosen } else { look.normal },
+                            !look.locked, look, wrap(.Effect { name: key.clone() }))
+                    }
+                }
+                if o.prank.ready_in_ms > 0 {
+                    let seconds = (o.prank.ready_in_ms + 999) / 1000
+                    line(mut v, "cooldown", "上次讀取時還需等待 $seconds 秒，請按「讀取」更新。", look.muted)
+                } else {
+                    line(mut v, "timing", "每次播放 4 秒，兩次播放至少間隔 10 秒。", look.muted)
+                }
+                let controls = split(mut v, "playback", look.narrow)
+                request(mut v, p, "play", "播放特效", .Play, look.primary, look, wrap)
+                request(mut v, p, "stop", "停止特效", .Stop, look.normal, look, wrap)
+                v.end(move controls)
+            }
+        }
+    }
+    v.end(move block)
+}
+
+priv fn ask<M>(mut v: ui.View<M>, p: Panel, a: Action, look: Look, wrap: fn(move Msg) -> M) {
+    let frame = v.open_col("confirmation", ui.Box { gap: 9.0, style: look.card, max_w: 712.0 })
+    line(mut v, "question", confirmation(a), look.body)
+    if a is .Undo { id } && p.dreams is .Some(d) {
+        for c in d.changes {
+            if c.id == id { line(mut v, "selected", change_label(c), look.number) }
+        }
+    }
+    v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+        button(mut v, "cancel", "取消", .Fill, look.normal, true, look, wrap(.Cancel))
+        button(mut v, "confirm", "確認", .Fill, look.primary, true, look, wrap(.Confirm))
+    }
+    v.end(move frame)
+}
+
+/// Embed once in the main tab's available height. All response handling
+/// belongs to Panel.receive/failed. No timers or implicit actions run here.
+pub fn draw<M>(mut v: ui.View<M>, panel: Panel, width: f32, wrap: fn(move Msg) -> M) {
+    let look = appearance(mut v, width, panel.busy() || panel.confirmation.is_some())
+    let root = v.open_col("controls", ui.Box { h: .Fill, gap: 10.0, align: .Center })
+    let tabs = v.open_row("pages", ui.Box { gap: 6.0, max_w: 712.0 })
+    for (key, title, page) in [("graphics", "顯存", Page.Graphics), ("host", "主機", Page.Host), ("stream", "直播", Page.Broadcast)] {
+        button(mut v, key, title, .Fill, if panel.page == page { look.chosen } else { look.normal },
+            !look.locked, look, wrap(.Page { page }))
+    }
+    v.end(move tabs)
+    if panel.confirmation is .Some(a) { ask(mut v, panel, a, look, wrap) }
+    else if !panel.status.is_empty() {
+        let bar = v.open_col("status", ui.Box { max_w: 712.0 })
+        line(mut v, "message", panel.status, if panel.error { look.warning } else { look.muted })
+        v.describe_live_polite()
+        v.end(move bar)
+    }
+    let gutter = std.num.max(0.0, (width - 712.0) / 2.0)
+    let key = match panel.page {
+        .Graphics => if panel.local { "local" } else { "server" }
+        .Host => "host"
+        .Broadcast => "broadcast"
+    }
+    let scroll = v.open_scroll(key, ui.Box { h: .Fill })
+    let content = v.open_col("content", ui.Box { gap: 14.0, pad: ui.Insets.xy(gutter, 3.0) })
+    match panel.page {
+        .Graphics => graphics(mut v, panel, look, wrap)
+        .Host => host(mut v, panel, look, wrap)
+        .Broadcast => {
+            obs(mut v, panel, look, wrap)
+            chat(mut v, panel, look, wrap)
+        }
+    }
+    v.end(move content)
+    v.end(move scroll)
+    v.end(move root)
+}

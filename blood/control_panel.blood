@@ -1,0 +1,304 @@
+namespace loki.controls
+
+// This module has no device or transport capabilities. Only event() may
+// produce a request. Navigation, rendering and replies never issue commands.
+pub struct Command {
+    pub tag: str
+    pub name: str
+    pub value: str
+    pub local: bool
+}
+
+@derive(Copy, Eq)
+pub enum Page { Graphics, Host, Broadcast }
+
+@derive(Copy, Eq)
+pub enum Stress { Start, Advance, Stop }
+
+@derive(Eq)
+pub enum Action {
+    Budget { local: bool, save: bool }
+    Test { local: bool, op: Stress }
+    ReadDream
+    SetDream { enabled: bool }
+    Dream
+    Undo { id: str }
+    ReadTools
+    SetTools { enabled: bool }
+    ReadChat
+    SetChat { enabled: bool }
+    RefreshChat
+    ClearChat
+    ReadObs
+    SetObs { enabled: bool }
+    Pranks { enabled: bool }
+    Play
+    Stop
+}
+
+pub enum Msg {
+    Page { page: Page }
+    Side { local: bool }
+    Amount { local: bool, text: str }
+    Effect { name: str }
+    Older
+    Newer
+    Request { action: Action }
+    Confirm
+    Cancel
+}
+
+@derive(std.Json, Copy)
+priv struct Budget { reserve_mb: u64, free_mb: Option<u64> = .None }
+
+@derive(std.Json, Copy)
+priv struct Sample { used_mb: u64, free_mb: u64, total_mb: u64 }
+
+@derive(std.Json)
+priv struct Model {
+    role: str
+    state: str
+    vram_mb: Option<u64> = .None
+    source: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct Report {
+    active: bool
+    vram: Option<Sample> = .None
+    min_free_mb: Option<u64> = .None
+    peak_used_mb: Option<u64> = .None
+    models: Vec<Model> = []
+}
+
+priv struct Graphics {
+    budget: Option<Budget> = .None
+    draft: str = ""
+    owner: str = ""
+    uncertain: bool = false
+    report: Option<Report> = .None
+}
+
+@derive(std.Json)
+priv struct Change { id: str, kind: str, at: u64 }
+
+@derive(std.Json, Copy)
+priv struct Outcome { added: u64, merged: u64, conflicts: u64 }
+
+@derive(std.Json)
+priv struct Dream {
+    enabled: bool
+    memory: bool
+    idle_minutes: u64
+    changes: Vec<Change> = []
+    report: Option<Outcome> = .None
+}
+
+@derive(std.Json, Copy)
+priv struct Chat {
+    enabled: bool
+    online: bool
+    untrusted: bool
+    total: u64
+    twitch: u64
+    youtube: u64
+    questions: u64
+    known: u64
+    greetings: u64
+}
+
+@derive(std.Json)
+priv struct Prank {
+    enabled: bool
+    active: Option<str> = .None
+    remaining_ms: u64
+    ready_in_ms: u64
+}
+
+@derive(std.Json)
+priv struct Obs { enabled: bool, prank: Prank }
+
+pub struct Panel {
+    /// Seed once per client session with its existing time_ns. No hardware
+    /// tests can be started until this nonzero session ID is supplied.
+    pub session: u64 = 0
+    pub effect: str = "trio"
+    pub status: str = ""
+    pub page: Page = .Graphics
+    pub local: bool = false
+    priv server: Graphics = Graphics {}
+    priv desktop: Graphics = Graphics {}
+    priv dreams: Option<Dream> = .None
+    priv offset: u64 = 0
+    priv tools: Option<bool> = .None
+    priv chat: Option<Chat> = .None
+    priv obs: Option<Obs> = .None
+    priv error: bool = false
+    priv sequence: u64 = 0
+    priv waiting: str = ""
+    priv pending: Option<Action> = .None
+    priv confirmation: Option<Action> = .None
+}
+
+pub fn Panel.new() -> Panel { Panel {} }
+pub fn Panel.busy(p: Panel) -> bool { !p.waiting.is_empty() }
+
+priv fn side(p: Panel, local: bool) -> view Graphics from { p } {
+    if local { p.desktop } else { p.server }
+}
+
+priv fn amount(text: str) -> Option<u64> {
+    if text.is_empty() || text.len() > 7 { return .None }
+    for i in 0..text.len() {
+        if !std.text.is_ascii_digit(text.byte(i)) { return .None }
+    }
+    let n = std.num.parse_u64(text) ?? return .None
+    if n > 1048576 { return .None }
+    .Some(n)
+}
+
+priv fn valid_effect(name: str) -> bool {
+    name == "trio" || name == "teleport" || name == "flip"
+}
+
+priv fn permitted(p: Panel, a: Action) -> bool {
+    match a {
+        .Budget { local, save } => {
+            if p.page != .Graphics || p.local != local { return false }
+            if !save { return true }
+            let g = side(p, local)
+            let .Some(b) = g.budget else { return false }
+            let .Some(n) = amount(g.draft) else { return false }
+            n != b.reserve_mb
+        }
+        .Test { local, op } => {
+            if p.page != .Graphics || p.local != local { return false }
+            let g = side(p, local)
+            match op {
+                .Start => p.session > 0 && g.owner.is_empty()
+                .Advance => !g.owner.is_empty() && !g.uncertain && g.report is .Some(r) && r.active
+                .Stop => !g.owner.is_empty()
+            }
+        }
+        .ReadDream | .ReadTools => p.page == .Host
+        .SetTools { enabled } => p.page == .Host && p.tools == .Some(!enabled)
+        .SetDream { enabled } => p.page == .Host && p.dreams is .Some(d) && d.enabled != enabled && (!enabled || d.memory)
+        .Dream => p.page == .Host && p.dreams is .Some(d) && d.enabled && d.memory
+        .Undo { id } => p.page == .Host && p.dreams is .Some(d) && d.changes.any({ c => c.id == id })
+        .ReadChat | .ReadObs => p.page == .Broadcast
+        .SetChat { enabled } => p.page == .Broadcast && p.chat is .Some(c) && c.enabled != enabled
+        .RefreshChat => p.page == .Broadcast && p.chat is .Some(c) && c.enabled
+        .ClearChat => p.page == .Broadcast && p.chat is .Some(c) && c.enabled && c.total > 0
+        .SetObs { enabled } => p.page == .Broadcast && p.obs is .Some(o) && o.enabled != enabled
+        .Pranks { enabled } => p.page == .Broadcast && p.obs is .Some(o) && o.enabled && o.prank.enabled != enabled
+        .Play => p.page == .Broadcast && valid_effect(p.effect) && p.obs is .Some(o) &&
+            o.enabled && o.prank.enabled && o.prank.active.is_none() && o.prank.ready_in_ms == 0
+        .Stop => p.page == .Broadcast && p.obs is .Some(o) && o.enabled && o.prank.active.is_some()
+    }
+}
+
+priv fn confirmation(a: Action) -> str {
+    match a {
+        .Test { local, op: .Start } => if local { "確認在本機桌面排入壓力測試？執行時可能影響遊戲與直播。" }
+            else { "確認在主機排入壓力測試？執行時可能影響其他連線裝置。" }
+        .Dream => "現在使用主機模型整理記憶？完成後可逐筆復原。"
+        .Undo { .. } => "要復原選取的整理紀錄嗎？這會改變主機記憶。"
+        .SetTools { enabled: true } => "要讓主機模型提出內建工具請求嗎？"
+        .SetObs { enabled: true } => "要在本機啟用 OBS 角色來源嗎？只匯出角色圖、腳本和動作。"
+        _ => ""
+    }
+}
+
+priv fn packet(tag: str, name: str, value: str, local: bool) -> Command {
+    Command { tag: tag.clone(), name: name.clone(), value: value.clone(), local }
+}
+
+priv fn stress_request(mut g: Graphics, tag: str, op: Stress, local: bool) -> Command {
+    let verb = match op { .Start => "start", .Advance => "poll", .Stop => "stop" }
+    if op == .Start {
+        g.owner = if local { "local-$tag" } else { "host-$tag" }
+        g.report = .None
+        g.uncertain = false
+    }
+    let action = if local { "local_vram_stress" } else { "vram_stress" }
+    packet(tag, action, "{\"op\":\"$verb\",\"id\":\"${g.owner}\"}", local)
+}
+
+priv fn issue(mut p: Panel, move a: Action) -> Option<Command> {
+    if !permitted(p, a) { return .None }
+    p.sequence += 1
+    let tag = "panel-${std.text.fmt_hex_u64(p.session, 16)}-${p.sequence}"
+    let read = r#"{"op":"read"}"#
+    let cmd = match a {
+        .Budget { local, save } => {
+            let name = if local { "local_vram_budget" } else { "vram_budget" }
+            let body = if save {
+                let g = side(p, local)
+                let .Some(old) = g.budget else { return .None }
+                let .Some(n) = amount(g.draft) else { return .None }
+                "{\"op\":\"save\",\"previous\":${old.reserve_mb},\"reserve_mb\":$n}"
+            } else { read.clone() }
+            packet(tag, name, body, local)
+        }
+        .Test { local, op } => if local { stress_request(mut p.desktop, tag, op, true) }
+            else { stress_request(mut p.server, tag, op, false) }
+        .ReadDream => packet(tag, "dream_control", read, false)
+        .SetDream { enabled } => packet(tag, "dream_control", "{\"op\":\"save\",\"previous\":${!enabled},\"enabled\":$enabled}", false)
+        .Dream => packet(tag, "dream_control", r#"{"op":"start"}"#, false)
+        .Undo { id } => packet(tag, "dream_control", "{\"op\":\"undo\",\"change_id\":${std.json.encode(id)}}", false)
+        .ReadTools => packet(tag, "builtin_tools", "null", false)
+        .SetTools { enabled } => packet(tag, "builtin_tools", "$enabled", false)
+        .ReadChat => packet(tag, "stream_chat", read, true)
+        .SetChat { enabled } => packet(tag, "stream_chat", "{\"enabled\":$enabled}", true)
+        .RefreshChat => packet(tag, "stream_chat", r#"{"op":"refresh"}"#, true)
+        .ClearChat => packet(tag, "stream_chat", r#"{"op":"clear"}"#, true)
+        .ReadObs => packet(tag, "obs_control", read, true)
+        .SetObs { enabled } => packet(tag, "obs_control", if enabled { r#"{"op":"enable"}"# } else { r#"{"op":"disable"}"# }, true)
+        .Pranks { enabled } => packet(tag, "obs_control", if enabled { r#"{"op":"prank_enable"}"# } else { r#"{"op":"prank_disable"}"# }, true)
+        .Play => packet(tag, "obs_control", "{\"op\":\"play\",\"effect\":\"${p.effect}\"}", true)
+        .Stop => packet(tag, "obs_control", r#"{"op":"stop"}"#, true)
+    }
+    p.waiting = move tag
+    p.pending = .Some(move a)
+    p.status = "等待回覆…"
+    p.error = false
+    .Some(move cmd)
+}
+
+priv const PAGE_SIZE: u64 = 5
+
+pub fn Panel.event(mut p: Panel, move event: Msg) -> Option<Command> {
+    if p.busy() { return .None }
+    if p.confirmation.is_some() && !(event is .Confirm) && !(event is .Cancel) { return .None }
+    match move event {
+        .Page { page } => {
+            p.page = page
+            p.status = ""
+        }
+        .Side { local } => {
+            p.local = local
+            p.status = ""
+        }
+        .Amount { local, text } => {
+            if local != p.local || p.page != .Graphics || side(p, local).budget.is_none() { return .None }
+            let draft = if text.len() > 32 { "" } else { move text }
+            if local { p.desktop.draft = move draft } else { p.server.draft = move draft }
+            p.status = ""
+        }
+        .Older => if p.dreams is .Some(d) && p.offset + PAGE_SIZE < d.changes.len() { p.offset += PAGE_SIZE }
+        .Newer => p.offset = p.offset.saturating_sub(PAGE_SIZE)
+        .Effect { name } => if valid_effect(name) { p.effect = move name }
+        .Request { action } => {
+            if !permitted(p, action) { return .None }
+            if confirmation(action).is_empty() { return issue(mut p, move action) }
+            p.confirmation = .Some(move action)
+            p.status = ""
+        }
+        .Confirm => {
+            let .Some(a) = std.mem.replace(mut p.confirmation, .None) else { return .None }
+            return issue(mut p, move a)
+        }
+        .Cancel => p.confirmation = .None
+    }
+    .None
+}

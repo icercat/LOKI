@@ -22,6 +22,10 @@ pub fn Client.local_response(mut c: Client, msg: loki.engine.Request) -> bool {
         return true
     }
     let tag = msg.request_id ?? ""
+    if tag.starts_with("controls-") {
+        if !c.remote || c.local_control { c.control_response(msg) }
+        return true
+    }
     if tag != "prefs-save" && tag != "prefs-init" && tag != "prefs-show" { return false }
     if tag != "prefs-init" { c.view.busy = false }
     if msg.kind == "error" {
@@ -44,6 +48,15 @@ pub fn Client.local_response(mut c: Client, msg: loki.engine.Request) -> bool {
     c.view.panel.pet = prefs.avatar
     c.view.prefs = move prefs
     true
+}
+
+pub fn Client.control_response(mut c: Client, msg: loki.engine.Request) {
+    let tag = msg.request_id ?? ""
+    if msg.kind == "settings.form" && (try msg.data.get("value")) is .Ok(data) {
+        c.view.controls.receive(tag, data.encode())
+    } else {
+        c.view.controls.failed(tag, loki.engine.field(msg.data, "code"))
+    }
 }
 
 test "a remote settings packet cannot turn on local hardware or replace an unsaved preference" {

@@ -202,6 +202,13 @@ priv fn service(mut r: Runtime, mut c: loki.client.Client, now: u64, mono: u64) 
         lokitray.Device, lokiicon.Device, lokicapture.Device, lokilogin.Device } {
     let before = r.screen.summary()
     r.changed = false
+    if std.mem.replace(mut c.obs, .None) is .Some(cmd) {
+        match r.companion.control(cmd.value) {
+            .Ok(data) => c.view.controls.receive(cmd.tag, data)
+            .Err(why) => c.view.controls.failed(cmd.tag, why)
+        }
+        r.changed = true
+    }
     if r.privacy.poll_privacy().is_some() { c.voice_event("privacy") }
     let pose = if c.view.paused { "idle" } else if c.view.recording { "listening" }
         else if c.view.question.is_some() { "asking" } else if c.view.voice_wait { "talking" }

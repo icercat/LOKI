@@ -3,6 +3,8 @@ namespace loki.client
 // UI state is independent from both transports. The view only knows display
 // values. Pairing secrets and the transcript store stay off the rendering thread.
 pub struct Client {
+    pub obs: Option<loki.controls.Command> = .None
+    pub local_control: bool = false
     pub system: Vec<loki.machine.Msg> = []
     pub glance: str = ""
     pub result: str = ""
@@ -30,7 +32,9 @@ pub struct Client {
 }
 
 pub fn Client.new(remote: bool, time_ns: u64) -> Client {
-    Client { view: loki.view.State { status: "連線中…" }, remote, serial: time_ns }
+    let c = Client { view: loki.view.State { status: "連線中…" }, remote, serial: time_ns }
+    c.view.controls.session = time_ns
+    move c
 }
 
 priv fn queue(mut c: Client, tag: str, kind: str, payload: str) {
@@ -100,6 +104,24 @@ priv fn select_next(mut c: Client) {
 }
 
 pub fn Client.event(mut c: Client, move msg: loki.view.Msg) {
+    if msg is .Advanced {
+        c.view.advanced = !c.view.advanced
+        return
+    }
+    if msg is .Control { action } {
+        if !c.view.advanced { return }
+        if c.view.controls.event(action.clone()) is .Some(cmd) {
+            c.local_control = cmd.local
+            if cmd.name == "obs_control" {
+                c.obs = .Some(move cmd)
+            } else if cmd.local {
+                c.on_device("controls-${cmd.tag}", "settings.form", "{\"action\":${std.json.encode(cmd.name)},\"value\":${cmd.value}}")
+            } else {
+                form(mut c, "controls-${cmd.tag}", cmd.name, cmd.value)
+            }
+        }
+        return
+    }
     if msg is .System { child } { c.system.push(child.clone()); return }
     if msg is .Decide { call, allow } {
         let .Some(q) = c.view.question else { return }
@@ -164,6 +186,7 @@ pub fn Client.event(mut c: Client, move msg: loki.view.Msg) {
     if !c.online { return }
     c.view.warning = ""
     match move msg {
+        .Advanced | .Control { .. } => {}
         .Decide { .. } | .Diagnostic { .. } | .System { .. } => {}
         .Component { event } => {
             let end = c.view.lines.len()
@@ -320,6 +343,10 @@ pub fn Client.failed(mut c: Client, why: str) {
 
 priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, std.NotFound } {
     let tag = msg.request_id ?? ""
+    if tag.starts_with("controls-") {
+        if !c.remote || !c.local_control { c.control_response(msg) }
+        return
+    }
     if tag.starts_with("screen-") {
         if tag != c.glance { return }
         if msg.kind == "settings.form" {
