@@ -1,6 +1,7 @@
 //! Updates are local to the installed Windows desktop, including its embedded
 //! host. Neither a chat message nor any remote settings form can install code.
 mod policy;
+pub(crate) mod recovery;
 mod windows;
 
 use crate::{Shell, commands::SigningIn, helpers::Downloads, pet::Easel, watch::Watch};
@@ -43,6 +44,7 @@ pub(super) struct Snapshot {
     reason: Option<String>,
     install_at: Option<u64>,
     snooze_until: Option<u64>,
+    recovery: Option<recovery::Report>,
 }
 
 struct Updater {
@@ -62,6 +64,8 @@ struct Session {
     staged: Option<Installer>,
     activity: Activity,
     reason: Option<String>,
+    probed: bool,
+    recovery: Option<recovery::Report>,
 }
 
 impl Session {
@@ -75,6 +79,8 @@ impl Session {
             release: None,
             staged: None,
             activity: Activity::new(Instant::now()),
+            probed: false,
+            recovery: None,
             reason: None,
         }
     }
@@ -145,6 +151,7 @@ impl Updater {
                 .deadline()
                 .map(|at| now + at.saturating_duration_since(Instant::now()).as_millis() as u64),
             snooze_until: state.policy.snooze_until.filter(|&until| until > now),
+            recovery: state.recovery.clone(),
         }
     }
 
@@ -243,6 +250,10 @@ pub(super) fn update_activity(window: WebviewWindow, busy: bool, interacted: boo
     }
     let mut state = updater.lock();
     let counting = state.activity.deadline().is_some();
+    if !quick && !state.probed {
+        state.probed = true;
+        recovery::check_startup(window.app_handle().clone());
+    }
     state
         .activity
         .record(Instant::now(), quick, busy, interacted);
@@ -467,7 +478,10 @@ pub(super) fn start(app: &AppHandle, only_avatar: bool, dir: PathBuf) {
         dir,
         supported,
         only_avatar,
-        session: Mutex::new(Session::new(policy)),
+        session: Mutex::new(Session {
+            recovery: supported.then(recovery::read).flatten(),
+            ..Session::new(policy)
+        }),
     });
     if supported {
         let handle = app.clone();

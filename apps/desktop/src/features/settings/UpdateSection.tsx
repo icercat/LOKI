@@ -20,6 +20,7 @@ export interface Snapshot {
   install_at: number | null;
   snooze_until: number | null;
   supported: boolean;
+  recovery?: { previous: string; note: string; healthy: boolean } | null;
 }
 
 const RELEASES = "https://github.com/icercat/LOKI/releases";
@@ -258,6 +259,20 @@ function UpdateControls({ view }: { view: Snapshot }) {
       <p className="setting-note">
         電腦閒置 5 分鐘、Loki 完成工作且 OBS 已關閉後，會先倒數 60 秒，再安裝更新並重新啟動 Loki。倒數時可延後 1 小時。
       </p>
+      {view.recovery && (
+        <div className="rows">
+          <div className="setting-row">
+            <div>
+              <p className="setting-name">更新復原 · 上次可用版本 {version(view.recovery.previous)}</p>
+              <p className={view.recovery.healthy ? "setting-note" : "settings-error"}>{view.recovery.note}</p>
+              <p className="setting-note">
+                如需復原，請先結束 Loki 和 OBS，再從 Windows 開始選單開啟「Loki 更新復原」。
+                確認資料庫相容並經你同意後，才會使用簽章驗證過的安裝檔。復原會保留資料並關閉自動更新。
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

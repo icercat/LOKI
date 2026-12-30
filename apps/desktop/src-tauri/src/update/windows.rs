@@ -17,15 +17,15 @@ use tempfile::TempDir;
 use user_idle::UserIdle;
 use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
+pub(super) const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Loki";
+
 /// Only the installed x64 desktop may apply an update. Neither a dev server
 /// nor an extracted copy may supersede the registered installation.
 pub(super) fn installed() -> bool {
     if tauri::is_dev() || !cfg!(target_arch = "x86_64") {
         return false;
     }
-    let Ok(key) = RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Loki")
-    else {
+    let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(KEY) else {
         return false;
     };
     let value = |name: &str| key.get_value::<String, _>(name).unwrap_or_default();
@@ -73,6 +73,10 @@ pub(super) fn pause_reason() -> Option<&'static str> {
     if idle.duration() < QUIET || idle.duration() > Duration::from_secs(48 * 86400) {
         return Some("等這台電腦閒置 5 分鐘後再更新。");
     }
+    process_blocker(false)
+}
+
+pub(super) fn process_blocker(recovering: bool) -> Option<&'static str> {
     let mut system = System::new();
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     if !system
@@ -87,6 +91,16 @@ pub(super) fn pause_reason() -> Option<&'static str> {
         .any(|p| p.name().to_str().is_some_and(is_obs))
     {
         return Some("OBS 仍開啟，關閉後才會更新。");
+    }
+    if recovering
+        && system.processes().values().any(|p| {
+            p.pid().as_u32() != std::process::id()
+                && p.name()
+                    .to_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("loki-desktop.exe"))
+        })
+    {
+        return Some("請先從系統匣完整結束 Loki，再開啟更新復原。");
     }
     None
 }
@@ -147,11 +161,24 @@ impl Installer {
     /// Called after the normal exit path has saved the app and stopped the
     /// embedded host. NSIS /UPDATE preserves sign-in settings and shortcuts.
     pub fn launch(self, avatar_only: bool) -> std::io::Result<()> {
+        self.handoff(avatar_only, false)
+    }
+
+    pub(super) fn recover(self) -> std::io::Result<()> {
+        self.handoff(false, true)
+    }
+
+    fn handoff(self, avatar_only: bool, recovering: bool) -> std::io::Result<()> {
         let path = self.directory.path().join(SETUP);
         if same_file::Handle::from_path(&path)? != self.image || !installed() {
             return Err(std::io::Error::other("更新暫存檔或安裝位置已變更"));
         }
-        if let Some(reason) = pause_reason() {
+        let blocker = if recovering {
+            process_blocker(true)
+        } else {
+            pause_reason()
+        };
+        if let Some(reason) = blocker {
             return Err(std::io::Error::other(reason));
         }
         let mut command = Command::new(path);

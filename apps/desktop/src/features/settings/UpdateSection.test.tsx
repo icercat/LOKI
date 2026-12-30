@@ -90,6 +90,17 @@ it.each([["Win32", false], ["MacIntel", true]] as const)("skips update IPC on %s
   expect(shell.listen).not.toHaveBeenCalled();
 });
 
+it("explains a failed local startup and never initiates a downgrade from the webview", async () => {
+  shell.invoke.mockResolvedValue({ ...idle,
+    recovery: { previous: "0.3.23", note: "內建主機未就緒", healthy: false },
+  });
+  render(<UpdateSection />);
+  expect(await screen.findByText(/上次可用版本 v0.3.23/)).toBeTruthy();
+  expect(screen.getByText("內建主機未就緒")).toBeTruthy();
+  expect(screen.getByText(/Windows 開始選單/)).toBeTruthy();
+  expect(shell.invoke).toHaveBeenCalledExactlyOnceWith("update_status");
+});
+
 it("preserves the opt-out across channel changes and prepares a manual preview for idle installation", async () => {
   const manual: Snapshot = { ...idle, automatic: false, channel: "preview" };
   const found: Snapshot = { ...manual, phase: "available", available: "0.3.20-rc.1", last_checked: Date.now() };

@@ -414,6 +414,18 @@ impl Shell {
         Ok(HostConfig::load(&self.data_dir)?.server.listen.port())
     }
 
+    #[cfg(windows)]
+    pub fn health_port(&self) -> Result<Option<u16>, ()> {
+        match self.prefs.mode {
+            Mode::Remote => Ok(None),
+            Mode::Embedded => self
+                .host
+                .as_ref()
+                .map(|host| Some(host.address().port()))
+                .ok_or(()),
+        }
+    }
+
     async fn start_host(&mut self) -> Result<SocketAddr, HostError> {
         if let Some(host) = &self.host {
             return Ok(host.address());

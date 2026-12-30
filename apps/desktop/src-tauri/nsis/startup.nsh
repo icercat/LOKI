@@ -12,6 +12,7 @@ Var LokiChoice
 Var LokiProbeDir
 Var LokiMode
 Var LokiOldDir
+Var LokiPreviousVersion
 Var LokiOldMode
 Var LokiSaveOther
 Var LokiOtherKey
@@ -155,6 +156,16 @@ Var LokiOtherType
 
   ; PageLeaveReinstall can invoke an older uninstaller before PREINSTALL.
   Function LokiRememberStartup
+    ; Capture before the reinstall page can remove the previous registration.
+    ReadRegStr $LokiPreviousVersion SHCTX "${UNINSTKEY}" "LokiLastGood"
+    ${If} $LokiPreviousVersion == ""
+      ; The last release before startup receipts used /UPDATE from the running app.
+      ReadRegStr $0 SHCTX "${UNINSTKEY}" "DisplayVersion"
+      ${If} $0 == "0.3.23"
+        StrCpy $LokiPreviousVersion $0
+      ${EndIf}
+    ${EndIf}
+    ClearErrors
     Push $PreviousInstallDir
     Call GetPreviousInstallLocation
     StrCpy $LokiOldDir $PreviousInstallDir
@@ -318,6 +329,23 @@ Var LokiOtherType
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  ${If} $LokiPreviousVersion != ""
+  ${AndIf} $LokiPreviousVersion != "${VERSION}"
+    WriteRegStr SHCTX "${UNINSTKEY}" "LokiPrevious" "$LokiPreviousVersion"
+    WriteRegStr SHCTX "${UNINSTKEY}" "LokiLastGood" "$LokiPreviousVersion"
+    WriteRegStr SHCTX "${UNINSTKEY}" "LokiHealth" "pending"
+    ${If} $NoShortcutMode != 1
+      CreateShortcut "$SMPROGRAMS\Loki 更新復原.lnk" "$INSTDIR\${MAINBINARYNAME}.exe" "--recover-update"
+    ${EndIf}
+    ${If} $UpdateMode = 1
+      ${GetParameters} $InstallerArgs
+      ${GetOptions} $InstallerArgs "/R" $0
+      ${IfNot} ${Errors}
+        nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "--watch-update"
+      ${EndIf}
+    ${EndIf}
+    ClearErrors
+  ${EndIf}
   ; Carry an existing opt-in across uninstall-first or a change of directory.
   ; A normal in-place update, including /UPDATE, needs no registry write.
   ${If} $LokiOldMode == "main"
@@ -353,6 +381,7 @@ Var LokiOtherType
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  Delete "$SMPROGRAMS\Loki 更新復原.lnk"
   Call un.LokiReleaseRun
   !insertmacro LokiForgetInstallerSettings
 !macroend

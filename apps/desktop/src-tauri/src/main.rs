@@ -114,6 +114,10 @@ fn desktop_context() -> tauri::Context<tauri::Wry> {
 
 fn main() {
     #[cfg(windows)]
+    if let Some(code) = update::recovery::run() {
+        std::process::exit(code);
+    }
+    #[cfg(windows)]
     if let Some(code) = uninstall::run() {
         std::process::exit(code);
     }
@@ -400,6 +404,8 @@ fn main() {
         }),
         Err(error) => {
             tracing::error!(%error, "the app could not start");
+            #[cfg(windows)]
+            update::recovery::startup_failed();
             std::process::exit(1);
         }
     }
