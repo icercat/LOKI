@@ -1,72 +1,76 @@
 # Loki Blood 實驗版
 
-`0.3.25-blood.1` 以 [Loki v0.3.24](https://github.com/icercat/LOKI/tree/v0.3.24) 為行為基準。新程式位在這個資料夾，使用 [anomalyco/blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28)。視窗、Client、主機和模型介面均由 Blood 編譯。原本的 Rust 及 React 程式碼保留作對照。此版本的 Windows 支援仍在實驗階段，詳見 [Blood 的 Windows 說明](https://github.com/anomalyco/blood/blob/v0.0.28/docs/windows-bootstrap.md)。
+`0.3.25-blood.2` 以 [v0.3.24](https://github.com/icercat/LOKI/tree/v0.3.24) 為移植基準，程式在 `experiment/blood` 分支的 `blood/` 資料夾。這是 Windows x64 測試版。**尚未達到功能對等，先不要拿來替換既有主機。** [功能與驗收記錄](PARITY.md) 分開記錄實際測過的行為和待完成項目。
 
-## 在 Windows 試用
+桌面、內建主機、CLI、協定、資料庫與 UI 由 [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) 編譯。`platform/` 內的 Windows 介接程式使用 C，負責麥克風、播放、截圖、系統匣、快捷鍵、選檔和登入啟動。原版 Rust、React 原始碼留在同一分支供比對。日常執行只需一支桌面程式及相鄰資源，不會啟動原版 Rust 主機。
 
-先切換到這個 `blood` 目錄。已有編好的 `out\Loki-Blood.exe` 可直接執行，也可在 PowerShell 7 執行下列命令。
+## 啟動
+
+以下 PowerShell 7 範例都從 `blood` 資料夾執行。尚未建置時先看下方的建置步驟。
 
 ```powershell
 .\start.ps1
+.\start.ps1 -Window Quick
+.\start.ps1 -Window Pet
 ```
 
-使用本機 Ollama 預設連接埠 11434，從 `/v1/models` 載入清單，按模型名稱切換。沒有模型仍可查看對話和管理本機筆記。若使用另一個 OpenAI 相容服務，可以傳入自己的連接埠及模型名稱。
+以上指令擇一執行。從主視窗也能開啟桌寵，雙擊桌寵會叫出快速對話。設定裡可指定快捷鍵，例如 `Ctrl+Alt+L`。留空關閉。主機預設查詢 `127.0.0.1:11434` 的模型。可以在設定中修改模型、連接埠、上下文和輸出額度。使用自訂模型服務前，請確認它在哪裡處理資料。
+
+`start.ps1` 使用 `blood\profiles\blood`。安裝版捷徑以 `%LOCALAPPDATA%\Loki Blood` 為工作目錄。直接執行 EXE 時以工作目錄下的 `profiles\blood` 為準，也可明確指定 `LOKI_BLOOD_HOME`。使用獨立測試資料夾，同一份資料一次只由一個主機使用。請勿指向正式版資料夾。
+
+## 主機與遊戲電腦
+
+主機與 Client 可以分別執行相同的程式。先關閉使用這份 Blood 設定的視窗，在主機建立配對。每台裝置各建一筆。權杖只顯示一次，請私下保管。以下最後一行的裝置 ID 需換成清單中的實際值。
 
 ```powershell
-.\start.ps1 -Port 1234 -Model '你的模型名稱'
+.\out\Loki-Blood.exe device add GamingPC
+.\out\Loki-Blood.exe device list
+.\out\Loki-Blood.exe device admin "請填入裝置ID"
 ```
 
-### 連接已有的 Loki 主機
-
-在原版「主機與裝置」建立測試裝置，依實際主機位址和連接埠修改範例。配對權杖在遮蔽提示中輸入。連線使用 `ws://`，只在可信任的本機、隔離網路或經過保護的通道測試。支援明確 IP 位址或 localhost。優先用獨立測試主機，遠端建立、寫入和刪除都會作用在所連接主機的真實資料。
+若只需一般聊天，略過 `device admin`。主機分享預設關閉。以下位址僅供示範，請換成主機實際使用的私人 IPv4。連線使用 `ws://`，請限於可信任的隔離網路或已保護的 Tailscale 連線。連到任何既有主機後，儲存、改設定及刪除都會作用在該主機。
 
 ```powershell
-.\start.ps1 -Server 'ws://127.0.0.1:18424/v1/ws'
+.\start.ps1 -ShareAddress 192.168.1.20 -SharePort 25684
 ```
 
-### 資料和程序
+在 Client 執行以下指令並依遮蔽提示輸入權杖。
 
-- 本機視窗用同一支 EXE 的 `--stdio` 子程序執行內建主機，平時沒有監聽埠。連線模式只啟動 Client。關閉視窗後子程序會一併結束。
-- 透過啟動腳本執行時，測試資料在 `profiles/blood/blood-history-v1.json`。直接執行 EXE 時相對於工作目錄，也可設定 `LOKI_BLOOD_HOME`。採用獨立的明文 JSON、單一使用者鎖與原子換檔，整份上限 16 MiB。未自動讀取或遷移穩定版 SQLite。請使用合成或非敏感測試內容。
-- 可用 `LOKI_BLOOD_CONTEXT`、`LOKI_BLOOD_OUTPUT`、`LOKI_BLOOD_PERSONA` 設定對話上下文、回覆上限和個性。預設上下文 32,768、回覆 2,048。上下文以位元組保守估算，先保留完整問答，再略過超出預算的舊回合。
-- 需要測試兩個程序時，可自行設定測試用的 `LOKI_BLOOD_TOKEN`，執行 `.\out\Loki-Blood.exe --serve 18424`。它只在 `127.0.0.1` 接受一個連線，支援 `/health` 和 `/v1/ws`。請勿對外轉發。傳輸層的 `--link` 測試入口需要 `LOKI_BLOOD_URL` 及 `LOKI_BLOOD_TOKEN`，會處理配對及轉送 v1 JSON 行。
+```powershell
+.\start.ps1 -Server ws://192.168.1.20:25684/v1/ws
+```
 
-## 已移植的範圍
+在私人區網分享時加上 `-Discoverable` 才會回應 UDP 25654 探索。Client 可用 `discover --addresses` 和 `discover <本機IPv4>` 尋找主機。探索結果只提供候選位址。Tailscale 請直接指定對端 IPv4，沒有自動加入網路或變更防火牆。
 
-| 模組 | 可驗證的行為 | 尚有限制 |
-| --- | --- | --- |
-| 原生桌面 | 繁體中文介面、對話清單、輸入、完整回覆、選項、移除確認、模型切換 | 只支援文字及 choices，其他元件保留文字 |
-| 通訊 | v1 握手、配對、列出與開啟對話、建立、刪除、對話回覆和重複訊息保護 | Blood 主機只支援本機單連線，尚缺多裝置廣播、管理介面和自動重連 |
-| 模型 | 回環位址的 OpenAI 相容服務、歷史、額度檢查、截斷及空回覆診斷 | 本機一次回覆整句，Client 可接收舊主機的串流。尚缺 ChatGPT 登入與其他供應商 |
-| 記憶與知識 | 個人記憶和知識分開存取、匯入、檢索、移除及搬移 | 詞彙檢索，未接向量、Dream 和正式資料庫 |
-| 看圖與注意力 | 透過本機協定 `settings.form` 的 `look` 分析指定 JPEG，分開手動查看與自動評分。只將當次圖送到本機模型 | 這條路徑為協定測試用，介面尚未提供截圖或遊戲連拍 |
+管理 Client 的「主機設定」可以修改模型、上下文、個人記憶及主動搭話紀錄的使用方式。若開啟「每次發話前同步角色」，首次以 Client 為主，在主機備份舊資料。之後碰到主機端另有變更，會保留草稿和兩邊的角色內容。這個授權只維持到本次連線結束。
 
-後續優先串接桌面角色、語音、喚醒、螢幕與 OBS，再處理多裝置權限、工具審查、完整儲存遷移和安裝更新。現階段模型回覆無法核准或執行系統工具。這個分支不會自動更新正式版。
+## 資料和服務
 
-## 實測
+- 對話、個人記憶、知識及設定存入獨立的 `blood-history.sqlite3`。預覽版的資料快照上限為 64 MiB，並未加密。`import-backup` 只接受明確選取、已關閉且完整的 v0.3.24 SQLite 備份和全新的目標資料夾。請先保留原始備份。配對憑證和權限不會匯入。
+- 主動搭話截圖在擷取端管理。查看時按「查看本機截圖」，隱私暫停或切換對話會收起。自動截圖使用獨立的 1 GiB 配額。記憶搜尋可選擇只帶入相關的搭話文字。
+- 朗讀在 Client 進行。麥克風、定時擷取、遊戲觀察、OBS、直播聊天室、工具和向量服務請按需要啟用。Scroll Lock 可切換隱私暫停。測試前先用合成內容。現有語音模型仍需相容的本機服務。
+- 使用 `tools import` 匯入的項目預設停用。`tools discover` 僅供明確指定的本機 HTTP MCP 清單查詢。匯入或探索不代表外部工具可直接執行。
+- 如要測試 Codex 文字對話，需要專用原生 `codex.exe`、獨立的 CLI 資料夾與空白工作資料夾。分別以 `LOKI_BLOOD_CODEX_PROGRAM`、`LOKI_BLOOD_CODEX_HOME`、`LOKI_BLOOD_CODEX_WORKSPACE`、`LOKI_BLOOD_CODEX_MODEL` 指定，並將 `LOKI_BLOOD_CODEX_CHAT` 設為 `owner`。設為 `paired` 才接受已配對裝置的文字對話。這會把對話內容送到帳戶服務。`codex login` 和 `codex status` 只在本機操作。[Codex CLI 登入說明](https://developers.openai.com/codex/cli/reference/#codex-login)
+- Blood 不採用正式版的更新清單。`update prepare` 只驗證專屬測試清單與安裝檔，無自動安裝。安裝程式遇到已占用的安裝位置會停止。解除安裝預設保留個人資料。`uninstall manifest` 可先檢視可辨識的 Blood 資料，清理需另行選取並在互動式終端確認。
+- `.\out\Loki-Blood.exe --help` 可列出指令。圖集可用 `theme import` 匯入，`pet draw` 可匯出角色描述提示，`pet import`、`pet character --info`、`pet use` 可預覽和套用外部生成的角色。
 
-使用 Windows x64、Blood 0.0.28、Clang 21.1.8，原版取自標籤 `v0.3.24` 的 `1e2da56`。兩邊皆為最佳化建置。
+## 建置與功能驗證
 
-| 測試 | Rust | Blood |
-| --- | ---: | ---: |
-| 100 萬次注意力選擇，含啟動 | 67.547 ms | 43.977 ms |
-| 空程序啟動中位數 | 17.992 ms | 23.363 ms |
-| 查詢空對話清單 P50 | 0.364 ms | 0.286 ms |
-| 查詢空對話清單 P95 | 0.461 ms | 0.367 ms |
-
-- 注意力逐步比對 4,096 筆全數相同。100 萬次結果總和皆為 `283378730`。交替執行 7 次取中位數，沒有扣掉空程序時間。此測試含資料建構及排序，無法推論模型推論速度。
-- 主機測試採同一個 Blood CLI Client，在本機回環連線預熱 5 次，再依序查詢 31 次。包含程序間傳輸。Rust 使用測試擁有者，另送出兩個對話異動事件。Blood 使用一般測試連線，沒有廣播。原版資料庫和 Blood 的記憶體清單也不同，這個結果不能代表滿載時的吞吐量。
-- `check` 和 `lint` 通過。50 項 Blood 原生 Release 測試全數通過。模擬模型實測 13 次、3 次程序啟動，第一次請求 13.38 ms，後續 9 次中位數 6.79 ms。涵蓋 Unicode、冪等、資料隔離、刪除、重啟、上下文與錯誤。未量測真實模型、遊戲、OBS 或跨機網路的延遲。
-- 桌面測試驗證本機主機就緒、無效配對遭拒，以及拒絕後使用有效權杖連線。
-
-## 重現
-
-先安裝 [Blood 0.0.28 Windows x64 工具鏈](https://github.com/anomalyco/blood/releases/tag/v0.0.28)、Clang 16 以上、lld-link、MSVC 與 Windows SDK。第一次使用新環境時執行 `blood pkg fetch`，後續建置會以 `--frozen` 使用已鎖定的套件。驗證另需 Node.js 24、Rust 及 Git。建置腳本可讀取專案外層既有的 F 槽工具快取。
+需要 Blood 0.0.28、Clang 和 Windows x64 編譯工具。依賴版本鎖在 `package.lock`。腳本會優先尋找工作區旁 `.build\blood-lab` 的工具，或使用已在 PATH 中的工具。驗證使用 Node.js 24。安裝檔另需 NSIS 3 和 Visual Studio Redist 的 Microsoft 簽署 x64 `vcruntime140.dll`。
 
 ```powershell
 .\build.ps1 -Verify
-node verify/desktop.mjs
-.\verify\compat.ps1
+node .\verify\desktop_cli.mjs .\out\Loki-Blood.exe
+node .\verify\privacy.mjs .\out\Loki-Blood.exe
+node .\verify\pairing.mjs .\out\Loki-Blood.exe
+node .\verify\sharing.mjs .\out\Loki-Blood.exe
+node .\verify\desktop.mjs .\out\Loki-Blood.exe
+.\start.ps1 -Window Quick -Smoke
+.\start.ps1 -Window Pet -Smoke
+node .\verify\coverage.mjs --probe
+.\verify\compat.ps1 -Quick
+.\packaging\package.ps1
+.\verify\installer.ps1
 ```
 
-最後一項需要原版 Git 標籤與專案外層 `.build\cargo`、`.build\rustup` 的離線依賴。它在臨時工作區執行 Rust 測試，僅比較內建主機。使用 `-Quick` 可改跑未最佳化的 Rust 測試，不適用於前面的數字比較。
+`coverage.mjs --probe` 需要工作區的隔離 Blood 工具鏈。`compat.ps1` 另需本機 `v0.3.24` 標籤及工作區的離線 Cargo 快取，使用桌面版內建主機函式庫跑協定測試。`installer.ps1` 需要 Windows Sandbox，會另外建立無網路的測試系統，結束後關閉。全部都只驗證功能。
