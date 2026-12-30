@@ -18,7 +18,7 @@ use tokio::{fs, io::AsyncWriteExt};
 
 use crate::{Helper, HelperError, Job, Place, Source};
 
-const FOLDER_ENV: &str = "LOKI_QWEN_HELPERS_DIR";
+const FOLDER_ENV: &str = "LOKI_OMNI_HELPERS_DIR";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Without a single byte in this time, the connection is taken for dead.
 const STALLED: Duration = Duration::from_secs(30);
@@ -51,7 +51,7 @@ impl Drop for GivenUp {
 pub fn default_folder() -> Option<PathBuf> {
     std::env::var_os(FOLDER_ENV)
         .map(PathBuf::from)
-        .or_else(|| dirs::data_local_dir().map(|folder| folder.join("Loki Qwen").join("helpers")))
+        .or_else(|| dirs::data_local_dir().map(|folder| folder.join("Loki Omni").join("helpers")))
 }
 
 #[derive(Debug, Clone)]

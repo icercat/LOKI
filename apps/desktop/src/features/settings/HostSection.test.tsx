@@ -22,8 +22,8 @@ const initial = useLoki.getState();
 const { HostSection } = await import("./HostSection");
 
 const HOSTS = [
-  { name: "書房", address: "192.168.1.5:25655" },
-  { name: "nas", address: "192.168.1.12:25655" },
+  { name: "書房", address: "192.168.1.5:25656" },
+  { name: "nas", address: "192.168.1.12:25656" },
 ];
 const onChanged = vi.fn();
 const own = { mode: "embedded", remote_url: "" } as Settings;
@@ -62,7 +62,7 @@ it("looks for hosts by itself, and a picked one only needs its token", async () 
   expect(host.getAttribute("aria-pressed")).toBe("false");
 
   fireEvent.click(host);
-  expect(address().value).toBe("192.168.1.5:25655");
+  expect(address().value).toBe("192.168.1.5:25656");
   expect(host.getAttribute("aria-pressed")).toBe("true");
   const token = screen.getByLabelText("權杖");
   expect(document.activeElement).toBe(token);
@@ -70,7 +70,7 @@ it("looks for hosts by itself, and a picked one only needs its token", async () 
   fireEvent.change(token, { target: { value: "loki_x" } });
   fireEvent.click(screen.getByRole("button", { name: "連線" }));
   await waitFor(() => expect(onChanged).toHaveBeenCalled());
-  expect(platform.useRemoteHost).toHaveBeenCalledWith("ws://192.168.1.5:25655/v1/ws", "loki_x");
+  expect(platform.useRemoteHost).toHaveBeenCalledWith("ws://192.168.1.5:25656/v1/ws", "loki_x");
 });
 
 it("says what to check when there is none, and looks again", async () => {
@@ -96,7 +96,7 @@ it("still takes a typed address when looking fails", async () => {
   fireEvent.change(screen.getByLabelText("權杖"), { target: { value: "t" } });
   fireEvent.click(screen.getByRole("button", { name: "連線" }));
   await waitFor(() =>
-    expect(platform.useRemoteHost).toHaveBeenCalledWith("ws://10.0.0.2:25655/v1/ws", "t"),
+    expect(platform.useRemoteHost).toHaveBeenCalledWith("ws://10.0.0.2:25656/v1/ws", "t"),
   );
 });
 
@@ -159,7 +159,7 @@ it("qualifies a short name before sending credentials and forgets them if the ta
 });
 
 it("accepts a short name in the saved MagicDNS domain without reusing the old token", async () => {
-  const remote_url = "ws://node.example.ts.net:25655/v1/ws";
+  const remote_url = "ws://node.example.ts.net:25656/v1/ws";
   render(<HostSection values={{ ...own, mode: "remote", remote_url }} onChanged={onChanged} />);
   enter(token(), "previous");
   enter(address(), "node-2");
@@ -168,7 +168,7 @@ it("accepts a short name in the saved MagicDNS domain without reusing the old to
   enter(token(), "fresh");
   fireEvent.click(submit());
   await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
-  expect(platform.useRemoteHost).toHaveBeenCalledExactlyOnceWith("ws://node-2.example.ts.net:25655/v1/ws", "fresh");
+  expect(platform.useRemoteHost).toHaveBeenCalledExactlyOnceWith("ws://node-2.example.ts.net:25656/v1/ws", "fresh");
   expect(platform.findHosts).not.toHaveBeenCalled();
 });
 
@@ -185,7 +185,7 @@ it("never sends a Tailscale token to an ordinary LAN or unrecognised address, ev
 });
 
 it("keeps legacy LAN settings separate and clears credentials on every change of target", async () => {
-  const saved = { ...own, mode: "remote" as const, remote_url: "ws://nas:25655/v1/ws" };
+  const saved = { ...own, mode: "remote" as const, remote_url: "ws://nas:25656/v1/ws" };
   render(<HostSection values={saved} onChanged={onChanged} />);
   const found = await screen.findByRole("button", { name: /書房/ });
   expect(address().value).toBe(saved.remote_url);
@@ -211,12 +211,12 @@ it("keeps legacy LAN settings separate and clears credentials on every change of
 });
 
 it("starts a new session when the old host granted management access", async () => {
-  const remote_url = "ws://100.86.12.34:25655/v1/ws";
+  const remote_url = "ws://100.86.12.34:25656/v1/ws";
   useLoki.setState({
     session: { mode: "remote", url: remote_url, token: "previous", device_name: "test", error: null },
     welcome: { host_name: "test", device_name: "test", owner: false, can_configure: true },
   });
-  const next = { mode: "remote", url: "ws://node.example.ts.net:25655/v1/ws", token: "fresh" };
+  const next = { mode: "remote", url: "ws://node.example.ts.net:25656/v1/ws", token: "fresh" };
   platform.useRemoteHost.mockResolvedValueOnce(next);
   render(<HostSection values={{ ...own, mode: "remote", remote_url }} onChanged={onChanged} />);
   expect(token().value).toBe("");
@@ -229,10 +229,10 @@ it("starts a new session when the old host granted management access", async () 
 });
 
 it("drops a draft after an external host change, and keeps the embedded mode available", async () => {
-  const remote = { ...own, mode: "remote" as const, remote_url: "ws://100.86.12.34:25655/v1/ws" };
+  const remote = { ...own, mode: "remote" as const, remote_url: "ws://100.86.12.34:25656/v1/ws" };
   const { rerender } = render(<HostSection values={remote} onChanged={onChanged} />);
   enter(token(), "previous");
-  const updated = { ...remote, remote_url: "ws://node.example.ts.net:25655/v1/ws" };
+  const updated = { ...remote, remote_url: "ws://node.example.ts.net:25656/v1/ws" };
   rerender(<HostSection values={updated} onChanged={onChanged} />);
   expect(address().value).toBe(updated.remote_url);
   expect(token().value).toBe("");

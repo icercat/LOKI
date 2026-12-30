@@ -47,7 +47,7 @@ use tauri::{
 use tokio::sync::Mutex;
 
 /// Points the app at another folder, for trying things without your own data.
-const DATA_DIR_ENV: &str = "LOKI_QWEN_DATA_DIR";
+const DATA_DIR_ENV: &str = "LOKI_OMNI_DATA_DIR";
 
 fn open_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {

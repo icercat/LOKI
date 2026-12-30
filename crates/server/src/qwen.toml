@@ -1,16 +1,18 @@
-# Loki Qwen 預覽版。以下 127.0.0.1 都是主機自己的服務。
+# Loki Omni 預覽版。以下 127.0.0.1 都是主機自己的服務。
 [server]
-listen = "127.0.0.1:25655"
+listen = "127.0.0.1:25656"
 
 [storage]
 kind = "sqlite"
 
 [model]
 kind = "openai_compatible"
-base_url = "http://127.0.0.1:11434/v1"
-model = "qwen3.5:9b"
-context_tokens = 32768
-max_output_tokens = 4096
+base_url = "http://127.0.0.1:18094/v1"
+model = "Qwen/Qwen2.5-Omni-3B"
+context_tokens = 16384
+max_output_tokens = 1024
+first_token_timeout_seconds = 240
+idle_timeout_seconds = 180
 
 [context]
 kind = "recent_messages"
@@ -43,18 +45,19 @@ write = false
 kind = "off"
 
 [reply]
-components = true
+# 預設用簡短自然語句，避免直接朗讀 UI 格式內容。
+components = false
 remember_remarks = false
 
 [voice]
 kind = "openai_compatible"
-base_url = "http://127.0.0.1:18093/v1"
-model = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
-voice = "Vivian"
+base_url = "http://127.0.0.1:18094/v1"
+model = "Qwen/Qwen2.5-Omni-3B"
+voice = "Chelsie"
 format = "wav"
 
 [hearing]
 kind = "openai_compatible"
-base_url = "http://127.0.0.1:18093/v1"
-model = "Qwen/Qwen3-ASR-0.6B"
+base_url = "http://127.0.0.1:18094/v1"
+model = "Qwen/Qwen2.5-Omni-3B"
 traditional = true

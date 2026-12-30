@@ -19,7 +19,7 @@ const PERSONALITY_FILE: &str = "personality.md";
 pub const SECRETS_FILE: &str = ".env";
 
 const DEFAULT_CONFIG: &str = include_str!("default_config.toml");
-const QWEN_CONFIG: &str = include_str!("qwen.toml");
+const OMNI_CONFIG: &str = include_str!("qwen.toml");
 /// The default personality used to end with this. It is no longer true.
 const RETIRED_LINE: &str = "You can talk and remember this conversation. You cannot use tools, \
 control devices, or recall other conversations.\n";
@@ -113,17 +113,17 @@ pub struct ServerConfig {
 }
 
 pub fn default_data_dir() -> Option<PathBuf> {
-    dirs::data_dir().map(|folder| folder.join("Loki Qwen"))
+    dirs::data_dir().map(|folder| folder.join("Loki Omni"))
 }
 
 /// The path comes only from this host's profile or its process environment.
 /// A development profile never silently opens the current user's library.
 pub(crate) fn shared_library(folder: &Path) -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("LOKI_QWEN_LIBRARY_DIR") {
+    if let Some(path) = std::env::var_os("LOKI_OMNI_LIBRARY_DIR") {
         return (!path.is_empty()).then(|| PathBuf::from(path));
     }
     if default_data_dir().as_deref() == Some(folder)
-        && std::env::var_os("LOKI_QWEN_DATA_DIR").is_none()
+        && std::env::var_os("LOKI_OMNI_DATA_DIR").is_none()
     {
         return folder.parent().map(|p| p.join("Loki"));
     }
@@ -134,12 +134,12 @@ pub(crate) fn shared_library(folder: &Path) -> Option<PathBuf> {
 /// unrelated temporary directory keeps the self-contained scripted fixture.
 fn initial_config(folder: &Path) -> &'static str {
     if default_data_dir().as_deref() == Some(folder)
-        || std::env::var_os("LOKI_QWEN_DATA_DIR")
+        || std::env::var_os("LOKI_OMNI_DATA_DIR")
             .as_deref()
             .map(Path::new)
             == Some(folder)
     {
-        QWEN_CONFIG
+        OMNI_CONFIG
     } else {
         DEFAULT_CONFIG
     }
@@ -364,28 +364,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn qwen_profile_routes_models_through_the_host() {
-        let config = HostConfig::parse(Path::new("qwen.toml"), QWEN_CONFIG).unwrap();
+    fn omni_profile_routes_models_through_the_host() {
+        let config = HostConfig::parse(Path::new("qwen.toml"), OMNI_CONFIG).unwrap();
         assert_eq!(
             config.server.listen,
-            "127.0.0.1:25655".parse::<SocketAddr>().unwrap()
+            "127.0.0.1:25656".parse::<SocketAddr>().unwrap()
         );
-        assert_eq!(config.model["model"].as_str(), Some("qwen3.5:9b"));
+        assert_eq!(config.model["model"].as_str(), Some("Qwen/Qwen2.5-Omni-3B"));
+        for slot in [&config.model, &config.voice, &config.hearing] {
+            assert_eq!(slot["base_url"].as_str(), Some("http://127.0.0.1:18094/v1"));
+        }
         assert_eq!(
             config.memory["model"].as_str(),
             Some("qwen3-embedding:0.6b")
         );
         assert!(config.commands.reviewer.is_empty() && config.dream.model.is_empty());
-        assert_eq!(
-            config.voice["model"].as_str(),
-            Some("Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice")
-        );
+        assert_eq!(config.voice["model"].as_str(), Some("Qwen/Qwen2.5-Omni-3B"));
         assert_eq!(
             config.hearing["model"].as_str(),
-            Some("Qwen/Qwen3-ASR-0.6B")
+            Some("Qwen/Qwen2.5-Omni-3B")
         );
         let folder = tempfile::tempdir().unwrap();
-        fs::write(HostConfig::path(folder.path()), QWEN_CONFIG).unwrap();
+        fs::write(HostConfig::path(folder.path()), OMNI_CONFIG).unwrap();
         crate::check_settings(folder.path()).unwrap();
     }
 

@@ -5,17 +5,17 @@ use serde_json::{Value, json};
 use std::{env, path::PathBuf, time::Duration};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
-const HELP: &str = "Loki Qwen desktop CLI
-  loki-qwen.exe --version
-  loki-qwen.exe status
-  loki-qwen.exe status --versions
-  loki-qwen.exe status --reply-check TITLE_PREFIX
-  loki-qwen.exe status --context-check TITLE_PREFIX
-  loki-qwen.exe memory list
-  loki-qwen.exe memory import FILE [--dry-run]
+const HELP: &str = "Loki Omni desktop CLI
+  loki-omni.exe --version
+  loki-omni.exe status
+  loki-omni.exe status --versions
+  loki-omni.exe status --reply-check TITLE_PREFIX
+  loki-omni.exe status --context-check TITLE_PREFIX
+  loki-omni.exe memory list
+  loki-omni.exe memory import FILE [--dry-run]
 UTF-8 .txt / .md / .json, up to 100 facts of 500 characters each.
 Uses the configured host. --dry-run previews locally without connecting.
-PowerShell: & .\\loki-qwen.exe --help | Out-Host";
+PowerShell: & .\\loki-omni.exe --help | Out-Host";
 
 pub fn run() -> Option<i32> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -54,7 +54,7 @@ enum Command {
 fn dispatch(args: &[&str]) -> Result<String, String> {
     let command = match args {
         [] | ["--help" | "-h"] | ["memory", "--help"] => return Ok(HELP.into()),
-        ["--version" | "-V"] => return Ok(format!("Loki Qwen {}", env!("CARGO_PKG_VERSION"))),
+        ["--version" | "-V"] => return Ok(format!("Loki Omni {}", env!("CARGO_PKG_VERSION"))),
         ["status"] => Command::Status,
         ["status", "--versions"] => Command::Versions,
         [
@@ -87,8 +87,8 @@ fn dispatch(args: &[&str]) -> Result<String, String> {
 
 async fn execute(command: Command) -> Result<Value, String> {
     match (
-        env::var_os("LOKI_QWEN_CLIENT_URL"),
-        env::var_os("LOKI_QWEN_CLIENT_TOKEN"),
+        env::var_os("LOKI_OMNI_CLIENT_URL"),
+        env::var_os("LOKI_OMNI_CLIENT_TOKEN"),
     ) {
         (Some(url), Some(token)) => {
             let url = url
@@ -102,7 +102,7 @@ async fn execute(command: Command) -> Result<Value, String> {
             return call(url, token, "Loki CLI", command).await;
         }
         (None, None) => {}
-        _ => return Err("LOKI_QWEN_CLIENT_URL 與 LOKI_QWEN_CLIENT_TOKEN 必須一起設定".into()),
+        _ => return Err("LOKI_OMNI_CLIENT_URL 與 LOKI_OMNI_CLIENT_TOKEN 必須一起設定".into()),
     }
     let folder = env::var_os(DATA_DIR_ENV)
         .map(PathBuf::from)

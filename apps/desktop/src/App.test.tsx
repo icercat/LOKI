@@ -186,7 +186,7 @@ it("connects to another host, and stays put when the token cannot be stored", as
   fireEvent.change(screen.getByLabelText("權杖"), { target: { value: " loki_x " } });
   fireEvent.click(screen.getByRole("button", { name: "連線" }));
   expect((await screen.findByText("無法把權杖存進系統的鑰匙圈")).getAttribute("role")).toBe("alert");
-  expect(shell.useRemoteHost).toHaveBeenCalledWith("ws://192.168.1.5:25655/v1/ws", "loki_x");
+  expect(shell.useRemoteHost).toHaveBeenCalledWith("ws://192.168.1.5:25656/v1/ws", "loki_x");
   expect(useLoki.getState().session?.mode).toBe("embedded");
 });
 

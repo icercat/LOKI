@@ -73,8 +73,8 @@ const helper = (bytes: number, vram_mb: number): HelperView => ({
   problem: null,
 });
 const NEARBY: readonly FoundHost[] = [
-  { name: "書房的電腦", address: "192.168.1.5:25655" },
-  { name: "HOME-SERVER", address: "192.168.1.12:25655" },
+  { name: "書房的電腦", address: "192.168.1.5:25656" },
+  { name: "HOME-SERVER", address: "192.168.1.12:25656" },
 ];
 
 /** So that nobody waits for a download that does not happen. */
@@ -286,7 +286,7 @@ export class DemoShell {
         return { exam: EXAM, session: session() };
       case "set_sharing": {
         const sharing = Boolean(args.sharing);
-        this.settings = { ...this.settings, sharing, addresses: sharing ? ["192.168.1.20:25655"] : [] };
+        this.settings = { ...this.settings, sharing, addresses: sharing ? ["192.168.1.20:25656"] : [] };
         return session();
       }
       case "set_avatar": {

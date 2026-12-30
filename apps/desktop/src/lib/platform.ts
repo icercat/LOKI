@@ -383,7 +383,7 @@ export const onQuickTalk = (follow: (isTalking: boolean) => void) =>
   listen<boolean>("quick-talk", ({ payload }) => follow(payload));
 export const openDataFolder = () => invoke<void>("open_data_folder");
 
-/** Accepts `192.168.1.5`, `host:25655`, `http://…` or a full ws address. */
+/** Accepts `192.168.1.5`, `host:25656`, `http://…` or a full ws address. */
 export function hostUrl(input: string): string | null {
   const text = input.trim();
   if (!text) return null;
@@ -391,7 +391,7 @@ export function hostUrl(input: string): string | null {
   try {
     const url = new URL(schemed.replace(/^http/i, "ws"));
     if (!/^wss?:$/.test(url.protocol) || !url.hostname) return null;
-    if (!url.port && url.protocol === "ws:") url.port = "25655";
+    if (!url.port && url.protocol === "ws:") url.port = "25656";
     return `${url.protocol}//${url.host}/v1/ws`;
   } catch {
     return null;
