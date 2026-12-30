@@ -520,7 +520,11 @@ priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, 
             }
         }
         "status" => {
-            let model = loki.engine.field(msg.data.get("status")?, "model")
+            if tag == "local-gpu" { return }
+            let status = msg.data.get("status")?
+            if c.remote { c.view.there = loki.engine.usage(status) }
+            else { c.view.here = loki.engine.usage(status) }
+            let model = loki.engine.field(status, "model")
             if model != c.view.model { c.view.capabilities = "" }
             if !model.is_empty() { c.view.model = move model }
         }

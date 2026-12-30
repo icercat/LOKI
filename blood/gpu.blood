@@ -1,5 +1,21 @@
 namespace loki.engine
 
+priv fn gigabytes(mb: u64) -> str {
+    let tenths = (mb * 10 + 512) / 1024
+    if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths / 10}.${tenths % 10}" }
+}
+
+// Never combine readings from different devices or interpret a missing
+// sample as an idle graphics card.
+pub fn usage(status: std.json.Value) -> str {
+    let unknown = "無法讀取"
+    let sample = status.get("vram") ?? return unknown
+    let total = (sample.get("total_mb") ?? return unknown).as_u64() ?? return unknown
+    let used = (sample.get("used_mb") ?? return unknown).as_u64() ?? return unknown
+    if total == 0 || total > 4294967295 || used > total { return unknown }
+    "${gigabytes(used)} / ${gigabytes(total)} GiB"
+}
+
 pub fn Host.authenticated(host: Host, peer: Peer) -> bool {
     !peer.device.is_empty() && !host.revoked(peer)
 }

@@ -19,9 +19,16 @@ pub fn Client.local_response(mut c: Client, msg: loki.engine.Request) -> bool {
     if c.remote && msg.kind == "welcome" {
         c.local_ready = true
         c.read_preferences(false)
+        c.on_device("local-gpu", "status.get", "")
         return true
     }
     let tag = msg.request_id ?? ""
+    if tag == "local-gpu" {
+        if msg.kind == "status" && (try msg.data.get("status")) is .Ok(status) {
+            c.view.here = loki.engine.usage(status)
+        } else { c.view.here = "無法讀取" }
+        return true
+    }
     if tag.starts_with("sync-") {
         transfer_reply(mut c, msg, true)
         return true

@@ -1,5 +1,17 @@
 namespace loki.client
 
+test "paired GPU counters stay separate, malformed data does not invent free space" {
+    let c = paired()
+    let here = r#"{"v":1,"type":"status","request_id":"local-gpu","data":{"status":{"vram":{"used_mb":1536,"total_mb":32768}}}}"#
+    assert c.local_response(std.json.decode<loki.engine.Request>(here)?)
+    assert c.view.here == "1.5 / 32 GiB" && c.view.there.is_empty()
+    c.receive(r#"{"v":1,"type":"status","data":{"status":{"vram":{"used_mb":14592,"total_mb":16384}}}}"#)
+    c.receive(here)
+    assert c.view.here == "1.5 / 32 GiB" && c.view.there == "14.3 / 16 GiB"
+    c.receive(r#"{"v":1,"type":"status","data":{"status":{"vram":{"used_mb":3,"total_mb":1}}}}"#)
+    assert c.view.there == "無法讀取" && c.view.here == "1.5 / 32 GiB"
+}
+
 test "remote host settings stay unavailable to a paired guest and separate from local preferences" {
     let c = paired()
     c.view.configuring = true

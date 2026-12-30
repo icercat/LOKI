@@ -83,6 +83,8 @@ priv fn pump(mut c: loki.client.Client, send: std.sync.Sink<str>, inbox: std.syn
     }
     if inbox.is_closed() && inbox.len() == 0 && c.view.status != "已中斷連線" {
         c.online = false
+        c.view.there = ""
+        if !c.remote { c.view.here = "" }
         c.view.diagnostics.link(.Offline)
         c.view.status = "已中斷連線"
         let reason = if c.remote { "請檢查主機位址與裝置權杖，再重新開啟。" }
@@ -225,6 +227,7 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
     let events = std.buf.filled<ui.engine.HostEvent>(32, empty)
     let started = std.sys.Clock.now()
     let status_at = started
+    let idle_at = started
     // Poll the UI and background thread together. Unlike an animation timer
     // this also delivers the initial greeting before the first input event.
     loop {
@@ -264,14 +267,15 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
             if runtime.changed { scene.invalidate() }
         }
         if client.view.diagnostics.tick(now / 1000000) { scene.invalidate() }
-        if client.remote && client.online && now.saturating_sub(status_at) >= 20000000000 {
+        if client.online && !client.view.busy && now.saturating_sub(status_at) >= 20000000000 {
             client.outbox.push(r#"{"v":1,"request_id":"status","type":"status.get"}"#)
+            if client.remote && client.local_ready { client.on_device("local-gpu", "status.get", "") }
             status_at = now
         }
         if !client.remote && client.online && !client.view.busy && client.view.draft.is_empty() &&
-            now.saturating_sub(status_at) >= 60000000000 {
+            now.saturating_sub(idle_at) >= 60000000000 {
             client.outbox.push(r#"{"v":1,"request_id":"maintenance","type":"dream.tick"}"#)
-            status_at = now
+            idle_at = now
         }
         let received = pump(mut client, send, inbox)
         if received { scene.invalidate() }
@@ -285,6 +289,7 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
             }
             if local_inbox.is_closed() && client.local_ready {
                 client.local_ready = false
+                client.view.here = "無法讀取"
                 client.view.busy = false
                 client.view.warning = "本機服務已停止，請確認資料夾未被其他視窗使用。"
                 scene.invalidate()

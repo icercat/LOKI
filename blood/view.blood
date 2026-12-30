@@ -13,6 +13,8 @@ pub struct Line {
 }
 
 pub struct State {
+    pub here: str = ""
+    pub there: str = ""
     pub sync_prompts: bool = false
     pub host_open: bool = false
     pub host: loki.host_panel.Panel = loki.host_panel.Panel.new()
@@ -162,6 +164,9 @@ priv fn history(s: State, mut v: ui.View<Msg>, p: Palette, cells: u64) {
 
 priv fn connection(s: State, mut v: ui.View<Msg>, p: Palette, cells: u64) {
     let status = if s.status.is_empty() { "尚未連線" } else { s.status.clone() }
+    let memory = type_style(mut v, 13.0, ui.FACE_MEDIUM, p.muted)
+    if !s.here.is_empty() { v.text_box("local-gpu", "本機　${s.here}", .Fill, .Hug, memory) }
+    if !s.there.is_empty() { v.text_box("host-gpu", "主機　${s.there}", .Fill, .Hug, memory) }
     if s.models.is_empty() {
         let model = if s.model.is_empty() { "尚未選擇模型" } else { s.model.clone() }
         let label = type_style(mut v, 13.0, ui.FACE_MEDIUM, p.ink)
