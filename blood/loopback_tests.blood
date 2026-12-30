@@ -62,3 +62,158 @@ test "reject unmasked, binary, out-of-order and invalid fragmented messages" {
     assert process_frame(mut msg, incoming(http.WS_OPCODE_TEXT, [])) is .Close(1002)
     assert process_frame(mut msg, incoming(http.WS_OPCODE_CONTINUATION, [0])) is .Close(1007)
 }
+
+priv fn masked(opcode: u8, body: str, fin: bool = true) -> std.bytes.Bytes {
+    http.ws_encode_frame(fin, opcode, body, .Some([1, 2, 3, 4]))
+}
+
+test "pipelined frames resume without another read and incomplete frames wait for bytes" {
+    let s = Session { read_by: 50 }
+    s.rx.push_str("GET /v1/ws HTTP/1.1\r\nHost: 127.0.0.1\r\n${UPGRADE}\r\n")
+    s.rx.push_bytes(masked(http.WS_OPCODE_TEXT, "one").view_of())
+    s.rx.push_bytes(masked(http.WS_OPCODE_TEXT, "two").view_of())
+    s.rx.push_byte(0x81)
+    assert parse_input(mut s, 1).is_none()
+    assert s.phase is .Open && s.buffered
+    assert (parse_input(mut s, 2) ?? "") == "one" && s.buffered
+    assert (parse_input(mut s, 3) ?? "") == "two" && s.buffered
+    assert parse_input(mut s, 4).is_none() && !s.buffered
+    assert s.rx.len() == 1 && s.read_by == http.read_deadline(3, IDLE_MS)
+}
+
+test "fragment drips and interleaved ping cannot renew a partial message deadline" {
+    let s = Session { read_by: 500, phase: .Open }
+    s.rx.push_bytes(masked(http.WS_OPCODE_TEXT, "a", false).view_of())
+    s.rx.push_bytes(masked(http.WS_OPCODE_PING, "b").view_of())
+    s.rx.push_bytes(masked(http.WS_OPCODE_CONTINUATION, "c").view_of())
+    assert parse_input(mut s, 1).is_none() && s.read_by == 500
+    assert parse_input(mut s, 2).is_none() && s.read_by == 500
+    assert deadline(s) == 500
+    assert (parse_input(mut s, 3) ?? "") == "ac"
+    assert deadline(s) == http.read_deadline(2, IO_MS)
+    assert http.ws_decode_frame(s.tx.view_of(), MESSAGE_LIMIT) is .Frame { .. }
+}
+
+test "an oversize frame header closes immediately without buffering the body" {
+    let s = Session { read_by: 50, phase: .Open }
+    s.rx.push_byte(0x81)
+    s.rx.push_byte(0xff)
+    s.rx.push_u64_be(MESSAGE_LIMIT + 1)
+    assert parse_input(mut s, 1).is_none()
+    assert s.phase is .Closing && !s.buffered
+    assert std.bytes.eq(s.tx.view_of(), close_frame(1009).view_of())
+    assert deadline(s) == http.read_deadline(1, IO_MS)
+}
+
+test "bounded writes discard sent prefixes and evict a stalled reader without renewing time" {
+    let s = Session { read_by: std.u64.MAX, phase: .Open }
+    let chunk = std.bytes.Bytes.from_vec(Vec.filled(MESSAGE_LIMIT, 65))
+    enqueue(mut s, chunk, 1)
+    enqueue(mut s, chunk, 2)
+    s.sent = MESSAGE_LIMIT
+    enqueue(mut s, chunk, 3)
+    assert s.phase is .Open && s.sent == 0 && s.tx.len() == 2 * MESSAGE_LIMIT
+    assert s.write_by == http.read_deadline(1, IO_MS)
+    enqueue(mut s, chunk, 4)
+    assert s.phase is .Dead && s.tx.len() <= QUEUE_LIMIT
+}
+
+test "idle websocket and waiting HTTP client do not block another health request" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Net.Live, std.sys.Poll.Live,
+        std.sys.Clock.Live, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let .Some(host) = loki.engine.Host.open("synthetic") else {
+            assert false
+            return
+        }
+        let poll = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut poll) ?? () }
+        let listener = listen(0, mut poll)?
+        defer std.sys.Net.close_quiet(move listener)
+        let wires = Vec.new_linear<Wire>()
+        defer { for wire in move wires { close_wire(move wire, mut poll) } }
+        let events: Vec<std.sys.PollEvent> = []
+        let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?)
+        let ws = std.sys.Net.connect(addr, .None)?
+        defer std.sys.Net.close_quiet(move ws)
+        std.sys.Net.send(ws, "GET /v1/ws HTTP/1.1\r\nHost: 127.0.0.1\r\n${UPGRADE}\r\n")?
+        for i in 0..5 {
+            step(listener, mut poll, mut wires, mut events, mut host)?
+            if wires.len_linear() == 1 && wires[0].session.phase is .Open && wires[0].session.tx.is_empty() { break }
+        }
+        let slow = std.sys.Net.connect(addr, .None)?
+        defer std.sys.Net.close_quiet(move slow)
+        // Keep one connected client waiting to send its first header.
+        for i in 0..5 {
+            step(listener, mut poll, mut wires, mut events, mut host)?
+            if wires.len_linear() == 2 { break }
+        }
+        let health = std.sys.Net.connect(addr, .None)?
+        defer std.sys.Net.close_quiet(move health)
+        std.sys.Net.send(health, "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")?
+        for i in 0..5 {
+            step(listener, mut poll, mut wires, mut events, mut host)?
+            if wires.len_linear() == 3 && wires[2].session.phase is .Dead { break }
+        }
+        assert wires[0].session.phase is .Open
+        assert wires[1].session.phase is .Head
+        let _ = prepare(mut poll, mut wires)
+        assert wires.len_linear() == 2
+        let response = std.bytes.Bytes.new()
+        while std.sys.Net.recv_upto(health, mut response, 1024)? > 0 {}
+        let body = response.to_str()?
+        assert body.starts_with("HTTP/1.1 200") && body.ends_with("\r\n\r\nok")
+        assert http.ClientStubCtrl.requests().is_empty()
+    }
+}
+
+test "concurrent subscribers see committed data and an unauthenticated socket does not" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Net.Live, std.sys.Poll.Live,
+        std.sys.Clock.Live, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let .Some(host) = loki.engine.Host.open("synthetic") else {
+            assert false
+            return
+        }
+        let poll = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut poll) ?? () }
+        let listener = listen(0, mut poll)?
+        defer std.sys.Net.close_quiet(move listener)
+        let wires = Vec.new_linear<Wire>()
+        defer { for wire in move wires { close_wire(move wire, mut poll) } }
+        let events: Vec<std.sys.PollEvent> = []
+        let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?)
+        let clients = Vec.new_linear<std.os.Fd>()
+        defer { for fd in move clients { std.sys.Net.close_quiet(move fd) } }
+        for i in 0..3 {
+            let fd = std.sys.Net.connect(addr, .None)?
+            clients.push_linear(move fd)
+            std.sys.Net.send(clients[i], "GET /v1/ws HTTP/1.1\r\nHost: 127.0.0.1\r\n${UPGRADE}\r\n")?
+            loop {
+                step(listener, mut poll, mut wires, mut events, mut host)?
+                if wires.len_linear() > i && wires[i].session.phase is .Open && wires[i].session.tx.is_empty() { break }
+            }
+            let rx = std.bytes.Bytes.new()
+            while !(rx.to_str()?.ends_with("\r\n\r\n")) {
+                assert std.sys.Net.recv_upto(clients[i], mut rx, 2048)? > 0
+            }
+            assert rx.to_str()?.starts_with("HTTP/1.1 101")
+        }
+        for i in 0..2 {
+            let hello = r#"{"v":1,"type":"hello","data":{"token":"synthetic","device_name":"ICE"}}"#
+            std.sys.Net.send(clients[i], masked(http.WS_OPCODE_TEXT, hello).view_of())?
+            step(listener, mut poll, mut wires, mut events, mut host)?
+            assert !wires[i].session.tx.is_empty()
+            step(listener, mut poll, mut wires, mut events, mut host)?
+        }
+        let create = r#"{"v":1,"type":"conversation.create","request_id":"a"}"#
+        std.sys.Net.send(clients[0], masked(http.WS_OPCODE_TEXT, create).view_of())?
+        step(listener, mut poll, mut wires, mut events, mut host)?
+        assert wires[2].session.tx.is_empty() && host.take_events().is_empty()
+        assert !wires[1].session.tx.is_empty()
+        assert wires[0].session.tx.len() > wires[1].session.tx.len()
+        let list = host.exchange(mut wires[1].session.peer, r#"{"v":1,"type":"conversation.list"}"#)
+        assert list.contains("blood-1")
+        let denied = host.exchange(mut wires[2].session.peer, create)
+        assert denied.contains("unauthorized")
+        assert http.ClientStubCtrl.requests().is_empty()
+    }
+}

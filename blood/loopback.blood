@@ -1,5 +1,6 @@
 namespace loki.loopback
 
+priv const CLIENT_LIMIT: u64 = 32
 priv const HEAD_LIMIT: u64 = 16384
 priv const MESSAGE_LIMIT: u64 = 1048576
 priv const IO_MS: u64 = 5000
@@ -30,49 +31,6 @@ priv fn handshake(rx: [u8], head: http.RequestHead, mut tx: std.bytes.Bytes) -> 
         || (field(rx, head, "Sec-WebSocket-Version") ?? "") != "13" { return 400 }
     let key = field(rx, head, "Sec-WebSocket-Key") ?? return 400
     if http.write_websocket_upgrade(mut tx, key, "", "") { 101 } else { 400 }
-}
-
-priv fn ready(fd: std.os.Fd, mut poll: std.sys.Poller, interest: std.sys.InterestFlag, deadline: u64)
-    needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
-    let events: Vec<std.sys.PollEvent> = []
-    std.sys.Poll.modify_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(interest))?
-    if !(http.poll.wait_until(mut poll, mut events, .Some(deadline))? is .Ready) {
-        fail std.sys.io(.TimedOut, "loopback")
-    }
-}
-
-priv fn receive(fd: std.os.Fd, mut poll: std.sys.Poller, mut rx: std.bytes.Bytes, deadline: u64)
-    -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
-    loop {
-        ready(fd, mut poll, .Readable, deadline)?
-        let n = std.sys.Net.recv_upto(fd, mut rx, 8192) catch {
-            err => {
-                if err.kind is .WouldBlock || err.is_interrupted() { continue }
-                fail err
-            }
-        }
-        return n > 0
-    }
-}
-
-priv fn send(fd: std.os.Fd, mut poll: std.sys.Poller, tx: std.bytes.Bytes)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
-    let deadline = http.read_deadline(std.sys.Clock.now(), IO_MS)
-    let at: u64 = 0
-    while at < tx.len() {
-        if std.sys.Clock.now() >= deadline { fail std.sys.io(.TimedOut, "loopback") }
-        let n = std.sys.Net.send_from(fd, tx, at) catch {
-            err => {
-                if err.kind is .WouldBlock || err.is_interrupted() {
-                    ready(fd, mut poll, .Writable, deadline)?
-                    continue
-                }
-                fail err
-            }
-        }
-        if n == 0 { fail std.sys.io(.BrokenPipe, "loopback") }
-        at += n
-    }
 }
 
 priv fn close_frame(code: u16) -> std.bytes.Bytes {
@@ -112,96 +70,313 @@ priv fn process_frame(mut msg: Message, frame: http.WsFrame) -> Action {
     .Text(text)
 }
 
-priv fn session(fd: std.os.Fd, mut poll: std.sys.Poller, mut rx: std.bytes.Bytes, token: str)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Env, http.Client }
-    fails { std.sys.IoError } {
-    let .Some(host) = loki.engine.Host.open(token) else {
-        send(fd, mut poll, close_frame(http.WS_CLOSE_INTERNAL_ERROR))?
+// Allow a complete reply plus a full event, including their headers. A peer
+// that stops reading cannot keep other peers waiting or grow an unbounded queue.
+priv const QUEUE_LIMIT: u64 = 2 * MESSAGE_LIMIT + HEAD_LIMIT
+
+@derive(Copy)
+priv enum Phase { Head, Open, Closing, Dead }
+
+priv struct Session {
+    priv peer: loki.engine.Peer = loki.engine.Peer.new()
+    priv phase: Phase = .Head
+    priv rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv scanned: u64 = 0
+    priv buffered: bool = false
+    priv msg: Message = Message {}
+    priv tx: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv sent: u64 = 0
+    priv read_by: u64
+    priv write_by: u64 = std.u64.MAX
+}
+
+priv fn deadline(s: Session) -> u64 {
+    if s.phase is .Closing { return s.write_by }
+    std.num.min(s.read_by, s.write_by)
+}
+
+// Keep the original write deadline across partial sends and later appends.
+priv fn enqueue(mut s: Session, frame: std.bytes.Bytes, now: u64) {
+    if s.phase is .Dead || s.phase is .Closing { return }
+    if s.tx.is_empty() { s.write_by = http.read_deadline(now, IO_MS) }
+    if frame.len() > QUEUE_LIMIT - s.tx.len() {
+        s.tx.consume(s.sent)
+        s.sent = 0
+        if frame.len() > QUEUE_LIMIT - s.tx.len() {
+            s.phase = .Dead
+            return
+        }
+    }
+    s.tx.push_bytes(frame.view_of())
+}
+
+priv fn Session.finish(mut s: Session, frame: std.bytes.Bytes, now: u64) {
+    enqueue(mut s, frame, now)
+    if !(s.phase is .Dead) { s.phase = .Closing }
+    s.buffered = false
+}
+
+priv fn Session.text(mut s: Session, text: str, now: u64) {
+    if text.len() > MESSAGE_LIMIT {
+        s.finish(close_frame(http.WS_CLOSE_MESSAGE_TOO_BIG), now)
         return
     }
-    let msg = Message {}
-    let deadline = http.read_deadline(std.sys.Clock.now(), IDLE_MS)
-    loop {
-        if std.sys.Clock.now() >= deadline { return }
-        if rx.len() >= 2 && (rx.view_of()[1] & 0x80) == 0 {
-            return send(fd, mut poll, close_frame(http.WS_CLOSE_PROTOCOL_ERROR))?
-        }
-        match http.ws_decode_frame(rx.view_of(), MESSAGE_LIMIT) {
-            .Incomplete => {
-                if !receive(fd, mut poll, mut rx, deadline)? { return }
-            }
-            .Malformed => return send(fd, mut poll, close_frame(http.WS_CLOSE_PROTOCOL_ERROR))?
-            .TooLarge { .. } => return send(fd, mut poll, close_frame(http.WS_CLOSE_MESSAGE_TOO_BIG))?
-            .Frame { frame, consumed } => {
-                rx.consume(consumed)
-                match process_frame(mut msg, frame) {
-                    .More => ()
-                    .Close(code) => return send(fd, mut poll, close_frame(code))?
-                    .EchoClose => return send(fd, mut poll, http.ws_encode_frame(true, http.WS_OPCODE_CLOSE, frame.payload, .None))?
-                    .Pong => send(fd, mut poll, http.ws_encode_frame(true, http.WS_OPCODE_PONG, frame.payload, .None))?
-                    .Text(text) => {
-                        let reply: str = host.handle(text)
-                        if reply.len() > MESSAGE_LIMIT { return send(fd, mut poll, close_frame(http.WS_CLOSE_MESSAGE_TOO_BIG))? }
-                        send(fd, mut poll, http.ws_encode_frame(true, http.WS_OPCODE_TEXT, reply, .None))?
-                    }
-                }
-                if !msg.partial { deadline = http.read_deadline(std.sys.Clock.now(), IDLE_MS) }
-            }
-        }
-    }
+    enqueue(mut s, http.ws_encode_frame(true, http.WS_OPCODE_TEXT, text, .None), now)
 }
 
-priv fn client(fd: std.os.Fd, token: str)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Env, http.Client }
-    fails { std.sys.IoError } {
-    let poll = std.sys.Poll.open()?
-    defer { std.sys.Poll.close(mut poll) ?? () }
-    std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
-    let rx = std.bytes.Bytes.new()
-    let tx = std.bytes.Bytes.new()
-    let deadline = http.read_deadline(std.sys.Clock.now(), IO_MS)
-    let scanned: u64 = 0
+priv fn Session.upgrade(mut s: Session, now: u64) {
     let limits = http.ConnLimits { max_head: HEAD_LIMIT, max_headers: 64 }
-    let status: u16 = loop {
-        if !receive(fd, mut poll, mut rx, deadline)? { return }
-        match http.next_head(rx.view_of(), mut scanned, limits) {
-            .More => if rx.len() >= HEAD_LIMIT { break 431 }
-            .Refused { .. } => break 400
-            .Whole { head, end } => {
-                let status = handshake(rx.view_of(), head, mut tx)
-                rx.consume(end)
-                break status
+    let response = std.bytes.Bytes.new()
+    let status: u16 = match http.next_head(s.rx.view_of(), mut s.scanned, limits) {
+        .More => if s.rx.len() >= HEAD_LIMIT { 431 } else { return }
+        .Refused { .. } => 400
+        .Whole { head, end } => {
+            let code = handshake(s.rx.view_of(), head, mut response)
+            s.rx.consume(end)
+            code
+        }
+    }
+    if status == 101 {
+        enqueue(mut s, response, now)
+        s.phase = .Open
+        s.buffered = !s.rx.is_empty()
+        s.read_by = http.read_deadline(now, IDLE_MS)
+    } else {
+        let body = if status == 200 { "ok" } else { "" }
+        http.write_bytes_response(mut response, status, "text/plain", body, "", true)
+        s.finish(response, now)
+    }
+}
+
+// Run one frame per connection per poll. More bytes after an upgrade or a
+// frame schedule another turn without waiting for another network packet.
+priv fn parse_input(mut s: Session, now: u64) -> Option<str> {
+    s.buffered = false
+    if s.phase is .Head {
+        s.upgrade(now)
+        return .None
+    }
+    if !(s.phase is .Open) { return .None }
+    if s.rx.len() >= 2 && (s.rx.view_of()[1] & 0x80) == 0 {
+        s.finish(close_frame(http.WS_CLOSE_PROTOCOL_ERROR), now)
+        return .None
+    }
+    match http.ws_decode_frame(s.rx.view_of(), MESSAGE_LIMIT) {
+        .Incomplete => ()
+        .Malformed => s.finish(close_frame(http.WS_CLOSE_PROTOCOL_ERROR), now)
+        .TooLarge { .. } => s.finish(close_frame(http.WS_CLOSE_MESSAGE_TOO_BIG), now)
+        .Frame { frame, consumed } => {
+            s.rx.consume(consumed)
+            s.buffered = !s.rx.is_empty()
+            let action = process_frame(mut s.msg, frame)
+            if !s.msg.partial { s.read_by = http.read_deadline(now, IDLE_MS) }
+            match action {
+                .More => ()
+                .Close(code) => s.finish(close_frame(code), now)
+                .EchoClose => s.finish(http.ws_encode_frame(true, http.WS_OPCODE_CLOSE, frame.payload, .None), now)
+                .Pong => enqueue(mut s, http.ws_encode_frame(true, http.WS_OPCODE_PONG, frame.payload, .None), now)
+                .Text(text) => return .Some(move text)
             }
         }
     }
-    if status != 101 {
-        let body = if status == 200 { "ok" } else { "" }
-        http.write_bytes_response(mut tx, status, "text/plain", body, "", true)
-    }
-    send(fd, mut poll, tx)?
-    if status == 101 { session(fd, mut poll, mut rx, token)? }
+    .None
 }
 
-/// IPv4 loopback only. One foreground connection (including health checks)
-/// at a time. Allow 5 s for headers or a write, 60 s for a complete message
-/// or idle wait, and 1 MiB per message. Every upgrade owns a fresh Host.
+priv fn Session.flush(mut s: Session, fd: std.os.Fd) needs { std.sys.Net } {
+    let n = std.sys.Net.send_from(fd, s.tx, s.sent) catch {
+        err => {
+            if !(err.kind is .WouldBlock) && !err.is_interrupted() { s.phase = .Dead }
+            return
+        }
+    }
+    if n == 0 {
+        s.phase = .Dead
+        return
+    }
+    s.sent += n
+    if s.sent == s.tx.len() {
+        s.tx.clear()
+        s.sent = 0
+        s.write_by = std.u64.MAX
+        if s.phase is .Closing { s.phase = .Dead }
+    }
+}
+
+priv fn Session.receive(mut s: Session, fd: std.os.Fd) needs { std.sys.Net } {
+    let n = std.sys.Net.recv_upto(fd, mut s.rx, 8192) catch {
+        err => {
+            if !(err.kind is .WouldBlock) && !err.is_interrupted() { s.phase = .Dead }
+            return
+        }
+    }
+    if n == 0 { s.phase = .Dead } else { s.buffered = true }
+}
+
+// The descriptor and its authenticated peer move together on removal. Poll
+// tokens identify descriptors, never indices that change during swap_remove.
+priv linear struct Wire {
+    priv fd: std.os.Fd
+    priv token: std.sys.Token
+    priv watch: std.sys.Interest = std.sys.Interest.of(.Readable)
+    priv session: Session
+}
+
+priv fn close_wire(move wire: Wire, mut poll: std.sys.Poller) needs { std.sys.Poll, std.sys.Net } {
+    let Wire { fd, token: _, watch: _, session: _ } = move wire
+    std.sys.Poll.deregister_fd(mut poll, fd.borrow()) ?? ()
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn Wire.arm(mut w: Wire, mut poll: std.sys.Poller, now: u64) -> bool needs { std.sys.Poll } {
+    if w.session.phase is .Dead || now >= deadline(w.session) { return false }
+    let interest = if w.session.phase is .Closing {
+        std.sys.Interest.of(.Writable)
+    } else if w.session.tx.is_empty() {
+        std.sys.Interest.of(.Readable)
+    } else {
+        std.sys.Interest.of(.Readable).with(.Writable)
+    }
+    if interest != w.watch {
+        std.sys.Poll.modify_fd(mut poll, w.fd.borrow(), w.token, interest) ?? return false
+        w.watch = interest
+    }
+    true
+}
+
+priv fn Wire.advance(mut w: Wire, events: Vec<std.sys.PollEvent>, now: u64) -> Option<str> needs { std.sys.Net } {
+    if w.session.phase is .Dead || now >= deadline(w.session) { return .None }
+    let read = false
+    let write = false
+    for ev in events {
+        if ev.token.raw != w.token.raw { continue }
+        if ev.error {
+            w.session.phase = .Dead
+            return .None
+        }
+        read = read || ev.readable || ev.hangup
+        write = write || ev.writable
+    }
+    if write && !w.session.tx.is_empty() { w.session.flush(w.fd) }
+    if w.session.phase is .Dead || w.session.phase is .Closing { return .None }
+    if read && !w.session.buffered { w.session.receive(w.fd) }
+    if !w.session.buffered { return .None }
+    parse_input(mut w.session, now)
+}
+
+// Finish the transaction and drain its outbox before any other request.
+// The requester keeps its updated Peer and passes the same delivery filter.
+priv fn exchange(mut host: loki.engine.Host, mut wires: Vec<Wire>, sender: u64, request: str)
+    needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    let reply = host.exchange(mut wires[sender].session.peer, request)
+    let events = host.take_events()
+    let now = std.sys.Clock.now()
+    wires[sender].session.read_by = http.read_deadline(now, IDLE_MS)
+    wires[sender].session.text(reply, now)
+    for wire in mut wires {
+        if wire.session.phase is .Head || wire.session.phase is .Dead { continue }
+        if host.revoked(wire.session.peer) {
+            // Do not flush previously queued private frames after revocation.
+            wire.session.phase = .Dead
+            continue
+        }
+        if !(wire.session.phase is .Open) { continue }
+        for event in events {
+            if host.deliver(wire.session.peer, event) {
+                wire.session.text(event, now)
+                if !(wire.session.phase is .Open) { break }
+            }
+        }
+    }
+}
+
+priv const LISTENER: u64 = 0
+
+priv fn accept(listener: std.os.Fd, mut poll: std.sys.Poller, mut wires: Vec<Wire>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let fd = std.sys.Net.accept_nonblocking(listener) catch {
+        err => {
+            if err.kind is .WouldBlock || err.is_interrupted() { return }
+            let code = http.errno_of(err)
+            if code == std.os.EBADF || code == std.os.ENOTSOCK || code == std.os.ENOSYS { fail err }
+            std.sys.Clock.sleep(std.time.millis(25))
+            return
+        }
+    }
+    let token = std.sys.Token { raw: fd.borrow().raw_fd().to_u64() + 1 }
+    if wires.len_linear() >= CLIENT_LIMIT ||
+        (try std.sys.Poll.register_fd(mut poll, fd.borrow(), token, std.sys.Interest.of(.Readable))).is_err() {
+        std.sys.Net.close_quiet(move fd)
+        return
+    }
+    let session = Session { read_by: http.read_deadline(std.sys.Clock.now(), IO_MS) }
+    wires.push_linear(Wire { fd: move fd, token, session: move session })
+}
+
+// Reap expired or revoked clients and include pending writes and pipelined
+// frames in the wakeup calculation, even when their sockets have gone idle.
+priv fn prepare(mut poll: std.sys.Poller, mut wires: Vec<Wire>) -> Option<u64>
+    needs { std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let next = std.u64.MAX
+    let i: u64 = 0
+    while i < wires.len_linear() {
+        if !wires[i].arm(mut poll, now) {
+            let wire = wires.swap_remove(i) ?? break
+            close_wire(move wire, mut poll)
+            continue
+        }
+        if wires[i].session.buffered { next = 0 }
+        next = std.num.min(next, deadline(wires[i].session))
+        i += 1
+    }
+    if next == std.u64.MAX { return .None }
+    let before = std.sys.Clock.now()
+    .Some(if next <= before { 0 } else { next - before })
+}
+
+priv fn step(listener: std.os.Fd, mut poll: std.sys.Poller, mut wires: Vec<Wire>,
+    mut events: Vec<std.sys.PollEvent>, mut host: loki.engine.Host)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client }
+    fails { std.sys.IoError } {
+    let timeout = prepare(mut poll, mut wires)
+    let _ = http.poll.wait_once(mut poll, mut events, timeout)?
+    for i in 0..wires.len_linear() {
+        if wires[i].advance(events, std.sys.Clock.now()) is .Some(request) {
+            exchange(mut host, mut wires, i, request)
+        }
+    }
+    // Consume the entire ready batch before accepting a possibly reused fd.
+    for ev in events {
+        if ev.token.raw == LISTENER {
+            if ev.error || ev.hangup { fail std.sys.io(.BrokenPipe, "loopback") }
+            accept(listener, mut poll, mut wires)?
+            break
+        }
+    }
+}
+
+priv fn listen(port: u16, mut poll: std.sys.Poller) -> std.os.Fd
+    needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port },
+        std.sys.ListenOptions { backlog: 32 })?
+    errdefer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
+    move listener
+}
+
+/// Opt-in IPv4 loopback only. One shared Host, independent authenticated
+/// sessions, 5 s for headers or pending writes, 60 s per message, 1 MiB max.
 pub fn serve(port: u16, token: str)
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client }
     fails { std.sys.IoError } {
-    let listener = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port }, std.sys.ListenOptions { backlog: 4 })?
+    let .Some(host) = loki.engine.Host.open(token) else { fail std.sys.io(.Invalid, "loopback") }
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    let listener = listen(port, mut poll)?
     defer std.sys.Net.close_quiet(move listener)
-    loop {
-        let fd = std.sys.Net.accept_nonblocking(listener) catch {
-            err => {
-                // A peer can reset even before accept finishes. Only a broken
-                // listener should end the server. Back off on resource errors.
-                let code = http.errno_of(err)
-                if code == std.os.EBADF || code == std.os.ENOTSOCK || code == std.os.ENOSYS { fail err }
-                std.sys.Clock.sleep(std.time.millis(25))
-                continue
-            }
-        }
-        defer std.sys.Net.close_quiet(move fd)
-        client(fd, token) ?? ()
-    }
+    let wires = Vec.new_linear<Wire>()
+    defer { for wire in move wires { close_wire(move wire, mut poll) } }
+    let events: Vec<std.sys.PollEvent> = []
+    loop { step(listener, mut poll, mut wires, mut events, mut host)? }
 }
