@@ -1,5 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import * as platform from "../../lib/platform";
 import { useLoki } from "../../state/store";
 import { VramMeter } from "./VramMeter";
 
@@ -8,7 +9,19 @@ const fill = (used_mb: number) =>
 
 afterEach(() => {
   cleanup();
-  useLoki.setState({ status: null });
+  vi.restoreAllMocks();
+  useLoki.setState({ status: null, session: null });
+});
+
+it("shows a small local Radeon and a remote server independently", async () => {
+  vi.spyOn(platform, "isDesktop", "get").mockReturnValue(true);
+  vi.spyOn(platform, "localVram").mockResolvedValue({ card: "AMD Radeon", used_mb: 91, total_mb: 384 });
+  useLoki.setState({ session: { mode: "remote" } as never });
+  fill(1024);
+  render(<VramMeter />);
+  const local = await screen.findByRole("meter", { name: "本機 VRAM" });
+  expect(local.getAttribute("aria-valuetext")).toBe("91 / 384 MiB");
+  expect(screen.getByRole("meter", { name: "伺服器 VRAM" }).getAttribute("aria-valuetext")).toBe("1.0 / 32 GB");
 });
 
 it("shows how full the card is, and says when it is tight", () => {

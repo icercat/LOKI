@@ -1,7 +1,7 @@
 //! What is fetched, from where, and what it must turn out to be. Everything is
 //! named by its hash, so a changed file at the other end is never run.
 
-use crate::{Job, default_folder, vram};
+use crate::{Job, default_folder, nvidia_memory};
 
 const LLAMA: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b13665";
 const CRISP: &str = "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.61";
@@ -300,12 +300,12 @@ impl Helper {
             Job::Vision => {
                 let cached =
                     default_folder().is_some_and(|dir| dir.join("vision-b13665-cuda").exists());
-                vision(system, processor, cached || vram().is_some())
+                vision(system, processor, cached || nvidia_memory().is_some())
             }
             Job::Voice => {
                 // The driver may still be starting; what was fetched is right.
                 let has_cuda = || default_folder().is_some_and(|folder| folder.join(CUDA).exists());
-                voice(system, processor, vram().is_some() || has_cuda())
+                voice(system, processor, nvidia_memory().is_some() || has_cuda())
             }
             Job::Hearing => hearing(system, processor),
             Job::Memory => memory(system, processor),

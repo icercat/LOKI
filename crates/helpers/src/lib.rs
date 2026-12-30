@@ -13,7 +13,9 @@ use thiserror::Error;
 pub use catalog::{Helper, Place, Source};
 pub use run::{PinGuard, Running, running};
 pub use store::{Store, default_folder};
-pub use vram::{MemorySample, Vram, memory_sample, vram};
+#[cfg(windows)]
+pub use vram::windows_memory;
+pub use vram::{MemorySample, Vram, memory_sample, nvidia_memory, vram};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

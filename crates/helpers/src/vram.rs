@@ -9,6 +9,9 @@ use nvml_wrapper::{
 };
 use serde::Serialize;
 
+#[cfg(windows)]
+mod wddm;
+
 /// Of the card with the most memory, in megabytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Vram {
@@ -17,7 +20,7 @@ pub struct Vram {
     pub total_mb: u32,
 }
 
-/// One NVML reading in MiB. Reserved memory means free may differ from total minus used.
+/// One reading in MiB. NVML can account for driver reservations separately.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MemorySample {
     pub card: String,
@@ -62,13 +65,26 @@ fn largest_card() -> Option<(Device<'static>, MemoryInfo)> {
         .max_by_key(|(_, memory)| megabytes(memory.total))
 }
 
-/// Synchronous driver query. Async callers should use a blocking worker.
-pub fn memory_sample() -> Option<MemorySample> {
+/// CUDA selection and admission must not mistake Vulkan/UMA memory for CUDA.
+pub fn nvidia_memory() -> Option<MemorySample> {
     let (card, memory) = largest_card()?;
     Some(MemorySample::new(card.name().unwrap_or_default(), memory))
 }
 
-/// `None` without an NVIDIA card: other makers have no common way to ask.
+/// All Windows dedicated-memory counters, largest first. Error codes are safe
+/// to include in a diagnostic report. Never pass a raw WMI error to the UI.
+#[cfg(windows)]
+pub use wddm::samples as windows_memory;
+
+/// Prefer the existing CUDA device. On other Windows systems use the largest
+/// live adapter with dedicated memory. Async callers use a blocking worker.
+pub fn memory_sample() -> Option<MemorySample> {
+    let sample = nvidia_memory();
+    #[cfg(windows)]
+    let sample = sample.or_else(|| windows_memory().ok()?.into_iter().next());
+    sample
+}
+
 pub fn vram() -> Option<Vram> {
     let sample = memory_sample()?;
     Some(Vram {

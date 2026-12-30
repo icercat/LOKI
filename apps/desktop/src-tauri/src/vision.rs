@@ -29,7 +29,8 @@ async fn model() -> Result<Arc<Running>, String> {
     let helper = running(Job::Vision).map_err(|_| "這台電腦不支援本機看圖")?;
     if held.is_none()
         && !helper.is_pinned()
-        && loki_helpers::vram().is_some_and(|m| m.total_mb.saturating_sub(m.used_mb) < 5500)
+        && loki_helpers::nvidia_memory()
+            .is_some_and(|m| m.total_mb.saturating_sub(m.used_mb) < 5500)
     {
         return Err("本機顯存不足，請先釋放至少 5.5 GB 再試。截圖未傳給伺服器。".into());
     }

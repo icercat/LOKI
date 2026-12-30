@@ -11,7 +11,9 @@ type Card = NonNullable<Awaited<ReturnType<typeof localVram>>>;
 
 function Usage({ vram, label }: { vram: Card; label?: string }) {
   const isTight = vram.used_mb >= vram.total_mb * TIGHT;
-  const text = `${cardMemory(vram.used_mb)} / ${Math.round(vram.total_mb / 1024)} GB`;
+  const text = vram.total_mb < 1024
+    ? `${vram.used_mb} / ${vram.total_mb} MiB`
+    : `${cardMemory(vram.used_mb)} / ${Math.round(vram.total_mb / 1024)} GB`;
   return (
     <div className="vram" title={label ? `${label} VRAM · ${vram.card}${isTight ? " · 快滿了" : ""}` : vram.card}>
       <span className="vram-text">
