@@ -1,0 +1,137 @@
+namespace loki.history
+
+// Blood stores its own v1 snapshots, never a copy of the stable user's SQLite file.
+@derive(std.Json, Eq)
+pub struct Conversation {
+    pub id: str
+    pub title: str
+    pub created_at: u64
+    pub updated_at: u64
+}
+
+@derive(std.Json)
+pub struct Problem {
+    pub kind: str
+    pub stage: str
+    pub detail: str
+}
+
+@derive(std.Json)
+pub struct Turn {
+    pub id: str
+    pub conversation_id: str
+    pub position: u64
+    pub attempt: u64 = 1
+    pub status: str
+    pub user_text: str
+    pub reply_text: str
+    pub device: str
+    pub error: Option<Problem> = .None
+    pub usage: Option<str> = .None
+    pub pending: Option<str> = .None
+    pub created_at: u64
+    pub finished_at: u64
+}
+
+@derive(std.Json)
+pub struct Room {
+    pub conversation: Conversation
+    pub turns: Vec<Turn> = []
+    pub trusted_ms: Option<u64> = .None
+    pub files_ms: Option<u64> = .None
+}
+
+@derive(std.Json)
+pub struct History {
+    priv serial: u64 = 0
+    priv rooms: Vec<Room> = []
+}
+
+pub fn History.new() -> History { History {} }
+
+pub fn History.create(mut books: History, now: u64) -> Conversation {
+    books.serial += 1
+    let item = Conversation {
+        id: "blood-${books.serial}", title: "", created_at: now, updated_at: now
+    }
+    books.rooms.push(Room { conversation: item.clone() })
+    item
+}
+
+pub fn History.list(books: History) -> Vec<Conversation> {
+    let result: Vec<Conversation> = []
+    for room in books.rooms {
+        result.push(room.conversation.clone())
+    }
+    result.sort_by_key { c => std.u64.MAX - c.updated_at }
+    result
+}
+
+pub fn History.room(books: History, id: str) -> Option<view Room> {
+    for room in books.rooms {
+        if room.conversation.id == id { return .Some(room) }
+    }
+    .None
+}
+
+pub fn History.remove(mut books: History, id: str) -> bool {
+    let n = books.rooms.len()
+    books.rooms.retain { room => room.conversation.id != id }
+    n != books.rooms.len()
+}
+
+pub fn History.turn(books: History, id: str) -> Option<view Turn> {
+    for room in books.rooms {
+        for t in room.turns {
+            if t.id == id { return .Some(t) }
+        }
+    }
+    .None
+}
+
+pub fn title(text: str) -> str {
+    let head = text.lines().get(0) ?? ""
+    if head.len() <= 60 { return head }
+    let end = head.floor_char_boundary(60)
+    let part = head[0..end]
+    "$part…"
+}
+
+// Appending uses the turn id as the idempotency key, even across restarts.
+pub fn History.append(mut books: History, move turn: Turn) -> bool {
+    if books.turn(turn.id) is .Some(_) { return false }
+    for room in mut books.rooms {
+        if room.conversation.id == turn.conversation_id {
+            if room.turns.is_empty() && room.conversation.title.is_empty() {
+                room.conversation.title = title(turn.user_text)
+            }
+            room.conversation.updated_at = turn.finished_at
+            room.turns.push(move turn)
+            return true
+        }
+    }
+    false
+}
+
+test "preserve Mandarin, Unicode boundaries, turn identities, and deletion across serialization" {
+    let h = History.new()
+    let c = h.create(10)
+    let other = h.create(20)
+    let line = "冰霜🦊今晚吃什麼？\n第二行"
+    let t = Turn {
+        id: "a", conversation_id: c.id.clone(), position: 0, status: "completed",
+        user_text: line, reply_text: "炸豬排", device: "Test", created_at: 30, finished_at: 31
+    }
+    assert h.append(t.clone())
+    assert !h.append(move t)
+    let saved = std.json.encode(h)
+    let copy = std.json.decode<History>(saved)?
+    assert copy.list()[0].title == "冰霜🦊今晚吃什麼？"
+    assert copy.room(c.id) is .Some(_)
+    assert copy.turn("a") is .Some(_)
+    assert copy.remove(c.id)
+    assert !copy.remove(c.id)
+    assert copy.turn("a") is .None
+    assert copy.list() == [other]
+    assert title("12345678901234567890123456789012345678901234567890123456789🦊").ends_with("9…")
+}
