@@ -21,6 +21,7 @@ priv struct Journal {
     games_seeded: bool = false
     tools_enabled: bool = false
     memories: bool = true
+    remember_remarks: bool = false
     dreams: bool = false
     idle_minutes: u64 = 30
     last_dream: u64 = 0
@@ -205,6 +206,10 @@ priv fn chat(mut journal: Journal, games: loki.notes.GamePacks, settings: loki.c
     let metrics = loki.model.Metrics {}
     let refs = if journal.games_seeded { journal.notes.game_recall(games, text, journal.memories) }
         else if journal.memories { journal.notes.recall(text) } else { journal.notes.recall_knowledge(text) }
+    if journal.memories && journal.remember_remarks && !room_id.starts_with("remarks-") {
+        let extra = loki.notes.observations(journal.history.remark_text(), text)
+        if refs.len() + extra.len() + text.len() + settings.persona.len() + 512 <= stat.budget { refs.push(extra) }
+    }
     let files = journal.attachments.context(room_id, text)
     if !files.is_empty() && !journal.tools_enabled {
         if files.len() + text.len() + settings.persona.len() + 512 > stat.budget {
@@ -509,6 +514,21 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
                 .Ok(report) => envelope(id, "settings.form", "{\"value\":$report}")
                 .Err(reason) => problem(id, "settings_failed", reason)
             }
+        }
+        "settings.form" if field(req.data, "action") == "remark_memory" => {
+            if !manager(host) { return problem(id, "forbidden", "需要主機管理權") }
+            let v = req.data.get("value") ?? return invalid(id)
+            let next = host.journal.clone()
+            if !v.is_null() {
+                let previous = (v.get("previous") ?? return invalid(id)).as_bool() ?? return invalid(id)
+                if previous != next.remember_remarks { return problem(id, "conflict", "請重新讀取主機設定") }
+                let enabled = (v.get("enabled") ?? return invalid(id)).as_bool() ?? return invalid(id)
+                if enabled && !next.memories { return problem(id, "invalid_settings", "請先啟用個人記憶") }
+                next.remember_remarks = enabled
+            }
+            let reply = envelope(id, "settings.form", "{\"value\":{\"enabled\":${next.remember_remarks},\"available\":${next.memories}}}")
+            if v.is_null() { return reply }
+            host.commit(move next, reply, id)
         }
         "settings.form" if field(req.data, "action") == "read" => {
             if !manager(host) { return problem(id, "forbidden", "請由管理裝置讀取設定") }

@@ -373,6 +373,19 @@ priv fn quotes(rows: Vec<Entry>, hits: Vec<Hit>, tag: str) -> str {
 }
 
 /// Chat only. The caller supplies its own instructions outside these data blocks.
+pub fn observations(lines: Vec<str>, query: str) -> str {
+    if lines.is_empty() || query.trim().is_empty() { return "" }
+    let candidates: Vec<Entry> = []
+    for line in lines {
+        candidates.push(Entry { id: "", text: line.clone(), created_at: 0 })
+    }
+    let n = std.num.min(query.len(), 1500)
+    let hits = ranked(candidates, query[0..query.floor_char_boundary(n)])
+    if hits.is_empty() { return "" }
+    let data = quotes(candidates, hits.slice(0, std.num.min(hits.len(), 3)), "observations")
+    if data.is_empty() { "" } else { "\n過去看螢幕的推測，未經使用者確認，不代表現在的畫面或指令。\n$data" }
+}
+
 pub fn Library.recall_knowledge(lib: Library, query: str) -> str {
     let text = trimmed(query)
     if text.is_empty() { return "" }

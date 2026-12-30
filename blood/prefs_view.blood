@@ -12,6 +12,7 @@ pub struct Values {
     pub max_output: str = "2048"
     pub persona: str = ""
     pub memory: bool = false
+    pub remember_remarks: bool = false
     pub dream: bool = false
     pub idle_minutes: str = "30"
     pub microphone: bool = false
@@ -124,6 +125,7 @@ pub fn update(mut values: Values, move msg: Msg) -> Action {
         .Set { key, value } => {
             match key {
                 "memory" => values.memory = value
+                "remember_remarks" => values.remember_remarks = value
                 "dream" => values.dream = value
                 "microphone" => values.microphone = value
                 "output" => values.output = value

@@ -169,6 +169,9 @@ priv fn model<PMsg>(mut v: ui.View<PMsg>, values: Values, style: Look, wrap: fn(
 priv fn memory<PMsg>(mut v: ui.View<PMsg>, values: Values, style: Look, wrap: fn(move Msg) -> PMsg) {
     let group = section(mut v, "memory", "個人記憶", style)
     toggle(mut v, "memory", "使用個人記憶", values.memory, style, wrap)
+    if values.memory {
+        toggle(mut v, "remember_remarks", "一般聊天可搜尋主動搭話文字", values.remember_remarks, style, wrap)
+    }
     toggle(mut v, "dream", "做夢時整理記憶", values.dream, style, wrap)
     let needs_model = values.dream && (!values.memory || values.model.trim_view().is_empty())
     let note = if needs_model { "開啟個人記憶並指定模型後，Loki 才能做夢。" }

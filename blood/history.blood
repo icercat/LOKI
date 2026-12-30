@@ -77,6 +77,23 @@ pub fn History.diagnostic(h: History, id: str) -> Option<view Stats> {
 
 pub fn History.new() -> History { History {} }
 
+// Derive the searchable set from the current room. Removing the room must
+// immediately withdraw these observations without leaving a second index.
+pub fn History.remark_text(h: History) -> Vec<str> {
+    let rows: Vec<str> = []
+    for room in h.rooms {
+        if !room.conversation.id.starts_with("remarks-") { continue }
+        let i = room.turns.len()
+        while i > 0 && rows.len() < 512 {
+            i -= 1
+            let t = room.turns[i]
+            if t.id.starts_with("remark-") && t.user_text.is_empty() && t.status == "completed" &&
+                !t.reply_text.is_empty() && t.reply_text.len() <= 960 { rows.push(t.reply_text.clone()) }
+        }
+    }
+    rows
+}
+
 @derive(std.Json)
 priv struct Heard { at: u64, text: str }
 
