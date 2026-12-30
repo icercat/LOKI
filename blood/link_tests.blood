@@ -1,0 +1,56 @@
+namespace loki.link
+
+test "link accepts only local, private and tailnet addresses on the exact v1 route" {
+    let assert .Some(local) = destination("ws://localhost:24816/v1/ws")
+    assert local == std.sys.SocketAddr.localhost(24816)
+    for host in ["127.0.0.1", "10.5.2.1", "172.16.0.1", "172.31.255.1", "192.168.15.4",
+                 "100.64.0.1", "100.127.255.254", "[::1]", "[fd7a:115c:a1e0::1]"] {
+        assert destination("ws://$host:54321/v1/ws").is_some()
+    }
+    for host in ["0.0.0.0", "127.1", "127.0.0.1@localhost", "10.0.0.1.example", "localhost.",
+                 "172.15.1.1", "172.32.0.1", "100.63.1.1", "100.128.0.1", "100.100.100.100",
+                 "100.101.102.103", "169.254.169.254", "192.0.2.1", "[::ffff:192.0.2.1]",
+                 "[fd7a:115c:a1e0::53]", "[2001:db8::1]"] {
+        assert destination("ws://$host:1234/v1/ws").is_none()
+    }
+    for url in ["ws://localhost:0/v1/ws", "ws://localhost:65536/v1/ws", "ws://localhost/v1/ws",
+                "http://localhost:8080/v1/ws", "ws://localhost:8080/v1/ws/",
+                "ws://localhost:8080/v1/ws?token=x", "ws://localhost:8080/v1/ws#x",
+                "ws://localhost:8080/v1/other", "ws://localhost:8080/a/../v1/ws"] {
+        assert destination(url).is_none()
+    }
+}
+
+test "link issues exactly one escaped v1 hello and accepts only a correlated welcome" {
+    let token = "sample\\\"測試\n"
+    let assert .Ok(doc) = try std.json.Doc.parse(hello(token))
+    let root = doc.root()
+    assert string_field(root, "type") == .Some("hello")
+    assert string_field(root, "request_id") == .Some("hello")
+    let assert .Some(data) = root.get("data")
+    assert string_field(data, "token") == .Some(token.clone())
+    assert string_field(data, "device_name") == .Some("LOKI Blood")
+    assert !valid(hello(token), .Input, token)
+    let greeting = r#"{"v":1,"type":"welcome","request_id":"hello","data":{"host_name":"主機","device_name":"電腦","owner":false}}"#
+    assert valid(greeting, .Greeting, token)
+    assert !valid(greeting, .Event, token)
+    assert !valid(greeting.replace("hello", "wrong"), .Greeting, token)
+    assert !valid(r#"{"v":1,"type":"error","data":{"code":"unauthorized","message":"拒絕"}}"#, .Greeting, token)
+}
+
+test "link passes UTF-8 requests, typed errors and unsolicited events without a prompt fallback" {
+    let token = "unit-secret"
+    assert valid(r#"{"v":1,"request_id":"a","type":"turn.start","data":{"text":"中文🐈\n下一行"}}"#, .Input, token)
+    assert valid(r#"{"v":1,"type":"status.get"}"#, .Input, token)
+    assert valid(r#"{"v":1,"type":"error","data":{"code":"busy","message":"忙碌"}}"#, .Event, token)
+    assert valid(r#"{"v":1,"type":"turn.status","data":{"turn":{"status":"completed"}}}"#, .Event, token)
+    for raw in ["plain text", "[]", "{}", "{\"v\":1,\n\"type\":\"ok\"}", r#"{"v":2,"type":"ok"}"#,
+                r#"{"v":1,"type":"ok","type":"error"}"#, r#"{"v":1,"type":"ok"}{}"#,
+                r#"{"v":1,"type":"error","data":{"message":"missing code"}}"#,
+                r#"{"v":1,"type":"error","data":{"code":"a","message":"\ud800"}}"#,
+                r#"{"v":1,"type":"ok","request_id":123}"#,
+                r#"{"v":1,"type":"ok","data":{"items":["unit-\u0073ecret"]}}"#,
+                r#"{"v":1,"type":"error","data":{"code":"a","message":"unit-secret"}}"#] {
+        assert !valid(raw, .Event, token)
+    }
+}
