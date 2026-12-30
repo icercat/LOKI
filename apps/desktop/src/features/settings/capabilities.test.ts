@@ -3,11 +3,13 @@ import { maySee, modelLabel, type Lookup } from "./useModels";
 
 it("never infers video from vision or drops an unknown model", () => {
   const lookup: Lookup = { state: "found", models: ["eyes","chat","unknown"], info: {
-    eyes: { capabilities:["vision","tools","thinking"], vram: 2**32 },
+    eyes: { capabilities:["vision","tools","thinking"], vram: 2**32, loaded_context: 8192 },
     chat: { capabilities:["completion"], vram: null },
   } };
   expect(modelLabel(lookup,"eyes")).toContain("看圖 · 工具 · 思考");
   expect(modelLabel(lookup,"eyes")).toContain("4.0 GiB");
+  expect(modelLabel(lookup,"eyes")).toContain("上下文 8,192");
+  expect(modelLabel(lookup,"chat")).not.toContain("上下文");
   expect(modelLabel(lookup,"eyes")).not.toContain("影片");
   expect(maySee(lookup,"chat")).toBe(false);
   expect(maySee(lookup,"unknown")).toBe(true);

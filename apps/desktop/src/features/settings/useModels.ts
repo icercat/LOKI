@@ -40,6 +40,7 @@ export function modelLabel(lookup: Lookup, name: string) {
   if (reported?.length) labels.push("宣告 " + describe(reported));
   if (info?.error) labels.push("讀取失敗 HTTP " + info.error);
   if (info?.vram) labels.push("已載入 " + (info.vram / 2 ** 30).toFixed(1) + " GiB");
+  if (info?.loaded_context) labels.push(`上下文 ${info.loaded_context.toLocaleString("zh-TW")}`);
   return name + "　" + (labels.join("｜") || "未實測");
 }
 

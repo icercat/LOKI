@@ -257,6 +257,7 @@ export const applyHearing = (change: HearingSettings) =>
 
 export type Capabilities = Record<string, {
   capabilities: string[]; vram: number | null; digest?: string | null; error?: number;
+  loaded_context?: number | null;
 }>;
 export interface ModelProbe {
   verified: string[];
