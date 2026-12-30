@@ -27,7 +27,7 @@ pub struct Turn {
     pub reply_text: str
     pub device: str
     pub error: Option<Problem> = .None
-    pub usage: Option<str> = .None
+    pub usage: Option<loki.model.Usage> = .None
     pub pending: Option<str> = .None
     pub created_at: u64
     pub finished_at: u64
@@ -45,6 +45,34 @@ pub struct Room {
 pub struct History {
     priv serial: u64 = 0
     priv rooms: Vec<Room> = []
+    priv diagnostics: Vec<Stats> = []
+}
+
+// Keep debug details outside TurnView so conversation snapshots never carry
+// prompts, credentials, or journal metadata over the wire.
+@derive(std.Json)
+pub struct Stats {
+    pub id: str
+    pub room: str
+    pub included: u64
+    pub omitted: u64
+    pub estimate: u64
+    pub budget: u64
+    pub called: bool
+    pub port: u64
+    pub model: str
+    pub finish: str
+}
+
+pub fn History.record(mut h: History, move stats: Stats) {
+    h.diagnostics.push(move stats)
+}
+
+pub fn History.diagnostic(h: History, id: str) -> Option<view Stats> {
+    for trace in h.diagnostics {
+        if trace.id == id { return .Some(trace) }
+    }
+    .None
 }
 
 pub fn History.new() -> History { History {} }
@@ -76,8 +104,59 @@ pub fn History.room(books: History, id: str) -> Option<view Room> {
 
 pub fn History.remove(mut books: History, id: str) -> bool {
     let n = books.rooms.len()
+    books.diagnostics.retain { item => item.room != id }
     books.rooms.retain { room => room.conversation.id != id }
     n != books.rooms.len()
+}
+
+pub fn Room.next_position(room: Room) -> u64 {
+    let count = room.turns.len()
+    if count == 0 { return 0 }
+    room.turns[count - 1].position.saturating_add(1)
+}
+
+pub fn History.retryable(h: History, id: str) -> Option<Turn> {
+    for room in h.rooms {
+        if room.turns.is_empty() { continue }
+        let t = room.turns[room.turns.len() - 1]
+        if t.id == id && (t.status == "failed" || t.status == "cancelled") {
+            return .Some(t.clone())
+        }
+    }
+    .None
+}
+
+pub fn History.remark(mut h: History, id: str, text: str, device: str, now: u64) -> Option<Turn> {
+    if id.len() != 39 || !id.starts_with("remark-") || text.is_empty() || text.char_count() > 240 { return .None }
+    for ch in id[7..].chars() {
+        if !(ch >= '0' && ch <= '9') && !(ch >= 'A' && ch <= 'F') && !(ch >= 'a' && ch <= 'f') { return .None }
+    }
+    if h.turn(id) is .Some(prior) {
+        if prior.conversation_id.starts_with("remarks-") && prior.reply_text == text { return .Some(prior.to_owned()) }
+        return .None
+    }
+    let thread = ""
+    let position: u64 = 0
+    for room in h.rooms {
+        if room.conversation.id.starts_with("remarks-") {
+            thread = room.conversation.id.clone()
+            position = room.next_position()
+            break
+        }
+    }
+    if thread.is_empty() {
+        h.serial += 1
+        thread = "remarks-${h.serial}"
+        h.rooms.push(Room { conversation: Conversation {
+            id: thread.clone(), title: "主動搭話", created_at: now, updated_at: now
+        } })
+    }
+    let row = Turn {
+        id: id.clone(), conversation_id: move thread, position, device: device.clone(),
+        user_text: "", reply_text: text.clone(), status: "completed", created_at: now, finished_at: now
+    }
+    if !h.append(row.clone()) { return .None }
+    .Some(move row)
 }
 
 pub fn History.turn(books: History, id: str) -> Option<view Turn> {

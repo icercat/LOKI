@@ -9,6 +9,31 @@ priv fn test_host(token: str) -> Host {
     }
 }
 
+test "retry keeps the position, only the last failure can be retried, and traces disappear on deletion" {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200,
+            r#"{"choices":[{"message":{"content":""},"finish_reason":"length"}],"usage":{"prompt_tokens":112,"completion_tokens":2048}}"#)
+        let h = test_host("")
+        let _ = h.handle(r#"{"v":1,"type":"hello","data":{"device_name":"ICE","token":""}}"#)
+        let _ = h.handle(r#"{"v":1,"type":"conversation.create"}"#)
+        let failed = h.handle(r#"{"v":1,"type":"turn.start","data":{"conversation_id":"blood-1","turn_id":"t","text":"早安"}}"#)
+        assert failed.contains("failed") && failed.contains("2048")
+        let retry = r#"{"v":1,"type":"turn.retry","data":{"turn_id":"r","retry_of":"t"}}"#
+        let answer = h.handle(retry)
+        assert answer.contains("\"attempt\":2") && answer.contains("\"position\":0")
+        assert h.handle(retry) == answer
+        assert h.handle(retry.replace("\"r\"", "\"x\"")).contains("not_retryable")
+        assert http.ClientStubCtrl.requests().len() == 2
+        let trace = r#"{"v":1,"type":"turn.trace","data":{"turn_id":"r"}}"#
+        let info = h.handle(trace)
+        assert info.contains("context_built") && info.contains("model_called")
+        assert !info.contains("早安")
+        assert (try std.json.Value.parse(info)).is_ok()
+        let _ = h.handle(r#"{"v":1,"type":"conversation.delete","data":{"id":"blood-1"}}"#)
+        assert h.handle(trace).contains("not_found")
+    }
+}
+
 test "unauthenticated frames and unknown actions do not call the model" {
     provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let h = test_host("pair")

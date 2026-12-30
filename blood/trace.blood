@@ -1,0 +1,55 @@
+namespace loki.history
+
+priv fn step(mut steps: str, turn: str, seq: u64, elapsed: u64, detail: str) {
+    if seq > 0 { steps.push(",") }
+    steps.push("{\"turn_id\":$turn,\"seq\":$seq,\"elapsed_ms\":$elapsed,\"detail\":$detail}")
+}
+
+pub fn History.trace(h: History, id: str) -> Option<str> {
+    let .Some(row) = h.turn(id) else { return .None }
+    let key = std.json.encode(id)
+    let data = "{\"turn_id\":$key,\"steps\":["
+    step(mut data, key, 0, 0, "{\"kind\":\"received\",\"device\":${std.json.encode(row.device)}}")
+    let seq: u64 = 1
+    let elapsed = row.finished_at.saturating_sub(row.created_at)
+    let finish = "stop"
+    if h.diagnostic(id) is .Some(meta) {
+        let context = "{\"kind\":\"context_built\",\"included\":${meta.included},\"omitted\":${meta.omitted},\"estimated_tokens\":${meta.estimate},\"budget_tokens\":${meta.budget}}"
+        step(mut data, key, seq, 0, context)
+        seq += 1
+        if meta.called {
+            let url = "http://127.0.0.1:${meta.port}/v1/chat/completions"
+            let call = "{\"kind\":\"model_called\",\"slot\":\"openai\",\"model\":${std.json.encode(meta.model)},\"endpoint\":\"$url\",\"body\":null}"
+            step(mut data, key, seq, 0, call)
+            seq += 1
+        }
+        if !meta.finish.is_empty() { finish = meta.finish.clone() }
+    }
+    let last = if row.status == "failed" {
+        "{\"kind\":\"failed\",\"error\":${std.json.encode(row.error)},\"response\":null,\"reasoning\":\"\"}"
+    } else if row.status == "cancelled" {
+        r#"{"kind":"cancelled","stage":"model","reasoning":""}"#
+    } else {
+        "{\"kind\":\"completed\",\"finish\":${std.json.encode(finish)},\"usage\":${std.json.encode(row.usage)},\"reply\":${std.json.encode(row.reply_text)},\"reasoning\":\"\"}"
+    }
+    step(mut data, key, seq, elapsed, last)
+    data.push("]}")
+    .Some(move data)
+}
+
+test "an unsolicited conversation remains separate and a duplicate cannot create a second row" {
+    let h = History.new()
+    let id = "remark-0123456789abcdef0123456789abcdef"
+    let assert .Some(t) = h.remark(id, "終於抽到了！", "ICE", 7)
+    assert t.conversation_id.starts_with("remarks-")
+    assert h.remark(id, "終於抽到了！", "ICE", 8) is .Some(_)
+    assert h.remark(id, "另一個畫面", "ICE", 9) is .None
+    assert h.remark("remark-a", "不完整", "ICE", 10) is .None
+    let assert .Some(room) = h.room(t.conversation_id)
+    assert room.turns.len() == 1
+    assert room.turns[0].user_text.is_empty()
+    let assert .Some(info) = h.trace(id)
+    assert (try std.json.Value.parse(info)).is_ok()
+    assert h.remove(t.conversation_id)
+    assert h.trace(id).is_none()
+}

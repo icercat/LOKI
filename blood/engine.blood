@@ -122,11 +122,16 @@ pub fn clock_ms() -> u64 needs { std.sys.Clock } {
 priv fn chat(mut journal: Journal, settings: loki.context.Settings, device: str, req: Request, now: u64) -> str
     needs { http.Client, std.sys.Clock } {
     let id = field(req.data, "turn_id")
-    let room_id = field(req.data, "conversation_id")
-    let text = field(req.data, "text").trim()
+    let retry = req.kind == "turn.retry"
+    let retry_of = field(req.data, "retry_of")
+    let previous: Option<view loki.history.Turn> = if retry { journal.history.turn(retry_of) } else { .None }
+    if retry && previous.is_none() { return problem(req.request_id, "not_found", "找不到原訊息") }
+    let room_id = if previous is .Some(t) { t.conversation_id.clone() } else { field(req.data, "conversation_id") }
+    let text = if previous is .Some(t) { t.user_text.clone() } else { field(req.data, "text").trim() }
     if id.is_empty() || id.len() > 100 || text.is_empty() || text.len() > 65536 { return invalid(req.request_id) }
     if journal.history.turn(id) is .Some(prior) {
-        if prior.conversation_id != room_id || prior.user_text != text {
+        if prior.conversation_id != room_id || prior.user_text != text ||
+            (previous is .Some(t) && (prior.position != t.position || prior.attempt != t.attempt.saturating_add(1))) {
             return problem(req.request_id, "conflict", "重複使用的訊息識別碼")
         }
         return turn_reply(req.request_id, prior)
@@ -134,19 +139,35 @@ priv fn chat(mut journal: Journal, settings: loki.context.Settings, device: str,
     let .Some(room) = journal.history.room(room_id) else {
         return problem(req.request_id, "not_found", "找不到對話")
     }
-    let position = room.turns.len()
+    if retry && journal.history.retryable(retry_of).is_none() {
+        return problem(req.request_id, "not_retryable", "只能重試最後一則失敗或取消的訊息")
+    }
+    let position = if previous is .Some(t) { t.position } else { room.next_position() }
+    let attempt = if previous is .Some(t) { t.attempt.saturating_add(1) } else { 1 }
+    let stat = loki.history.Stats {
+        id: id.clone(), room: room_id.clone(), included: 0, omitted: room.turns.len(),
+        estimate: 0, budget: settings.context_tokens.saturating_sub(settings.max_output),
+        port: settings.port, model: settings.model.clone(), finish: "", called: false
+    }
+    let metrics = loki.model.Metrics {}
     let refs = journal.notes.recall(text)
     let result: Result<str, str> = if settings.model.is_empty() {
         .Err("請在本機啟動相容的模型服務並選擇模型")
     } else if loki.context.build(settings, room, text, refs) is .Some(messages) {
-        loki.model.complete(settings.port, settings.model, messages, settings.max_output)
+        for msg in messages {
+            stat.estimate += msg.content.len()
+            if msg.role == "assistant" { stat.included += 1 }
+        }
+        stat.omitted = room.turns.len().saturating_sub(stat.included)
+        stat.called = true
+        loki.model.measured(settings.port, settings.model, messages, settings.max_output, mut metrics)
     } else {
         .Err("訊息過長，請縮短內容或增加上下文")
     }
     let turn = loki.history.Turn {
         id: move id, conversation_id: move room_id, position, device: device.clone(),
         user_text: move text, created_at: now, finished_at: clock_ms(),
-        status: "completed", reply_text: ""
+        status: "completed", reply_text: "", attempt, usage: metrics.usage
     }
     match move result {
         .Ok(answer) => turn.reply_text = move answer
@@ -157,6 +178,8 @@ priv fn chat(mut journal: Journal, settings: loki.context.Settings, device: str,
             })
         }
     }
+    stat.finish = metrics.finish.clone()
+    journal.history.record(move stat)
     let response = turn_reply(req.request_id, turn)
     if !journal.history.append(move turn) { return invalid(req.request_id) }
     response
@@ -216,6 +239,20 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
             let cap = host.settings.context_tokens
             envelope(id, "status", "{\"status\":{\"host_name\":\"Loki Blood\",\"version\":\"$VERSION\",\"model_slot\":\"openai\",\"model\":$model,\"model_state\":\"$status\",\"context_tokens\":$cap,\"can_speak\":false,\"can_hear\":false}}")
         }
+        "turn.trace" => {
+            let .Some(trace) = host.journal.history.trace(field(req.data, "turn_id")) else {
+                return problem(id, "not_found", "找不到這回的紀錄")
+            }
+            envelope(id, "turn.trace", trace)
+        }
+        "conversation.remark" => {
+            if !host.token.is_empty() { return problem(id, "forbidden", "只有管理裝置可記錄搭話") }
+            let next = host.journal.clone()
+            let .Some(t) = next.history.remark(field(req.data, "turn_id"), field(req.data, "text").trim(), host.device, now) else {
+                return invalid(id)
+            }
+            host.commit(move next, turn_reply(id, t), id)
+        }
         "conversation.list" => {
             let items = std.json.encode(host.journal.history.list())
             envelope(id, "conversation.list", "{\"items\":$items}")
@@ -244,7 +281,7 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
             if !host.select(selected) { return problem(id, "forbidden", "無法切換模型") }
             envelope(id, "settings.form", "{\"value\":${std.json.encode(selected)}}")
         }
-        "conversation.create" | "conversation.delete" | "turn.start" | "memory.list" | "memory.remove" | "settings.form" => {
+        "conversation.create" | "conversation.delete" | "turn.start" | "turn.retry" | "memory.list" | "memory.remove" | "settings.form" => {
             // Commit a consistent image first. A failed write never changes
             // the running host, and a failed model turn is still inspectable.
             let next = host.journal.clone()
@@ -259,7 +296,7 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
                     }
                     envelope(id, "ok", "")
                 }
-                "turn.start" => chat(mut next, host.settings, host.device, req, now)
+                "turn.start" | "turn.retry" => chat(mut next, host.settings, host.device, req, now)
                 _ => {
                     if req.kind == "settings.form" && !host.token.is_empty() {
                         return problem(id, "forbidden", "只有本機可以管理資料")

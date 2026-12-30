@@ -34,7 +34,7 @@ pub fn build(cfg: Settings, room: loki.history.Room, question: str, references: 
     let first = n
     while first > 0 {
         let item = room.turns[first - 1]
-        if item.status == "completed" && !item.user_text.is_empty() {
+        if item.status == "completed" {
             let cost = item.user_text.len() + item.reply_text.len() + 64
             if cost > space { break }
             space -= cost
@@ -45,8 +45,8 @@ pub fn build(cfg: Settings, room: loki.history.Room, question: str, references: 
     messages.push(message("system", instructions))
     for i in first..n {
         let turn = room.turns[i]
-        if turn.status == "completed" && !turn.user_text.is_empty() {
-            messages.push(message("user", turn.user_text))
+        if turn.status == "completed" {
+            if !turn.user_text.is_empty() { messages.push(message("user", turn.user_text)) }
             messages.push(message("assistant", turn.reply_text))
         }
     }

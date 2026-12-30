@@ -28,6 +28,25 @@ priv struct Choice {
 @derive(std.Json)
 priv struct Completion {
     choices: Vec<Choice>
+    usage: Option<Counts> = .None
+}
+
+@derive(std.Json)
+priv struct Counts {
+    prompt_tokens: u64 = 0
+    completion_tokens: u64 = 0
+}
+
+@derive(std.Json, Copy)
+pub struct Usage {
+    pub prompt_tokens: u64
+    pub output_tokens: u64
+}
+
+@derive(std.Json)
+pub struct Metrics {
+    pub finish: str = ""
+    pub usage: Option<Usage> = .None
 }
 
 @derive(std.Json)
@@ -81,6 +100,11 @@ priv fn visible_text(content: str) -> str {
 
 /// Send one non-streaming request. Only the first choice's final answer is public.
 pub fn complete(port: u64, model: str, messages: [Message], max_output_tokens: u64) -> std.Result<str, str> needs { http.Client } {
+    let metrics = Metrics {}
+    measured(port, model, messages, max_output_tokens, mut metrics)
+}
+
+pub fn measured(port: u64, model: str, messages: [Message], max_output_tokens: u64, mut metrics: Metrics) -> Result<str, str> needs { http.Client } {
     let base = base_url(port) ?? return .Err("本機模型連接埠無效")
     if !has_text(model) || messages.is_empty() || max_output_tokens == 0 {
         return .Err("請指定模型、訊息與正整數輸出上限")
@@ -91,7 +115,7 @@ pub fn complete(port: u64, model: str, messages: [Message], max_output_tokens: u
         max_tokens: max_output_tokens
         stream: false
     })
-    finish(move req)
+    finish(move req, mut metrics)
 }
 
 pub fn describe(port: u64, model: str, instruction: str, jpeg: str) -> Result<str, str> needs { http.Client } {
@@ -102,13 +126,18 @@ pub fn describe(port: u64, model: str, instruction: str, jpeg: str) -> Result<st
     let url = std.json.encode("data:image/jpeg;base64,$jpeg")
     let body = "{\"model\":$name,\"stream\":false,\"max_tokens\":512,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":$task},{\"type\":\"image_url\",\"image_url\":{\"url\":$url}}]}]}"
     let data = std.json.Value.parse(body) ?? return .Err("無法準備圖片")
-    finish(http.ClientRequest.post("$base/chat/completions").with_json(data))
+    let metrics = Metrics {}
+    finish(http.ClientRequest.post("$base/chat/completions").with_json(data), mut metrics)
 }
 
-priv fn finish(move req: http.ClientRequest) -> Result<str, str> needs { http.Client } {
+priv fn finish(move req: http.ClientRequest, mut metrics: Metrics) -> Result<str, str> needs { http.Client } {
     let response = send(move req, 60_000) ?? return .Err("本機模型請求失敗，請檢查服務與模型名稱")
     let reply = response.json<Completion>() ?? return .Err("本機模型回覆格式無效")
-    let .Some(choice) = reply.choices.get_view(0) else { return .Err("本機模型沒有回傳選項") }
+    if reply.usage is .Some(counts) {
+        metrics.usage = .Some(Usage { prompt_tokens: counts.prompt_tokens, output_tokens: counts.completion_tokens })
+    }
+    let .Some(choice) = reply.choices.get_cloned(0) else { return .Err("本機模型沒有回傳選項") }
+    metrics.finish = (choice.finish_reason ?? "").clone()
     if choice.finish_reason == .Some("length") {
         return .Err("模型已達輸出長度上限，請提高上限或縮短輸入")
     }
