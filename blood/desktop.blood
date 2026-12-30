@@ -319,7 +319,11 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
             let active = scene.wants_frame()
             let _ = sh.present(mut scene, frame, active)
         }
-        if smoke && now.saturating_sub(started) >= 1800000000 { break }
+        if smoke {
+            let elapsed = now.saturating_sub(started)
+            let ready = client.online && client.ready && client.status_ready
+            if (elapsed >= 1800000000 && (ready || inbox.is_closed())) || elapsed >= 9000000000 { break }
+        }
         let wait: u64 = if scene.wants_frame_now() { 16 } else { 45 }
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
         if !sh.poll_inputs_with(wait, mut into, mut scene, mut client, ui.OutlineText {}, draw, dispatch) { break }
@@ -335,6 +339,8 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
         .None => {}
     }
     let ok = std.sys.Thread.join(move worker)
-    if smoke && (!ok || !client.online || !client.ready) { return 4 }
+    if smoke && (!ok || !client.online) { return 4 }
+    if smoke && !client.ready { return 5 }
+    if smoke && !client.status_ready { return 6 }
     0
 }

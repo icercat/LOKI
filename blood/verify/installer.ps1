@@ -142,6 +142,20 @@ try {
         throw ("Unexpected version report. Output length = {0} bytes." -f (Get-Item -LiteralPath $versionFile).Length)
     }
     Assert-GuestCheck ($probe.ExitCode -eq 0 -and [IO.File]::ReadAllText($versionFile).Trim() -ceq $expected) 'installed-version'
+    $env:LOKI_BLOOD_SEED = 'off'
+    $env:LOKI_BLOOD_PORT = '1'
+    $env:LOKI_BLOOD_HOME = Join-Path $work 'smoke'
+    $both = Join-Path $work 'versions.txt'
+    $probe = Start-Process -FilePath $exe -ArgumentList 'status','--versions' -WorkingDirectory $homeDir -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $both
+    Assert-GuestCheck ($probe.ExitCode -eq 0) 'installed-cli'
+    $versions = [IO.File]::ReadAllText($both) | ConvertFrom-Json
+    Assert-GuestCheck ($versions.client -ceq $case.version -and $versions.server -ceq $case.version) 'embedded-host-version'
+    $report.phase = 'desktop'
+    foreach ($mode in '--smoke', '--quick-smoke', '--pet-smoke') {
+        $smoke = Start-Process -FilePath $exe -ArgumentList $mode -WorkingDirectory $homeDir -WindowStyle Hidden -PassThru
+        if (!$smoke.WaitForExit(30000)) { throw "Desktop test timed out $mode" }
+        Assert-GuestCheck ($smoke.ExitCode -eq 0) ("installed" + $mode + " exit " + $smoke.ExitCode)
+    }
 
     $report.phase = 'preservation'
     $keep = Join-Path $program 'unrelated.keep'

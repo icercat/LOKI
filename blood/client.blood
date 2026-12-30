@@ -30,6 +30,7 @@ pub struct Client {
     priv units: u64 = 0
     priv missed: bool = false
     pub ready: bool = false
+    pub status_ready: bool = false
     pub check_reply: bool = false
     priv chat_draft: str = ""
     priv memory_draft: str = ""
@@ -511,8 +512,10 @@ priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, 
             if !c.remote { c.service = "blood:local" }
             else if c.privileged { form(mut c, "vision-service", "read", "null") }
             c.view.status = if c.remote { "已連線 · ${loki.engine.field(msg.data, "host_name")}" } else { "內建主機 · Blood" }
-            queue(mut c, "status", "status.get", "")
+            // Reading desktop GPU counters can take several seconds on a
+            // cold driver. Present conversation history first.
             listing(mut c)
+            queue(mut c, "status", "status.get", "")
             if !c.remote {
                 c.local_ready = true
                 c.read_preferences(false)
@@ -522,6 +525,7 @@ priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, 
         "status" => {
             if tag == "local-gpu" { return }
             let status = msg.data.get("status")?
+            c.status_ready = true
             if c.remote { c.view.there = loki.engine.usage(status) }
             else { c.view.here = loki.engine.usage(status) }
             let model = loki.engine.field(status, "model")
