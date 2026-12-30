@@ -11,6 +11,7 @@ priv struct Runtime {
     applied: bool = false
     pranks: bool = false
     changed: bool = false
+    save_failed: bool = false
     dictation_until: u64 = 0
     request_serial: u64 = 0
     archive: Option<loki.screen_archive.Archive> = .None
@@ -48,8 +49,11 @@ priv fn dispose(mut r: Runtime) needs { ui.WindowHost, std.sys.Fs, lokitray.Devi
 
 priv fn save_settings(mut r: Runtime, now: u64) needs { std.sys.Fs } {
     let path = std.path.join(r.dir, "screen-preferences.json")
-    if (try std.sys.Fs.lstat(path)) is .Ok(info) && info.kind != .File { return }
-    let _ = try std.sys.Fs.write_atomic(path, r.screen.save(now))
+    if (try std.sys.Fs.lstat(path)) is .Ok(info) && info.kind != .File {
+        r.save_failed = true
+        return
+    }
+    r.save_failed = (try std.sys.Fs.write_atomic(path, r.screen.save(now))).is_err()
 }
 
 priv fn login_name(mode: Result<loki.login.Mode, str>) -> str {
@@ -127,6 +131,26 @@ priv fn operation(mut r: Runtime, mut c: loki.client.Client, item: loki.machine.
             if !c.view.paused && c.online && c.privileged { c.view.panel.consent = true }
             else { c.view.panel.summary = "請確認已連線、具有管理權限且未暫停。" }
         }
+        "next-title" => {
+            let (game, styles) = r.screen.game_options()
+            let next = match game {
+                "" => "hsr"
+                "hsr" => "genshin"
+                "genshin" => "mc"
+                "mc" => "apex"
+                "apex" => "d2"
+                _ => ""
+            }
+            let _ = r.screen.configure_game(next, styles)
+            save_settings(mut r, now)
+        }
+        "normal" | "helpful" | "playful" | "roast" => {
+            let (game, styles) = r.screen.game_options()
+            if styles.contains(name) { styles.retain { style => style != name } }
+            else { styles.push(name.clone()) }
+            let _ = r.screen.configure_game(game, styles)
+            save_settings(mut r, now)
+        }
         "interval" | "threshold" | "cooldown" => {
             let (mins, score, delay) = r.screen.options()
             let a = if name != "interval" { mins } else if mins < 5 { 5 } else if mins < 15 { 15 } else if mins < 30 { 30 } else { 1 }
@@ -148,7 +172,12 @@ priv fn operation(mut r: Runtime, mut c: loki.client.Client, item: loki.machine.
             if result is .Err(why) { c.view.panel.summary = why.clone() }
             if name == "wrong" || name == "less" { save_settings(mut r, now) }
         }
-        _ => {}
+        _ => {
+            if name.starts_with("undo:") {
+                let _ = r.screen.undo(name[5..name.len()], now)
+                save_settings(mut r, now)
+            }
+        }
     }
 }
 
@@ -179,7 +208,7 @@ priv fn poll_screen(mut r: Runtime, mut c: loki.client.Client, now: u64)
             return
         }
         let confirmed = value.replace("\"blood:local\"", std.json.encode(c.service))
-        let packet = confirmed.replace("{\"picture\":", "{\"model\":\"\",\"picture\":")
+        let packet = move confirmed
         r.request_serial += 1
         c.glance = "screen-${r.request_serial}"
         c.outbox.push(loki.engine.envelope(.Some(c.glance.clone()), "settings.form", "{\"action\":\"look\",\"value\":$packet}"))
@@ -309,8 +338,16 @@ priv fn service(mut r: Runtime, mut c: loki.client.Client, now: u64, mono: u64) 
     archive(mut r, mut c)
     let after = r.screen.summary()
     if before != after { c.view.panel.summary = after.clone() }
+    if r.save_failed { c.view.panel.summary = "無法保留畫面偏好，請檢查資料夾權限。" }
     r.changed = r.changed || signal.changed || before != after ||
         c.view.panel.reviewing != r.screen.reviewing() || c.view.panel.active != r.screen.active()
     panel_status(mut r, mut c)
+    if c.view.machine_open && r.changed {
+        let (title, styles) = r.screen.game_options()
+        c.view.panel.title = move title
+        c.view.panel.styles = move styles
+        c.view.panel.ratings = r.screen.history()
+        c.view.panel.rules = r.screen.preferences(now)
+    }
     if quick { "quick" } else { move action }
 }

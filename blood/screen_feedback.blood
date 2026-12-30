@@ -168,12 +168,12 @@ pub fn Preferences.prune(mut p: Preferences, now: u64) {
     p.entries.retain { rule => rule.live(now) }
 }
 
-pub fn Preferences.load(json: str, now: u64) -> Result<Preferences, str> {
-    if json.len() > 131072 { return .Err(INVALID) }
-    let p = std.json.decode<Preferences>(json) ?? return .Err(INVALID)
+/// Validate the nested rules after decoding the bounded settings document.
+/// Reject malformed rules even when their expiry would otherwise remove them.
+pub fn Preferences.load(mut p: Preferences, now: u64) -> Result<(), str> {
     if !p.valid() { return .Err(INVALID) }
     p.prune(now)
-    .Ok(move p)
+    .Ok(())
 }
 
 pub fn Preferences.list(p: Preferences, owner: Owner, now: u64) -> Vec<Preference> {

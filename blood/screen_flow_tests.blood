@@ -53,7 +53,7 @@ test "manual consent yields one picture only, no host identity, settings, storag
         assert !flow.active() && flow.poll(1).is_none() && Fixture.reads() == 0
         assert flow.control("manual", 2).is_ok()
         let assert .Some(value) = flow.poll(2)
-        assert value == "{\"picture\":\"$PIXEL\"}"
+        assert value == "{\"picture\":\"$PIXEL\",\"model\":\"\"}"
         assert flow.poll(3).is_none() && Fixture.reads() == 1
         flow.receive(r#"{"remark":"這裡有一隻狐狸。","decision":"answered"}"#, 10)
         assert flow.summary().contains("這裡有一隻狐狸。")
@@ -72,7 +72,9 @@ test "automatic values use local marker, enforce client score and avoid inferenc
         let assert .Some(value) = s.poll(100)
         let assert .Ok(req) = try std.json.decode<Look>(value)
         assert req.threshold == .Some(9) && req.service == .Some("blood:local")
-        assert req.picture == PIXEL && !value.contains("model")
+        assert req.picture == PIXEL && req.model.is_empty()
+        assert std.json.Cursor.new(value).field("model")?.as_str()? == ""
+        assert !value.contains("game_title") && !value.contains("commentary")
         s.receive(ANSWER, 200)
         assert s.summary().contains("8/10") && s.summary().contains("未達")
         assert !s.reviewing() && s.said().is_none()
@@ -163,6 +165,7 @@ test "game waits four seconds, produces a strip only and drops on foreground los
         let assert .Some(value) = s.poll(4100 + 6 * 217)
         let assert .Ok(req) = try std.json.decode<Look>(value)
         assert req.game == .Some(true) && req.service == .Some("blood:local")
+        assert req.model.is_empty() && req.commentary == ["normal"]
         assert Fixture.reads() == 7
         Fixture.blur()
         s.receive(ANSWER, 5600)
@@ -236,5 +239,98 @@ test "privacy pause during a partial game strip erases all samples, no automatic
         assert s.poll(65000).is_none() && Fixture.reads() == 2
         assert s.control("game", 65001).is_ok()
         assert s.poll(73000).is_none() && !s.active() && Fixture.reads() == 2
+    }
+}
+
+test "flow exposes only current owner rules before a capture and undo survives reloading" {
+    provide { Memory, std.sys.Random.Fixed } {
+        let s = Flow.new()
+        s.bind("host-a", "synthetic-a")
+        assert s.control("start", 1).is_ok() && s.poll(1).is_some()
+        s.receive(ANSWER, 30)
+        let ratings = s.history()
+        assert ratings.len() == 1 && ratings[0].decision == "answered" && ratings[0].score == .Some(8)
+        assert s.control("wrong", 31).is_ok()
+        let rules = s.preferences(32)
+        assert rules.len() == 1 && rules[0].kind == "wrong" && rules[0].game.is_none()
+        assert rules[0].at == 31 && rules[0].until == 86400031
+        let safe = std.json.encode(rules)
+        assert !safe.contains("owner") && !safe.contains("scene") && !std.json.encode(ratings).contains("狐狸")
+        let id = rules[0].id
+        let saved = s.save(33)
+        s.bind("host-b", "synthetic-a")
+        assert s.history().is_empty() && s.preferences(34).is_empty() && s.undo(id, 34).is_err()
+        s.bind("host-a", "")
+        assert s.preferences(35).is_empty() && s.undo(id, 35).is_err()
+        let fresh = Flow.new()
+        fresh.bind("host-a", "synthetic-a")
+        assert fresh.load(saved, 36).is_ok() && fresh.preferences(36).len() == 1
+        fresh.bind("host-a", "synthetic-b")
+        assert fresh.preferences(37).is_empty() && fresh.undo(id, 37).is_err()
+        fresh.bind("host-a", "synthetic-a")
+        assert fresh.preferences(38).len() == 1 && fresh.undo(id, 38).is_ok()
+        assert fresh.preferences(39).is_empty() && fresh.undo(id, 39).is_err()
+        assert s.load(fresh.save(39), 40).is_ok()
+        s.bind("host-a", "synthetic-a")
+        assert s.preferences(40).is_empty() && Fixture.reads() == 1
+    }
+}
+
+test "game selection persists validated style order and never sends a model or window name from settings" {
+    provide { Memory, std.sys.Random.Fixed } {
+        let s = Flow.new()
+        s.bind("host", "synthetic")
+        assert s.configure_game("hsr", ["roast", "playful", "roast", "helpful"]).is_ok()
+        let saved = s.save(1)
+        let fresh = Flow.new()
+        fresh.bind("host", "synthetic")
+        assert fresh.load(saved, 2).is_ok()
+        let (title, styles) = fresh.game_options()
+        assert title == "hsr" && styles == ["roast", "playful", "helpful"]
+        assert !fresh.active() && !fresh.in_game() && fresh.poll(10).is_none()
+        assert fresh.control("game", 20).is_ok() && !fresh.in_game()
+        for i in 0..6 { assert fresh.poll(4020 + i * 217).is_none() }
+        let assert .Some(value) = fresh.poll(4020 + 6 * 217)
+        let wire = std.json.Cursor.new(value)
+        assert wire.field("model")?.as_str()? == "" && wire.field("game")?.as_bool()?
+        assert wire.field("game_title")?.as_str()? == title
+        assert wire.field("commentary")?.decode<Vec<str>>()? == styles
+        assert !value.contains("synthetic") && !value.contains("window")
+        assert fresh.in_game() && fresh.configure_game(title, styles).is_ok() && fresh.waiting()
+        fresh.receive(ANSWER, 5400)
+        assert fresh.control("less", 5401).is_ok()
+        let rules = fresh.preferences(5402)
+        assert rules.len() == 1 && rules[0].game == .Some("hsr") && rules[0].kind == "less"
+        assert fresh.configure_game("mc", []).is_ok() && !fresh.active()
+        let (updated, defaults) = fresh.game_options()
+        assert updated == "mc" && defaults == ["normal"]
+        assert fresh.control("start", 5500).is_ok()
+        let assert .Some(desktop) = fresh.poll(5500)
+        assert !desktop.contains("game_title") && !desktop.contains("commentary")
+    }
+}
+
+test "invalid game settings leave a live request intact and changing games rejects its late result" {
+    provide { Memory, std.sys.Random.Fixed } {
+        let s = Flow.new()
+        assert s.load(r#"{"game_title":"apex"}"#, 1).is_ok()
+        let (_, defaults) = s.game_options()
+        assert defaults == ["normal"]
+        let before = s.save(1)
+        assert s.control("game", 100).is_ok()
+        for i in 0..6 { assert s.poll(4100 + i * 217).is_none() }
+        assert s.poll(5402).is_some()
+        assert s.configure_game("window title", ["normal"]).is_err()
+        assert s.configure_game("mc", ["normal", "unsupported"]).is_err()
+        for invalid in [r#"{"model":"override"}"#, r#"{"commentary":["invalid"]}"#,
+            r#"{"rules":{"entries":[{"id":"bad","owner":"other","at":0,"scene":{"edges":0,"light":1}}]}}"#] {
+            assert s.load(invalid, 5500).is_err() && s.save(5500) == before
+        }
+        assert s.in_game() && s.waiting()
+        assert s.configure_game("d2", ["normal"]).is_ok()
+        assert !s.in_game() && !s.active() && s.waiting()
+        s.receive(ANSWER, 5501)
+        assert !s.waiting() && !s.reviewing() && s.history().is_empty() && s.said().is_none()
+        assert s.poll(60000).is_none() && Fixture.reads() == 7
     }
 }

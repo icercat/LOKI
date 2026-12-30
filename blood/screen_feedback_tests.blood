@@ -1,5 +1,23 @@
 namespace loki.screen_feedback
 
+// Fixture helpers only. The desktop receives JPEGs and loads rules as part
+// of a settings document, never as an arbitrary stream of grayscale pixels.
+priv fn Session.begin_luma(mut s: Session, pixels: [u8], width: u64, height: u64,
+    shade: Option<Shade>, manual: bool, now: u64) -> Option<Frame> {
+    start(mut s, sketch(pixels, width, height, shade), manual, now)
+}
+
+priv fn Session.contains(s: Session, text: str, now: u64) -> bool {
+    let words = normalize(text)
+    !words.is_empty() && spoken(s, short_digest(words), now)
+}
+
+priv fn read_rules(json: str, now: u64) -> Result<Preferences, str> {
+    let p = std.json.decode<Preferences>(json) ?? return .Err(INVALID)
+    p.load(now)?
+    .Ok(move p)
+}
+
 // Synthetic baseline JPEG: one 8x8 gray MCU, all-zero DC and EOB. No files,
 // captures, device identifiers, live randomness, filesystem or model calls.
 priv fn gray_jpeg() -> Vec<u8> {
@@ -165,7 +183,7 @@ test "less and wrong are independent, game-scoped, expiring, private and undoabl
         for raw in ["synthetic-host", "synthetic-pair", line.clone(), "jpeg", "base64", "picture", "levels", "remark"] {
             assert !saved.contains(raw)
         }
-        let assert .Ok(restored) = Preferences.load(saved, 104)
+        let assert .Ok(restored) = read_rules(saved, 104)
         let list = s.preferences(restored, 104)
         assert list.len() == 2 && list[0].kind == "wrong" && list[1].kind == "less"
         assert list[0].id != wrong && list[0].until == DAY + 103 && list[1].until == 7 * DAY + 101
@@ -243,7 +261,7 @@ test "untrusted preference data and unknown scenes do not create persistent rule
         let s = Session.new()
         for source in ["?", "[]", r#"{"picture":"xx"}"#, r#"{"entries":[{}]}"#,
             r#"{"entries":[{"id":"x","owner":"y","at":0}]}"#] {
-            assert Preferences.load(source, 200).is_err()
+            assert read_rules(source, 200).is_err()
         }
         let assert .Some(frame) = s.begin([255, 216, 255, 217], false, 4)
         let assert .Some(id) = s.filter(p, move frame, speech("無法辨識的畫面"), 4).feedback_id
@@ -269,7 +287,7 @@ test "newer rules evict by owner before the device cap and future records are ig
     let assert .Some(last) = Owner.paired("example", "pair-4")
     assert p.valid() && p.entries.len() == 128
     assert p.list(first, 200).is_empty() && p.list(last, 120).is_empty()
-    let assert .Ok(clean) = Preferences.load(std.json.encode(p), 200)
+    let assert .Ok(clean) = read_rules(std.json.encode(p), 200)
     assert clean.entries.len() == 128
     clean.prune(200 + DAY)
     assert clean.entries.is_empty()

@@ -14,12 +14,18 @@ priv enum Mode { Off, Desktop, Choosing, Game }
 @derive(std.Json)
 priv struct Look {
     picture: str
+    // Required by v1, including remote manual requests. Only the host selects a model.
+    model: str = ""
     @std.Json(omit_empty)
     service: Option<str> = .None
     @std.Json(omit_empty)
     threshold: Option<u64> = .None
     @std.Json(omit_empty)
     game: Option<bool> = .None
+    @std.Json(omit_empty)
+    game_title: str = ""
+    @std.Json(omit_empty)
+    commentary: Vec<str> = []
 }
 
 @derive(std.Json)
@@ -86,13 +92,15 @@ pub fn Flow.new() -> Flow {
 }
 
 pub fn Flow.active(s: Flow) -> bool {
-    !s.screen.paused() && (s.mode != .Off || s.once || s.pending.is_some())
+    s.screen.enabled() && !s.screen.paused() && (s.mode != .Off || s.once || s.pending.is_some())
 }
 
-pub fn Flow.in_game(s: Flow) -> bool { s.mode == .Game }
+pub fn Flow.in_game(s: Flow) -> bool {
+    s.mode == .Game && s.active() && s.screen.target().is_some()
+}
 
 pub fn Flow.cue(mut s: Flow, now_ms: u64) {
-    if s.in_game() && !s.screen.paused() && !s.waiting() && !s.reviewing() { s.due = now_ms }
+    if s.in_game() && !s.waiting() && !s.reviewing() { s.due = now_ms }
 }
 
 pub fn Flow.summary(s: Flow) -> str {
@@ -138,6 +146,8 @@ pub fn Flow.bind(mut s: Flow, host: str, pairing: str) {
     if s.bound && s.owner == next { return }
     clear_flow(mut s)
     s.owner = next
+    // The panel can list and undo rules before the first frame of a new pairing.
+    s.session.bind(s.owner, .None, s.screen.revision())
     s.bound = true
 }
 
@@ -279,7 +289,11 @@ priv fn Flow.request(mut s: Flow, move picture: str, now: u64) -> Option<str> ne
     })
     s.message = if manual { "正在查看畫面…" } else { "正在評估是否搭話…" }
     let value = Look { picture }
-    if game { value.game = .Some(true) }
+    if game {
+        value.game = .Some(true)
+        value.game_title = s.settings.game_title.clone()
+        value.commentary = s.settings.commentary.clone()
+    }
     if !manual {
         value.service = .Some("blood:local")
         value.threshold = .Some(s.settings.threshold)

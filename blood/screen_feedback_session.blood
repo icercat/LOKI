@@ -110,12 +110,6 @@ pub fn Session.begin(mut s: Session, jpeg: [u8], manual: bool, now: u64) -> Opti
     start(mut s, jpeg_sketch(jpeg), manual, now)
 }
 
-/// For a capture pipeline which already has a grayscale frame and avatar mask.
-pub fn Session.begin_luma(mut s: Session, pixels: [u8], width: u64, height: u64,
-    shade: Option<Shade>, manual: bool, now: u64) -> Option<Frame> {
-    start(mut s, sketch(pixels, width, height, shade), manual, now)
-}
-
 priv fn decision(name: str) -> str {
     match name {
         "answered" | "legacy" | "empty" | "thinking_only" | "invalid_format" | "below_threshold" |
@@ -130,11 +124,6 @@ priv fn spoken(s: Session, key: str, now: u64) -> bool {
         if old.key == key && now.saturating_sub(old.at) < 600000 { return true }
     }
     false
-}
-
-pub fn Session.contains(s: Session, text: str, now: u64) -> bool {
-    let words = normalize(text)
-    !words.is_empty() && spoken(s, short_digest(words), now)
 }
 
 priv fn offer(mut s: Session, p: Preferences, text: str, scene: Option<Scene>, now: u64)
@@ -209,9 +198,8 @@ priv fn open_review(r: Review, id: str, now: u64) -> bool {
     r.id == id && now >= r.at && now - r.at < 60000
 }
 
-/// Dismiss a bubble without creating a rule. The ID must match even when a
-/// timer fires after a newer bubble has replaced the old one.
-pub fn Session.dismiss(mut s: Session, id: str, now: u64) -> bool {
+/// Consume only the exact current review. Stale UI actions cannot clear a newer one.
+priv fn Session.dismiss(mut s: Session, id: str, now: u64) -> bool {
     if s.review is .Some(r) && open_review(r, id, now) {
         s.review = .None
         return true
@@ -232,8 +220,7 @@ pub fn Session.expire(mut s: Session, id: str, now: u64) -> bool {
 pub fn Session.rate(mut s: Session, mut p: Preferences, id: str, kind: str, now: u64) -> Result<(), str> {
     if kind != "less" && kind != "wrong" { return .Err("不支援這種搭話回饋") }
     let .Some(r) = s.review.clone() else { return .Err(STALE) }
-    if !open_review(r, id, now) { return .Err(STALE) }
-    s.review = .None
+    if !s.dismiss(id, now) { return .Err(STALE) }
     let rule = Rule { id: short_digest("preference/$id"), owner: s.owner.digest.clone(),
         game: s.game.clone(), at: now }
     if kind == "less" { rule.topic = .Some(r.topic) }

@@ -9,21 +9,38 @@ priv struct Settings {
     threshold: u64 = 4
     game_cooldown: u64 = 20
     game_title: str = ""
+    commentary: Vec<str> = ["normal"]
     rules: loki.screen_feedback.Preferences = loki.screen_feedback.Preferences.new()
 }
 
-priv fn Settings.valid(p: Settings) -> bool {
+priv fn Settings.timing_valid(p: Settings) -> bool {
     p.every_minutes >= 1 && p.every_minutes <= 120 && p.threshold <= 10 &&
-        p.game_cooldown >= 10 && p.game_cooldown <= 120 && p.rules.valid() &&
-        match p.game_title {
-            "" | "hsr" | "genshin" | "mc" | "apex" | "d2" => true
-            _ => false
+        p.game_cooldown >= 10 && p.game_cooldown <= 120
+}
+
+// Match the v1 game vocabulary and commentary order. Never transmit a
+// foreground window title, executable name or free-form prompt as a game.
+priv fn styles_for(title: str, input: Vec<str>) -> Result<Vec<str>, str> {
+    match title {
+        "" | "hsr" | "genshin" | "mc" | "apex" | "d2" => {}
+        _ => return .Err("請選擇支援的遊戲或使用一般模式")
+    }
+    let result: Vec<str> = []
+    for style in input {
+        match style {
+            "normal" | "helpful" | "playful" | "roast" => {
+                if !result.contains(style) { result.push(style.clone()) }
+            }
+            _ => return .Err("不支援這種遊戲搭話風格")
         }
+    }
+    if result.is_empty() { result.push("normal") }
+    .Ok(move result)
 }
 
 pub fn Flow.configure(mut s: Flow, every_minutes: u64, threshold: u64, game_cooldown: u64)
     -> Result<(), str> {
-    if !(Settings { every_minutes, threshold, game_cooldown }).valid() {
+    if !(Settings { every_minutes, threshold, game_cooldown }).timing_valid() {
         return .Err("間隔需為 1 至 120 分鐘，門檻 0 至 10 分，遊戲冷卻 10 至 120 秒")
     }
     if s.mode == .Desktop && !s.once && s.desktop_at is .Some(last) {
@@ -39,13 +56,47 @@ pub fn Flow.options(s: Flow) -> (u64, u64, u64) {
     (s.settings.every_minutes, s.settings.threshold, s.settings.game_cooldown)
 }
 
+pub fn Flow.game_options(s: Flow) -> (str, Vec<str>) {
+    (s.settings.game_title.clone(), s.settings.commentary.clone())
+}
+
+pub fn Flow.configure_game(mut s: Flow, title: str, commentary: Vec<str>) -> Result<(), str> {
+    let selected = styles_for(title, commentary)?
+    if s.settings.game_title == title && s.settings.commentary == selected { return .Ok(()) }
+    if s.mode == .Choosing || s.mode == .Game {
+        clear_flow(mut s)
+        s.message = "遊戲設定已變更，請重新選定遊戲視窗"
+    }
+    s.settings.game_title = title.clone()
+    s.settings.commentary = move selected
+    .Ok(())
+}
+
+/// Ratings contain scores and decisions only. Never expose a pending image,
+/// the model response, or an owner's private matching data to the UI.
+pub fn Flow.history(s: Flow) -> Vec<loki.screen_feedback.Rating> {
+    if !s.bound { return [] }
+    s.session.history()
+}
+
+pub fn Flow.preferences(s: Flow, now_ms: u64) -> Vec<loki.screen_feedback.Preference> {
+    if !s.bound { return [] }
+    s.session.preferences(s.settings.rules, now_ms)
+}
+
+pub fn Flow.undo(mut s: Flow, id: str, now_ms: u64) -> Result<(), str> {
+    if !s.bound { return .Err("請先完成主機配對") }
+    s.session.undo(mut s.settings.rules, id, now_ms)
+}
+
 pub fn Flow.load(mut s: Flow, json: str, now_ms: u64) -> Result<(), str> {
     if json.len() > 131072 { return .Err("本機畫面觀察偏好過大") }
     let prefs = std.json.decode<Settings>(json) ?? return .Err("無法讀取本機畫面觀察偏好")
-    if !prefs.valid() { return .Err("本機畫面觀察偏好無效") }
-    prefs.rules.prune(now_ms)
+    if !prefs.timing_valid() { return .Err("本機畫面觀察偏好無效") }
+    prefs.commentary = styles_for(prefs.game_title, prefs.commentary)?
+    prefs.rules.load(now_ms)?
     clear_flow(mut s)
-    s.settings = prefs
+    s.settings = move prefs
     .Ok(())
 }
 

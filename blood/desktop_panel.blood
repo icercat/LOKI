@@ -2,6 +2,10 @@ namespace loki.machine
 
 // Local projection only. The host owns permission, session identity and all effects.
 pub struct Panel {
+    pub title: str = ""
+    pub styles: Vec<str> = ["normal"]
+    pub ratings: Vec<loki.screen_feedback.Rating> = []
+    pub rules: Vec<loki.screen_feedback.Preference> = []
     pub active: bool = false
     pub paused: bool = false
     pub pending: bool = false
@@ -195,6 +199,47 @@ priv fn desktop<M>(mut v: ui.View<M>, s: Panel, p: Palette, wrap: fn(move Msg) -
     v.end(move login)
 }
 
+priv fn screening<M>(mut v: ui.View<M>, s: Panel, p: Palette, wrap: fn(move Msg) -> M) {
+    let scope = section(mut v, "preferences", "遊戲與搭話偏好", p)
+    let game = match s.title {
+        "hsr" => "崩壞：星穹鐵道"
+        "genshin" => "原神"
+        "mc" => "Minecraft"
+        "apex" => "Apex Legends"
+        "d2" => "Destiny 2"
+        _ => "一般"
+    }
+    button(mut v, "next-title", "遊戲 · $game　↻", p.basic, wrap)
+    for (key, name) in [("normal","一般"), ("helpful","建議"), ("playful","玩笑"), ("roast","吐槽")] {
+        let selected = s.styles.contains(key)
+        button(mut v, key, name, if selected { p.selected } else { p.basic }, wrap)
+        v.describe_switch(selected)
+    }
+    if !s.ratings.is_empty() {
+        v.text("ratings", "近期評分", p.heading)
+        for i in 0..s.ratings.len() {
+            let row = s.ratings[i]
+            let score = if row.score is .Some(n) { "$n / 10" } else { "未評分" }
+            let threshold = if row.threshold is .Some(n) { "門檻 $n" } else { "" }
+            let why = match row.decision {
+                "answered" => "有發話"
+                "duplicate" => "略過重複內容"
+                "below_threshold" => "未達門檻"
+                "unchanged" => "畫面未變"
+                "late" => "回應已過期"
+                _ => "未發話"
+            }
+            v.text_box("score-$i", "$score　$threshold　$why", .Fill, .Hug, p.hint)
+        }
+    }
+    for rule in s.rules {
+        let label = if rule.kind == "less" { "少聊這個" } else { "看錯了" }
+        let where = rule.game ?? "桌面"
+        button(mut v, "undo:${rule.id}", "復原「$label」 · $where", p.basic, wrap)
+    }
+    v.end(move scope)
+}
+
 priv fn wake(move action: loki.wake_live.Action) -> Msg { .Wake { action: move action } }
 
 pub fn draw<M>(mut v: ui.View<M>, panel: Panel, width: f32, wrap: fn(move Msg) -> M) {
@@ -205,6 +250,7 @@ pub fn draw<M>(mut v: ui.View<M>, panel: Panel, width: f32, wrap: fn(move Msg) -
     let gutter = std.num.max(0.0, (width - p.width) / 2.0)
     let content = v.open_col("content", ui.Box { pad: ui.Insets.xy(gutter, 4.0), gap: 14.0 })
     capture(mut v, panel, p, wrap)
+    screening(mut v, panel, p, wrap)
     let guard = loki.wake_live.Guard { paused: panel.paused || panel.guard.paused, ..panel.guard }
     v.scope("voice", |move event: Msg| -> M { wrap(move event) }) { mut child =>
         loki.wake_live.draw(mut child, panel.wake, guard, p.width, wake)
