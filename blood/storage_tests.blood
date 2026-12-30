@@ -1,0 +1,176 @@
+namespace loki.storage
+
+priv const BASIC: str = r#"{"schema":1,"history":{"serial":0,"rooms":[]},"notes":{"memories":[],"knowledge":[],"serial":0}}"#
+priv const FULL: str = r#"{"schema":1,"history":{"serial":42,"rooms":[{"conversation":{"id":"房'間","title":"貓與狐 🦊","created_at":1,"updated_at":3},"turns":[{"id":"t1","conversation_id":"房'間","position":0,"user_text":"'; DELETE FROM blood_rooms; --","reply_text":"第一行\n第二行","status":"completed","usage":{"prompt_tokens":2,"output_tokens":4},"device":"d","created_at":1,"finished_at":2},{"id":"t2","conversation_id":"房'間","position":1,"status":"failed","error":{"detail":"合成測試"}}],"trusted_ms":99,"files_ms":null},{"conversation":{"id":"r2","title":"空房間"},"turns":[]}],"diagnostics":[{"id":"t2","port":1234}]},"notes":{"memories":[{"id":"m1","text":"我有貓","created_at":9}],"knowledge":[{"id":"k1","text":"北方","created_at":8,"source":"manual"}],"serial":99,"changes":[{"id":"change1"}],"apart":[["a","b"]],"heard":7,"read_hash":18446744073709551614},"devices":{"items":[{"name":"合成裝置"}]},"dreams":true,"voice":{"language":"zh-TW"},"extra":{"fraction":1.20,"fields":[false,null]}}"#
+
+priv fn roundtrip(dir: str, expected: str) -> bool needs { std.sys.Fs } {
+    let assert .Ok(value) = read(dir)
+    value == .Some(expected.clone())
+}
+
+test "real SQLite stores ordered relational rows and preserves the complete Journal" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("blood-storage-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let assert .Ok(missing) = read(dir)
+        assert missing.is_none()
+        assert save(dir, FULL)
+        assert roundtrip(dir, FULL)
+        let path = tmp.join(FILE)?
+        let file = std.sys.Fs.read(path)?
+        assert std.text.from_utf8_slice(file.view_of()[0..15])? == "SQLite format 3"
+        {
+            let db = bsqlite.Database.open(path) ?? return assert false
+            defer bsqlite.Database.close(move db)
+            assert version(mut db) == .Some(1)
+            let rows = db.query("SELECT room_id,id FROM blood_turns ORDER BY seq") ?? return assert false
+            assert rows.len() == 2 && cell(rows.rows[0], 0) == .Some("房'間")
+            assert cell(rows.rows[1], 1) == .Some("t2")
+        }
+        assert save(dir, BASIC) && roundtrip(dir, BASIC)
+        assert save(dir, FULL) && roundtrip(dir, FULL)
+    }
+}
+
+test "legacy JSON is a read-only fallback only before the first successful save" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("blood-transition-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let old = tmp.join(V1)?
+        std.sys.write_text(old, FULL)?
+        assert roundtrip(dir, FULL) && !std.sys.Fs.exists(tmp.join(FILE)?)?
+        assert save(dir, BASIC) && roundtrip(dir, BASIC)
+        assert std.sys.Fs.read_text(old)? == FULL
+        let path = tmp.join(FILE)?
+        std.sys.write_text(path, "corrupt synthetic file")?
+        assert read(dir).is_err() && !save(dir, BASIC)
+        assert std.sys.Fs.read_text(path)? == "corrupt synthetic file"
+        assert std.sys.Fs.read_text(old)? == FULL
+    }
+}
+
+test "unknown, malformed or mismatched data cannot replace a good Journal" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("blood-malformed-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        assert save(dir, FULL)
+        for bad in ["", "null", "{}", r#"{"schema":2,"history":{},"notes":{}}"#,
+                    r#"{"schema":1,"history":{"rooms":{}},"notes":{}}"#,
+                    FULL.replace(r#""conversation_id":"房'間""#, r#""conversation_id":"r2""#),
+                    FULL.replace(r#""id":"t2""#, r#""id":"t1""#)] {
+            assert !save(dir, bad)
+        }
+        assert roundtrip(dir, FULL)
+        let invalid = split_journal(FULL) ?? return assert false
+        invalid.knowledge.push(Record { id: "k1", body: "{}" })
+        // A real UNIQUE violation in the last table aborts earlier deletes/inserts.
+        invalid.memories.clear()
+        assert !publish(tmp.join(FILE)?, false, invalid)
+        assert roundtrip(dir, FULL)
+    }
+}
+
+// Synthetic subset of the v0.3.24 columns. The same fixture can be loaded
+// against all four original SQLite migrations without a running host.
+priv const OLD_SCHEMA: str = """
+    CREATE TABLE conversations(id TEXT PRIMARY KEY,title TEXT,created_at INTEGER,updated_at INTEGER);
+    CREATE TABLE turns(id TEXT PRIMARY KEY,conversation_id TEXT,position INTEGER,attempt INTEGER,
+        device TEXT,status TEXT,error TEXT,usage TEXT,created_at INTEGER,finished_at INTEGER);
+    CREATE TABLE messages(id TEXT PRIMARY KEY,conversation_id TEXT,turn_id TEXT,position INTEGER,role TEXT,
+        content TEXT,complete INTEGER,created_at INTEGER);
+    CREATE TABLE memories(id TEXT PRIMARY KEY,text TEXT,created_at INTEGER,turn_id TEXT,replaced_by TEXT);
+    CREATE TABLE knowledge(id TEXT PRIMARY KEY,text TEXT,source TEXT,created_at INTEGER);
+    CREATE TABLE dreams(id TEXT PRIMARY KEY,created_at INTEGER,heard_until INTEGER);
+    CREATE TABLE dream_changes(id TEXT PRIMARY KEY,dream_id TEXT,kind TEXT,memory_id TEXT,other_id TEXT,because TEXT);
+    CREATE TABLE kept_apart(one_id TEXT,other_id TEXT);
+    """
+priv const OLD_ROWS: str = """
+    PRAGMA user_version=4;
+    INSERT INTO conversations VALUES ('c1','合成對話',1,10),('c2','保留空對話',2,2);
+    INSERT INTO turns(id,conversation_id,position,attempt,device,status,usage,created_at,finished_at)
+    VALUES ('a','c1',0,1,'test','failed',NULL,1,2),
+           ('b','c1',0,2,'test','completed','{"prompt_tokens":1,"output_tokens":4}',3,4),
+           ('c','c1',1,1,'test','awaiting_approval',NULL,5,NULL);
+    INSERT INTO messages VALUES ('u1','c1','a',0,'user','原始問題',1,1),
+        ('r1','c1','b',0,'assistant','重試回答',1,4),('u2','c1','c',1,'user','第二題',1,5);
+    INSERT INTO memories(id,text,created_at,turn_id,replaced_by) VALUES
+        ('m3','合併結果',8,NULL,NULL),('m1','第一筆',5,NULL,'m3'),('m2','第二筆',8,NULL,'m3'),
+        ('m4','另一筆',10,NULL,NULL),('exchange','不該匯入的向量摘要',7,'b',NULL);
+    INSERT INTO knowledge VALUES ('k1','地圖','manual',1);
+    INSERT INTO dreams VALUES ('d',10,9);
+    INSERT INTO dream_changes(id,dream_id,kind,memory_id,other_id,because) VALUES
+        ('x1','d','merged','m3',NULL,''),('x2','d','conflict','m3','m4','互相矛盾');
+    INSERT INTO kept_apart VALUES ('m1','m4');
+    """
+
+priv fn create_old(path: str) -> bool needs { std.sys.Fs } {
+    let db = bsqlite.Database.open_rw(path) ?? return false
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN") ?? return false
+    let _ = db.exec(OLD_SCHEMA) ?? return false
+    let _ = db.exec(OLD_ROWS) ?? return false
+    let _ = db.exec("COMMIT") ?? return false
+    true
+}
+
+test "read-only 0.3.24 conversion keeps retry attribution, knowledge and undo without importing permissions" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("blood-offline-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("offline-copy.sqlite3")?
+        assert create_old(path)
+        let image = std.sys.Fs.read(path)?
+        let assert .Ok(text) = import_024(image.view_of())
+        let data = std.json.decode<Imported>(text)?
+        assert data.history.rooms.len() == 2 && data.history.rooms[1].turns.is_empty()
+        let turns = data.history.rooms[0].turns
+        assert turns.len() == 3 && turns[0].reply_text.is_empty() && turns[1].attempt == 2
+        assert turns[1].user_text == "原始問題" && turns[1].reply_text == "重試回答"
+        assert turns[1].usage.get("output_tokens")?.as_u64() == .Some(4)
+        assert turns[2].status == "cancelled" && turns[2].finished_at == 5
+        assert data.notes.knowledge[0].source == "manual" && data.notes.memories.len() == 2
+        assert data.notes.memories[0].id == "m4" && data.notes.heard == 9
+        assert data.notes.changes[0].others.len() == 2 && data.notes.changes[1].others[0].id == "m4"
+        assert data.notes.apart.len() == 1 && !text.contains("向量摘要") && !text.contains("token_hash")
+        assert !std.sys.Fs.exists(tmp.join(FILE)?)?
+        let dir = tmp.join("blood")?
+        std.sys.Fs.make_dir_all(dir)?
+        assert save(dir, text) && roundtrip(dir, text)
+        assert std.sys.Fs.read(path)? == image
+        assert import_024(image.view_of()[0..100]).is_err()
+        // A stable database accidentally placed under Blood's name is never adopted.
+        let wrong = tmp.join(FILE)?
+        std.sys.Fs.write(wrong, image)?
+        assert read(tmp.path()).is_err() && !save(tmp.path(), BASIC)
+        assert std.sys.Fs.read(wrong)? == image
+    }
+}
+
+test "incomplete rows and future versions do not fall back to stale JSON or permit overwrite" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("blood-limits-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.write_text(tmp.join(V1)?, BASIC)?
+        std.sys.write_text(tmp.join("$FILE-wal")?, "orphan")?
+        assert read(tmp.path()).is_err() && !save(tmp.path(), FULL)
+        assert !std.sys.Fs.exists(tmp.join(FILE)?)?
+        for cmd in ["DELETE FROM blood_memories", "PRAGMA user_version=99"] {
+            let dir = tmp.join(if cmd.starts_with("DELETE") { "incomplete" } else { "future" })?
+            std.sys.Fs.make_dir_all(dir)?
+            assert save(dir, FULL)
+            let path = std.path.join(dir, FILE)
+            {
+                let db = bsqlite.Database.open_rw(path) ?? return assert false
+                defer bsqlite.Database.close(move db)
+                let _ = db.exec(cmd) ?? return assert false
+            }
+            std.sys.write_text(std.path.join(dir, V1), BASIC)?
+            let before = std.sys.Fs.read(path)?
+            assert read(dir).is_err() && !save(dir, BASIC)
+            assert std.sys.Fs.read(path)? == before
+        }
+    }
+}

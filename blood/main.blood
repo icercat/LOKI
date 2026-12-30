@@ -27,6 +27,14 @@ priv fn local(mode: str) -> u8
     }
     defer std.sys.Fs.Lock.release(move guard)
     if mode == "--stdio" { return stdio() }
+    if mode == "import-backup" { return loki.engine.import_backup(dir, std.sys.Env.arg(1) ?? "") }
+    if mode != "--serve" {
+        let .Some(host) = loki.engine.Host.open("") else {
+            std.sys.Stdio.eprintln("無法開啟 Blood 設定或資料庫，已保留原檔。")
+            return 1
+        }
+        return loki.cli.run(mut host, std.os.args())
+    }
     let token = std.sys.Env.var("LOKI_BLOOD_TOKEN") ?? ""
     let port = std.num.parse_u64(std.sys.Env.arg(1) ?? "0") ?? 0
     if port < 1024 || port > 65535 || token.trim().is_empty() || token.len() > 4096 {
@@ -58,7 +66,7 @@ pub fn main() -> u8 {
                 std.sys.Stdio.write_out("Loki Blood ${loki.engine.VERSION} (base 0.3.24)\n") ?? return 1
                 0
             }
-            "--stdio" | "--serve" => local(mode)
+            "--stdio" | "--serve" | "import-backup" | "memory" | "device" | "settings" | "status" | "look" | "--help" | "-h" | "help" => local(mode)
             _ => {
                 std.sys.Stdio.eprintln("Loki Blood   --pet | --quick | --stdio | --serve PORT | --link | --version")
                 2

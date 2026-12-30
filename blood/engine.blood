@@ -1,7 +1,7 @@
 namespace loki.engine
 
 pub const VERSION: str = "0.3.25-blood.2"
-priv const LIMIT: u64 = 16 * 1024 * 1024
+priv const LIMIT: u64 = 64 * 1024 * 1024
 
 @derive(std.Json)
 pub struct Request {
@@ -51,11 +51,8 @@ priv fn Journal.empty() -> Journal {
 
 priv fn read(path: str) -> Option<Journal> needs { std.sys.Fs } {
     if path.is_empty() { return .Some(Journal.empty()) }
-    let exists = std.sys.Fs.exists(path) ?? return .None
-    if !exists { return .Some(Journal.empty()) }
-    let info = std.sys.Fs.lstat(path) ?? return .None
-    if info.kind != .File || info.len > LIMIT { return .None }
-    let text = std.sys.Fs.read_text(path) ?? return .None
+    let .Ok(found) = loki.storage.read(path) else { return .None }
+    let .Some(text) = found else { return .Some(Journal.empty()) }
     let data = std.json.decode<Journal>(text) ?? return .None
     if data.schema != 1 { return .None }
     .Some(move data)
@@ -79,7 +76,7 @@ pub fn Host.open(token: str) -> Option<Host> needs { std.sys.Fs, std.sys.Env } {
     let settings = config()
     if dir.is_empty() || !settings.valid() { return .None }
     std.sys.Fs.make_dir_all(dir) ?? return .None
-    let path = "$dir/blood-history-v1.json"
+    let path = dir.clone()
     let journal = read(path) ?? return .None
     if journal.preferences is .Some(saved) {
         if !saved.valid() { return .None }
@@ -110,8 +107,7 @@ priv fn save(path: str, journal: Journal) -> bool needs { std.sys.Fs } {
     if path.is_empty() { return true }
     let bytes = std.json.encode(journal)
     if bytes.len() > LIMIT { return false }
-    std.sys.Fs.write_atomic(path, bytes) ?? return false
-    true
+    loki.storage.save(path, bytes)
 }
 
 pub fn envelope(id: Option<str>, kind: str, data: str) -> str {
@@ -243,7 +239,7 @@ priv fn note(mut journal: Journal, req: Request, now: u64) -> str {
 pub fn Host.commit(mut host: Host, move next: Journal, answer: str, id: Option<str>) -> str
     needs { std.sys.Fs } {
     if !save(host.path, next) {
-        return problem(id, "storage", "無法儲存資料。請檢查磁碟權限與 16 MiB 測試限制。")
+        return problem(id, "storage", "無法儲存資料。請檢查磁碟權限與 64 MiB 測試限制。")
     }
     host.journal = move next
     answer.clone()

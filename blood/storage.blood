@@ -1,0 +1,573 @@
+namespace loki.storage
+
+// Blood owns only this file in its private profile directory. The previous
+// JSON stays untouched. The SQLite schema version and Journal version are
+// independent: never adopt an arbitrary database with a matching user_version.
+pub const FILE: str = "blood-history.sqlite3"
+priv const V1: str = "blood-history-v1.json"
+priv const LIMIT: u64 = 64 * 1024 * 1024
+priv const MAX_DB: u64 = 128 * 1024 * 1024
+priv const MARK: str = "LOKI/Blood/Journal"
+priv const READ_ERROR: str = "無法讀取 Blood 資料庫，請檢查檔案、版本或使用中的連線。原始資料已保留。"
+
+priv const SCHEMA: str = """
+    CREATE TABLE blood_profile (
+        id INTEGER PRIMARY KEY CHECK(id=1), marker TEXT NOT NULL, body TEXT NOT NULL
+    );
+    CREATE TABLE blood_rooms (
+        seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, body TEXT NOT NULL
+    );
+    CREATE TABLE blood_turns (
+        seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE,
+        room_id TEXT NOT NULL REFERENCES blood_rooms(id), body TEXT NOT NULL
+    );
+    CREATE INDEX blood_turns_by_room ON blood_turns(room_id,seq);
+    CREATE TABLE blood_memories (
+        seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, body TEXT NOT NULL
+    );
+    CREATE TABLE blood_knowledge (
+        seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, body TEXT NOT NULL
+    );
+    PRAGMA user_version=1;
+    """
+
+priv struct Record {
+    priv id: str
+    priv room: str = ""
+    priv body: str
+}
+
+// Objects retain their complete JSON, including future fields. Replace each
+// normalized array by its expected row count so a missing row fails closed.
+priv struct Parts {
+    priv body: str = ""
+    priv rooms: Vec<Record> = []
+    priv turns: Vec<Record> = []
+    priv memories: Vec<Record> = []
+    priv knowledge: Vec<Record> = []
+}
+
+priv fn object(text: str) -> Option<Map<str, std.json.Value>> {
+    (try std.json.decode<Map<str, std.json.Value>>(text)).ok()
+}
+
+priv fn nested(parent: Map<str, std.json.Value>, key: str) -> Option<Map<str, std.json.Value>> {
+    let value = parent.lookup(key) ?? return .None
+    object(value.encode())
+}
+
+priv fn put(mut parent: Map<str, std.json.Value>, key: str, value: Map<str, std.json.Value>) -> bool {
+    let encoded = std.json.Value.parse(std.json.encode(value)) ?? return false
+    parent.insert(key.clone(), encoded)
+    true
+}
+
+priv fn take_rows(mut parent: Map<str, std.json.Value>, key: str) -> Option<Vec<std.json.Value>> {
+    let .Some(value) = parent.lookup(key) else { return .Some([]) }
+    let .List { items } = value else { return .None }
+    parent.insert(key.clone(), std.json.Value.from_u64(items.len()))
+    .Some(Vec { items })
+}
+
+priv fn restore(mut parent: Map<str, std.json.Value>, key: str, move rows: Vec<std.json.Value>) -> bool {
+    let .Some(count) = parent.lookup(key) else { return rows.is_empty() }
+    if count.as_u64() != .Some(rows.len()) { return false }
+    parent.insert(key.clone(), .List { items: rows.items })
+    true
+}
+
+priv fn key_of(value: std.json.Value, key: str) -> Option<str> {
+    let field = value.get(key) ?? return .None
+    let text = field.as_str() ?? return .None
+    if text.is_empty() || text.len() > 256 || text.contains("\u{0}") { return .None }
+    .Some(text)
+}
+
+priv fn notes(rows: Vec<std.json.Value>) -> Option<Vec<Record>> {
+    let out: Vec<Record> = []
+    let seen: Set<str> = Set.new()
+    for item in rows {
+        let id = key_of(item, "id") ?? return .None
+        if !seen.insert(id.clone()) { return .None }
+        out.push(Record { id, body: item.encode() })
+    }
+    .Some(out)
+}
+
+priv fn split_journal(text: str) -> Option<Parts> {
+    if text.is_empty() || text.len() > LIMIT { return .None }
+    let root = object(text) ?? return .None
+    let schema = root.lookup("schema") ?? return .None
+    if schema.as_u64() != .Some(1) { return .None }
+    let history = nested(root, "history") ?? return .None
+    let library = nested(root, "notes") ?? return .None
+    let parts = Parts {}
+    let rooms = take_rows(mut history, "rooms") ?? return .None
+    let conversations: Set<str> = Set.new()
+    let turns: Set<str> = Set.new()
+    for item in rooms {
+        let conversation = item.get("conversation") ?? return .None
+        let id = key_of(conversation, "id") ?? return .None
+        if !conversations.insert(id.clone()) { return .None }
+        let room = object(item.encode()) ?? return .None
+        let messages = take_rows(mut room, "turns") ?? return .None
+        for turn in messages {
+            let key = key_of(turn, "id") ?? return .None
+            if !turns.insert(key.clone()) || key_of(turn, "conversation_id") != .Some(id.clone()) { return .None }
+            parts.turns.push(Record { id: key, room: id.clone(), body: turn.encode() })
+        }
+        parts.rooms.push(Record { id, body: std.json.encode(room) })
+    }
+    let memories = take_rows(mut library, "memories") ?? return .None
+    let knowledge = take_rows(mut library, "knowledge") ?? return .None
+    parts.memories = notes(memories) ?? return .None
+    parts.knowledge = notes(knowledge) ?? return .None
+    if !put(mut root, "history", history) || !put(mut root, "notes", library) { return .None }
+    parts.body = std.json.encode(root)
+    .Some(parts)
+}
+
+priv fn unpack(row: Record) -> Option<std.json.Value> {
+    let item = std.json.Value.parse(row.body) ?? return .None
+    if key_of(item, "id") != .Some(row.id.clone()) { return .None }
+    .Some(item)
+}
+
+priv fn assemble(parts: Parts) -> Option<str> {
+    let root = object(parts.body) ?? return .None
+    let schema = root.lookup("schema") ?? return .None
+    if schema.as_u64() != .Some(1) { return .None }
+    let history = nested(root, "history") ?? return .None
+    let library = nested(root, "notes") ?? return .None
+    let rooms: Vec<std.json.Value> = []
+    let next: u64 = 0
+    for entry in parts.rooms {
+        let room = object(entry.body) ?? return .None
+        let conversation = room.lookup("conversation") ?? return .None
+        if key_of(conversation, "id") != .Some(entry.id.clone()) { return .None }
+        let turns: Vec<std.json.Value> = []
+        while next < parts.turns.len() && parts.turns[next].room == entry.id {
+            let turn = unpack(parts.turns[next]) ?? return .None
+            if key_of(turn, "conversation_id") != .Some(entry.id.clone()) { return .None }
+            turns.push(turn)
+            next += 1
+        }
+        if !restore(mut room, "turns", move turns) { return .None }
+        rooms.push(std.json.Value.parse(std.json.encode(room)) ?? return .None)
+    }
+    if next != parts.turns.len() || !restore(mut history, "rooms", move rooms) { return .None }
+    let facts: Vec<std.json.Value> = []
+    let knowledge: Vec<std.json.Value> = []
+    for fact in parts.memories { facts.push(unpack(fact) ?? return .None) }
+    for entry in parts.knowledge { knowledge.push(unpack(entry) ?? return .None) }
+    if !restore(mut library, "memories", move facts) || !restore(mut library, "knowledge", move knowledge) {
+        return .None
+    }
+    if !put(mut root, "history", history) || !put(mut root, "notes", library) { return .None }
+    let text = std.json.encode(root)
+    if text.len() > LIMIT { return .None }
+    .Some(text)
+}
+
+priv fn sql_text(value: str) -> bsqlite.OwnedVal { .Text(std.bytes.of_str(value)) }
+
+priv fn cell(row: bsqlite.OutRow, index: u64) -> Option<str> {
+    if index >= row.vals.len() { return .None }
+    let .Text(bytes) = row.vals[index] else { return .None }
+    (try std.text.from_utf8(bytes)).ok()
+}
+
+priv fn integer(row: bsqlite.OutRow, index: u64) -> Option<u64> {
+    if index >= row.vals.len() { return .None }
+    let .Int(n) = row.vals[index] else { return .None }
+    if n < 0 { return .None }
+    .Some(n.to_u64())
+}
+
+priv fn version(mut db: bsqlite.Database) -> Option<u64> needs { std.sys.Fs } {
+    let result = db.query("PRAGMA user_version") ?? return .None
+    if result.len() != 1 { return .None }
+    integer(result.rows[0], 0)
+}
+
+priv fn records(mut db: bsqlite.Database, sql: str, mut bytes: u64) -> Option<Vec<Record>> needs { std.sys.Fs } {
+    let result = db.query(sql) ?? return .None
+    let rows: Vec<Record> = []
+    for row in result.rows {
+        if integer(row, 0) != .Some(rows.len() + 1) { return .None }
+        let id = cell(row, 1) ?? return .None
+        let body = cell(row, 2) ?? return .None
+        let room = if row.vals.len() == 4 { cell(row, 3) ?? return .None } else { "" }
+        bytes += body.len()
+        if bytes > LIMIT { return .None }
+        rows.push(Record { id, room, body })
+    }
+    .Some(rows)
+}
+
+priv fn load(mut db: bsqlite.Database) -> Option<str> needs { std.sys.Fs } {
+    if version(mut db) != .Some(1) { return .None }
+    let profile = db.query("SELECT id,marker,body FROM blood_profile") ?? return .None
+    if profile.len() != 1 || integer(profile.rows[0], 0) != .Some(1) ||
+        cell(profile.rows[0], 1) != .Some(MARK) { return .None }
+    let body = cell(profile.rows[0], 2) ?? return .None
+    let bytes = body.len()
+    let rooms = records(mut db, "SELECT seq,id,body FROM blood_rooms ORDER BY seq", mut bytes) ?? return .None
+    let turns = records(mut db, "SELECT seq,id,body,room_id FROM blood_turns ORDER BY seq", mut bytes) ?? return .None
+    let memories = records(mut db, "SELECT seq,id,body FROM blood_memories ORDER BY seq", mut bytes) ?? return .None
+    let knowledge = records(mut db, "SELECT seq,id,body FROM blood_knowledge ORDER BY seq", mut bytes) ?? return .None
+    assemble(Parts { body, rooms, turns, memories, knowledge })
+}
+
+priv fn insert_rows(mut db: bsqlite.Database, sql: str, rows: Vec<Record>) -> bool needs { std.sys.Fs } {
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let params: Vec<bsqlite.OwnedVal> = [.Int((i + 1).to_i64()), sql_text(row.id), sql_text(row.body)]
+        if !row.room.is_empty() { params.push(sql_text(row.room)) }
+        let changed = db.exec_params(sql, params.view_of()) ?? return false
+        if changed != 1 { return false }
+    }
+    true
+}
+
+// Closing an uncommitted bsqlite writer rolls the entire transaction back.
+priv fn publish(path: str, fresh: bool, parts: Parts) -> bool needs { std.sys.Fs } {
+    let db = bsqlite.Database.open_rw(path) ?? return false
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN") ?? return false
+    if fresh {
+        let catalog = db.query("SELECT name FROM sqlite_schema") ?? return false
+        if !catalog.is_empty() || version(mut db) != .Some(0) { return false }
+        let _ = db.exec(SCHEMA) ?? return false
+    } else {
+        // Recheck after taking the writer lock, before any destructive SQL.
+        if load(mut db).is_none() { return false }
+        let _ = db.exec("DELETE FROM blood_turns; DELETE FROM blood_rooms; DELETE FROM blood_memories; DELETE FROM blood_knowledge; DELETE FROM blood_profile;") ?? return false
+    }
+    let params: Vec<bsqlite.OwnedVal> = [sql_text(MARK), sql_text(parts.body)]
+    let _ = db.exec_params("INSERT INTO blood_profile VALUES (1,?,?)", params.view_of()) ?? return false
+    if !insert_rows(mut db, "INSERT INTO blood_rooms VALUES (?,?,?)", parts.rooms) ||
+        !insert_rows(mut db, "INSERT INTO blood_turns(seq,id,body,room_id) VALUES (?,?,?,?)", parts.turns) ||
+        !insert_rows(mut db, "INSERT INTO blood_memories VALUES (?,?,?)", parts.memories) ||
+        !insert_rows(mut db, "INSERT INTO blood_knowledge VALUES (?,?,?)", parts.knowledge) { return false }
+    let _ = db.exec("COMMIT") ?? return false
+    true
+}
+
+priv fn load_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    let info = std.sys.Fs.lstat(path) ?? return .None
+    if info.kind != .File || info.nlink != 1 || info.len == 0 || info.len > MAX_DB { return .None }
+    let db = bsqlite.Database.open(path) ?? return .None
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN") ?? return .None
+    let text = load(mut db) ?? return .None
+    let _ = db.exec("COMMIT") ?? return .None
+    .Some(text)
+}
+
+priv fn v1(dir: str) -> Result<Option<str>, str> needs { std.sys.Fs } {
+    let path = std.path.join(dir, V1)
+    let exists = std.sys.Fs.exists(path) ?? return .Err(READ_ERROR)
+    if !exists { return .Ok(.None) }
+    let error = "無法讀取 Blood 舊版紀錄，已保留原檔。"
+    let info = std.sys.Fs.lstat(path) ?? return .Err(error)
+    if info.kind != .File || info.len > LIMIT { return .Err(error) }
+    let text = std.sys.Fs.read_text(path) ?? return .Err(error)
+    if split_journal(text).is_none() { return .Err(error) }
+    .Ok(.Some(text))
+}
+
+priv fn valid_folder(dir: str) -> bool needs { std.sys.Fs } {
+    if dir.is_empty() { return false }
+    let info = std.sys.Fs.lstat(dir) ?? return false
+    info.kind == .Dir
+}
+
+// An interrupted move can leave a journal without its main database. Such
+// a directory is not a fresh profile, even when an older JSON still exists.
+priv fn orphaned(path: str) -> bool needs { std.sys.Fs } {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        if std.sys.Fs.exists("$path$suffix") ?? true { return true }
+    }
+    false
+}
+
+/// The host owns the private Blood directory and its single-instance lock.
+/// A valid v1 JSON is read in place until the first successful SQLite save.
+/// Never substitute stale JSON for a damaged or newer SQLite file.
+pub fn read(dir: str) -> Result<Option<str>, str> needs { std.sys.Fs } {
+    if !valid_folder(dir) { return .Err(READ_ERROR) }
+    let path = std.path.join(dir, FILE)
+    let exists = std.sys.Fs.exists(path) ?? return .Err(READ_ERROR)
+    if !exists {
+        if orphaned(path) { return .Err(READ_ERROR) }
+        return v1(dir)
+    }
+    let text = load_file(path) ?? return .Err(READ_ERROR)
+    .Ok(.Some(text))
+}
+
+/// Bind values, including IDs, as data only. Do not open an unrecognized
+/// existing file for writing, even if it is itself a valid SQLite database.
+pub fn save(dir: str, text: str) -> bool needs { std.sys.Fs } {
+    if !valid_folder(dir) { return false }
+    let parts = split_journal(text) ?? return false
+    let path = std.path.join(dir, FILE)
+    let exists = std.sys.Fs.exists(path) ?? return false
+    if exists {
+        if load_file(path).is_none() { return false }
+    } else if orphaned(path) || v1(dir).is_err() {
+        return false
+    }
+    publish(path, !exists, parts)
+}
+
+// Explicit, offline v0.3.24 conversion. These DTOs deliberately contain no
+// device authorizations, tool traces, embedding vectors or live permissions.
+@derive(std.Json)
+priv struct Conversation {
+    priv id: str
+    priv title: str
+    priv created_at: u64
+    priv updated_at: u64
+}
+
+@derive(std.Json)
+priv struct Turn {
+    priv id: str
+    priv conversation_id: str
+    priv position: u64
+    priv attempt: u64
+    priv status: str
+    priv user_text: str
+    priv reply_text: str
+    priv device: str
+    priv error: std.json.Value
+    priv usage: std.json.Value
+    priv created_at: u64
+    priv finished_at: u64
+}
+
+@derive(std.Json)
+priv struct Room {
+    priv conversation: Conversation
+    priv turns: Vec<Turn> = []
+}
+
+@derive(std.Json)
+priv struct History {
+    priv serial: u64 = 0
+    priv rooms: Vec<Room> = []
+}
+
+@derive(std.Json)
+priv struct Entry {
+    priv id: str
+    priv text: str
+    @std.Json(omit_empty)
+    priv source: str = ""
+    priv created_at: u64
+}
+
+@derive(std.Json)
+priv struct Change {
+    priv id: str
+    priv kind: str
+    priv at: u64
+    priv memory: Entry
+    priv others: Vec<Entry>
+    priv because: str
+}
+
+@derive(std.Json)
+priv struct Library {
+    priv serial: u64 = 0
+    priv memories: Vec<Entry> = []
+    priv knowledge: Vec<Entry> = []
+    priv changes: Vec<Change> = []
+    priv apart: Vec<Vec<str>> = []
+    priv heard: u64 = 0
+}
+
+@derive(std.Json)
+priv struct Imported {
+    priv schema: u64 = 1
+    priv history: History
+    priv notes: Library
+}
+
+// User text belongs to the first attempt at a position. Assistant responses
+// belong to a specific attempt. Never resume an interrupted approval or tool.
+priv const OLD_TURNS: str = """
+    SELECT t.id,t.conversation_id,t.position,t.attempt,t.status,u.content,
+           coalesce(a.content,''),t.device,coalesce(t.error,'null'),coalesce(t.usage,'null'),
+           t.created_at,coalesce(t.finished_at,t.created_at)
+    FROM turns t
+    LEFT JOIN messages u ON u.conversation_id=t.conversation_id
+        AND u.position=t.position AND u.role='user'
+    LEFT JOIN messages a ON a.turn_id=t.id AND a.role='assistant'
+    ORDER BY t.conversation_id,t.position,t.attempt
+    """
+
+priv fn old_turn(row: bsqlite.OutRow) -> Option<Turn> {
+    let state = cell(row, 4) ?? return .None
+    let status = match state {
+        "completed" | "failed" | "cancelled" => state.clone()
+        "queued" | "building_context" | "calling_model" | "streaming" | "awaiting_approval"
+        | "reviewing" | "running_tool" => "cancelled"
+        _ => return .None
+    }
+    let error = std.json.Value.parse(cell(row, 8) ?? return .None) ?? return .None
+    let usage = std.json.Value.parse(cell(row, 9) ?? return .None) ?? return .None
+    if !error.is_object() && error != .Null { return .None }
+    if !usage.is_object() && usage != .Null { return .None }
+    .Some(Turn {
+        id: cell(row, 0) ?? return .None
+        conversation_id: cell(row, 1) ?? return .None
+        position: integer(row, 2) ?? return .None
+        attempt: integer(row, 3) ?? return .None
+        status
+        user_text: cell(row, 5) ?? return .None
+        reply_text: cell(row, 6) ?? return .None
+        device: cell(row, 7) ?? return .None
+        error
+        usage
+        created_at: integer(row, 10) ?? return .None
+        finished_at: integer(row, 11) ?? return .None
+    })
+}
+
+priv fn old_history(mut db: bsqlite.Database) -> Option<History> needs { std.sys.Fs } {
+    let rooms = db.query("SELECT id,title,created_at,updated_at FROM conversations ORDER BY id") ?? return .None
+    let turns = db.query(OLD_TURNS) ?? return .None
+    let history = History { serial: rooms.len() }
+    let next: u64 = 0
+    for row in rooms.rows {
+        let conversation = Conversation {
+            id: cell(row, 0) ?? return .None
+            title: cell(row, 1) ?? return .None
+            created_at: integer(row, 2) ?? return .None
+            updated_at: integer(row, 3) ?? return .None
+        }
+        for prefix in ["blood-", "remarks-"] {
+            if (try conversation.id.strip_prefix(prefix)) is .Ok(number) {
+                history.serial = std.num.max(history.serial, std.num.parse_u64(number) ?? 0)
+            }
+        }
+        if history.serial == std.u64.MAX { return .None }
+        let room = Room { conversation }
+        while next < turns.len() {
+            let raw = turns.rows[next]
+            let parent = cell(raw, 1) ?? return .None
+            if parent != room.conversation.id { break }
+            room.turns.push(old_turn(raw) ?? return .None)
+            next += 1
+        }
+        history.rooms.push(room)
+    }
+    if next != turns.len() { return .None }
+    .Some(history)
+}
+
+priv fn old_entry(row: bsqlite.OutRow, knowledge: bool) -> Option<Entry> {
+    .Some(Entry {
+        id: cell(row, 0) ?? return .None
+        text: cell(row, 1) ?? return .None
+        created_at: integer(row, 2) ?? return .None
+        source: if knowledge { cell(row, 3) ?? return .None } else { "" }
+    })
+}
+
+priv fn advance_serial(mut library: Library, id: str) -> bool {
+    if id.len() == 17 && id.starts_with("n") {
+        let n = std.num.parse_u64_radix(id[1..], 16) ?? 0
+        library.serial = std.num.max(library.serial, n)
+    }
+    library.serial != std.u64.MAX
+}
+
+priv const OLD_CHANGES: str = """
+    SELECT c.id,c.kind,d.created_at,c.memory_id,coalesce(c.other_id,''),c.because
+    FROM dream_changes c JOIN dreams d ON d.id=c.dream_id
+    ORDER BY d.created_at,c.rowid
+    """
+
+priv fn old_notes(mut db: bsqlite.Database) -> Option<Library> needs { std.sys.Fs } {
+    let facts = db.query("SELECT id,text,created_at,coalesce(replaced_by,'') FROM memories WHERE turn_id IS NULL ORDER BY created_at,id") ?? return .None
+    let references = db.query("SELECT id,text,created_at,source FROM knowledge ORDER BY created_at,id") ?? return .None
+    let changes = db.query(OLD_CHANGES) ?? return .None
+    let separated = db.query("SELECT one_id,other_id FROM kept_apart ORDER BY one_id,other_id") ?? return .None
+    let recent = db.query("SELECT heard_until FROM dreams ORDER BY created_at DESC,id DESC LIMIT 1") ?? return .None
+    let result = Library { serial: facts.len() + references.len() + changes.len() }
+    if !recent.is_empty() { result.heard = integer(recent.rows[0], 0) ?? return .None }
+    let by_id: Map<str, Entry> = Map.new()
+    let merged: Map<str, Vec<Entry>> = Map.new()
+    for row in facts.rows {
+        let item = old_entry(row, false) ?? return .None
+        if !advance_serial(mut result, item.id) { return .None }
+        by_id.insert(item.id.clone(), item.clone())
+        let successor = cell(row, 3) ?? return .None
+        if successor.is_empty() {
+            result.memories.push(item)
+        } else {
+            let originals = merged.remove(successor) ?? []
+            originals.push(item)
+            merged.insert(successor, originals)
+        }
+    }
+    result.memories.reverse()
+    for row in references.rows {
+        let item = old_entry(row, true) ?? return .None
+        if !advance_serial(mut result, item.id) { return .None }
+        result.knowledge.push(item)
+    }
+    for row in changes.rows {
+        let id = cell(row, 0) ?? return .None
+        if !advance_serial(mut result, id) { return .None }
+        let kind = cell(row, 1) ?? return .None
+        let key = cell(row, 3) ?? return .None
+        let memory = by_id.lookup(key) ?? return .None
+        let others: Vec<Entry> = []
+        match kind {
+            "added" => {}
+            "merged" => {
+                others = merged.remove(key) ?? return .None
+                if others.len() < 2 { return .None }
+            }
+            "conflict" => {
+                let other = cell(row, 4) ?? return .None
+                others.push(by_id.lookup(other) ?? return .None)
+            }
+            _ => return .None
+        }
+        result.changes.push(Change {
+            id, kind, at: integer(row, 2) ?? return .None, memory, others,
+            because: cell(row, 5) ?? return .None
+        })
+    }
+    if merged.len() != 0 { return .None }
+    for row in separated.rows {
+        let one = cell(row, 0) ?? return .None
+        let other = cell(row, 1) ?? return .None
+        if !by_id.contains(one) || !by_id.contains(other) { return .None }
+        result.apart.push([one, other])
+    }
+    .Some(result)
+}
+
+/// Explicit conversion of a complete, checkpointed SQLite backup image.
+/// No input path and no destination: callers can preview and validate the
+/// resulting Journal before deciding whether to save it in a new Blood folder.
+pub fn import_024(image: [u8]) -> Result<str, str> needs { std.sys.Fs } {
+    let invalid = "請提供已完整合併 WAL 的 LOKI 0.3.24 SQLite 離線備份。"
+    if image.len() < 512 || image.len() > MAX_DB { return .Err(invalid) }
+    let db = bsqlite.Database.open_memory(image, .Reader) ?? return .Err(invalid)
+    defer bsqlite.Database.close(move db)
+    if version(mut db) != .Some(4) { return .Err(invalid) }
+    let history = old_history(mut db) ?? return .Err(invalid)
+    let library = old_notes(mut db) ?? return .Err(invalid)
+    let text = std.json.encode(Imported { history, notes: library })
+    if text.len() > LIMIT { return .Err("轉換後的紀錄超過 Blood 的 16 MiB 上限。") }
+    if split_journal(text).is_none() { return .Err(invalid) }
+    .Ok(text)
+}

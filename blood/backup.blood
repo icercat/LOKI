@@ -1,0 +1,28 @@
+namespace loki.engine
+
+// Only a user-named, closed, standalone backup may enter a new profile.
+// No path from model output, websocket traffic, or other configuration.
+pub fn import_backup(dir: str, file: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if file.is_empty() || (std.sys.Fs.exists(std.path.join(dir, loki.storage.FILE)) ?? true) ||
+        (std.sys.Fs.exists(std.path.join(dir, "blood-history-v1.json")) ?? true) {
+        std.sys.Stdio.eprintln("請指定離線 SQLite 備份和全新的 Blood 資料夾，不能覆蓋現有資料。")
+        return 2
+    }
+    for suffix in ["-wal", "-journal", "-shm"] {
+        if std.sys.Fs.exists("$file$suffix") ?? true {
+            std.sys.Stdio.eprintln("請先匯出完整且未使用中的資料庫備份。")
+            return 2
+        }
+    }
+    let info = std.sys.Fs.lstat(file) ?? return 1
+    if info.kind != .File || info.len > 128 * 1024 * 1024 { return 2 }
+    let bytes = std.sys.Fs.read(file) ?? return 1
+    let .Ok(text) = loki.storage.import_024(bytes) else {
+        std.sys.Stdio.eprintln("無法確認這是完整的 0.3.24 SQLite 備份。")
+        return 1
+    }
+    let data = std.json.decode<Journal>(text) ?? return 1
+    if data.schema != 1 || !save(dir, data) { return 1 }
+    std.sys.Stdio.write_out("已匯入 ${data.history.list().len()} 段對話，未帶入配對權杖或主機權限。\n") ?? return 1
+    0
+}

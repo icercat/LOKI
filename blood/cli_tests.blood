@@ -1,0 +1,167 @@
+namespace loki.cli
+
+// Every filesystem and host is scoped to one in-memory test. No real model or
+// operating-system randomness is available, even to the device.add branch.
+test "CLI status returns welcome and versions from the v1 host" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Clock.Fixed,
+        std.sys.Stdio.Capture, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let assert .Some(host) = loki.engine.Host.open("")
+        assert run(mut host, ["status"]) == 0
+        let raw = std.sys.Stdio.Capture.stdout_text()?
+        let hello = std.json.Cursor.new(raw)
+        assert hello.field("device_name")?.as_str()? == "Loki CLI"
+        assert hello.field("owner")?.as_bool()?
+        assert !raw.contains("token")
+        let assert .Some(reopen) = loki.engine.Host.open("")
+        let assert .Ok(body) = execute(mut reopen, ["status", "--versions"])
+        assert std.json.Cursor.new(body).field("server")?.as_str()? == loki.engine.VERSION
+        assert std.json.Cursor.new(body).field("client")?.as_str()? == loki.engine.VERSION
+        assert http.ClientStubCtrl.requests().is_empty()
+    }
+}
+
+test "CLI previews locally in either argument order and round trips imports through memory.list" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Clock.Fixed,
+        http.Client.Stub(http.ClientStubConfig.empty()) } {
+        std.sys.write_text("facts.TXT", "\u{feff}　藍色　\r\n秋天\n藍色\n")?
+        let assert .Some(host) = loki.engine.Host.open("")
+        let assert .Ok(before) = execute(mut host, ["memory", "import", "facts.TXT", "--dry-run"])
+        let assert .Ok(after) = execute(mut host, ["memory", "import", "--dry-run", "facts.TXT"])
+        assert before == after && before == r#"{"dry_run":true,"count":2,"items":["藍色","秋天"]}"#
+        let assert .Ok(empty) = execute(mut host, ["memory", "list"])
+        assert empty == r#"{"items":[],"source":"lexical"}"#
+        let assert .Some(writer) = loki.engine.Host.open("")
+        let assert .Ok(receipt) = execute(mut writer, ["memory", "import", "facts.TXT"])
+        assert receipt == r#"{"added":2,"skipped":0}"#
+        let assert .Some(again) = loki.engine.Host.open("")
+        let assert .Ok(second) = execute(mut again, ["memory", "import", "facts.TXT"])
+        assert second == r#"{"added":0,"skipped":2}"#
+        let assert .Some(reader) = loki.engine.Host.open("")
+        let assert .Ok(list) = execute(mut reader, ["memory", "list"])
+        assert list.contains("藍色") && list.contains("秋天") && !list.contains("changes")
+        assert http.ClientStubCtrl.requests().is_empty()
+    }
+}
+
+test "CLI reads Markdown paragraphs, bullets, fenced code exclusions and exported JSON" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("notes.md", "# 標題\r\n第一段\n第二行\nhttps://example.invalid/\n- 抽卡\n- 抽卡\n```rs\ncode\n```\n~~~\nexample\n~~~\n## 資料來源\n- 引用")?
+        let assert .Ok(md) = notes("notes.md")
+        assert std.json.encode(md) == r#"["第一段 第二行","抽卡"]"#
+        for sample in [r#"["雨天",{"text":"雪天"}]"#, r#"{"items":[{"text":" 雨天 ","id":"a"},"雪天"]}"#,
+            r#"{"memories":["雨天","雪天","雨天"]}"#] {
+            std.sys.write_text("notes.json", sample)?
+            let assert .Ok(facts) = notes("notes.json")
+            assert std.json.encode(facts) == r#"["雨天","雪天"]"#
+        }
+        for sample in [r#"["a",{}]"#, r#"["   "]"#, r#"["a"]true"#, r#"{"items":[null]}"#, "[]"] {
+            std.sys.write_text("bad.json", sample)?
+            assert notes("bad.json").is_err()
+        }
+    }
+}
+
+test "CLI rejects oversized, invalid or missing inputs without repeating private text" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Clock.Fixed,
+        std.sys.Stdio.Capture, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let assert .Some(host) = loki.engine.Host.open("")
+        std.sys.write_text("secret.txt", "synthetic-private-text\u{0}")?
+        assert run(mut host, ["memory", "import", "secret.txt"]) == 1
+        assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+        let error = std.sys.Stdio.Capture.stderr_text()?
+        assert !error.is_empty() && !error.contains("synthetic-private-text") && !error.contains("secret.txt")
+        std.sys.write_text("x.txt", "字".repeat(500))?
+        assert notes("x.txt").is_ok()
+        std.sys.write_text("x.txt", "字".repeat(501))?
+        assert notes("x.txt").is_err()
+        let many = ""
+        for i in 0..101 { many.push("$i\n") }
+        std.sys.write_text("x.txt", many)?
+        assert notes("x.txt").is_err()
+        std.sys.write_text("x.txt", " ".repeat(1048576))?
+        assert read_file("x.txt", 1048576).is_ok()
+        assert read_file("x.txt", 1048575).is_err()
+        assert notes("missing.txt").is_err()
+        assert notes("x.exe").is_err()
+        assert execute(mut host, ["memory", "import", "--dry-run"]).is_err()
+        assert execute(mut host, ["device", "add", "--token", "hidden"]).is_err()
+        assert http.ClientStubCtrl.requests().is_empty()
+    }
+}
+
+test "CLI device management persists across sessions without printing test credentials" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Clock.Fixed,
+        std.sys.Stdio.Capture, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let assert .Some(host) = loki.engine.Host.open("")
+        let paired = execute(mut host, ["device", "add", "測試裝置"]).ok() ?? ""
+        let id = std.json.Cursor.new(paired).field("id")?.as_str()?
+        assert !id.is_empty()
+        let assert .Some(reader) = loki.engine.Host.open("")
+        let assert .Ok(body) = execute(mut reader, ["device", "list"])
+        assert body.contains("測試裝置") && !body.contains("token") && !body.contains("loki_")
+        let assert .Some(manager) = loki.engine.Host.open("")
+        assert execute(mut manager, ["device", "admin", id.clone()]).is_ok()
+        let assert .Some(clear) = loki.engine.Host.open("")
+        assert execute(mut clear, ["device", "clear-admin"]).is_ok()
+        let assert .Some(revoke) = loki.engine.Host.open("")
+        assert execute(mut revoke, ["device", "revoke", id.clone()]).is_ok()
+        let assert .Some(missing) = loki.engine.Host.open("")
+        assert execute(mut missing, ["device", "admin", id.clone()]).is_err()
+        let assert .Some(last) = loki.engine.Host.open("")
+        let assert .Ok(empty) = execute(mut last, ["device", "list"])
+        assert empty == r#"{"items":[]}"#
+        assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+        assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+    }
+}
+
+test "CLI round trips personality and context, preserving the current model and port" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.sys.Clock.Fixed,
+        http.Client.Stub(http.ClientStubConfig.empty()) } {
+        std.sys.Env.Test.set("LOKI_BLOOD_MODEL", "mock-only")
+        std.sys.write_text("persona.txt", "用「繁體中文」回答。\n保持簡短。")?
+        let assert .Some(p) = loki.engine.Host.open("")
+        assert execute(mut p, ["settings", "personality", "--file", "persona.txt"]).is_ok()
+        let assert .Some(c) = loki.engine.Host.open("")
+        assert execute(mut c, ["settings", "context", "16384", "1024"]).is_ok()
+        let assert .Some(r) = loki.engine.Host.open("")
+        let assert .Ok(raw) = execute(mut r, ["settings", "context"])
+        let cfg = std.json.decode<Model>(raw)?
+        assert cfg.port == 11434 && cfg.model == "mock-only"
+        assert cfg.max_output == 1024 && cfg.context_tokens == 16384
+        let assert .Some(q) = loki.engine.Host.open("")
+        let assert .Ok(text) = execute(mut q, ["settings", "personality"])
+        assert text.contains("保持簡短")
+        let assert .Some(bad) = loki.engine.Host.open("")
+        assert execute(mut bad, ["settings", "context", "1024", "9999"]).is_err()
+    }
+}
+
+test "CLI warns of environment overrides without echoing the saved or overriding text" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.sys.Clock.Fixed,
+        std.sys.Stdio.Capture, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        std.sys.Env.Test.set("LOKI_BLOOD_PERSONA", "synthetic-override")
+        let assert .Some(host) = loki.engine.Host.open("")
+        assert run(mut host, ["settings", "personality", "synthetic-new"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.trim() == OK
+        let warning = std.sys.Stdio.Capture.stderr_text()?
+        assert warning.contains("環境變數") && !warning.contains("synthetic")
+    }
+}
+
+test "CLI look sends only the chosen JPEG to the mock model" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.sys.Clock.Fixed,
+        http.Client.Stub(http.ClientStubConfig.empty()) } {
+        std.sys.Env.Test.set("LOKI_BLOOD_MODEL", "mock-only")
+        std.sys.write_text("bad.jpg", "invalid")?
+        let assert .Some(bad) = loki.engine.Host.open("")
+        assert execute(mut bad, ["look", "bad.jpg"]).is_err()
+        assert http.ClientStubCtrl.requests().is_empty()
+        let jpeg: Vec<u8> = [255, 216, 255, 217]
+        std.sys.Fs.write("synthetic.jpg", jpeg)?
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200, r#"{"choices":[{"message":{"content":"地圖"}}]}"#)
+        let assert .Some(host) = loki.engine.Host.open("")
+        let assert .Ok(response) = execute(mut host, ["look", "synthetic.jpg"])
+        assert response.contains("地圖") && http.ClientStubCtrl.requests().len() == 1
+    }
+}
