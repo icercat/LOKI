@@ -1,0 +1,44 @@
+namespace loki.engine
+
+priv fn test_host(token: str) -> Host {
+    Host {
+        token: token.clone(), path: "",
+        journal: Journal { schema: 1, history: loki.history.History.new(), notes: loki.notes.Library.new() },
+        settings: loki.context.Settings { model: "test" },
+        attention: loki.attention.Attention.new()
+    }
+}
+
+test "unauthenticated frames and unknown actions do not call the model" {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let h = test_host("pair")
+        let create = r#"{"v":1,"type":"conversation.create"}"#
+        assert h.handle(create).contains("unauthorized")
+        assert h.handle("not JSON").contains("bad_message")
+        assert h.handle(r#"{"v":1,"type":"hello","data":{"device_name":"a","token":"wrong"}}"#).contains("unauthorized")
+        let hello = h.handle(r#"{"v":1,"type":"hello","data":{"device_name":"a","token":"pair"}}"#)
+        assert hello.contains("welcome") && !hello.contains("pair")
+        assert !h.select("new")
+        assert h.handle(r#"{"v":1,"type":"turn.approve"}"#).contains("unsupported")
+        assert h.handle(r#"{"v":1,"type":"settings.form","data":{"action":"memory_import","value":["a"]}}"#).contains("forbidden")
+        assert h.handle(create).contains("conversation.changed")
+        assert http.ClientStubCtrl.requests().len() == 0
+    }
+}
+
+test "same id never replays the model and cannot silently replace another turn" {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200,
+            r#"{"choices":[{"message":{"content":"收到🦊"},"finish_reason":"stop"}]}"#)
+        let h = test_host("")
+        assert h.handle(r#"{"v":1,"type":"hello","data":{"device_name":"ICE","token":""}}"#).contains("welcome")
+        assert h.handle(r#"{"v":1,"type":"conversation.create"}"#).contains("blood-1")
+        let request = r#"{"v":1,"request_id":"一","type":"turn.start","data":{"conversation_id":"blood-1","turn_id":"t","text":"嗨"}}"#
+        let reply = h.handle(request)
+        assert reply.contains("收到🦊")
+        assert h.handle(request) == reply
+        assert h.handle(request.replace("嗨", "別的內容")).contains("conflict")
+        assert http.ClientStubCtrl.requests().len() == 1
+        assert h.handle(r#"{"v":1,"type":"conversation.open","data":{"id":"blood-1"}}"#).contains("收到🦊")
+    }
+}

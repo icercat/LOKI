@@ -1,0 +1,265 @@
+namespace loki.engine
+
+pub const VERSION: str = "0.3.25-blood.1"
+priv const LIMIT: u64 = 16 * 1024 * 1024
+
+@derive(std.Json)
+pub struct Request {
+    pub v: u64
+    @std.Json(rename: "type") pub kind: str
+    pub request_id: Option<str> = .None
+    pub data: std.json.Value = .Null
+}
+
+@derive(std.Json)
+priv struct Journal {
+    schema: u64
+    history: loki.history.History
+    notes: loki.notes.Library
+}
+
+pub struct Host {
+    priv token: str
+    priv device: str = ""
+    priv path: str
+    priv journal: Journal
+    priv settings: loki.context.Settings
+    priv attention: loki.attention.Attention
+}
+
+pub fn folder() -> str needs { std.sys.Env } {
+    std.sys.Env.var("LOKI_BLOOD_HOME") ?? "profiles/blood"
+}
+
+priv fn Journal.empty() -> Journal {
+    Journal { schema: 1, history: loki.history.History.new(), notes: loki.notes.Library.new() }
+}
+
+priv fn read(path: str) -> Option<Journal> needs { std.sys.Fs } {
+    if path.is_empty() { return .Some(Journal.empty()) }
+    let exists = std.sys.Fs.exists(path) ?? return .None
+    if !exists { return .Some(Journal.empty()) }
+    let info = std.sys.Fs.lstat(path) ?? return .None
+    if info.kind != .File || info.len > LIMIT { return .None }
+    let text = std.sys.Fs.read_text(path) ?? return .None
+    let data = std.json.decode<Journal>(text) ?? return .None
+    if data.schema != 1 { return .None }
+    .Some(move data)
+}
+
+priv fn config() -> loki.context.Settings needs { std.sys.Env } {
+    let result = loki.context.Settings {
+        model: std.sys.Env.var("LOKI_BLOOD_MODEL") ?? ""
+        port: std.num.parse_u64(std.sys.Env.var("LOKI_BLOOD_PORT") ?? "11434") ?? 0
+        max_output: std.num.parse_u64(std.sys.Env.var("LOKI_BLOOD_OUTPUT") ?? "2048") ?? 0
+        context_tokens: std.num.parse_u64(std.sys.Env.var("LOKI_BLOOD_CONTEXT") ?? "32768") ?? 0
+    }
+    if std.sys.Env.var("LOKI_BLOOD_PERSONA") is .Some(persona) {
+        result.persona = move persona
+    }
+    result
+}
+
+pub fn Host.open(token: str) -> Option<Host> needs { std.sys.Fs, std.sys.Env } {
+    let dir = folder()
+    let settings = config()
+    if dir.is_empty() || !settings.valid() { return .None }
+    std.sys.Fs.make_dir_all(dir) ?? return .None
+    let path = "$dir/blood-history-v1.json"
+    let journal = read(path) ?? return .None
+    .Some(Host {
+        token: token.clone(), path: move path, journal: move journal, settings: move settings,
+        attention: loki.attention.Attention.new()
+    })
+}
+
+pub fn Host.model(host: Host) -> str { host.settings.model.clone() }
+
+// The desktop may select an advertised model. A paired peer never changes
+// the provider, model, permissions or the location of the host's journal.
+pub fn Host.select(mut host: Host, name: str) -> bool {
+    if !host.token.is_empty() || name.trim().is_empty() || name.len() > 256 { return false }
+    host.settings.model = name.clone()
+    true
+}
+
+priv fn save(path: str, journal: Journal) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return true }
+    let bytes = std.json.encode(journal)
+    if bytes.len() > LIMIT { return false }
+    std.sys.Fs.write_atomic(path, bytes) ?? return false
+    true
+}
+
+pub fn envelope(id: Option<str>, kind: str, data: str) -> str {
+    let key = if id is .Some(s) { ",\"request_id\":${std.json.encode(s)}" } else { "" }
+    let body = if data.is_empty() { "" } else { ",\"data\":$data" }
+    "{\"v\":1$key,\"type\":${std.json.encode(kind)}$body}"
+}
+
+priv fn problem(id: Option<str>, code: str, message: str) -> str {
+    envelope(id, "error", "{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}")
+}
+
+priv fn invalid(id: Option<str>) -> str {
+    problem(id, "bad_message", "要求的格式或內容不正確")
+}
+
+pub fn field(value: std.json.Value, key: str) -> str {
+    let item = value.get(key) ?? return ""
+    item.as_str() ?? ""
+}
+
+priv fn turn_reply(id: Option<str>, turn: loki.history.Turn) -> str {
+    envelope(id, "turn.status", "{\"turn\":${std.json.encode(turn)}}")
+}
+
+pub fn clock_ms() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns <= 0 { 0 } else { ns.to_u64() / 1000000 }
+}
+
+priv fn chat(mut journal: Journal, settings: loki.context.Settings, device: str, req: Request, now: u64) -> str
+    needs { http.Client, std.sys.Clock } {
+    let id = field(req.data, "turn_id")
+    let room_id = field(req.data, "conversation_id")
+    let text = field(req.data, "text").trim()
+    if id.is_empty() || id.len() > 100 || text.is_empty() || text.len() > 65536 { return invalid(req.request_id) }
+    if journal.history.turn(id) is .Some(prior) {
+        if prior.conversation_id != room_id || prior.user_text != text {
+            return problem(req.request_id, "conflict", "重複使用的訊息識別碼")
+        }
+        return turn_reply(req.request_id, prior)
+    }
+    let .Some(room) = journal.history.room(room_id) else {
+        return problem(req.request_id, "not_found", "找不到對話")
+    }
+    let position = room.turns.len()
+    let refs = journal.notes.recall(text)
+    let result: Result<str, str> = if settings.model.is_empty() {
+        .Err("請在本機啟動相容的模型服務並選擇模型")
+    } else if loki.context.build(settings, room, text, refs) is .Some(messages) {
+        loki.model.complete(settings.port, settings.model, messages, settings.max_output)
+    } else {
+        .Err("訊息過長，請縮短內容或增加上下文")
+    }
+    let turn = loki.history.Turn {
+        id: move id, conversation_id: move room_id, position, device: device.clone(),
+        user_text: move text, created_at: now, finished_at: clock_ms(),
+        status: "completed", reply_text: ""
+    }
+    match move result {
+        .Ok(answer) => turn.reply_text = move answer
+        .Err(reason) => {
+            turn.status = "failed"
+            turn.error = .Some(loki.history.Problem {
+                kind: "invalid_response", stage: "model", detail: move reason
+            })
+        }
+    }
+    let response = turn_reply(req.request_id, turn)
+    if !journal.history.append(move turn) { return invalid(req.request_id) }
+    response
+}
+
+priv fn note(mut journal: Journal, req: Request, now: u64) -> str {
+    let form = req.kind == "settings.form"
+    let action = if form { field(req.data, "action") } else { req.kind.clone() }
+    let value = if form {
+        (req.data.get("value") ?? return invalid(req.request_id)).encode()
+    } else {
+        req.data.encode()
+    }
+    let .Some(data) = journal.notes.apply(action, value, now) else {
+        return invalid(req.request_id)
+    }
+    if form { return envelope(req.request_id, "settings.form", "{\"value\":$data}") }
+    if action == "memory.remove" { return envelope(req.request_id, "ok", "") }
+    envelope(req.request_id, "memory.list", data)
+}
+
+priv fn Host.commit(mut host: Host, move next: Journal, answer: str, id: Option<str>) -> str
+    needs { std.sys.Fs } {
+    if !save(host.path, next) {
+        return problem(id, "storage", "無法儲存資料。請檢查磁碟權限與 16 MiB 測試限制。")
+    }
+    host.journal = move next
+    answer.clone()
+}
+
+priv fn Host.greet(mut host: Host, req: Request) -> str {
+    let supplied = req.data.get("token") ?? return invalid(req.request_id)
+    let device = field(req.data, "device_name").trim()
+    if supplied.as_str() != .Some(host.token.clone()) || device.is_empty() || device.len() > 256 {
+        return problem(req.request_id, "unauthorized", "無法配對這台裝置")
+    }
+    host.device = move device
+    let owner = host.token.is_empty()
+    envelope(req.request_id, "welcome",
+        "{\"host_name\":\"Loki Blood\",\"device_name\":${std.json.encode(host.device)},\"owner\":$owner,\"can_configure\":$owner}")
+}
+
+pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    if frame.len() > 262144 { return invalid(.None) }
+    let req = std.json.decode<Request>(frame) ?? return invalid(.None)
+    let id = req.request_id.clone()
+    if req.v != 1 { return problem(id, "version", "僅支援 Loki v1 協定") }
+    if host.device.is_empty() {
+        if req.kind != "hello" { return problem(id, "unauthorized", "請先配對") }
+        return host.greet(req)
+    }
+    let now = clock_ms()
+    match req.kind {
+        "status.get" => {
+            let model = std.json.encode(host.settings.model)
+            let status = if host.settings.model.is_empty() { "model_missing" } else { "ready" }
+            let cap = host.settings.context_tokens
+            envelope(id, "status", "{\"status\":{\"host_name\":\"Loki Blood\",\"version\":\"$VERSION\",\"model_slot\":\"openai\",\"model\":$model,\"model_state\":\"$status\",\"context_tokens\":$cap,\"can_speak\":false,\"can_hear\":false}}")
+        }
+        "conversation.list" => {
+            let items = std.json.encode(host.journal.history.list())
+            envelope(id, "conversation.list", "{\"items\":$items}")
+        }
+        "conversation.open" => {
+            let .Some(room) = host.journal.history.room(field(req.data, "id")) else {
+                return problem(id, "not_found", "找不到對話")
+            }
+            envelope(id, "conversation.snapshot", std.json.encode(room))
+        }
+        "settings.form" if field(req.data, "action") == "models" => {
+            let names = std.json.encode(loki.model.models(host.settings.port))
+            envelope(id, "settings.form", "{\"value\":$names}")
+        }
+        "conversation.create" | "conversation.delete" | "turn.start" | "memory.list" | "memory.remove" | "settings.form" => {
+            // Commit a consistent image first. A failed write never changes
+            // the running host, and a failed model turn is still inspectable.
+            let next = host.journal.clone()
+            let answer = match req.kind {
+                "conversation.create" => {
+                    let item = std.json.encode(next.history.create(now))
+                    envelope(id, "conversation.changed", "{\"conversation\":$item}")
+                }
+                "conversation.delete" => {
+                    if !next.history.remove(field(req.data, "id")) {
+                        return problem(id, "not_found", "找不到對話")
+                    }
+                    envelope(id, "ok", "")
+                }
+                "turn.start" => chat(mut next, host.settings, host.device, req, now)
+                _ => {
+                    if req.kind == "settings.form" && !host.token.is_empty() {
+                        return problem(id, "forbidden", "只有本機可以管理資料")
+                    }
+                    note(mut next, req, now)
+                }
+            }
+            if req.kind == "memory.list" ||
+                (req.kind == "settings.form" && field(req.data, "action") == "knowledge_list") ||
+                (std.json.Cursor.new(answer).str_or("type", "") ?? "") == "error" {
+                return answer
+            }
+            host.commit(move next, answer, id)
+        }
+        _ => problem(id, "unsupported", "此實驗版尚未支援這項操作")
+    }
+}

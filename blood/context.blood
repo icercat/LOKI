@@ -67,8 +67,7 @@ test "failed replies and old claims do not enter the current turn" {
             status: if i == 1 { "failed" } else { "completed" }
         })
     }
-    assert history.room(c.id) is .Some(_)
-    let room = history.room(c.id) ?? return
+    let assert .Some(room) = history.room(c.id)
     let messages = build(Settings {}, room, "現在", "記憶") ?? []
     assert messages.len() == 7
     assert messages[0].role == "system"
