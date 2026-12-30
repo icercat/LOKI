@@ -113,7 +113,7 @@ priv fn copy_frame(raw: [u8], tile: u64, flip: bool, mut out: Vec<u8>) {
 // Both built-ins are laid out on the same grid. The first idle frame has
 // the fox face slightly left of centre, and the classic face in the centre.
 // A curved lower edge keeps the torso and tail out of the small portrait.
-priv fn portrait(raw: [u8], classic: bool) -> Option<Vec<u8>> {
+priv fn tray_portrait(raw: [u8], classic: bool) -> Option<Vec<u8>> {
     if raw.len() < FRAME_H * SCAN { return .None }
     let left: u64 = if classic { 32 } else { 0 }
     let top: u64 = if classic { 40 } else { 4 }
@@ -162,13 +162,13 @@ pub fn icon(classic: bool) -> Option<Vec<u8>> needs { std.sys.Process, std.sys.F
     let exe = std.sys.Process.self_path() ?? return .None
     let root = std.path.parent(exe) ?? return .None
     let .Some(strip) = load_sheet(root, classic, true) else { return .None }
-    portrait(strip, classic)
+    tray_portrait(strip, classic)
 }
 
 test "tray portrait uses only idle pixels and alpha weights both theme crops" {
-    assert portrait([], false).is_none()
+    assert tray_portrait([], false).is_none()
     let strip = Vec.filled<u8>(FRAME_H * SCAN, 0)
-    assert portrait(strip, false).is_none()
+    assert tray_portrait(strip, false).is_none()
     for classic in [false, true] {
         let left: u64 = if classic { 32 } else { 0 }
         let top: u64 = if classic { 40 } else { 4 }
@@ -178,7 +178,7 @@ test "tray portrait uses only idle pixels and alpha weights both theme crops" {
         strip[src + 5] = 255
         strip[src + 7] = 128
         strip[src + 10] = 255
-        let assert .Some(rgba) = portrait(strip, classic)
+        let assert .Some(rgba) = tray_portrait(strip, classic)
         let pixel: u64 = (32 * 64 + 32) * 4
         assert rgba.len() == 16384
         assert rgba[pixel] == 170 && rgba[pixel + 1] == 85 && rgba[pixel + 2] == 0 && rgba[pixel + 3] == 15

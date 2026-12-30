@@ -1,0 +1,11 @@
+Package {
+    name: "lokilogin"
+    caps: []
+    ffi: .Some { value: Ffi {
+        symbols: ["loki_login_*"]
+        windows: Link {
+            c_sources: ["run_entry.c"]
+            libs: ["advapi32", "ktmw32"]
+        }
+    } }
+}

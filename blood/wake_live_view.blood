@@ -1,0 +1,65 @@
+namespace loki.wake_live
+
+/// Embed in the local settings pane. Only the action enum crosses the view
+/// boundary. Never put the controller itself into a remote settings snapshot.
+pub fn draw<PMsg>(mut v: ui.View<PMsg>, status: Status, g: Guard, width: f32, wrap: fn(move Action) -> PMsg) {
+    let ink = ui.Color.from_rgb(0xf3f4f6, 1.0)
+    let accent = ui.Color.from_rgb(0xffd84d, 1.0)
+    let label = v.style(ui.Style { color: .Some(accent), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) })
+    let regular = v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) })
+    let hint = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xb4bbc5, 1.0)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let bg = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x24272d, 1.0)), radius: 12.0, pad: ui.Insets.all(14.0) })
+    let basic = ui.Style {
+        font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center), radius: 8.0
+        bg: .Some(ui.Color.from_rgb(0x383c44, 1.0)), color: .Some(ink)
+        hover_bg: .Some(ui.Color.from_rgb(0x464b55, 1.0))
+        pressed_border: .Some(accent), border_w: 1.0, border: .Some(ui.Color.from_rgb(0xffffff, 0.14))
+    }
+    let normal = v.style(basic)
+    let start = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x15171b, 1.0)),
+        bg: .Some(accent), hover_bg: .Some(ui.Color.from_rgb(0xffe67f, 1.0)), ..basic })
+    let stop = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xffadb2, 1.0)), ..basic })
+    let pane = v.open_col("wake-live", ui.Box { style: bg, gap: 10.0 })
+    v.text_box("title", "Hey Loki · 本機喚醒", .Fill, .Hug, label)
+    let progress = if status.training { "訓練中　${status.count} / 3" }
+        else if status.listening { "麥克風正在聆聽" }
+        else if status.trained { "已有範本 · 未聆聽" } else { "尚未訓練" }
+    v.text_box("progress", progress, .Fill, .Hug, regular)
+    if !status.message.is_empty() {
+        v.text_box("status", status.message, .Fill, .Hug, regular)
+        v.describe_live_polite()
+    }
+    if status.training || status.listening {
+        let text = if status.training { "取消訓練並關閉麥克風" } else { "停止聆聽" }
+        v.button_box("stop", text, .Fill, .Fixed(40.0), stop, wrap(.Stop))
+    } else if status.confirm_erase {
+        v.text_box("confirm", "刪除後需要重新訓練。確定移除本機範本嗎？", .Fill, .Hug, regular)
+        let actions = v.open_row("erase-actions", ui.Box { gap: 8.0 })
+        v.button_box("cancel", "取消", .Fill, .Fixed(40.0), normal, wrap(.CancelErase))
+        v.button_box("erase", "確認刪除", .Fill, .Fixed(40.0), stop, wrap(.Erase))
+        v.end(move actions)
+    } else {
+        v.text_box("instructions", "按下訓練後，用同樣的發音說三次「Hey Loki」或「喂，洛奇」，每次間隔約一秒。", .Fill, .Hug, hint)
+        let reason = blocked(g, false)
+        if !reason.is_empty() {
+            v.text_box("blocked", reason, .Fill, .Hug, hint)
+        } else {
+            if status.trained {
+                let actions = if width >= 420.0 { v.open_row("enable", ui.Box { gap: 8.0 }) }
+                    else { v.open_col("enable", ui.Box { gap: 8.0 }) }
+                v.button_box("listen", "開始聆聽", .Fill, .Fixed(40.0), start, wrap(.Listen))
+                if g.game_active {
+                    v.button_box("game", "聆聽喚醒詞與遊戲驚呼", .Fill, .Fixed(40.0), normal, wrap(.Game))
+                }
+                v.end(move actions)
+            }
+            let text = if status.trained { "重新訓練" } else { "開啟麥克風並開始訓練" }
+            v.button_box("train", text, .Fill, .Fixed(40.0), normal, wrap(.Train))
+        }
+        if status.trained {
+            v.button_box("forget", "刪除本機範本", .Fill, .Fixed(40.0), stop, wrap(.AskErase))
+        }
+    }
+    v.text_box("privacy", "只在這台電腦比對發音。待機音訊不會上傳或存檔，只儲存訓練完成的發音特徵。重新開啟程式後須手動啟用。", .Fill, .Hug, hint)
+    v.end(move pane)
+}

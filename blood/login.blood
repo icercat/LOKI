@@ -1,0 +1,103 @@
+namespace loki.login
+
+@derive(Copy, std.Eq)
+pub enum Mode {
+    Off
+    Main
+    Pet
+    Classic
+}
+
+priv const UNSAFE: str = "請從本機固定磁碟的 Loki-Blood.exe 設定登入啟動，並確認路徑未超過長度限制。"
+priv const FOREIGN: str = "已有其他來源的 Loki Blood 登入項目，已保留原值。"
+priv const CHANGED: str = "登入項目已變更，請重新讀取後再試。"
+priv const READ_ERROR: str = "無法確認 Windows 登入項目，請稍後再試。"
+priv const WRITE_ERROR: str = "Windows 無法安全更新登入項目，請重新檢查狀態。"
+priv const CAP: u64 = 261
+
+priv fn number(mode: Mode) -> u32 {
+    match mode {
+        .Off => 0
+        .Main => 1
+        .Pet => 2
+        .Classic => 3
+    }
+}
+
+// Only the current executable can be a candidate. The native adapter additionally
+// checks the drive and the final on-disk path, including on the transactional write.
+priv fn valid_path(path: str) -> bool {
+    if path.len() < 4 || !std.text.is_ascii_alpha(path.byte(0)) || path.byte(1) != 58 ||
+        path.byte(2) != 92 || path.contains("/") || path.contains("\"") || path.contains("%") ||
+        path[2..].contains(":") { return false }
+    let name = std.path.file_name_in(.Windows, path) ?? return false
+    if !std.text.eq_ignore_ascii_case(name, "Loki-Blood.exe") { return false }
+    for c in path.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || c == '<' || c == '>' || c == '|' || c == '*' || c == '?' {
+            return false
+        }
+    }
+    let tail = path[3..].clone()
+    for part in tail.split("\\") {
+        if part.is_empty() || part.ends_with(" ") || part.ends_with(".") { return false }
+    }
+    true
+}
+
+priv fn location() -> Result<str, str> needs { lokilogin.Device } {
+    let data = Vec.filled<u16>(CAP, 0)
+    let dst = data.items.slice_mut(0, CAP)
+    let n = lokilogin.Device.location(mut dst).to_u64()
+    if n == 0 || n > 258 || data[n] != 0 { return .Err(UNSAFE) }
+    for i in 0..n { if data[i] == 0 { return .Err(UNSAFE) } }
+    let path = std.sys.utf16_slice_to_utf8(data[0..n]) ?? return .Err(UNSAFE)
+    if !valid_path(path) { return .Err(UNSAFE) }
+    .Ok(move path)
+}
+
+// Read the exact REG_SZ. Even a correctly quoted suffix after another
+// executable or an additional switch belongs to someone else.
+priv fn inspect(path: str) -> Result<Mode, str> needs { lokilogin.Device } {
+    let data = Vec.filled<u16>(CAP, 0)
+    let dst = data.items.slice_mut(0, CAP)
+    let n = lokilogin.Device.current(mut dst).to_u64()
+    if n == 0 { return .Ok(.Off) }
+    if n == std.u32.MAX.to_u64() { return .Err(READ_ERROR) }
+    if n >= CAP || data[n] != 0 { return .Err(FOREIGN) }
+    // utf16_slice_to_utf8 stops at NUL. Never accept a prefix of a malformed value.
+    for i in 0..n { if data[i] == 0 { return .Err(FOREIGN) } }
+    let value = std.sys.utf16_slice_to_utf8(data[0..n]) ?? return .Err(FOREIGN)
+    let quoted = "\"$path\""
+    if value == quoted { return .Ok(.Main) }
+    if value == "$quoted --pet" { return .Ok(.Pet) }
+    if value == "$quoted --pet --pet-classic" { return .Ok(.Classic) }
+    .Err(FOREIGN)
+}
+
+/// An explicit query by the local settings UI has no side effects.
+pub fn mode() -> Result<Mode, str> needs { lokilogin.Device } {
+    let path = location()?
+    inspect(path)
+}
+
+/// Use the mode shown to the user as expected. Only call for a local choice.
+/// The native transaction repeats the exact comparison before changing the value.
+pub fn set(expected: Mode, next: Mode) -> Result<Mode, str> needs { lokilogin.Device } {
+    let path = location()?
+    if inspect(path)? != expected { return .Err(CHANGED) }
+    if expected == next { return .Ok(next) }
+    let extra: u64 = match next {
+        .Off => 0
+        .Main => 2
+        .Pet => 2 + " --pet".len()
+        .Classic => 2 + " --pet --pet-classic".len()
+    }
+    if std.sys.utf8_to_utf16_nul(path).len() + extra > CAP { return .Err(UNSAFE) }
+    match lokilogin.Device.compare(number(expected), number(next)) {
+        0 => {}
+        1 => return .Err(CHANGED)
+        _ => return .Err(WRITE_ERROR)
+    }
+    if inspect(path)? != next { return .Err(CHANGED) }
+    .Ok(next)
+}

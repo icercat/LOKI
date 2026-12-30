@@ -1,0 +1,35 @@
+namespace loki.pet
+
+test "portrait crops a synthetic idle frame, fits the aspect ratio and ignores transparent RGB" {
+    let frame = Vec.filled<u8>(FRAME_W * FRAME_H * 4, 0)
+    for y in 20..24 {
+        for x in 30..42 {
+            let p = 4 * (y * FRAME_W + x)
+            if x % 2 == 0 || x == 41 {
+                frame[p] = 200
+                frame[p + 1] = 80
+                frame[p + 3] = 255
+            } else {
+                frame[p + 2] = 255
+            }
+        }
+    }
+    let assert .Some(icon) = portrait_frame(frame, 8)
+    assert icon.len() == 256
+    let first: u64 = (3 * 8 + 1) * 4
+    assert icon[first] == 200 && icon[first + 1] == 80 && icon[first + 2] == 0
+    assert icon[first + 3] == 128 && icon[first + 5 * 4 + 3] == 255
+    assert icon[first - 1] == 0 && icon[first + 2 * 8 * 4 + 3] == 0
+}
+
+test "portrait rejects malformed or transparent input and preserves the previous icon" {
+    let data = Vec.filled<u8>(FRAME_W * FRAME_H * 4, 0)
+    assert portrait_frame(data, 32).is_none()
+    data[3] = 24
+    assert portrait_frame(data, 32).is_none()
+    data[3] = 255
+    assert portrait_frame(data, 32).is_some()
+    assert portrait_frame(data, 0).is_none()
+    assert portrait_frame(data, 257).is_none()
+    assert portrait_frame([], 32).is_none()
+}

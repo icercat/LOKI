@@ -1,0 +1,27 @@
+namespace lokiwake
+
+// A separate bounded stream. Unlike the push-to-talk recorder it cannot
+// return a WAV, buffer a full utterance, play sound, or finish dictation.
+pub extern service WinMM {
+    fn open() -> bool = "loki_wake_open"
+    fn read(mut pcm: [u8]) -> u32 = "loki_wake_read"
+    fn close() -> bool = "loki_wake_close"
+    fn folder(root: [u8], mut dst: [u8]) -> u32 = "loki_wake_folder"
+}
+
+pub service Input {
+    fn open() -> bool
+    /// Exactly 320 PCM16 samples. 0 means wait, UINT32_MAX means stop,
+    /// otherwise the return value is one plus the block age in milliseconds.
+    fn read(mut pcm: [u8]) -> u32
+    fn close() -> bool
+    /// Resolve the trusted client profile on a fixed local drive. No mic I/O.
+    fn folder(root: [u8], mut dst: [u8]) -> u32
+}
+
+pub layer Windows: Input needs { WinMM } {
+    fn open() -> bool { WinMM.open() }
+    fn read(mut pcm: [u8]) -> u32 { WinMM.read(mut pcm) }
+    fn close() -> bool { WinMM.close() }
+    fn folder(root: [u8], mut dst: [u8]) -> u32 { WinMM.folder(root, mut dst) }
+}

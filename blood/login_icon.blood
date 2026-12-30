@@ -1,0 +1,76 @@
+namespace loki.pet
+
+// Use the existing, bounded pet-sheet decoder. Both built-ins have four
+// idle frames on row zero. Keep a transparent margin around the visible art.
+priv fn portrait_frame(frame: [u8], side: u64) -> Option<Vec<u8>> {
+    if frame.len() != FRAME_W * FRAME_H * 4 || side < 8 || side > 256 { return .None }
+    let left = FRAME_W
+    let top = FRAME_H
+    let right: u64 = 0
+    let bottom: u64 = 0
+    for y in 0..FRAME_H {
+        for x in 0..FRAME_W {
+            if frame[4 * (y * FRAME_W + x) + 3] <= 24 { continue }
+            left = std.num.min(left, x)
+            top = std.num.min(top, y)
+            right = std.num.max(right, x + 1)
+            bottom = std.num.max(bottom, y + 1)
+        }
+    }
+    if right <= left || bottom <= top { return .None }
+    let w = right - left
+    let h = bottom - top
+    let span = std.num.max(w, h)
+    let fit = side - 2 * std.num.max(1, side / 32)
+    let dw = std.num.max(1, (w * fit + span / 2) / span)
+    let dh = std.num.max(1, (h * fit + span / 2) / span)
+    let out = Vec.filled<u8>(side * side * 4, 0)
+    // Area filtering with alpha-weighted color avoids a dark edge at tray size.
+    // Horizontal coverage is in units of 1/dw, vertical coverage in 1/dh.
+    for y in 0..dh {
+        let y0 = y * h
+        let y1 = y0 + h
+        for x in 0..dw {
+            let x0 = x * w
+            let x1 = x0 + w
+            let a: u64 = 0
+            let r: u64 = 0
+            let g: u64 = 0
+            let b: u64 = 0
+            for sy in (y0 / dh)..((y1 + dh - 1) / dh) {
+                let height = std.num.min(y1, (sy + 1) * dh) - std.num.max(y0, sy * dh)
+                for sx in (x0 / dw)..((x1 + dw - 1) / dw) {
+                    let width = std.num.min(x1, (sx + 1) * dw) - std.num.max(x0, sx * dw)
+                    let src = 4 * ((top + sy) * FRAME_W + left + sx)
+                    let weight = width * height * frame[src + 3].to_u64()
+                    a += weight
+                    r += weight * frame[src].to_u64()
+                    g += weight * frame[src + 1].to_u64()
+                    b += weight * frame[src + 2].to_u64()
+                }
+            }
+            if a == 0 { continue }
+            let dst = 4 * (((side - dh) / 2 + y) * side + (side - dw) / 2 + x)
+            out[dst] = ((r + a / 2) / a).to_u8()
+            out[dst + 1] = ((g + a / 2) / a).to_u8()
+            out[dst + 2] = ((b + a / 2) / a).to_u8()
+            out[dst + 3] = ((a + w * h / 2) / (w * h)).to_u8()
+        }
+    }
+    .Some(move out)
+}
+
+/// A straight-alpha RGBA square suitable for Tray.set_icon or the desktop.
+/// Only call on an explicit theme refresh, never on each frame.
+pub fn portrait(classic: bool, side: u32) -> Option<Vec<u8>> needs { std.sys.Process, std.sys.Fs } {
+    if side < 8 || side > 256 { return .None }
+    let exe = std.sys.Process.self_path() ?? return .None
+    let dir = std.path.parent(exe) ?? return .None
+    let .Some(sheet) = load_sheet(dir, classic) else { return .None }
+    let pixels = Vec.filled<u8>(FRAME_W * FRAME_H * 4, 0)
+    for i in 0..4 {
+        copy_frame(sheet, i, false, mut pixels)
+        if portrait_frame(pixels, side.to_u64()) is .Some(icon) { return .Some(move icon) }
+    }
+    .None
+}

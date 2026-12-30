@@ -1,0 +1,273 @@
+namespace loki.wake_live
+
+// Keep this on the desktop UI thread. Nothing here can call the host, a
+// recognizer or an audio-output service. The microphone is closed by default.
+@derive(Copy)
+pub struct Guard {
+    /// Explicit foreground microphone permission, not standby consent.
+    pub microphone: bool = false
+    pub paused: bool = false
+    /// Set before processing a push-to-talk press, throughout all dictation
+    /// and while a quick window owns the microphone.
+    pub foreground: bool = false
+    pub speaking: bool = false
+    pub game_active: bool = false
+    pub threshold: f32 = loki.wake.DEFAULT_THRESHOLD
+}
+
+@derive(Copy, std.Eq)
+pub enum Action { Train, Listen, Game, Stop, AskErase, Erase, CancelErase }
+
+/// UI-only projection. No raw audio, model input, feature data or paths.
+pub struct Status {
+    pub trained: bool = false
+    pub training: bool = false
+    pub count: u64 = 0
+    pub listening: bool = false
+    pub game: bool = false
+    pub confirm_erase: bool = false
+    pub message: str = ""
+}
+
+@derive(Copy)
+pub struct Signal {
+    pub wake: bool = false
+    pub exclamation: bool = false
+    pub changed: bool = false
+}
+
+pub struct Controller {
+    priv profile: str
+    priv status: Status = Status {}
+    priv saved: loki.wake.Training = loki.wake.Training.new()
+    priv attempt: loki.wake.Training = loki.wake.Training.new()
+    priv gate: loki.wake.VoiceGate = loki.wake.VoiceGate.new()
+    priv session: loki.wake.Session = loki.wake.Session.new()
+    priv game: loki.wake.ReactionGate = loki.wake.ReactionGate.new()
+    priv window: Vec<f32> = []
+    priv open: bool = false
+    priv closing: bool = false
+    priv ended: bool = false
+    priv last_tick: u64 = 0
+    priv last_block: u64 = 0
+}
+
+/// Use a device-local client profile, never a profile supplied by a peer.
+/// Constructing a controller does not open files or access the microphone.
+pub fn Controller.new(profile: str) -> Controller { Controller { profile: profile.clone() } }
+
+pub fn Controller.status(c: Controller) -> Status { c.status.clone() }
+pub fn Controller.released(c: Controller) -> bool { !c.open && !c.closing }
+
+priv fn reject(mut c: Controller, reason: str) -> bool {
+    c.status.message = reason.clone()
+    false
+}
+
+/// Optional refresh when opening the local settings pane. No standby consent
+/// is loaded from disk. Reading features can never open an audio stream.
+pub fn Controller.load(mut c: Controller) -> bool needs { lokiwake.Input, std.sys.Fs } {
+    if c.ended || !c.released() { return false }
+    match read_training(c.profile) {
+        .Ok(saved) => {
+            c.status.trained = saved.enrolled()
+            c.saved = move saved
+            c.status.message = if c.status.trained { "已有本機喚醒範本，麥克風尚未開啟。" }
+                else { "請先在這台電腦上訓練三次喚醒詞。" }
+            true
+        }
+        .Err(message) => {
+            c.saved.erase()
+            c.status.trained = false
+            reject(mut c, message)
+        }
+    }
+}
+
+priv fn clear_window(mut c: Controller) {
+    for value in mut c.window { value = 0.0 }
+    c.window.clear()
+}
+
+priv fn release(mut c: Controller, message: str) -> bool needs { lokiwake.Input } {
+    if c.open || c.closing { c.closing = !lokiwake.Input.close() }
+    c.open = false
+    c.session.pause()
+    c.game.pause()
+    c.gate.reset()
+    c.attempt.erase()
+    clear_window(mut c)
+    c.status.training = false
+    c.status.listening = false
+    c.status.game = false
+    c.status.count = 0
+    c.status.confirm_erase = false
+    if c.closing { return reject(mut c, "麥克風尚未釋放，請稍候。") }
+    c.status.message = message.clone()
+    true
+}
+
+/// Call before any foreground recording and on privacy changes. False means
+/// the driver has not released its buffers, so wait before starting dictation.
+pub fn Controller.stop(mut c: Controller) -> bool needs { lokiwake.Input } {
+    release(mut c, "已停止本機聆聽。")
+}
+
+pub fn Controller.shutdown(mut c: Controller) needs { lokiwake.Input } {
+    c.ended = true
+    let _ = c.stop()
+    c.saved.erase()
+    c.status.trained = false
+}
+
+priv fn blocked(g: Guard, game: bool) -> str {
+    if g.paused { return "隱私暫停中，已停止聆聽。" }
+    if !g.microphone { return "請先開啟麥克風輸入。" }
+    if g.foreground { return "麥克風已交給前景錄音。" }
+    if g.speaking { return "朗讀期間已停止聆聽，避免誤喚醒。" }
+    if game && !g.game_active { return "請先切回已選取的遊戲。" }
+    if !g.threshold.is_finite() || g.threshold < 0.005 || g.threshold > 0.12 {
+        return "語音門檻請設在 0.5% 至 12% 之間。"
+    }
+    ""
+}
+
+/// Call only in response to a local user's explicit button press. No saved
+/// preference, network event, timer, or privacy resume calls open().
+pub fn Controller.control(mut c: Controller, action: Action, g: Guard, now: u64) -> bool
+    needs { lokiwake.Input, std.sys.Fs } {
+    if c.ended { return false }
+    if action == .Stop { return c.stop() }
+    if action == .CancelErase { c.status.confirm_erase = false; return true }
+    if action == .AskErase {
+        if !c.released() || !c.status.trained { return false }
+        c.status.confirm_erase = true
+        return true
+    }
+    if action == .Erase && !c.status.confirm_erase { return false }
+    c.status.confirm_erase = false
+    if !c.released() && !c.stop() { return false }
+    if action == .Erase {
+        if forget_training(c.profile) is .Err(message) { return reject(mut c, message) }
+        c.saved.erase()
+        c.status = Status { message: "已刪除這台電腦上的喚醒範本。" }
+        return true
+    }
+    let reason = blocked(g, action == .Game)
+    if !reason.is_empty() { return reject(mut c, reason) }
+    if !c.load() { return false }
+    if action != .Train && !c.saved.enrolled() {
+        return reject(mut c, "請先完成三次本機喚醒訓練。")
+    }
+    if !lokiwake.Input.open() { return reject(mut c, "無法啟用麥克風，請檢查裝置與權限。") }
+    c.open = true
+    c.last_tick = now
+    c.last_block = now
+    c.status.training = action == .Train
+    c.status.listening = action != .Train
+    c.status.game = action == .Game
+    if c.status.training {
+        c.gate.reset()
+        c.attempt.begin(now)
+        c.status.message = "請說第一聲「Hey Loki」或「喂，洛奇」。"
+    } else {
+        c.session.rearm()
+        c.game.rearm()
+        c.status.message = if c.status.game { "正在本機聆聽喚醒詞與遊戲驚呼。" } else { "正在本機聆聽喚醒詞。" }
+    }
+    true
+}
+
+priv fn train(mut c: Controller, threshold: f32, now: u64) -> bool needs { lokiwake.Input, std.sys.Fs } {
+    let .Some(clip) = c.gate.take(c.window, threshold) else { return false }
+    let result = c.attempt.train(clip.samples, now)
+    for x in mut clip.samples { x = 0.0 }
+    match result {
+        .Inactive | .Expired => { let _ = release(mut c, "訓練已逾時，先前的範本仍保留。") }
+        .Retry => c.status.message = "這次不夠清楚或發音不一致，請用相同的方式再喊一次。"
+        .Accepted => {
+            c.status.count = c.attempt.count()
+            c.status.message = "已收到 ${c.status.count} / 3，請再喊一次。"
+        }
+        .Complete => {
+            // Close the stream before doing any disk work. Keep the prior
+            // enrollment unless all three new examples were saved atomically.
+            let ready = std.mem.replace(mut c.attempt, loki.wake.Training.new())
+            if !release(mut c, "訓練完成。") { return true }
+            if save_training(c.profile, ready) is .Err(reason) {
+                c.status.message = move reason
+            } else {
+                c.saved = move ready
+                c.status.trained = true
+                c.status.message = "已儲存三次發音特徵。按「開始聆聽」才會啟用。"
+            }
+        }
+    }
+    true
+}
+
+priv fn recognized(mut c: Controller, threshold: f32, at: u64) -> bool {
+    let .Some(clip) = c.session.take(c.window, threshold, at) else { return false }
+    let matched = c.session.trained(clip, c.saved, at)
+    for x in mut clip.samples { x = 0.0 }
+    // No transcription fallback. Resolve a miss locally and retire its ticket.
+    if !matched { let _ = c.session.finish(clip.id, "", [], at) }
+    matched
+}
+
+priv fn interrupted(mut c: Controller, reason: str) -> Signal needs { lokiwake.Input } {
+    let _ = release(mut c, reason)
+    Signal { changed: true }
+}
+
+/// Once per UI tick. Monotonic milliseconds, independent of the network pump.
+/// Stop before a foreground press. A wake releases the microphone before
+/// returning true; any following dictation must start with a fresh recording.
+pub fn Controller.tick(mut c: Controller, g: Guard, now: u64) -> Signal needs { lokiwake.Input, std.sys.Fs } {
+    if c.closing {
+        let released = c.stop()
+        return Signal { changed: released }
+    }
+    if !c.open || c.ended { return Signal {} }
+    let reason = blocked(g, c.status.game)
+    if !reason.is_empty() { return interrupted(mut c, reason) }
+    if c.status.training && c.attempt.expire(now) {
+        return interrupted(mut c, "訓練已逾時，沒有儲存這次的發音。")
+    }
+    if now < c.last_tick || now - c.last_tick > 600 {
+        return interrupted(mut c, "音訊已中斷，請重新開始聆聽。")
+    }
+    c.last_tick = now
+    let signal = Signal {}
+    let bytes = std.bytes.Bytes.new()
+    bytes.resize(640, 0)
+    defer { bytes.zeroize() }
+    for _ in 0..24 {
+        let dst = bytes.slice_mut(0, 640)
+        let code = lokiwake.Input.read(mut dst)
+        if code == 0 { break }
+        if code > 601 { return interrupted(mut c, "麥克風已中斷，請檢查裝置後重新啟用。") }
+        let at = std.num.max(c.last_block, now.saturating_sub(code.to_u64() - 1))
+        c.last_block = at
+        let .Some(block) = loki.wake.pcm16_le(bytes.view_of()) else {
+            return interrupted(mut c, "音訊格式不符，已停止聆聽。")
+        }
+        if c.status.game && c.game.take(block, at, loki.wake.SHOUT_DB) && c.game.current(at, now) {
+            signal.exclamation = true
+        }
+        for x in mut block {
+            c.window.push(x)
+            x = 0.0
+        }
+        if c.window.len() < 1600 { continue }
+        if c.status.training {
+            if train(mut c, g.threshold, now) { signal.changed = true }
+        } else if recognized(mut c, g.threshold, at) {
+            let released = release(mut c, "聽到了，已停止待機聆聽。")
+            return Signal { wake: released, changed: true }
+        }
+        clear_window(mut c)
+        if !c.open { break }
+    }
+    move signal
+}

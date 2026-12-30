@@ -1,0 +1,23 @@
+namespace lokiicon
+
+priv layer Fake(single_window: bool): Device {
+    fn apply(side: u32, rgba: [u8]) -> bool {
+        assert side == 32 && rgba.len() == 4096
+        single_window
+    }
+    fn clear() {}
+}
+
+test "window icon accepts only a complete square and reports an ambiguous target" {
+    let pixels = Vec.filled<u8>(4096, 255)
+    provide { Fake(true) } {
+        assert set(32, pixels)
+        assert !set(32, pixels[0..4095])
+        assert !set(0, []) && !set(257, pixels)
+        clear()
+    }
+    provide { Fake(false) } {
+        assert !set(32, pixels)
+        clear()
+    }
+}

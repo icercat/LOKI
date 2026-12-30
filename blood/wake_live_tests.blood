@@ -1,0 +1,315 @@
+namespace loki.wake_live
+
+// The native layer is NEVER provided in a test. A mock delivers an artificial
+// sweep in 20 ms blocks and verifies that every capture is behind an open.
+priv const DIR: str = "C:/synthetic"
+priv const FEATURES: str = "C:/synthetic/wake-local/voice-v1.json"
+
+@derive(Copy)
+priv struct Counts {
+    opens: u64 = 0
+    closes: u64 = 0
+    reads: u64 = 0
+    index: u64 = 0
+    sent: bool = false
+    active: bool = false
+}
+
+priv service Audit {
+    fn counts() -> Counts
+}
+
+priv fn dispose(move store: std.sync.Shared<std.sync.Mutex<Counts>>) {
+    std.sync.Shared.release_mutex(move store)
+}
+
+priv fn signal_sample(frame: u64, pos: u64, game: bool) -> i64 {
+    if game {
+        let scale: f64 = if frame < 100 { 110.0 } else { 11000.0 }
+        return (scale * (2.0 * std.f64.PI * 200.0 * pos.to_f64() / 16000.0).sin()).round().to_i64()
+    }
+    let phase = frame % 90
+    if phase < 15 || phase >= 65 { return 0 }
+    let sample = (phase - 15) * 320 + pos
+    if sample < 2400 || sample >= 13700 { return 0 }
+    let x = sample.to_f64()
+    (3276.8 * (x * (0.07 + x * 0.00002)).sin()).round().to_i64()
+}
+
+priv layer Fake(mode: str): lokiwake.Input, Audit {
+    let store: std.sync.Shared<std.sync.Mutex<Counts>> = std.sync.Shared.new_mutex<Counts>(Counts {})
+    defer dispose(store)
+
+    fn open() -> bool {
+        if mode == "denied" { return false }
+        std.sync.Shared.with_mutex<Counts, bool>(store, |mut c: Counts| {
+            if c.active { return false }
+            c.opens += 1
+            c.index = 0
+            c.active = true
+            c.sent = false
+            true
+        })
+    }
+    fn close() -> bool {
+        let n = std.sync.Shared.with_mutex<Counts, u64>(store, |mut c: Counts| {
+            c.closes += 1
+            c.active = false
+            c.closes
+        })
+        !(mode == "delayed" && n == 1)
+    }
+    fn read(mut pcm: [u8]) -> u32 {
+        assert pcm.len() == 640
+        let n = std.sync.Shared.with_mutex<Counts, u64>(store, |mut c: Counts| {
+            assert c.active
+            c.reads += 1
+            if c.sent { c.sent = false; return 0 }
+            c.sent = true
+            c.index += 1
+            c.index
+        })
+        if n == 0 { return 0 }
+        if mode == "stale" { return 602 }
+        if mode == "offline" { return std.u32.MAX }
+        let game = mode == "game" && std.sync.Shared.with_mutex<Counts, bool>(store, |mut c: Counts| { c.opens > 1 })
+        for i in 0..320 {
+            let signed = signal_sample(n - 1, i, game)
+            let sample = if signed < 0 { (65536 + signed).to_u64() } else { signed.to_u64() }
+            pcm[i * 2] = (sample & 255).to_u8()
+            pcm[i * 2 + 1] = (sample >> 8).to_u8()
+        }
+        1
+    }
+    fn folder(root: [u8], mut dst: [u8]) -> u32 {
+        if !std.bytes.eq(root, "profiles/blood") || dst.len() < DIR.len() { return 0 }
+        for i in 0..DIR.len() { dst[i] = DIR.byte(i) }
+        DIR.len().to_u32()
+    }
+    fn counts() -> Counts {
+        std.sync.Shared.with_mutex<Counts, Counts>(store, |mut c: Counts| { c })
+    }
+}
+
+priv fn allowed() -> Guard { Guard { microphone: true } }
+
+priv fn enroll(mut c: Controller) needs { lokiwake.Input, std.sys.Fs } {
+    assert c.control(.Train, allowed(), 0)
+    let observed: u64 = 0
+    for i in 0..270 {
+        let result = c.tick(allowed(), i * 20)
+        assert !result.wake && !result.exclamation
+        observed = std.num.max(observed, c.status().count)
+    }
+    assert observed == 2
+    assert c.status().trained && !c.status().training && !c.status().listening && c.released()
+}
+
+test "no startup capture, three explicit training clips, restart and a fresh handoff after matching" {
+    provide { std.sys.MemFs, Fake("sweep") } {
+        std.sys.Fs.make_dir_all(DIR)?
+        let c = Controller.new("profiles/blood")
+        assert !c.tick(allowed(), 0).wake && c.load()
+        assert !c.control(.Listen, allowed(), 0)
+        assert !c.control(.Game, Guard { microphone: true, game_active: true }, 0)
+        assert !c.control(.Train, Guard {}, 0)
+        assert !c.control(.Train, Guard { paused: true, ..allowed() }, 0)
+        assert Audit.counts().opens == 0 && Audit.counts().reads == 0
+        enroll(mut c)
+        assert Audit.counts().opens == 1 && Audit.counts().closes == 1
+        let data = std.sys.Fs.read_text(FEATURES)?
+        assert loki.wake.Training.load(data).is_some() && !data.contains("audio")
+        c.shutdown()
+        assert !c.control(.Listen, allowed(), 5600)
+        let next = Controller.new("profiles/blood")
+        assert next.load() && next.status().trained && next.released()
+        let before = Audit.counts()
+        for i in 0..10 { assert !next.tick(allowed(), 5600 + i * 20).wake }
+        assert Audit.counts().opens == before.opens && Audit.counts().reads == before.reads
+        assert next.control(.Listen, allowed(), 6000)
+        let wakes: u64 = 0
+        for i in 0..180 {
+            let result = next.tick(allowed(), 6000 + i * 20)
+            if result.wake {
+                wakes += 1
+                assert result.changed && next.released() && !Audit.counts().active
+            }
+            assert !result.exclamation
+        }
+        assert wakes == 1 && Audit.counts().opens == 2 && Audit.counts().closes == 2
+        assert !next.control(.Erase, allowed(), 10000)
+        assert next.control(.AskErase, allowed(), 10001)
+        assert next.control(.CancelErase, allowed(), 10002)
+        assert std.sys.Fs.read_text(FEATURES)? == data
+        assert next.control(.AskErase, allowed(), 10003)
+        assert next.control(.Erase, allowed(), 10004)
+        assert !next.status().trained && !std.sys.Fs.exists(FEATURES)?
+        assert !next.control(.Listen, allowed(), 10005)
+    }
+}
+
+test "foreground press, privacy pause, speech, consent revocation and shutdown discard pending data" {
+    provide { std.sys.MemFs, Fake("sweep") } {
+        std.sys.Fs.make_dir_all(DIR)?
+        let c = Controller.new("profiles/blood")
+        for guard in [Guard { foreground: true, ..allowed() }, Guard { paused: true, ..allowed() },
+            Guard { speaking: true, ..allowed() }, Guard {}, Guard { threshold: std.f32.NAN, ..allowed() }] {
+            assert c.control(.Train, allowed(), 0)
+            for i in 0..65 { let _ = c.tick(allowed(), i * 20) }
+            let before = Audit.counts()
+            let signal = c.tick(guard, 1300)
+            assert signal.changed && !signal.wake && c.released() && !Audit.counts().active
+            assert !c.tick(allowed(), 1320).changed && Audit.counts().reads == before.reads
+            assert c.status().count == 0 && !c.status().trained
+        }
+        assert c.control(.Train, allowed(), 2000)
+        c.shutdown()
+        assert !Audit.counts().active && Audit.counts().opens == Audit.counts().closes
+        assert !c.control(.Train, allowed(), 2020)
+        assert !std.sys.Fs.exists(FEATURES)?
+    }
+}
+
+test "failed device, stale queue, blocked drive and failed release cannot deliver events" {
+    for mode in ["offline", "stale", "delayed", "denied"] {
+        provide { std.sys.MemFs, Fake(mode) } {
+            std.sys.Fs.make_dir_all(DIR)?
+            let c = Controller.new("profiles/blood")
+            let opened = c.control(.Train, allowed(), 100)
+            if mode == "denied" {
+                assert !opened && c.released() && Audit.counts().reads == 0
+            } else if mode == "delayed" {
+                assert opened && !c.stop() && !c.released()
+                assert c.tick(allowed(), 120).changed && c.released() && Audit.counts().reads == 0
+            } else {
+                assert opened
+                let event = c.tick(allowed(), 120)
+                assert !event.wake && !event.exclamation && event.changed && c.released()
+            }
+            assert !std.sys.Fs.exists(FEATURES)?
+        }
+    }
+}
+
+test "wrong profile, device names, remote roots and unrelated files fail closed before microphone access" {
+    provide { std.sys.MemFs, Fake("sweep") } {
+        std.sys.Fs.make_dir_all("$DIR/wake-local")?
+        for path in ["", "Z:/mapped", "\\\\fake\\share", "//fake/shared", "https://fake.invalid", "../profiles/blood",
+            "C:relative", "C:/tmp/..", "C:/NUL", "C:/folder./name", "profiles/blood:stream", "profiles/\u{0}blood"] {
+            let c = Controller.new(path)
+            assert !c.control(.Train, allowed(), 0) && !c.load()
+        }
+        std.sys.Fs.write_atomic(FEATURES, "unrelated")?
+        let c = Controller.new("profiles/blood")
+        assert !c.control(.Train, allowed(), 0)
+        assert !c.control(.AskErase, allowed(), 1)
+        assert std.sys.Fs.read_text(FEATURES)? == "unrelated"
+        assert Audit.counts().opens == 0 && Audit.counts().reads == 0
+    }
+}
+
+test "game exclamations are distinct, explicitly enabled, and stop at focus loss" {
+    provide { std.sys.MemFs, Fake("game") } {
+        std.sys.Fs.make_dir_all(DIR)?
+        let c = Controller.new("profiles/blood")
+        enroll(mut c)
+        let game = Guard { game_active: true, ..allowed() }
+        assert !c.control(.Game, allowed(), 6000)
+        assert c.control(.Game, game, 6000) && c.status().game
+        let hits: Vec<u64> = []
+        for i in 0..125 {
+            let event = c.tick(game, 6000 + i * 20)
+            assert !event.wake
+            if event.exclamation { hits.push(i) }
+        }
+        assert hits == [104]
+        let n = Audit.counts()
+        assert c.tick(allowed(), 8500).changed && c.released()
+        assert !c.tick(game, 8520).exclamation
+        assert Audit.counts().reads == n.reads && Audit.counts().opens == n.opens
+        assert c.control(.Listen, game, 9000)
+        for i in 0..125 {
+            let event = c.tick(game, 9000 + i * 20)
+            assert !event.exclamation && !event.wake
+        }
+        c.shutdown()
+        assert !Audit.counts().active
+    }
+}
+
+test "cancellation, 45-second expiration and delayed ticks retain the previous complete enrollment" {
+    provide { std.sys.MemFs, Fake("sweep") } {
+        std.sys.Fs.make_dir_all(DIR)?
+        let c = Controller.new("profiles/blood")
+        enroll(mut c)
+        let saved = std.sys.Fs.read_text(FEATURES)?
+        assert c.control(.Train, allowed(), 6000)
+        for i in 0..90 { let _ = c.tick(allowed(), 6000 + i * 20) }
+        assert c.status().count == 1
+        assert c.control(.Stop, allowed(), 8000)
+        assert c.released() && c.status().trained && c.status().count == 0
+        assert c.control(.Train, allowed(), 9000)
+        let expired = c.tick(allowed(), 54000)
+        assert expired.changed && !expired.wake && c.released() && c.status().message.contains("逾時")
+        assert c.control(.Listen, allowed(), 55000)
+        let delayed = c.tick(allowed(), 55601)
+        assert delayed.changed && !delayed.wake && c.released()
+        assert std.sys.Fs.read_text(FEATURES)? == saved
+        assert Audit.counts().opens == Audit.counts().closes
+    }
+}
+
+@derive(Copy)
+priv enum ViewMsg { Local { action: Action } }
+priv struct Preview {
+    state: Status = Status {}
+    guard: Guard = Guard { microphone: true, game_active: true }
+    event: Option<Action> = .None
+}
+
+priv fn wrap(move action: Action) -> ViewMsg { .Local { action } }
+priv fn sample(p: Preview, mut v: ui.View<ViewMsg>) {
+    let width = v.width()
+    v.stack("settings", ui.Box { h: .Fill }) { mut v =>
+        draw(mut v, p.state, p.guard, width, wrap)
+    }
+}
+
+priv fn observe(mut p: Preview, move msg: ViewMsg, move commands: ui.Cmds<ViewMsg>) -> ui.Cmds<ViewMsg> {
+    match move msg { .Local { action } => p.event = .Some(action) }
+    move commands
+}
+
+test "native controls never offer listening without a template or consent and expose an immediate stop" {
+    for width in [320.0f32, 712.0] {
+        let p = Preview {}
+        let scene = ui.Scene.open<ViewMsg>(96, width, 680.0)
+        let shell = ui.FakeShell {}
+        let root = ui.key("settings").child("wake-live")
+        let listen = root.child("enable").child("listen")
+        let _ = scene.step_with(p, mut shell, ui.OutlineText {}, sample)
+        assert scene.rect_of(listen).is_none()
+        assert ui.lint_layout(scene, ui.LayoutLintConfig {}).is_empty()
+        scene.input_with(mut p, .Activate { id: root.child("train") }, sample, observe)
+        assert p.event == .Some(.Train)
+        p.state.trained = true
+        scene.invalidate()
+        let _ = scene.step_with(p, mut shell, ui.OutlineText {}, sample)
+        assert scene.rect_of(listen).is_some()
+        assert ui.lint_layout(scene, ui.LayoutLintConfig {}).is_empty()
+        scene.input_with(mut p, .Activate { id: listen }, sample, observe)
+        assert p.event == .Some(.Listen)
+        scene.input_with(mut p, .Activate { id: root.child("enable").child("game") }, sample, observe)
+        assert p.event == .Some(.Game)
+        p.state.listening = true
+        scene.invalidate()
+        let _ = scene.step_with(p, mut shell, ui.OutlineText {}, sample)
+        scene.input_with(mut p, .Activate { id: root.child("stop") }, sample, observe)
+        assert p.event == .Some(.Stop)
+        p.state.listening = false
+        p.guard.paused = true
+        scene.invalidate()
+        let _ = scene.step_with(p, mut shell, ui.OutlineText {}, sample)
+        assert scene.rect_of(listen).is_none() && scene.rect_of(root.child("train")).is_none()
+    }
+}

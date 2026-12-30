@@ -1,0 +1,115 @@
+namespace loki.wake_live
+
+// A device-only sidecar, never a setting on the host or part of a request.
+// Accept a trusted profile root from the desktop, never a protocol filename.
+priv const SUBDIR: str = "wake-local"
+priv const FILE: str = "voice-v1.json"
+priv const INVALID_ROOT: str = "喚醒範本只能存放在這台電腦的本機資料夾。"
+priv const READ_ERROR: str = "無法讀取本機喚醒範本，請檢查個人資料夾。"
+priv const WRITE_ERROR: str = "無法儲存本機喚醒範本，請檢查資料夾和可用空間。"
+
+priv fn normal_component(name: str) -> bool {
+    if name.is_empty() || name.ends_with(".") || name.ends_with(" ") { return false }
+    for c in name.chars() {
+        if c < 32 || c == 34 || c == 42 || c == 58 || c == 60 || c == 62 || c == 63 || c == 124 { return false }
+    }
+    let stem = std.text.ascii_lower_str(name.split(".")[0].trim())
+    match stem {
+        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$" => false
+        _ => {
+            if stem.starts_with("com") || stem.starts_with("lpt") {
+                let n = stem[3..]
+                if n == "¹" || n == "²" || n == "³" || n.len() == 1 && std.text.is_ascii_digit(n.byte(0)) {
+                    return false
+                }
+            }
+            true
+        }
+    }
+}
+
+priv fn acceptable(folder: str, require_absolute: bool) -> bool {
+    if folder.is_empty() || folder.starts_with("/") || folder.contains("\\") || folder.len() > 4096 { return false }
+    let absolute = folder.len() >= 3 && std.text.is_ascii_alpha(folder.byte(0)) &&
+        folder.byte(1) == ':' && folder.byte(2) == '/'
+    if require_absolute && !absolute { return false }
+    let start: u64 = if absolute { 3 } else { 0 }
+    if folder.len() == start { return false }
+    for part in folder[start..].clone().split("/") {
+        if !normal_component(part) { return false }
+    }
+    true
+}
+
+priv fn resolve_root(profile: str) -> Option<str> needs { lokiwake.Input } {
+    let path = profile.replace("\\", "/")
+    if path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    if !acceptable(path, false) { return .None }
+    let buffer = std.bytes.Bytes.new()
+    buffer.resize(4096, 0)
+    let out = buffer.slice_mut(0, 4096)
+    let n = lokiwake.Input.folder(path, mut out).to_u64()
+    if n == 0 || n > 4096 { return .None }
+    let full = buffer.to_str_range(0, n) ?? return .None
+    let root = full.replace("\\", "/")
+    if !acceptable(root, true) { return .None }
+    .Some(move root)
+}
+
+// Check each ancestor before touching the next component. Do not follow
+// junctions, symlinks, or a hard-linked or oversized feature file.
+priv fn template(profile: str, create: bool) -> Result<(str, loki.wake.Training), str> needs { lokiwake.Input, std.sys.Fs } {
+    let .Some(root) = resolve_root(profile) else { return .Err(INVALID_ROOT) }
+    let path = root[0..2].clone()
+    for piece in root[3..].clone().split("/") {
+        path.push("/$piece")
+        let info = std.sys.Fs.lstat(path) ?? return .Err(READ_ERROR)
+        if info.kind != .Dir { return .Err(INVALID_ROOT) }
+    }
+    path.push("/$SUBDIR")
+    match try std.sys.Fs.lstat(path) {
+        .Ok(info) => if info.kind != .Dir { return .Err(INVALID_ROOT) }
+        .Err(e) => {
+            if e.kind != .NotFound { return .Err(READ_ERROR) }
+            if !create { return .Ok(("", loki.wake.Training.new())) }
+            std.sys.Fs.make_dir_all(path) ?? return .Err(WRITE_ERROR)
+            let info = std.sys.Fs.lstat(path) ?? return .Err(WRITE_ERROR)
+            if info.kind != .Dir { return .Err(INVALID_ROOT) }
+        }
+    }
+    path.push("/$FILE")
+    match try std.sys.Fs.lstat(path) {
+        .Ok(info) => {
+            if info.kind != .File || info.nlink > 1 || info.len > 40000 { return .Err(READ_ERROR) }
+            let raw = std.sys.Fs.read_text(path) ?? return .Err(READ_ERROR)
+            defer { raw.zeroize() }
+            let .Some(saved) = loki.wake.Training.load(raw) else { return .Err(READ_ERROR) }
+            return .Ok((move path, move saved))
+        }
+        .Err(e) => {
+            if e.kind != .NotFound { return .Err(READ_ERROR) }
+            if !create { return .Ok(("", loki.wake.Training.new())) }
+        }
+    }
+    .Ok((move path, loki.wake.Training.new()))
+}
+
+priv fn read_training(profile: str) -> Result<loki.wake.Training, str> needs { lokiwake.Input, std.sys.Fs } {
+    let (_, saved) = template(profile, false)?
+    .Ok(move saved)
+}
+
+priv fn save_training(profile: str, training: loki.wake.Training) -> Result<(), str> needs { lokiwake.Input, std.sys.Fs } {
+    if !training.enrolled() || training.active() { return .Err(WRITE_ERROR) }
+    let (file, _) = template(profile, true)?
+    let features = training.features()
+    defer { features.zeroize() }
+    std.sys.Fs.write_atomic(file, features) ?? return .Err(WRITE_ERROR)
+    .Ok(())
+}
+
+priv fn forget_training(profile: str) -> Result<(), str> needs { lokiwake.Input, std.sys.Fs } {
+    let (file, _) = template(profile, false)?
+    if !file.is_empty() { std.sys.Fs.remove(file) ?? return .Err("無法刪除本機喚醒範本。") }
+    .Ok(())
+}

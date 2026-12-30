@@ -1,0 +1,11 @@
+Package {
+    name: "lokiicon"
+    caps: []
+    ffi: .Some { value: Ffi {
+        symbols: ["loki_window_icon_*"]
+        windows: Link {
+            c_sources: ["window.c"]
+            libs: ["user32", "gdi32"]
+        }
+    } }
+}

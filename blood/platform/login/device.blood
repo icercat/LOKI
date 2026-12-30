@@ -1,0 +1,21 @@
+namespace lokilogin
+
+// Only the foreground desktop provides this capability. No write accepts
+// executable names, arbitrary strings, paths, keys or command arguments.
+pub extern service Win32 {
+    fn location(mut dst: [u16]) -> u32 = "loki_login_location"
+    fn current(mut dst: [u16]) -> u32 = "loki_login_current"
+    fn compare(expected: u32, next: u32) -> u32 = "loki_login_compare"
+}
+
+pub service Device {
+    fn location(mut dst: [u16]) -> u32
+    fn current(mut dst: [u16]) -> u32
+    fn compare(expected: u32, next: u32) -> u32
+}
+
+pub layer Windows: Device needs { Win32 } {
+    fn location(mut dst: [u16]) -> u32 { Win32.location(mut dst) }
+    fn current(mut dst: [u16]) -> u32 { Win32.current(mut dst) }
+    fn compare(expected: u32, next: u32) -> u32 { Win32.compare(expected, next) }
+}

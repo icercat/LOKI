@@ -1,0 +1,11 @@
+Package {
+    name: "lokiwake"
+    caps: []
+    ffi: .Some { value: Ffi {
+        symbols: ["loki_wake_open", "loki_wake_read", "loki_wake_close", "loki_wake_folder"]
+        windows: Link {
+            c_sources: ["stream.c"]
+            libs: ["winmm"]
+        }
+    } }
+}

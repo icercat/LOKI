@@ -1,0 +1,134 @@
+namespace loki.login
+
+priv const EXE: str = r"C:\遊戲 & 直播\Loki-Blood.exe"
+priv const OWN: str = r#""C:\遊戲 & 直播\Loki-Blood.exe""#
+priv const OTHER: str = r#""D:\Elsewhere\Loki-Blood.exe" --pet"#
+
+priv fn units(mut dst: [u16], text: str) -> u32 {
+    if text.is_empty() { return 0 }
+    let data = std.sys.utf8_to_utf16_nul(text)
+    if data.len() > dst.len() { return std.u32.MAX - 1 }
+    for i in 0..data.len() { dst[i] = data[i] }
+    (data.len() - 1).to_u32()
+}
+
+priv struct Record {
+    value: str
+    writes: u64 = 0
+}
+
+priv service Probe {
+    fn record() -> Record
+}
+
+priv fn release(move state: std.sync.Shared<std.sync.Mutex<Record>>) {
+    std.sync.Shared.release_mutex(move state)
+}
+
+priv fn simulated(value: str) -> std.sync.Shared<std.sync.Mutex<Record>> {
+    std.sync.Shared.new_mutex<Record>(Record { value: value.clone() })
+}
+
+// All writes below affect only this in-memory service. Win32 is never provided.
+priv layer Mock(path: str, initial: str, fault: str): lokilogin.Device, Probe {
+    let state: std.sync.Shared<std.sync.Mutex<Record>> = simulated(initial)
+    defer release(state)
+
+    fn record() -> Record {
+        std.sync.Shared.with_mutex<Record, Record>(state, |mut r: Record| { r.clone() })
+    }
+    fn location(mut dst: [u16]) -> u32 {
+        units(mut dst, path)
+    }
+    fn current(mut dst: [u16]) -> u32 {
+        if fault == "read" { return std.u32.MAX }
+        if fault == "type" { return std.u32.MAX - 1 }
+        if fault == "utf16" {
+            dst[0] = 0xd800
+            return 1
+        }
+        let value = std.sync.Shared.with_mutex<Record, str>(state, |mut r: Record| { r.value.clone() })
+        units(mut dst, value)
+    }
+    fn compare(expected: u32, next: u32) -> u32 {
+        std.sync.Shared.with_mutex<Record, u32>(state, |mut r: Record| {
+            r.writes += 1
+            if fault == "denied" { return 2 }
+            if fault == "race" { r.value = OTHER }
+            let values = ["", OWN, "$OWN --pet", "$OWN --pet --pet-classic"]
+            if expected > 3 || next > 3 || values[expected.to_u64()] != r.value { return 1 }
+            r.value = values[next.to_u64()].clone()
+            if fault == "after" { r.value = OTHER }
+            0
+        })
+    }
+}
+
+test "login is off by default, mode is read only, and only explicit transitions are written" {
+    provide { Mock(EXE, "", "") } {
+        assert mode().ok() == .Some(.Off)
+        assert set(.Off, .Off).ok() == .Some(.Off)
+        assert Probe.record().writes == 0
+        assert set(.Off, .Main).ok() == .Some(.Main)
+        assert Probe.record().value == OWN
+        assert set(.Main, .Pet).ok() == .Some(.Pet)
+        assert Probe.record().value == "$OWN --pet"
+        assert set(.Pet, .Classic).ok() == .Some(.Classic)
+        assert Probe.record().value == "$OWN --pet --pet-classic"
+        assert set(.Classic, .Classic).ok() == .Some(.Classic)
+        assert set(.Classic, .Off).ok() == .Some(.Off)
+        assert Probe.record().writes == 4 && Probe.record().value.is_empty()
+    }
+}
+
+test "foreign, unquoted, malformed and extended entries never reach a write or delete" {
+    for value in [OTHER, EXE, " $OWN", "$OWN ", "$OWN --pet-classic", "$OWN --pet --pet",
+        "$OWN --quick", "prefix $OWN", "$OWN\u{0} --pet", r#""C:\別處\Loki.exe""#] {
+        provide { Mock(EXE, value.clone(), "") } {
+            assert mode().err() == .Some(FOREIGN)
+            assert set(.Main, .Off).is_err() && set(.Off, .Pet).is_err()
+            assert Probe.record().writes == 0 && Probe.record().value == value
+        }
+    }
+    for fault in ["read", "type", "utf16"] {
+        provide { Mock(EXE, "", fault.clone()) } {
+            assert mode().is_err() && set(.Off, .Main).is_err()
+            assert Probe.record().writes == 0
+        }
+    }
+}
+
+test "only the approved absolute local executable fits and the length limit counts UTF-16 units" {
+    for path in ["", "Loki-Blood.exe", r"C:Loki-Blood.exe", r"C:\Loki.exe", r"C:\x\..\Loki-Blood.exe",
+        r"\\host\share\Loki-Blood.exe", r"\\?\C:\Loki-Blood.exe", r"C:\x\\Loki-Blood.exe",
+        r"C:\%LOCALAPPDATA%\Loki-Blood.exe", r"C:\oops.\Loki-Blood.exe", r"C:\a:b\Loki-Blood.exe",
+        r#"C:\a" b\Loki-Blood.exe"#, "C:\\a\nb\\Loki-Blood.exe"] {
+        provide { Mock(path.clone(), "", "") } {
+            assert set(.Off, .Main).err() == .Some(UNSAFE)
+            assert Probe.record().writes == 0
+        }
+    }
+    let pad = "a".repeat(238)
+    let exact = "C:\\🦊$pad\\Loki-Blood.exe"
+    assert std.sys.utf8_to_utf16_nul(exact).len() == 259
+    provide { Mock(exact.clone(), "\"$exact\"", "") } {
+        assert mode().ok() == .Some(.Main)
+        assert set(.Main, .Classic).err() == .Some(UNSAFE)
+        assert Probe.record().writes == 0
+    }
+}
+
+test "stale UI, an intervening owner and a failed transaction never trigger blind retries" {
+    provide { Mock(EXE, OWN, "") } {
+        assert set(.Off, .Pet).err() == .Some(CHANGED)
+        assert Probe.record().writes == 0
+    }
+    for fault in ["race", "after", "denied"] {
+        provide { Mock(EXE, OWN, fault.clone()) } {
+            assert set(.Main, .Off).is_err()
+            let r = Probe.record()
+            assert r.writes == 1
+            if fault == "denied" { assert r.value == OWN } else { assert r.value == OTHER }
+        }
+    }
+}

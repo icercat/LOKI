@@ -1,0 +1,26 @@
+namespace lokiicon
+
+// Separate from the login capability. Only the window thread provides these.
+pub extern service Win32 {
+    fn apply(side: u32, rgba: [u8]) -> bool = "loki_window_icon_apply"
+    fn clear() = "loki_window_icon_clear"
+}
+
+pub service Device {
+    fn apply(side: u32, rgba: [u8]) -> bool
+    fn clear()
+}
+
+pub layer Windows: Device needs { Win32 } {
+    fn apply(side: u32, rgba: [u8]) -> bool { Win32.apply(side, rgba) }
+    fn clear() { Win32.clear() }
+}
+
+/// Apply the straight-alpha pixels from loki.pet.portrait to the current
+/// thread's sole Blood window. Defer clear() before closing the window.
+pub fn set(side: u32, rgba: [u8]) -> bool needs { Device } {
+    if side < 8 || side > 256 || rgba.len() != side.to_u64() * side.to_u64() * 4 { return false }
+    Device.apply(side, rgba)
+}
+
+pub fn clear() needs { Device } { Device.clear() }
