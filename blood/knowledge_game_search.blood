@@ -1,0 +1,199 @@
+namespace loki.notes
+
+// Game names and portrait aliases are lookup keys only. Ranking always runs
+// over the host's current knowledge, never over the bundled note bodies.
+priv fn contains_one(text: str, names: [str]) -> bool {
+    for name in names {
+        if text.contains(name) { return true }
+    }
+    false
+}
+
+priv fn has_word(words: Vec<str>, choices: [str]) -> bool {
+    for term in choices {
+        if words.contains(term) { return true }
+    }
+    false
+}
+
+priv fn word_at_edges(text: str, word: str) -> bool {
+    if word.is_empty() { return false }
+    let start: u64 = 0
+    while start < text.len() {
+        let at = text.find_from(word, start) ?? return false
+        let end = at + word.len()
+        if (at == 0 || !std.text.is_ascii_alnum(text.byte(at - 1))) &&
+            (end == text.len() || !std.text.is_ascii_alnum(text.byte(end))) { return true }
+        start = end
+    }
+    false
+}
+
+priv fn portrait_match(text: str, alias: str, context: bool) -> bool {
+    if !std.text.is_ascii(alias) {
+        let ambiguous = alias == "阿哈" || alias == "真珠" || alias == "鯊魚妹"
+        return (!ambiguous || context || text == alias) && text.contains(alias)
+    }
+    let lower = std.text.ascii_lower_str(alias)
+    (context || text == lower || alias.contains(" ")) && word_at_edges(text, lower)
+}
+
+priv struct GameQuery {
+    priv text: str
+    priv wanted: Set<str>
+    priv rail: bool
+    priv genshin: bool
+    priv draws: bool
+    priv portraits: bool
+    priv names: Vec<str>
+    priv story: bool
+    priv overview: bool
+    priv literal: bool
+}
+
+priv fn label(term: str) -> bool {
+    match term {
+        "阿哈" | "真珠" | "星穹" | "穹鐵" | "鐵道" | "穹铁" | "铁道" | "星鐵" | "星铁" | "原神"
+        | "hsr" | "honkai" | "genshin" | "主線" | "外觀" => true
+        _ => false
+    }
+}
+
+priv fn game_query(packs: GamePacks, query: str) -> GameQuery {
+    let text = std.text.ascii_lower_str(query)
+    let words = terms(text, false)
+    let warp = contains_one(text, ["躍遷", "跃迁", "光錐", "光锥", "星軌專票", "星軌通票", "light cone", "star rail pass"])
+    let wish = contains_one(text, ["祈願", "祈愿", "糾纏之緣", "相遇之緣", "intertwined fate", "acquaint fate"])
+    let star_rail = contains_one(text, ["star rail", "star-rail"])
+    let rail = warp || star_rail || word_at_edges(text, "hsr") || contains_one(text, [
+        "星穹鐵道", "星穹铁道", "星鐵", "星铁", "二相樂園", "二相乐园", "點星船", "虛照", "卡芙卡",
+        "貝洛伯格", "匹諾康尼", "角色活動躍遷", "星軌專票", "星軌通票", "千星城", "異容所", "憶泡電影院",
+        "星穹列車", "來自膠卷的旅客", "米哈伊爾"
+    ])
+    let genshin = wish || contains_one(text, [
+        "原神", "genshin", "提瓦特", "至冬堡", "至冬宮", "派蒙", "槲寄生計畫", "至冬女皇", "聖土化",
+        "至冬篇", "蒙德", "楓丹", "曙光車站", "彩冰鎮", "至冬城", "致無垢的黎明", "她所眷愛的世界",
+        "嚴冬計畫", "呼嘯社", "糾纏之緣", "相遇之緣"
+    ])
+    let draws = warp || wish || contains_one(text, ["抽卡", "十連", "單抽", "卡池", "雙金"]) ||
+        ((rail || genshin) && contains_one(text, ["保底", "抽到"])) || words.contains("gacha") ||
+        ((rail || genshin) && has_word(words, [
+            "draw", "draws", "wish", "wishes", "warp", "warps", "pull", "pulls", "banner", "pity"
+        ]))
+    let portraits = contains_one(text, [
+        "外觀", "長相", "認人", "髮型", "髮色", "頭髮", "長怎樣", "長什麼樣", "這是誰", "抽到誰", "look like", "who is this"
+    ]) || (!draws && text.contains("辨識")) || has_word(words, ["appearance", "portrait", "portraits", "hair", "outfit"])
+    let names: Vec<str> = []
+    for line in packs.aliases {
+        let aliases = line.split("｜")
+        if aliases.any({ name => portrait_match(text, name, rail || portraits) }) {
+            names.push(aliases[0].clone())
+        }
+    }
+    let story = contains_one(text, ["主線", "劇情", "故事", "章節"]) || has_word(words, ["story", "quest", "quests", "lore"])
+    let wanted: Set<str> = Set.new()
+    for term in words {
+        if common(term) || label(term) { continue }
+        if star_rail && (term == "star" || term == "rail") { continue }
+        if genshin && term == "impact" { continue }
+        let _ = wanted.insert(term.clone())
+    }
+    let overview = wanted.len() == 0 || (rail && genshin) ||
+        contains_one(text, ["介紹", "故事起點", "背景", "世界觀", "overview", "background"])
+    let literal = text.char_count() >= 2 && !common(text)
+    for c in text.chars() {
+        if !han(c) {
+            literal = false
+            break
+        }
+    }
+    GameQuery { text, wanted, rail, genshin, draws, portraits, names, story, overview, literal }
+}
+
+priv fn generic_term(term: str) -> bool {
+    match term {
+        "故事" | "結果" | "畫面" | "看畫" | "介面" | "名稱" | "確認" | "內容" | "看到" | "使用"
+        | "歷史" | "紀錄" | "保底" | "抽到" | "時間" | "出現" | "背景" | "動畫" | "按鈕" | "目標" => true
+        _ => false
+    }
+}
+
+priv fn game_score(q: GameQuery, item: Entry) -> f32 {
+    let source = item.source
+    let rail = source == "hsr" || source == "hsr-portraits" || source == "hsr-draws"
+    let genshin = source == "genshin" || source == "genshin-draws"
+    if (rail && q.genshin && !q.rail) || (genshin && q.rail && !q.genshin) { return 0.0 }
+    let text = std.text.ascii_lower_str(item.text)
+    let relevant = (rail && q.rail) || (genshin && q.genshin)
+    let score: f32 = 0.0
+    if source == "hsr-portraits" {
+        if !q.names.is_empty() {
+            let card = text.strip_prefix("【星穹鐵道・角色外觀】") ?? return 0.0
+            let split = card.split_once("｜") ?? return 0.0
+            if !q.names.contains(split.before) { return 0.0 }
+            score = 100.0
+        } else if q.portraits && (q.rail || q.text == "外觀" || q.text == "角色外觀" || q.text == "portraits") {
+            score = 20.0
+        }
+    } else if (source == "hsr-draws" || source == "genshin-draws") && q.draws {
+        score = 30.0
+    } else if source == "hsr" || source == "genshin" {
+        if (relevant || q.text == "主線" || q.text == "遊戲主線") && q.story && text.starts_with("【遊戲主線") {
+            score = 8.0
+        } else if q.overview && relevant && text.contains("・故事起點】") && !q.draws && !q.portraits && q.names.is_empty() {
+            score = 2.0
+        }
+    }
+    let hits: Set<str> = Set.new()
+    for term in terms(text, false) {
+        if !q.wanted.contains(term) { continue }
+        if (rail || genshin) && !relevant && !q.draws && generic_term(term) { continue }
+        if hits.insert(term.clone()) {
+            score += if term.byte(0) < 128 { 8.0 } else { 4.0 }
+        }
+    }
+    if source == "hsr-portraits" && (!q.rail || q.draws) && !q.portraits &&
+        q.names.is_empty() && hits.len() < 2 { return 0.0 }
+    if ((!rail && !genshin && q.literal) || hits.len() > 0) && text.contains(q.text) { score += 40.0 }
+    score
+}
+
+priv fn game_hits(rows: Vec<Entry>, packs: GamePacks, query: str) -> Vec<Hit> {
+    let q = game_query(packs, query)
+    let hits: Vec<Hit> = []
+    for i in 0..rows.len() {
+        let score = game_score(q, rows[i])
+        if score > 0.0 { hits.push(Hit { index: i, score }) }
+    }
+    hits.sort_by(strongest)
+    hits
+}
+
+/// The knowledge_list form searches all stored knowledge. Empty queries keep
+/// insertion order and pages are independent of the smaller chat quote limit.
+pub fn Library.game_search(lib: Library, packs: GamePacks, value: str) -> Option<str> {
+    let page = std.json.decode<Page>(value) ?? return .None
+    if page.query.char_count() > 500 || page.query.contains("\u{0}") { return .None }
+    let text = trimmed(page.query)
+    if text.is_empty() { return .Some(browse(lib.knowledge, "", page.offset)) }
+    let hits = game_hits(lib.knowledge, packs, text)
+    let start = std.num.min(page.offset, hits.len())
+    let items: Vec<Entry> = []
+    for i in start..std.num.min(start + 50, hits.len()) {
+        items.push(lib.knowledge[hits[i].index].clone())
+    }
+    .Some(std.json.encode(Results { items, total: hits.len() }))
+}
+
+/// Chat only. Vision must call game_guide, which never accepts a free-form
+/// query or reads personal facts, even with personal recall enabled.
+pub fn Library.game_recall(lib: Library, packs: GamePacks, query: str, personal: bool) -> str {
+    let text = clipped(trimmed(query), 500)
+    if text.is_empty() { return "" }
+    let knowledge = quotes(lib.knowledge, game_hits(lib.knowledge, packs, text), "knowledge")
+    if !personal { return knowledge }
+    let facts = quotes(lib.memories, personal_hits(lib.memories, text), "facts")
+    if facts.is_empty() { return knowledge }
+    if knowledge.is_empty() { return facts }
+    "$facts\n$knowledge"
+}

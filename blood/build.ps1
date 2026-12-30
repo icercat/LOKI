@@ -49,6 +49,11 @@ try {
             }
         }
     }
+    $games = Join-Path $PSScriptRoot 'out\assets\games'
+    [void][IO.Directory]::CreateDirectory($games)
+    foreach ($file in 'star-rail.md','star-rail-portraits.md','genshin-impact.md') {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "..\crates\core\src\games\$file") -Destination $games
+    }
     & $app --version
     if ($LASTEXITCODE) { throw 'Version check failed' }
     Get-FileHash -Algorithm SHA256 -LiteralPath $app | Format-List

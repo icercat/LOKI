@@ -1,0 +1,213 @@
+namespace loki.notes
+
+// The allowlist is fixed at build time. Verify the original UTF-8 assets with
+// LF line endings before parsing them; a local edit must not become a prompt.
+priv const RAIL_DIGEST: str = "bb26e36473fcef7455fdf663c36359b5f6d715926f9107088cc544a06647e91d"
+priv const CARDS_DIGEST: str = "a36721fb948da8032231ed19bd1676743ab0a3f17e1f9d88aafa464989a621bb"
+priv const GENSHIN_DIGEST: str = "f25c820958c7748dd613897f6c23732a55d079a4494dd65919b66caf7afc0a60"
+priv const LOAD_ERROR: str = "無法載入內建遊戲筆記，請檢查安裝資料夾中的 assets/games。"
+priv const DRAW_GUIDE: str = "抽卡時以最後一張為準，前兩張只用來確認過程。卡池宣傳圖、試用、背包、圖鑑與歷史紀錄都不是新獲得。卡池停留和歷史查詢給 0 分。只看到動畫時給 2 分，留待揭曉再慶祝。單件揭曉與整批結算優先給 9 到 10 分。以結果名稱、星數及分類為準，金光或紫光不代表指定角色。十連只計完整結算中不同的格子，同一格跨幀只算一次。若只看到單件，別把單件揭曉當作單抽。確認星級先數星標，底色只當輔助。完整結果恰有兩個五星格才說雙金。別把角色重複轉換的小圖當成第二份獎勵。看不清就只說能確認的類別。不要猜歪沒歪、保底、抽數、花費或鼓勵加抽。"
+
+priv struct Group {
+    priv source: str
+    priv notes: Vec<str> = []
+}
+
+pub struct GamePacks {
+    priv groups: Vec<Group> = []
+    priv aliases: Vec<str> = []
+}
+
+/// Chat can still search the host's saved rows if the assets are missing.
+/// An empty pack cannot seed the store or supply any screen context.
+pub fn GamePacks.empty() -> GamePacks { GamePacks {} }
+
+priv fn asset(dir: str, id: str) -> Option<str> needs { std.sys.Fs } {
+    let file = match id {
+        "hsr" => "star-rail.md"
+        "hsr-portraits" => "star-rail-portraits.md"
+        "genshin" => "genshin-impact.md"
+        _ => return .None
+    }
+    let digest = match id {
+        "hsr" => RAIL_DIGEST
+        "hsr-portraits" => CARDS_DIGEST
+        _ => GENSHIN_DIGEST
+    }
+    let path = std.path.join(dir, file)
+    let info = std.sys.Fs.lstat(path) ?? return .None
+    if info.kind != .File || info.len == 0 || info.len > 16384 { return .None }
+    let raw = std.sys.Fs.read_text(path) ?? return .None
+    let lf = raw.replace("\r\n", "\n")
+    if std.enc.hex_str(std.crypto.sha256(lf)) != digest { return .None }
+    let body = lf.split_once("## 資料來源") ?? return .None
+    .Some(body.before.trim_end())
+}
+
+// Preserve the exact headings, provenance, punctuation and original order
+// used by v0.3.24. Personal-memory migration relies on exact string equality.
+priv fn story_group(source: str, body: str) -> Option<Group> {
+    let sections = body.split_once("## 近期主線") ?? return .None
+    let recent = sections.after.split_once("## 抽卡辨識") ?? return .None
+    let group = Group { source: source.clone() }
+    for part in recent.before.split("### ") {
+        let chapter = part.trim().replace("\n", "｜")
+        if !chapter.is_empty() { group.notes.push("【遊戲主線・BWIKI，2026-12-26】$chapter") }
+    }
+    let intro = sections.before.split("\n## ")
+    if intro.is_empty() { return .None }
+    let title = intro[0].strip_prefix("# ") ?? return .None
+    let game = title.split_once(" · ") ?? return .None
+    for i in 1..intro.len() {
+        let paragraph = intro[i].trim().split_once("\n") ?? return .None
+        group.notes.push("【${game.before}・${paragraph.before.trim()}】${paragraph.after.trim()}")
+    }
+    .Some(group)
+}
+
+priv fn portrait_group(body: str, mut aliases: Vec<str>) -> Option<Group> {
+    let group = Group { source: "hsr-portraits" }
+    let portraits = body.split("\n### ")
+    for i in 1..portraits.len() {
+        let card = portraits[i].trim().split_once("\n") ?? return .None
+        let names = card.before.trim()
+        let name = names.split("｜").get_cloned(0) ?? return .None
+        let details = ""
+        for line in card.after.lines() { details.push(line.strip_prefix("- ") ?? line.clone()) }
+        group.notes.push("【星穹鐵道・角色外觀】${name}｜$details")
+        aliases.push(names)
+    }
+    .Some(group)
+}
+
+priv fn draws_group(game: str, body: str) -> Option<Group> {
+    let rules = body.split_once("## 抽卡辨識") ?? return .None
+    let title = if game == "hsr" { "星穹鐵道" } else { "原神" }
+    let note = "【${title}・抽卡辨識】${rules.after.trim()}｜$DRAW_GUIDE"
+    .Some(Group { source: "${game}-draws", notes: [note] })
+}
+
+priv fn load_games(dir: str) -> Option<GamePacks> needs { std.sys.Fs } {
+    let folder = std.sys.Fs.lstat(dir) ?? return .None
+    if folder.kind != .Dir { return .None }
+    let rail = asset(dir, "hsr") ?? return .None
+    let cards = asset(dir, "hsr-portraits") ?? return .None
+    let genshin = asset(dir, "genshin") ?? return .None
+    let packs = GamePacks.empty()
+    packs.groups.push(story_group("hsr", rail) ?? return .None)
+    let portraits = portrait_group(cards, mut packs.aliases) ?? return .None
+    packs.groups.push(portraits)
+    packs.groups.push(story_group("genshin", genshin) ?? return .None)
+    packs.groups.push(draws_group("hsr", rail) ?? return .None)
+    packs.groups.push(draws_group("genshin", genshin) ?? return .None)
+    let seen: Set<str> = Set.new()
+    for group in packs.groups {
+        if group.notes.is_empty() || group.notes.len() > 100 { return .None }
+        for note in group.notes {
+            if note.is_empty() || note.char_count() > 500 || note.contains("\u{0}") ||
+                note.contains("https://") || note != trimmed(note) || !seen.insert(note.clone()) { return .None }
+        }
+    }
+    .Some(packs)
+}
+
+// Windows self_path uses backslashes; std.path.parent expects forward
+// slashes. An empty parent would otherwise resolve relative to the CWD.
+priv fn assets_folder(exe: str) -> Option<str> {
+    let normalized = exe.replace("\\", "/")
+    let path = normalized.strip_prefix("//?/") ?? normalized.clone()
+    let drive = path.len() >= 3 && std.text.is_ascii_alpha(path.byte(0)) &&
+        path.byte(1) == ':' && path.byte(2) == '/'
+    if !drive && (!path.starts_with("/") || path.starts_with("//")) { return .None }
+    let dir = std.path.parent(path) ?? return .None
+    if dir.is_empty() { return .None }
+    .Some(std.path.join(dir, "assets"))
+}
+
+/// Load once from the installed executable's directory. No CWD, search path,
+/// network fallback or peer-controlled file argument is used.
+pub fn GamePacks.load() -> Result<GamePacks, str> needs { std.sys.Fs, std.sys.Process } {
+    let exe = std.sys.Process.self_path() ?? return .Err(LOAD_ERROR)
+    let assets = assets_folder(exe) ?? return .Err(LOAD_ERROR)
+    let folder = std.sys.Fs.lstat(assets) ?? return .Err(LOAD_ERROR)
+    if folder.kind != .Dir { return .Err(LOAD_ERROR) }
+    let packs = load_games(std.path.join(assets, "games")) ?? return .Err(LOAD_ERROR)
+    .Ok(packs)
+}
+
+priv fn import_group(mut lib: Library, group: Group, at: u64) -> Option<str> {
+    let batch = std.json.encode(group.notes)
+    import_rows(mut lib.knowledge, mut lib.serial, group.source, batch, at) ?? .None
+}
+
+/// Call once while creating or migrating the host Journal. Persist the host's
+/// seeded flag in the same transaction, including when the user deletes all rows.
+pub fn Library.seed_games(mut lib: Library, packs: GamePacks, now_ms: u64) -> bool {
+    if packs.groups.is_empty() { return false }
+    let next = lib.clone()
+    let originals: Set<str> = Set.new()
+    for group in packs.groups {
+        if import_group(mut next, group, now_ms).is_none() { return false }
+        for note in group.notes { let _ = originals.insert(note.clone()) }
+    }
+    let retire: Vec<str> = []
+    for row in next.memories {
+        if originals.contains(row.text) { retire.push(row.id.clone()) }
+    }
+    for id in retire {
+        // Detach a retired merge's predecessors before retiring its successor.
+        // Only the exact built-in note may leave personal memory.
+        if next.changes.find_index({ change => change.kind == "merged" && change.memory.id == id }) is .Some(i) {
+            let prior = next.changes.remove(i) ?? return false
+            for row in prior.others { next.memories.push(row.clone()) }
+        }
+        forget_fact(mut next, id)
+    }
+    if !retire.is_empty() { next.memories.sort_by { a, b => chronological(b, a) } }
+    lib = move next
+    true
+}
+
+/// Drop-in form dispatch. Both current and legacy actions affect knowledge
+/// exclusively. A duplicate retains its existing provenance.
+pub fn Library.game_apply(mut lib: Library, packs: GamePacks, action: str, value: str, now_ms: u64) -> Option<str> {
+    match action {
+        "game_knowledge" | "game_memory" => {
+            let id = std.json.decode<str>(value) ?? return .None
+            let .Some(i) = packs.groups.find_index { group => group.source == id } else { return .None }
+            import_group(mut lib, packs.groups[i], now_ms)
+        }
+        "knowledge_list" => lib.game_search(packs, value)
+        _ => lib.apply(action, value, now_ms)
+    }
+}
+
+pub struct GameGuide {
+    pub story: str = ""
+    pub portraits: str = ""
+    pub draws: str = ""
+}
+
+/// Background vision may only see a surviving source + exact bundled text
+/// pair. Append the verified asset string itself, never a stored free-form row.
+pub fn Library.game_guide(lib: Library, packs: GamePacks, id: str) -> GameGuide {
+    let guide = GameGuide {}
+    if id != "hsr" && id != "genshin" { return guide }
+    for group in packs.groups {
+        let story = group.source == id
+        let cards = id == "hsr" && group.source == "hsr-portraits"
+        let draws = group.source == "${id}-draws"
+        if !story && !cards && !draws { continue }
+        for note in group.notes {
+            if !lib.knowledge.any({ row => row.source == group.source && row.text == note }) { continue }
+            if story { guide.story.push("$note\n") }
+            if cards { guide.portraits.push("$note\n") }
+            if draws { guide.draws.push("$note\n") }
+        }
+    }
+    guide
+}
+
+pub fn GameGuide.text(guide: GameGuide) -> str {
+    "${guide.story}${guide.draws}${guide.portraits}"
+}

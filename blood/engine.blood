@@ -18,6 +18,7 @@ priv struct Journal {
     attachments: loki.attachments.Vault = loki.attachments.Vault.new()
     notes: loki.notes.Library
     devices: loki.devices.Registry = loki.devices.Registry.new()
+    games_seeded: bool = false
     memories: bool = true
     dreams: bool = false
     idle_minutes: u64 = 30
@@ -33,6 +34,7 @@ priv struct Journal {
 
 pub struct Host {
     priv token: str
+    priv games: loki.notes.GamePacks = loki.notes.GamePacks.empty()
     priv current: Peer = Peer { socket: false }
     priv events: Vec<str> = []
     priv meter: loki.vram.Meter = loki.vram.Meter.new()
@@ -101,6 +103,17 @@ pub fn Host.open(token: str) -> Option<Host> needs { std.sys.Fs, std.sys.Env } {
     })
 }
 
+pub fn Host.load_games(mut host: Host) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if std.sys.Env.var("LOKI_BLOOD_SEED") == .Some("off") { return }
+    let .Ok(packs) = loki.notes.GamePacks.load() else { return }
+    host.games = move packs
+    if host.journal.games_seeded { return }
+    let next = host.journal.clone()
+    if !next.notes.seed_games(host.games, clock_ms()) { return }
+    next.games_seeded = true
+    if save(host.path, next) { host.journal = move next }
+}
+
 pub fn Host.model(host: Host) -> str { host.settings.model.clone() }
 
 // The desktop may select an advertised model. A paired peer never changes
@@ -146,7 +159,7 @@ pub fn clock_ms() -> u64 needs { std.sys.Clock } {
     if ns <= 0 { 0 } else { ns.to_u64() / 1000000 }
 }
 
-priv fn chat(mut journal: Journal, settings: loki.context.Settings, device: str, req: Request, now: u64) -> str
+priv fn chat(mut journal: Journal, games: loki.notes.GamePacks, settings: loki.context.Settings, device: str, req: Request, now: u64) -> str
     needs { http.Client, std.sys.Clock } {
     let id = field(req.data, "turn_id")
     let retry = req.kind == "turn.retry"
@@ -177,7 +190,8 @@ priv fn chat(mut journal: Journal, settings: loki.context.Settings, device: str,
         port: settings.port, model: settings.model.clone(), finish: "", called: false
     }
     let metrics = loki.model.Metrics {}
-    let refs = if journal.memories { journal.notes.recall(text) } else { journal.notes.recall_knowledge(text) }
+    let refs = if journal.games_seeded { journal.notes.game_recall(games, text, journal.memories) }
+        else if journal.memories { journal.notes.recall(text) } else { journal.notes.recall_knowledge(text) }
     let files = journal.attachments.context(room_id, text)
     if !files.is_empty() {
         if files.len() + text.len() + settings.persona.len() + 512 > stat.budget {
@@ -223,7 +237,7 @@ priv fn chat(mut journal: Journal, settings: loki.context.Settings, device: str,
     response
 }
 
-priv fn note(mut journal: Journal, req: Request, now: u64) -> str {
+priv fn note(mut journal: Journal, games: loki.notes.GamePacks, req: Request, now: u64) -> str {
     let form = req.kind == "settings.form"
     let action = if form { field(req.data, "action") } else { req.kind.clone() }
     let value = if form {
@@ -236,7 +250,7 @@ priv fn note(mut journal: Journal, req: Request, now: u64) -> str {
         let .Some(content) = journal.notes.memory_list(value, enabled) else { return invalid(req.request_id) }
         return envelope(req.request_id, "memory.list", content)
     }
-    let .Some(data) = journal.notes.apply(action, value, now) else {
+    let .Some(data) = journal.notes.game_apply(games, action, value, now) else {
         return invalid(req.request_id)
     }
     if form { return envelope(req.request_id, "settings.form", "{\"value\":$data}") }
@@ -436,7 +450,9 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
                     return problem(id, "busy", why)
                 }
             }
-            match loki.vision.look(mut host.attention, host.settings, value.encode()) {
+            let game = if field(value, "game_title").is_empty() { "" } else { field(value, "game_title") }
+            let guide = host.journal.notes.game_guide(host.games, game).text()
+            match loki.vision.look(mut host.attention, host.settings, value.encode(), guide) {
                 .Ok(report) => envelope(id, "settings.form", "{\"value\":$report}")
                 .Err(reason) => problem(id, "settings_failed", reason)
             }
@@ -467,12 +483,12 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
                     }
                     envelope(id, "ok", "")
                 }
-                "turn.start" | "turn.retry" => chat(mut next, host.settings, host.current.device, req, now)
+                "turn.start" | "turn.retry" => chat(mut next, host.games, host.settings, host.current.device, req, now)
                 _ => {
                     if req.kind == "settings.form" && !manager(host) {
                         return problem(id, "forbidden", "只有本機可以管理資料")
                     }
-                    note(mut next, req, now)
+                    note(mut next, host.games, req, now)
                 }
             }
             if req.kind == "memory.list" ||

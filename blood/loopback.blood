@@ -374,6 +374,7 @@ pub fn serve(port: u16, token: str)
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, http.Client }
     fails { std.sys.IoError } {
     let .Some(host) = loki.engine.Host.open(token) else { fail std.sys.io(.Invalid, "loopback") }
+    host.load_games()
     let poll = std.sys.Poll.open()?
     defer { std.sys.Poll.close(mut poll) ?? () }
     let listener = listen(port, mut poll)?

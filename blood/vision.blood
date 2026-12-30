@@ -51,7 +51,7 @@ priv fn styles(names: Vec<str>) -> Vec<loki.attention.Style> {
     options
 }
 
-pub fn look(mut state: loki.attention.Attention, cfg: loki.context.Settings, value: str)
+pub fn look(mut state: loki.attention.Attention, cfg: loki.context.Settings, value: str, guide: str = "")
     -> Result<str, str> needs { http.Client, std.sys.Clock } {
     let req = std.json.decode<Look>(value) ?? return .Err("截圖資料格式不符")
     let manual = req.service.is_none()
@@ -70,6 +70,13 @@ pub fn look(mut state: loki.attention.Attention, cfg: loki.context.Settings, val
     if manual {
         prompt.push("具體描述最重要的可見內容。看不清楚請直接指出。")
     } else {
+        if req.game && !guide.is_empty() {
+            let available = cfg.context_tokens.saturating_sub(2048)
+            let stop = guide.floor_char_boundary(std.num.min(available, guide.len()))
+            prompt.push("\n遊戲背景只供辨識，實際結果以畫面為準。\n")
+            prompt.push(guide[0..stop])
+            prompt.push("\n")
+        }
         let order = state.choose(styles(req.commentary), req.game, now)
         let .Some(first) = order.get_cloned(0) else { return .Err("沒有啟用任何搭話風格") }
         prompt.push(match first {

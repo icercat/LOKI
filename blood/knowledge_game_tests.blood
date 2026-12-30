@@ -1,0 +1,179 @@
+namespace loki.notes
+
+// Only tests may read the source checkout's three bundled references. Isolated
+// test packages carry the same three files under assets/games instead.
+priv fn fixture_folder() -> str needs { std.sys.Fs } {
+    if std.sys.Fs.exists("../crates/core/src/games") ?? false { return "../crates/core/src/games" }
+    "assets/games"
+}
+
+priv fn bundled() -> GamePacks needs { std.sys.Fs } {
+    load_games(fixture_folder()) ?? GamePacks.empty()
+}
+
+test "five groups match v0.3.24 exact ordered texts including provenance and punctuation" {
+    provide { std.sys.Host } {
+        let packs = bundled()
+        assert packs.groups.len() == 5 && packs.aliases.len() == 5
+        let sources = ["hsr", "hsr-portraits", "genshin", "hsr-draws", "genshin-draws"]
+        let sizes: Vec<u64> = [6, 5, 6, 1, 1]
+        // SHA-256 of each group's UTF-8 strings joined by one NUL, computed
+        // independently from the checked-in Rust chapter/portrait rules.
+        let expected = [
+            "9d999f40e594b413143f11040026b162b05e36a748822b2e901a1f2f4b85c96a",
+            "03eb06ff93c1ddb611e09257e9b652d59e504bd56a5e83da6f57a1eeda80d973",
+            "ffd88df44806d6580860a7524c2a0640a0b0108e14b60f742819dbe0b38ac85e",
+            "9bdcc768522fe621f3e2ab3f8585509724380eb7151281c6b8ecd0950bacc61e",
+            "c64905ea724bb4d37496be1ce29b3fb893a65c8a643e956a1bb7b1a182d01413"
+        ]
+        for i in 0..packs.groups.len() {
+            let group = packs.groups[i]
+            assert group.source == sources[i] && group.notes.len() == sizes[i]
+            let data = std.text.join(group.notes, "\u{0}")
+            assert std.enc.hex_str(std.crypto.sha256(data)) == expected[i]
+            for note in group.notes {
+                assert !note.contains("https://") && note.char_count() <= 500
+            }
+        }
+    }
+}
+
+test "only fixed names with matching content are accepted, including Windows line endings" {
+    assert assets_folder(r"C:\Games\LOKI Blood\host.exe") == .Some("C:/Games/LOKI Blood/assets")
+    assert assets_folder(r"\\?\D:\LOKI\host.exe") == .Some("D:/LOKI/assets")
+    assert assets_folder(r"\\server\share\host.exe").is_none()
+    assert assets_folder("host.exe").is_none()
+    assert assets_folder("relative/host.exe").is_none()
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("blood-game-assets-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        assert load_games(tmp.path()).is_none()
+        for file in ["star-rail.md", "star-rail-portraits.md", "genshin-impact.md"] {
+            let src = std.sys.Fs.read_text(std.path.join(fixture_folder(), file))?
+            std.sys.write_text(tmp.join(file)?, src.replace("\r\n", "\n").replace("\n", "\r\n"))?
+        }
+        std.sys.write_text(tmp.join("unknown.md")?, "不應讀取")?
+        assert load_games(tmp.path()).is_some()
+        assert asset(tmp.path(), "../unknown").is_none()
+        assert asset(tmp.path(), "unknown.md").is_none()
+        let path = tmp.join("star-rail.md")?
+        let saved = std.sys.Fs.read_text(path)?
+        std.sys.write_text(path, saved.replace("星穹列車", "外部內容"))?
+        assert load_games(tmp.path()).is_none()
+        assert std.sys.Fs.read_text(path)? == saved.replace("星穹列車", "外部內容")
+    }
+}
+
+test "one-time seed retires only exact legacy facts and explicit restore honors both form names" {
+    provide { std.sys.Host } {
+        let packs = bundled()
+        let lib = Library.new()
+        let legacy = packs.groups[0].notes[0]
+        let manual = "個人偏好：每週三玩星鐵"
+        let personal: Vec<str> = [legacy.clone(), manual.clone()]
+        assert lib.apply("memory_import", std.json.encode(personal), 1).is_some()
+        assert lib.apply("knowledge_import", std.json.encode<Vec<str>>([manual.clone()]), 2).is_some()
+        assert lib.seed_games(packs, 3) && lib.knowledge.len() == 20
+        assert lib.memories.len() == 1 && lib.memories[0].text == manual
+        assert lib.knowledge[0].source == "manual"
+        let restored = std.json.decode<Library>(std.json.encode(lib))?
+        for group in packs.groups {
+            let value = std.json.encode(group.source)
+            let expected = "{\"added\":0,\"skipped\":${group.notes.len()}}"
+            assert restored.game_apply(packs, "game_memory", value, 4) == .Some(expected)
+        }
+        let id = std.json.encode(restored.knowledge[1].id)
+        assert restored.game_apply(packs, "knowledge_remove", id, 5).is_some()
+        assert !restored.game_guide(packs, "hsr").text().contains(legacy)
+        assert restored.game_apply(packs, "game_knowledge", r#""hsr""#, 6) == .Some(r#"{"added":1,"skipped":5}"#)
+        assert restored.game_guide(packs, "hsr").story.contains(legacy)
+        assert restored.memories.len() == 1 && restored.knowledge.len() == 20
+        let before = std.json.encode(restored)
+        for bad in [r#""../other""#, "null", "hsr", "[]", r#""HSR""#, r#""star-rail.md""#] {
+            assert restored.game_apply(packs, "game_memory", bad, 7).is_none()
+        }
+        assert std.json.encode(restored) == before
+        let full = Library.new()
+        full.serial = std.u64.MAX - 6
+        let original = std.json.encode(full)
+        assert !full.seed_games(packs, 9) && std.json.encode(full) == original
+    }
+}
+
+test "screen context intersects surviving exact text and source, independent of chat memory" {
+    provide { std.sys.Host } {
+        let packs = bundled()
+        let lib = Library.new()
+        let chapter = packs.groups[0].notes[0]
+        let manual: Vec<str> = [chapter.clone(), "星鐵 私人知識"]
+        assert lib.apply("knowledge_import", std.json.encode(manual), 1).is_some()
+        assert lib.seed_games(packs, 2)
+        assert lib.apply("memory_import", r#"["星鐵 個人私事"]"#, 3).is_some()
+        let .Some(i) = lib.knowledge.find_index { row => row.source == "hsr" } else { return assert false }
+        lib.knowledge[i].text = "星鐵 來源相同但內容已修改"
+        let guide = lib.game_guide(packs, "hsr")
+        let screen = guide.text()
+        assert guide.story.contains("星穹列車") && guide.draws.contains("限定躍遷")
+        assert guide.portraits.contains("鯊魚尾巴") && guide.portraits.contains("閃亮如她")
+        assert !screen.contains(chapter) && !screen.contains("個人私事") && !screen.contains("私人知識")
+        assert !screen.contains("已修改") && !screen.contains("提瓦特") && !screen.contains("https://")
+        let other = lib.game_guide(packs, "genshin")
+        assert other.story.contains("提瓦特") && other.portraits.is_empty() && other.draws.contains("祈願")
+        assert lib.game_guide(packs, "../hsr").text().is_empty()
+        assert lib.game_guide(packs, "hsr-portraits").text().is_empty()
+        assert lib.game_guide(GamePacks.empty(), "hsr").text().is_empty()
+        assert lib.game_recall(packs, "個人私事", true).contains("<facts>")
+        assert !lib.game_recall(packs, "個人私事", false).contains("<facts>")
+        lib.knowledge.clear()
+        assert lib.game_guide(packs, "hsr").text().is_empty()
+        assert lib.game_recall(packs, "星穹鐵道", false).is_empty()
+    }
+}
+
+test "search ranks version, chapter and draw subjects without crossing games" {
+    provide { std.sys.Host } {
+        let packs = bundled()
+        let lib = Library.new()
+        assert lib.seed_games(packs, 1)
+        let queries = ["星鐵 4.8 的憶泡電影院發生什麼？", "原神 7.3 的槲寄生計畫", "貝洛伯格", "星軌專票",
+                       "Honkai: Star Rail warp", "Genshin Impact wishes", "原神糾纏之緣怎麼用"]
+        let sources = ["hsr", "genshin", "hsr", "hsr-draws", "hsr-draws", "genshin-draws", "genshin-draws"]
+        let subjects = ["米哈伊爾", "第三降臨者", "布洛妮婭", "限定躍遷", "光錐", "祈願", "相遇之緣"]
+        for i in 0..7 {
+            let req = std.json.encode(Page { query: queries[i].clone() })
+            let raw = lib.game_apply(packs, "knowledge_list", req, 4) ?? ""
+            let result = std.json.decode<Results>(raw)?
+            assert result.total > 0 && result.items[0].source == sources[i]
+            assert result.items[0].text.contains(subjects[i])
+        }
+        let both = lib.game_recall(packs, "星鐵跟原神有什麼差別？", false)
+        assert both.contains("星穹列車") && both.contains("提瓦特") && !both.contains("抽卡辨識")
+        let page = lib.game_search(packs, r#"{"offset":18}"#) ?? ""
+        let last = std.json.decode<Results>(page)?
+        assert last.total == 19 && last.items.len() == 1
+        assert lib.game_search(packs, r#"{"query":"\u0000"}"#).is_none()
+        assert lib.game_search(packs, r#"{"offset":-1}"#).is_none()
+    }
+}
+
+test "portrait aliases match whole words, while deleted cards and generic questions stay silent" {
+    provide { std.sys.Host } {
+        let packs = bundled()
+        let lib = Library.new()
+        assert lib.seed_games(packs, 1)
+        for query in ["艾莲的頭髮是什麼顏色？", "HSR Ellen Joe", "艾蓮・喬"] {
+            let chat = lib.game_recall(packs, query, false)
+            assert chat.contains("鯊魚尾巴") && !chat.contains("麥克風")
+        }
+        let all = lib.game_recall(packs, "星鐵這是誰？", false)
+        assert all.contains("真珠") && all.contains("知更鳥") && all.contains("耀嘉音")
+        assert all.char_count() <= 1200 && lib.game_recall(packs, "HSR Robin", false).contains("向日葵")
+        for query in ["阿哈哈哈，真珠耳環", "今天想玩遊戲", "幫我看畫面", "請給我一個故事",
+                      "D2 槽", "robinson", "what is the weather?"] {
+            assert lib.game_recall(packs, query, false).is_empty()
+        }
+        lib.knowledge.retain { row => !row.text.contains("鯊魚尾巴") }
+        assert lib.game_recall(packs, "星鐵 Ellen Joe 外觀", false).is_empty()
+        assert !lib.game_guide(packs, "hsr").portraits.contains("鯊魚尾巴")
+    }
+}

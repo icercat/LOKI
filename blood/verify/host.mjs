@@ -101,7 +101,7 @@ async function session(exe, root, home, run) {
   const env = {
     HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root,
     TEMP: root, TMP: root, TMPDIR: root,
-    LOKI_BLOOD_HOME: home, LOKI_BLOOD_MODEL: model, LOKI_BLOOD_PORT: String(server.address().port),
+    LOKI_BLOOD_SEED: "off", LOKI_BLOOD_HOME: home, LOKI_BLOOD_MODEL: model, LOKI_BLOOD_PORT: String(server.address().port),
   };
   if (process.platform === "win32") {
     env.SystemRoot = process.env.SystemRoot;
