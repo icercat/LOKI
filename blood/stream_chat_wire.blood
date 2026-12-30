@@ -1,0 +1,249 @@
+namespace loki.stream_chat
+
+priv const MAX_BODY: u64 = 1048576
+priv const MAX_BATCH: u64 = 64
+
+priv fn control(c: std.text.Char) -> bool {
+    c < 32 || (c >= 127 && c <= 159) || c == 0xad || c == 0x61c || c == 0x180e ||
+        (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) ||
+        (c >= 0x2060 && c <= 0x206f) || c == 0xfeff || (c >= 0xfff9 && c <= 0xfffb) ||
+        (c >= 0xe0000 && c <= 0xe007f)
+}
+
+// Only fully quoted OneComme image attributes. Neither alt text nor a URL
+// becomes part of a question, and no external resources are fetched.
+priv fn after_emote(s: str, at: u64) -> Option<u64> {
+    if at + 5 >= s.len() || std.bytes.find(s, at, at + 5, "<img ") != at { return .None }
+    let stop = std.bytes.find_byte(s, at + 5, s.len(), 62)
+    if stop == s.len() || std.bytes.find_byte(s, at + 5, stop, 60) != stop { return .None }
+    let end = if s.byte(stop - 1) == 47 { stop - 1 } else { stop }
+    let i = at + 5
+    let attributes = false
+    while i < end {
+        while i < end && s.byte(i) == 32 { i += 1 }
+        if i == end { break }
+        let start = i
+        while i < end && (std.text.is_ascii_alnum(s.byte(i)) || s.byte(i) == 45) { i += 1 }
+        if i == start || i + 1 >= end || s.byte(i) != 61 { return .None }
+        let quote = s.byte(i + 1)
+        if quote != 34 && quote != 39 { return .None }
+        i = std.bytes.find_byte(s, i + 2, end, quote)
+        if i == end { return .None }
+        i += 1
+        if i < end && s.byte(i) != 32 { return .None }
+        attributes = true
+    }
+    if attributes { .Some(stop + 1) } else { .None }
+}
+
+priv fn plain(s: str) -> Option<str> {
+    if s.len() > 16384 { return .None }
+    for c in s.chars() {
+        if control(c) { return .None }
+    }
+    let out = ""
+    let words = false
+    let at: u64 = 0
+    while at < s.len() {
+        let i = std.bytes.find_byte(s, at, s.len(), 60)
+        let part = s[at..i]
+        if !part.trim().is_empty() { words = true }
+        out.push(part)
+        if i == s.len() { break }
+        if i + 1 == s.len() || s.byte(i + 1) == 32 || s.byte(i + 1) == 61 || std.text.is_ascii_digit(s.byte(i + 1)) {
+            words = true
+            out.push("<")
+            at = i + 1
+        } else {
+            let .Some(next) = after_emote(s, i) else { return .None }
+            at = next
+            out.push("[emote]")
+        }
+        if out.len() > 2048 { return .None }
+    }
+    if !words || out.len() > 2048 { return .None }
+    .Some(move out)
+}
+
+priv fn field(n: std.json.DocNode, name: str) -> Option<str> {
+    let .Some(v) = n.get(name) else { return .None }
+    v.as_str()
+}
+
+// Reject duplicate decoded keys, including escaped spellings of security
+// flags. Limit keys per object so the duplicate check has a fixed upper bound.
+priv fn unique(n: std.json.DocNode) -> bool {
+    if !n.is_object() || n.len() > 128 { return false }
+    let keys: Vec<str> = []
+    let fields = n.fields()
+    while fields.next(n) is .Some(f) {
+        let key = f.key_str()
+        if key.len() > 128 || keys.contains(key) { return false }
+        keys.push(move key)
+    }
+    true
+}
+
+priv fn allowed(n: std.json.DocNode) -> bool {
+    if !unique(n) { return false }
+    let fields = n.fields()
+    while fields.next(n) is .Some(f) {
+        let v = f.value
+        let ok = match f.key_str() {
+            "init" | "isSystem" | "isSystemMessage" | "isSystemComment" | "system" | "isTest" | "test" |
+            "isHidden" | "hidden" | "isBlocked" | "isModerated" | "moderated" | "autoModerated" |
+            "isAutoModerated" | "approvedAfterAutoModeration" | "isDeleted" | "deleted" | "isPrivate" |
+            "private" | "isWhisper" | "whisper" | "isReaction" | "hasGift" | "isChannelPoint" |
+            "isSponsorshipGiftReceiver" | "isSponsorshipGiftSender" => v.as_bool() == .Some(false)
+            "commentVisible" | "visible" | "isVisible" | "public" | "isPublic" => v.as_bool() == .Some(true)
+            "visibility" => v.as_str() == .Some("public")
+            "type" | "messageType" => match v.as_str() ?? "" {
+                "text" | "comment" | "chat" | "textMessageEvent" => true
+                _ => false
+            }
+            "giftType" | "reward" | "membership" | "moderation" | "systemMessageType" | "systemType" => v.is_null()
+            "meta" => {
+                if v.is_null() { continue }
+                if !unique(v) { return false }
+                if v.get("type") is .Some(kind) && !kind.is_null() { return false }
+                if v.get("moderation") is .Some(mark) && !mark.is_null() { return false }
+                true
+            }
+            _ => true
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn comment_id(data: std.json.DocNode) -> Option<str> {
+    let .Some(id) = field(data, "id") else { return .None }
+    if id.is_empty() || id.len() > 256 { return .None }
+    for c in id.chars() {
+        if std.text.is_whitespace(c) || control(c) { return .None }
+    }
+    .Some(move id)
+}
+
+@derive(Eq, Copy)
+pub enum Platform { Twitch, Youtube }
+
+// Only the platform and an opaque identifier survive the initial history
+// snapshot, never a username, avatar, URL, speech field or channel name.
+@derive(Eq, Copy)
+priv struct Key {
+    platform: Platform
+    id: [u8; 32]
+}
+
+priv struct Line {
+    key: Key
+    text: str
+}
+
+priv struct Batch {
+    lines: Vec<Line> = []
+    seen: Vec<Key> = []
+    blocked: Vec<Key> = []
+}
+
+priv fn batch(items: std.json.DocNode) -> Option<Batch> {
+    if !items.is_array() || items.len() > MAX_BATCH { return .None }
+    let result = Batch {}
+    let bytes: u64 = 0
+    let it = items.elems()
+    while it.next(items) is .Some(entry) {
+        let platform: Platform = match field(entry, "service") ?? "" {
+            "twitch" => .Twitch
+            "youtube" => .Youtube
+            _ => continue
+        }
+        let .Some(data) = entry.get("data") else { continue }
+        let .Some(id) = comment_id(data) else { continue }
+        let key = Key { platform, id: std.crypto.sha256(id) }
+        result.seen.push(key)
+        if !allowed(entry) || !allowed(data) || field(entry, "id") == .Some("COMMENT_TESTER") ||
+            (field(data, "userId") ?? "").starts_with("onecomme.system") {
+            result.blocked.push(key)
+            continue
+        }
+        let .Some(comment) = field(data, "comment") else {
+            result.blocked.push(key)
+            continue
+        }
+        let .Some(text) = plain(comment) else {
+            result.blocked.push(key)
+            continue
+        }
+        bytes += text.len() + id.len()
+        if bytes > 65536 { return .None }
+        result.lines.push(Line { key, text: move text })
+    }
+    .Some(move result)
+}
+
+priv enum Update {
+    Connected
+    Comments(Batch)
+    Snapshot(Batch)
+    Deleted(Vec<[u8; 32]>)
+    Clear
+    Ignore
+}
+
+priv fn comments(data: std.json.DocNode, live: bool) -> Option<Update> {
+    if !allowed(data) { return .None }
+    if data.get("options") is .Some(options) && !allowed(options) { return .None }
+    let .Some(items) = data.get("comments") else { return .None }
+    let .Some(group) = batch(items) else { return .None }
+    if live { .Some(.Comments(move group)) } else { .Some(.Snapshot(move group)) }
+}
+
+priv fn parse(bytes: [u8], socket: bool) -> Option<Update> {
+    if bytes.len == 0 || bytes.len > MAX_BODY { return .None }
+    let doc = std.json.Doc.parse_bytes_with(bytes, std.json.ParseOptions {
+        max_depth: 20, surrogates: .Reject
+    }) ?? return .None
+    let root = doc.root()
+    if !socket && root.is_array() {
+        let .Some(group) = batch(root) else { return .None }
+        return .Some(.Snapshot(move group))
+    }
+    if !unique(root) { return .None }
+    let .Some(tag) = root.get("type") else {
+        if socket || !allowed(root) { return .None }
+        if root.get("data") is .Some(data) {
+            if data.is_array() {
+                let .Some(group) = batch(data) else { return .None }
+                return .Some(.Snapshot(move group))
+            }
+            return comments(data, false)
+        }
+        return comments(root, false)
+    }
+    match tag.as_str() ?? "" {
+        "connected" => {
+            let .Some(data) = root.get("data") else { return .None }
+            if !unique(data) { return .None }
+            if data.get("comments") is .Some(rows) && !rows.is_array() { return .None }
+            .Some(.Connected)
+        }
+        "comments" => {
+            let .Some(data) = root.get("data") else { return .None }
+            comments(data, true)
+        }
+        "deleted" => {
+            let .Some(data) = root.get("data") else { return .Some(.Clear) }
+            if !data.is_array() || data.len() > MAX_BATCH { return .Some(.Clear) }
+            let ids: Vec<[u8; 32]> = []
+            let it = data.elems()
+            while it.next(data) is .Some(item) {
+                if !unique(item) { return .Some(.Clear) }
+                if comment_id(item) is .Some(id) { ids.push(std.crypto.sha256(id)) }
+            }
+            .Some(.Deleted(move ids))
+        }
+        "clear" => .Some(.Clear)
+        _ => if socket { .Some(.Ignore) } else { .None }
+    }
+}

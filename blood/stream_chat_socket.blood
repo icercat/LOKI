@@ -1,0 +1,84 @@
+namespace loki.stream_chat
+
+// Original v0.3.24 transport for desktop workers that have WebSocket access.
+// The socket stays private. No app messages, authentication or posting API.
+// WsConn handles transport-level ping and close acknowledgements.
+priv const URL: str = "ws://127.0.0.1:11180/sub?p=comments,deleted,clear"
+
+pub linear struct Subscription {
+    priv conn: http.WsConn
+    priv generation: u64
+}
+
+priv fn text_event(mut inbox: Inbox, text: str, at: u64) {
+    if !inbox.enabled { return }
+    if parse(text, true) is .Some(update) { receive(mut inbox, move update, at) }
+}
+
+/// Bound connection plus readiness by a single five-second deadline. Only
+/// a connected event opens the gate. All history in that event is ignored.
+pub fn Inbox.subscribe(mut b: Inbox) -> Result<Subscription, str>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
+    if !b.enabled { return .Err("請先開啟接收觀眾留言。") }
+    if b.subscribed { return .Err("已訂閱本機 OneComme。") }
+    let start = std.sys.Clock.now()
+    if start / 1000000 < b.next_ms { return .Err("請稍候再連線。") }
+    let deadline = start.saturating_add(5000000000)
+    let config = http.WsDialConfig {
+        allow_insecure: true, allow_private_ips: true, connect_timeout_ms: 5000
+        client: http.WsClientConfig { max_frame_bytes: MAX_BODY, max_message_bytes: MAX_BODY }
+    }
+    disconnect(mut b, start / 1000000)
+    let .Ok(conn) = try http.WsConn.connect(URL, [], .None, config) else {
+        disconnect(mut b, std.sys.Clock.now() / 1000000)
+        return .Err("無法訂閱本機 OneComme。")
+    }
+    while std.sys.Clock.now() < deadline {
+        let .Ok(.Some(event)) = try conn.next_event(deadline) else { break }
+        if event is .Closed(_) { break }
+        if event is .Message(.Text(text)) {
+            let now = std.sys.Clock.now()
+            if now >= deadline { break }
+            text_event(mut b, text, now / 1000000)
+            if b.online {
+                b.generation += 1
+                b.subscribed = true
+                return .Ok(Subscription { conn: move conn, generation: b.generation })
+            }
+        }
+    }
+    http.WsConn.abort(move conn)
+    disconnect(mut b, std.sys.Clock.now() / 1000000)
+    .Err("OneComme 尚未就緒，請稍後重試。")
+}
+
+/// Poll one event on a worker, waiting up to 250 ms for input. On false
+/// consume the subscription with Subscription.close and retry after 5 s.
+pub fn Subscription.poll(mut s: Subscription, mut b: Inbox) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    if !b.enabled || !b.subscribed || b.generation != s.generation { return false }
+    let event = try s.conn.next_event(std.sys.Clock.now().saturating_add(250000000))
+    let now = std.sys.Clock.now() / 1000000
+    expire(mut b, now)
+    match move event {
+        .Ok(.Some(.Message(.Text(text)))) => text_event(mut b, text, now)
+        .Ok(.None) | .Ok(.Some(.Closed(_))) => {
+            disconnect(mut b, now)
+            return false
+        }
+        .Err(.Transport(.Timeout {})) => ()
+        .Err(_) => {
+            disconnect(mut b, now)
+            return false
+        }
+        _ => ()
+    }
+    true
+}
+
+pub fn Subscription.close(move s: Subscription, mut b: Inbox)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    let Subscription { conn, generation } = move s
+    http.WsConn.abort(move conn)
+    if b.subscribed && generation == b.generation { disconnect(mut b, std.sys.Clock.now() / 1000000) }
+}
