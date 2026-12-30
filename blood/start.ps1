@@ -44,39 +44,16 @@ if ($PSCmdlet.ParameterSetName -eq 'Paired') {
 }
 if ($ShareAddress) {
     if ($Smoke -or $Window -ne 'Main') { throw '只有主視窗可明確啟用分享。' }
-    if ($ShareAddress -notmatch '^([0-9]{1,3}\.){3}[0-9]{1,3}
-    $start.ArgumentList.Add($(if ($Smoke) { '--pet-smoke' } else { '--pet' }))
-    if ($Classic) { $start.ArgumentList.Add('--pet-classic') }
-    if ($Still) { $start.ArgumentList.Add('--pet-reduced-motion') }
-} elseif ($Window -eq 'Quick') {
-    $start.ArgumentList.Add($(if ($Smoke) { '--quick-smoke' } else { '--quick' }))
-} elseif ($Smoke) {
-    $start.ArgumentList.Add('--smoke')
-}
-if ($Smoke) {
-    $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
-    if ($PSCmdlet.ParameterSetName -eq 'Local') {
-        $vars['LOKI_BLOOD_HOME'] = Join-Path $PSScriptRoot 'profiles\smoke'
-        $vars['LOKI_BLOOD_PORT'] = '1'
+    $ip = $null
+    if ($ShareAddress -notmatch '^([0-9]{1,3}\.){3}[0-9]{1,3}$' -or
+        ![Net.IPAddress]::TryParse($ShareAddress, [ref]$ip) -or $ip.ToString() -cne $ShareAddress) {
+        throw '請使用主機上的私人 IPv4 位址。'
     }
-}
-try {
-    $app = [Diagnostics.Process]::Start($start)
-} finally {
-    [void]$vars.Remove('LOKI_BLOOD_TOKEN')
-}
-try {
-    if ($Smoke) {
-        if (!$app.WaitForExit(12000)) {
-            $app.Kill($true)
-            throw '桌面啟動逾時。'
-        }
-        if ($app.ExitCode) { throw "桌面測試失敗，代碼 $($app.ExitCode)" }
-        'Loki Blood desktop startup OK'
+    $octets = $ip.GetAddressBytes()
+    if (!($octets[0] -eq 10 -or ($octets[0] -eq 172 -and $octets[1] -in 16..31) -or
+          ($octets[0] -eq 192 -and $octets[1] -eq 168) -or ($octets[0] -eq 100 -and $octets[1] -in 64..127))) {
+        throw '分享僅接受私人區網或 Tailscale IPv4 位址。'
     }
-} finally {
-    $app.Dispose()
-}) { throw '請使用主機上的私人 IPv4 位址。' }
     $start.ArgumentList.Add('--share')
     $start.ArgumentList.Add($ShareAddress)
     $start.ArgumentList.Add([string]$SharePort)
