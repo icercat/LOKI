@@ -1,14 +1,14 @@
 Package {
     name: "loki"
     version: "0.3.25-blood.1"
-    entry: "loki.verify.main"
+    entry: "loki.main"
     deps: [
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
-        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }
         Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
 }
