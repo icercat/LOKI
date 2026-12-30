@@ -1,0 +1,218 @@
+namespace loki.vram
+
+priv fn gpu(used: u64, free: u64) -> Option<Sample> {
+    .Some(Sample { card: "Synthetic", total_mb: 8192, used_mb: used, free_mb: free })
+}
+
+test "budget trusts actual driver free MiB, isolates sides and rejects stale writes" {
+    let server = Budget.new()
+    let desktop = Budget.new()
+    let sample = gpu(7500, 475)
+    let save = r#"{"op":"save","previous":0,"reserve_mb":512}"#
+    let assert .Ok(result) = server.apply(save, true, sample)
+    let view_data = std.json.decode<BudgetView>(result)?
+    assert view_data.reserve_mb == 512 && view_data.free_mb == .Some(475)
+    assert (view_data.reason ?? "").contains("伺服器可用 VRAM 僅剩 475")
+    assert server.apply(save, true, sample).is_err()
+    let loaded = std.json.decode<Budget>(std.json.encode(server))?
+    assert loaded.reason(true, .None).is_none()
+    assert loaded.reason(true, gpu(7400, 512)).is_none()
+    assert (loaded.reason(false, gpu(8192, 0)) ?? "").contains("本機")
+    assert desktop.reason(false, gpu(8192, 0)).is_none()
+    let assert .Ok(read) = loaded.apply(r#"{"op":"read"}"#, true, .None)
+    assert read == r#"{"reserve_mb":512,"free_mb":null,"reason":null}"#
+    for bad in [r#"{"op":"read","side":"desktop"}"#, r#"{"op":"read","reserve_mb":0}"#,
+                r#"{"op":"save","previous":512,"reserve_mb":5,"free_mb":10}"#,
+                r#"{"op":"save","previous":512,"reserve_mb":1048577}"#,
+                r#"{"op":"save","previous":512,"reserve_mb":-1}"#,
+                r#"{"op":"save","previous":512,"reserve_mb":0.5}"#] {
+        assert loaded.apply(bad, true, sample).is_err()
+        assert loaded.reserve_mb == 512
+    }
+}
+
+test "driver CSV and negative cache never query real hardware" {
+    let csv = "iGPU, 2048, 20, 1900\nSynthetic GPU, 8192, 7500, 475\nBroken, 16384, [N/A], 14000"
+    let assert .Some(sample) = nvidia(csv)
+    assert sample.card == "Synthetic GPU" && sample.free_mb == 475
+    assert status(.Some(sample)) == r#"{"card":"Synthetic GPU","used_mb":7500,"total_mb":8192}"#
+    assert status(.None) == "null"
+    assert nvidia("GPU, 4096, 30, 5000").is_none()
+    let meter = Meter.new()
+    meter.record(gpu(100, 8000), 10)
+    assert !meter.due(5009) && meter.due(5010) && meter.due(9)
+    provide { std.sys.Process.Test } {
+        assert meter.read(2000).is_some()
+        assert meter.read(5010).is_none()
+        assert !meter.due(35009) && meter.due(35010)
+    }
+}
+
+test "WDDM joins full LUIDs, ignores stale and ambiguous physical adapters" {
+    let adapters = DirectX {
+        ids: "HKEY_A\n AdapterLuid REG_QWORD 0x1\nHKEY_B\n AdapterLuid REG_QWORD 0xAB00000001"
+        capacities: "HKEY_A\n DedicatedVideoMemory REG_QWORD 0x800000000\nHKEY_B\n DedicatedVideoMemory REG_QWORD 0x400000000"
+        descriptions: "HKEY_B\n Description REG_SZ Test GPU\nHKEY_A\n Description REG_SZ Disconnected"
+    }
+    let column = r"\\TEST\GPU Adapter Memory(luid_0x000000AB_0x00000001_phys_0)\Dedicated Usage"
+    let output = "\"time\",\"$column\"\r\n\"t\",\"5368709121.000000\"\r\n"
+    let assert .Some(sample) = wddm(adapters, output)
+    assert sample.card == "Test GPU" && sample.total_mb == 16384
+    assert sample.used_mb == 5120 && sample.free_mb == 11263
+    let other = column.replace("_phys_0", "_phys_1")
+    assert wddm(adapters, "\"time\",\"$column\",\"$other\"\n\"t\",\"100\",\"200\"").is_none()
+    assert wddm(adapters, output.replace("Dedicated", "Shared")).is_none()
+    assert wddm(adapters, output.replace("5368709121", "-1")).is_none()
+}
+
+test "process evidence takes precedence over a same-card delta for a newly started helper" {
+    let helper = Local {
+        role: "朗讀", name: "test", ready: true, pid: 10, measured_pid: 10, process_mb: .Some(300),
+        started_pid: 10, before: gpu(100, 7000), after: gpu(550, 6900)
+    }
+    let row = local_row(helper)
+    assert row.source == .Some("process") && row.vram_mb == .Some(300)
+    helper.measured_pid = 11
+    let changed = local_row(helper)
+    assert changed.source == .Some("delta") && changed.vram_mb == .Some(450)
+    helper.after = gpu(99, 7000)
+    assert local_row(helper).source.is_none()
+    helper.after = .Some(Sample { card: "different", total_mb: 8192, used_mb: 900, free_mb: 7000 })
+    assert local_row(helper).vram_mb.is_none()
+    helper.measured_pid = 10
+    helper.cpu = true
+    assert local_row(helper).source.is_none()
+}
+
+priv const START: str = r#"{"op":"start","id":"test-first-session"}"#
+priv const POLL: str = r#"{"op":"poll","id":"test-first-session"}"#
+priv const STOP: str = r#"{"op":"stop","id":"test-first-session"}"#
+priv const TAGS: str = r#"{"models":[{"name":"cat:latest"},{"model":"team/embedding:7b"}]}"#
+priv const LOADED: str = r#"{"model":"cat","done":true,"done_reason":"load"}"#
+
+priv fn routes(ps: str) needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.on_get("/", 200, "Ollama is running\n")
+    http.ClientStubCtrl.on_get("/api/tags", 200, TAGS)
+    http.ClientStubCtrl.on_post("/api/generate", 200, LOADED)
+    http.ClientStubCtrl.on_post("/api/embed", 200, r#"{"model":"team/embedding:7b","embeddings":[]}"#)
+    http.ClientStubCtrl.on_get("/api/ps", 200, ps)
+}
+
+test "a single owner can renew or stop, expiration and generic OpenAI never send requests" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let controller = Stress.new()
+        let plan = Plan.server(8080, "cat")
+        let assert .Ok(started) = controller.apply(START, plan, gpu(100, 7890), 5)
+        assert controller.active(60004) && !controller.active(60005)
+        let report = std.json.decode<Snapshot>(started)?
+        assert report.active && report.models[0].state == "skipped"
+        for op in [START, POLL, STOP] {
+            let other = op.replace("first", "other")
+            assert controller.apply(other, plan, .None, 20).is_err()
+        }
+        let assert .Ok(polled) = controller.apply(POLL, plan, gpu(550, 7350), 1000)
+        let now = std.json.decode<Snapshot>(polled)?
+        assert now.min_free_mb == .Some(7350) && now.peak_used_mb == .Some(550)
+        let assert .Ok(missing) = controller.apply(POLL, plan, .None, 2000)
+        let gap = std.json.decode<Snapshot>(missing)?
+        assert gap.vram.is_none() && gap.peak_used_mb == .Some(550)
+        let next = Sample { card: "other", total_mb: 16384, used_mb: 5, free_mb: 16000 }
+        let assert .Ok(changed) = controller.apply(POLL, plan, .Some(next), 3000)
+        let reset = std.json.decode<Snapshot>(changed)?
+        assert reset.peak_used_mb == .Some(5) && reset.min_free_mb == .Some(16000)
+        let assert .Ok(expired) = controller.apply(POLL, plan, .None, 63000)
+        assert !std.json.decode<Snapshot>(expired)?.active
+        assert !controller.active(63000) && http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "only verified loopback leases with empty input, exact bytes, serial admission and scoped release" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        routes(r#"{"models":[{"name":"cat:latest","size_vram":1048577},{"name":"team/embedding:7b","size_vram":0}]}"#)
+        let plan = Plan.server(11434, "cat")
+        plan.add("記憶整理", "library/Cat:latest", false)
+        plan.add("記憶索引", "team/embedding:7b", true)
+        let controller = Stress.new()
+        let assert .Ok(started) = controller.apply(START, plan, .None, 10)
+        let initial = std.json.decode<Snapshot>(started)?
+        assert initial.models.len() == 2 && initial.models[0].role == "聊天、記憶整理"
+        assert initial.models[0].state == "queued" && http.ClientStubCtrl.request_count() == 0
+        let assert .Ok(first) = controller.apply(POLL, plan, .None, 20)
+        let report = std.json.decode<Snapshot>(first)?
+        assert report.models[0].state == "ready" && report.models[0].source == .Some("ollama")
+        assert report.models[0].vram_mb == .Some(2) && report.models[1].state == "queued"
+        let assert .Ok(second) = controller.apply(POLL, plan, .None, 30)
+        let next = std.json.decode<Snapshot>(second)?
+        assert next.models[1].vram_mb == .Some(0) && next.models[1].source == .Some("ollama")
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 10
+        for req in sent {
+            assert req.url.starts_with("http://127.0.0.1:11434/") && !req.headers.contains("authorization")
+        }
+        assert sent[2].url == "http://127.0.0.1:11434/api/generate"
+        let assert .Json { data } = sent[2].body
+        assert data == r#"{"model":"registry.ollama.ai/library/cat:latest:local","prompt":"","stream":false,"keep_alive":"120s"}"#
+        let assert .Json { data: embed } = sent[7].body
+        assert embed == r#"{"model":"registry.ollama.ai/team/embedding:7b:local","input":[],"keep_alive":"120s"}"#
+        assert controller.apply(POLL, plan, .None, 300).is_ok()
+        assert http.ClientStubCtrl.request_count() == 10
+        let assert .Ok(stopped) = controller.apply(STOP, plan, .None, 310)
+        assert !std.json.decode<Snapshot>(stopped)?.active && !controller.active(320)
+        assert http.ClientStubCtrl.request_count() == 10
+    }
+}
+
+test "eviction clears usage, return permits renewal, stale authority cannot renew" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let controller = Stress.new()
+        let plan = Plan.server(11434, "cat")
+        let list = r#"{"models":[{"name":"cat","size_vram":1}]}"#
+        routes(list)
+        assert controller.apply(START, plan, .None, 1).is_ok()
+        assert controller.apply(POLL, plan, .None, 2).is_ok()
+        routes(r#"{"models":[]}"#)
+        let assert .Ok(result) = controller.apply(POLL, plan, .None, 45002)
+        let report = std.json.decode<Snapshot>(result)?
+        assert report.models[0].state == "evicted"
+        assert report.models[0].source.is_none() && report.models[0].vram_mb.is_none()
+        assert http.ClientStubCtrl.request_count() == 7
+        routes(list)
+        assert controller.apply(POLL, plan, .None, 49002).is_ok()
+        assert http.ClientStubCtrl.request_count() == 12
+        assert controller.apply(POLL, plan, .None, 109002).is_ok()
+        assert http.ClientStubCtrl.request_count() == 12 && !controller.active(109003)
+    }
+}
+
+test "reject unsafe names, remote or ambiguous tags, redirects and malformed service replies" {
+    for name in ["cat:cloud", "cat:3b-cloud", "cat-cloud", "../cat", "a/b/c/d", "host:0/org/m", "bad name"] {
+        assert canonical(name).is_none()
+    }
+    assert canonical("org/cat") != canonical("cat")
+    assert canonical("host.example:5000/org/Cat:local") == .Some("host.example:5000/org/cat:latest")
+    for tags in [r#"{"models":[{"name":"cat","remote_host":"other"}]}"#,
+                 r#"{"models":[{"name":"cat","model":"other"}]}"#,
+                 r#"{"models":[{"name":"cat"},{"name":"cat:latest"}]}"#,
+                 r#"{"models":[{"name":"org/cat"}]}"#, r#"{"error":"private","models":[]}"#] {
+        provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+            http.ClientStubCtrl.on_get("/", 200, "Ollama is running")
+            http.ClientStubCtrl.on_get("/api/tags", 200, tags)
+            assert hold("registry.ollama.ai/library/cat:latest", false).is_err()
+            assert http.ClientStubCtrl.request_count() == 2
+        }
+    }
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/", 302, "Ollama is running")
+        assert resident().is_err() && http.ClientStubCtrl.request_count() == 1
+        routes(r#"{"models":[{"name":"cat"}]}"#)
+        assert resident().is_err()
+        let plan = Plan.server(11434, "cat")
+        let controller = Stress.new()
+        for field in ["program", "path", "port", "free_mb", "base_url", "wake", "local_hearing"] {
+            let bad = "{\"op\":\"start\",\"id\":\"test-first-session\",\"$field\":true}"
+            assert controller.apply(bad, plan, .None, 1).is_err()
+        }
+        assert !controller.active(2)
+    }
+}

@@ -1,0 +1,109 @@
+namespace loki.vram
+
+/// MiB from one adapter and one reading. Driver-reserved pages can make
+/// free_mb smaller than the difference between total_mb and used_mb.
+@derive(std.Json)
+pub struct Sample {
+    pub card: str
+    pub total_mb: u64
+    pub used_mb: u64
+    pub free_mb: u64
+}
+
+priv fn checked(sample: Option<Sample>) -> Option<Sample> {
+    let .Some(s) = sample else { return .None }
+    if s.card.trim().is_empty() || s.total_mb == 0 || s.total_mb > 4294967295 ||
+        s.free_mb > s.total_mb || s.used_mb > s.total_mb { return .None }
+    sample.clone()
+}
+
+/// HostStatus.vram has three fields. Stress snapshots additionally carry free_mb.
+pub fn status(sample: Option<Sample>) -> str {
+    let .Some(s) = checked(sample) else { return "null" }
+    "{\"card\":${std.json.encode(s.card)},\"used_mb\":${s.used_mb},\"total_mb\":${s.total_mb}}"
+}
+
+pub struct Meter {
+    priv at: Option<u64> = .None
+    priv last: Option<Sample> = .None
+}
+
+pub fn Meter.new() -> Meter { Meter {} }
+
+/// Cache unavailable counters too. Recheck immediately after a clock reset.
+pub fn Meter.due(m: Meter, now_ms: u64) -> bool {
+    let .Some(at) = m.at else { return true }
+    let ttl: u64 = if m.last.is_some() { 5000 } else { 30000 }
+    now_ms < at || now_ms - at >= ttl
+}
+
+pub fn Meter.record(mut m: Meter, sample: Option<Sample>, now_ms: u64) {
+    m.last = checked(sample)
+    m.at = .Some(now_ms)
+}
+
+pub fn Meter.read(mut m: Meter, now_ms: u64) -> Option<Sample> needs { std.sys.Process } {
+    if m.due(now_ms) { m.record(measure(), now_ms) }
+    m.last.clone()
+}
+
+// Keep separate values for server and desktop. The host owns the file or
+// journal transaction. Neither the side nor a measurement is accepted over JSON.
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Budget {
+    pub reserve_mb: u64 = 0
+}
+
+pub fn Budget.new() -> Budget { Budget {} }
+
+priv const MAX_MB: u64 = 1048576
+priv const RANGE: str = "VRAM 預留量須為 0 到 1,048,576 MiB 的整數。"
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Read {
+    priv op: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Save {
+    priv op: str
+    priv previous: u64
+    priv reserve_mb: u64
+}
+
+@derive(std.Json)
+priv struct BudgetView {
+    priv reserve_mb: u64
+    priv free_mb: Option<u64>
+    priv reason: Option<str>
+}
+
+pub fn Budget.reason(budget: Budget, server: bool, sample: Option<Sample>) -> Option<str> {
+    if budget.reserve_mb == 0 || budget.reserve_mb > MAX_MB { return .None }
+    let .Some(s) = checked(sample) else { return .None }
+    if s.free_mb >= budget.reserve_mb { return .None }
+    let side = if server { "伺服器" } else { "本機" }
+    .Some("${side}可用 VRAM 僅剩 ${s.free_mb} MiB，低於預留的 ${budget.reserve_mb} MiB。暫緩背景工作，稍後再試。")
+}
+
+/// Return the JSON value inside the vram_budget form envelope.
+pub fn Budget.apply(mut budget: Budget, value: str, server: bool, sample: Option<Sample>) -> Result<str, str> {
+    let bad = "VRAM 預留設定格式不正確。"
+    if budget.reserve_mb > MAX_MB { return .Err(RANGE) }
+    if (try std.json.decode<Read>(value)) is .Ok(read) {
+        if read.op != "read" { return .Err(bad) }
+    } else {
+        let request = std.json.decode<Save>(value) ?? return .Err(bad)
+        if request.op != "save" { return .Err(bad) }
+        if request.reserve_mb > MAX_MB { return .Err(RANGE) }
+        if request.previous != budget.reserve_mb { return .Err("VRAM 預留設定已變更，請重新讀取。") }
+        budget.reserve_mb = request.reserve_mb
+    }
+    let free: Option<u64> = if checked(sample) is .Some(s) { .Some(s.free_mb) } else { .None }
+    .Ok(std.json.encode(BudgetView {
+        reserve_mb: budget.reserve_mb, free_mb: free, reason: budget.reason(server, sample)
+    }))
+}

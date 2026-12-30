@@ -1,0 +1,164 @@
+namespace loki.vram
+
+// A configured OpenAI-compatible loopback port is insufficient evidence of
+// Ollama. Verify its greeting and its local inventory before each short lease.
+// Use the host's single-hop http.Client, without a redirects or proxy layer.
+priv const ROOT: str = "http://127.0.0.1:11434"
+priv const NOT_LOCAL: str = "請選擇已安裝在本機的 Ollama 模型，不支援雲端模型"
+priv const INVALID: str = "本機 Ollama 回應格式不正確"
+
+priv fn part(s: str) -> bool {
+    if s.is_empty() || s.len() > 80 || s.starts_with(".") || s.starts_with("-") { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' && b != '.' { return false }
+    }
+    true
+}
+
+// Resolve only the provider's real defaults. Distinct publishers and tags
+// must never be coalesced into a single model or charged to the same row.
+priv fn canonical(raw: str) -> Option<str> {
+    if raw.is_empty() || raw.len() > 256 { return .None }
+    let lower = std.text.ascii_lower_str(raw)
+    let name = lower.strip_suffix(":local") ?? lower.clone()
+    let parts = name.split("/")
+    let n = parts.len()
+    if n == 0 || n > 3 { return .None }
+    let leaf = parts[n - 1].split(":")
+    if leaf.is_empty() || leaf.len() > 2 { return .None }
+    let model = leaf[0]
+    let tag = leaf.get_cloned(1) ?? "latest"
+    let group = if n >= 2 { parts[n - 2].clone() } else { "library" }
+    let registry = if n == 3 { parts[0].clone() } else { "registry.ollama.ai" }
+    let host = registry.split(":")
+    if host.is_empty() || host.len() > 2 { return .None }
+    if host.len() == 2 {
+        let port = decimal(host[1]) ?? return .None
+        if port == 0 || port > 65535 { return .None }
+    }
+    for label in host[0].split(".") {
+        if !part(label) { return .None }
+    }
+    if !part(group) || group.contains(".") || !part(model) || !part(tag) ||
+        tag == "cloud" || tag == "local" || tag.ends_with("-cloud") || model.ends_with("-cloud") {
+        return .None
+    }
+    let full = "$registry/$group/$model:$tag"
+    if full.len() > 250 { return .None }
+    .Some(full)
+}
+
+@derive(std.Json)
+priv struct ServiceModel {
+    priv name: Option<str> = .None
+    priv model: Option<str> = .None
+    priv remote_host: Option<str> = .None
+    priv remote_model: Option<str> = .None
+    priv size_vram: Option<u64> = .None
+    priv done: Option<bool> = .None
+    priv done_reason: Option<str> = .None
+    priv embeddings: Option<Vec<str>> = .None
+}
+
+@derive(std.Json)
+priv struct Catalog {
+    priv models: Vec<ServiceModel>
+}
+
+priv fn local_name(row: ServiceModel) -> Option<str> {
+    if !(row.remote_model ?? "").is_empty() || !(row.remote_host ?? "").is_empty() { return .None }
+    let requested = canonical(row.name ?? (row.model ?? "")) ?? return .None
+    if row.model is .Some(model) {
+        if canonical(model) != .Some(requested.clone()) { return .None }
+    }
+    .Some(requested)
+}
+
+priv fn fetch(move req: http.ClientRequest, limit: u64, total_ms: u64) -> Result<str, str> needs { http.Client } {
+    let bounded = req.with_max_response_bytes(limit).with_timeout(http.ClientTimeout {
+        connect_ms: 2000, headers_ms: total_ms, idle_ms: total_ms, total_ms
+    })
+    let res = http.Client.execute(bounded) ?? return .Err("無法連線至本機 Ollama")
+    if res.status != 200 { return .Err("本機 Ollama 請求失敗（HTTP ${res.status}）") }
+    if res.body.len() > limit { return .Err("本機 Ollama 回應過大") }
+    let text = res.text() ?? return .Err(INVALID)
+    .Ok(text)
+}
+
+priv fn reply(move req: http.ClientRequest, limit: u64, total_ms: u64) -> Result<str, str> needs { http.Client } {
+    let raw = fetch(move req, limit, total_ms)?
+    let error = std.json.Cursor.new(raw).get_field("error") ?? return .Err(INVALID)
+    if error.is_some() { return .Err(INVALID) }
+    .Ok(raw)
+}
+
+priv fn catalog(installed: bool) -> Result<Vec<ServiceModel>, str> needs { http.Client } {
+    let greeting = fetch(http.ClientRequest.get("$ROOT/"), 128, 5000)?
+    if greeting.trim() != "Ollama is running" { return .Err("本機服務未回應 Ollama 識別訊息") }
+    let url = if installed { "$ROOT/api/tags" } else { "$ROOT/api/ps" }
+    let body = reply(http.ClientRequest.get(url), 2097152, 5000)?
+    let list = std.json.decode<Catalog>(body) ?? return .Err(INVALID)
+    .Ok(list.models)
+}
+
+@derive(std.Json)
+priv struct Generate {
+    priv model: str
+    priv prompt: str = ""
+    priv stream: bool = false
+    priv keep_alive: str = "120s"
+}
+
+@derive(std.Json)
+priv struct Embed {
+    priv model: str
+    priv input: Vec<str> = []
+    priv keep_alive: str = "120s"
+}
+
+// No chat input, images, token generation, pulls or forced unloads. The local
+// suffix is mandatory even after a successful inventory check.
+priv fn hold(key: str, embedding: bool) -> Result<(), str> needs { http.Client } {
+    let installed = catalog(true)?
+    let found = false
+    for row in installed {
+        let requested: Option<str> = .Some(key.clone())
+        if canonical(row.name ?? "") != requested && canonical(row.model ?? "") != requested { continue }
+        if found || local_name(row) != requested { return .Err(NOT_LOCAL) }
+        found = true
+    }
+    if !found { return .Err(NOT_LOCAL) }
+    let model = "$key:local"
+    let req = if embedding {
+        http.ClientRequest.post("$ROOT/api/embed").with_json(Embed { model })
+    } else {
+        http.ClientRequest.post("$ROOT/api/generate").with_json(Generate { model })
+    }
+    let body = reply(move req, 16384, 90000)?
+    let row = std.json.decode<ServiceModel>(body) ?? return .Err(INVALID)
+    if local_name(row) != .Some(key.clone()) { return .Err(INVALID) }
+    if embedding {
+        let .Some(vectors) = row.embeddings else { return .Err(INVALID) }
+        if !vectors.is_empty() { return .Err(INVALID) }
+    } else if row.done != .Some(true) || row.done_reason != .Some("load") {
+        return .Err(INVALID)
+    }
+    .Ok(())
+}
+
+// /api/ps reports bytes for each model. A confirmed zero is useful. Missing,
+// remote, ambiguous and malformed readings never become synthetic zeroes.
+priv fn resident() -> Result<Map<str, u64>, str> needs { http.Client } {
+    let list = catalog(false)?
+    let result: Map<str, u64> = Map.new()
+    for row in list {
+        let key = local_name(row) ?? return .Err(NOT_LOCAL)
+        let bytes = row.size_vram ?? return .Err(INVALID)
+        if result.contains(key) { return .Err(INVALID) }
+        let mb = bytes / 1048576
+        if bytes % 1048576 > 0 { mb += 1 }
+        result.insert(key, mb)
+    }
+    .Ok(result)
+}

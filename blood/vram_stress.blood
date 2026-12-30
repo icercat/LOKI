@@ -1,0 +1,305 @@
+namespace loki.vram
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Command {
+    priv op: str
+    priv id: str
+    priv local_hearing: bool = false
+    priv wake: bool = false
+    priv system_voice: bool = false
+    priv vision_model: Option<str> = .None
+}
+
+priv fn valid_owner(id: str) -> bool {
+    if id.len() < 16 || id.len() > 64 { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' { return false }
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct Row {
+    priv role: str
+    priv name: str
+    priv state: str = "queued"
+    priv detail: str = ""
+    priv vram_mb: Option<u64> = .None
+    priv source: Option<str> = .None
+}
+
+priv fn Row.set(mut row: Row, state: str, detail: str) {
+    row.state = state.clone()
+    row.detail = detail.clone()
+    row.vram_mb = .None
+    row.source = .None
+}
+
+@derive(std.Json)
+priv struct Snapshot {
+    priv active: bool = false
+    priv vram: Option<Sample> = .None
+    priv min_free_mb: Option<u64> = .None
+    priv peak_used_mb: Option<u64> = .None
+    priv models: Vec<Row> = []
+}
+
+priv struct Target {
+    priv index: u64
+    priv key: str
+    priv embedding: bool
+    priv leased: Option<u64> = .None
+    priv failed: bool = false
+}
+
+/// Evidence provided by a local helper owner, never decoded from a form.
+/// Capture the PID before and after reading the process counter. A fallback
+/// delta is valid only for a process newly started by this diagnostic.
+pub struct Local {
+    pub role: str
+    pub name: str
+    pub ready: bool
+    pub cpu: bool = false
+    pub pid: u64 = 0
+    pub measured_pid: u64 = 0
+    pub process_mb: Option<u64> = .None
+    pub started_pid: u64 = 0
+    pub before: Option<Sample> = .None
+    pub after: Option<Sample> = .None
+}
+
+priv fn local_row(local: Local) -> Row {
+    let row = Row { role: local.role.clone(), name: local.name.clone() }
+    if !local.ready {
+        row.set("failed", "無法確認內建模型已載入")
+        return row
+    }
+    if local.cpu {
+        row.set("ready", "已載入 CPU，未配置 GPU 推論")
+        return row
+    }
+    row.set("ready", "內建服務已載入，沒有可確認的顯存用量")
+    if local.pid == 0 { return row }
+    if local.pid == local.measured_pid && (local.process_mb ?? 0) > 0 {
+        row.detail = "已取得此程序的專用顯存用量"
+        row.vram_mb = local.process_mb
+        row.source = .Some("process")
+        return row
+    }
+    if local.pid != local.started_pid { return row }
+    let .Some(a) = checked(local.before) else { return row }
+    let .Some(b) = checked(local.after) else { return row }
+    if a.card == b.card && a.total_mb == b.total_mb && b.used_mb > a.used_mb {
+        row.detail = "載入前後整張顯示卡的用量差值，可能包含其他程式"
+        row.vram_mb = .Some(b.used_mb - a.used_mb)
+        row.source = .Some("delta")
+    }
+    row
+}
+
+/// Build from trusted, already-loaded host settings. No endpoint, program,
+/// file, PID or reading can be set by the stress command.
+pub struct Plan {
+    priv server: bool
+    priv port: u64
+    priv model: str
+    priv rows: Vec<Row> = []
+    priv targets: Vec<Target> = []
+    priv local: Vec<Row> = []
+}
+
+pub fn Plan.server(port: u64, model: str) -> Plan {
+    let p = Plan { server: true, port, model: model.clone() }
+    p.add("聊天", model, false)
+    p
+}
+
+pub fn Plan.desktop(port: u64, model: str, embedded: bool) -> Plan {
+    let p = Plan { server: false, port, model: model.clone() }
+    if embedded { p.add("聊天", model, false) }
+    p
+}
+
+pub fn Plan.add(mut p: Plan, role: str, name: str, embedding: bool) {
+    let selected = if name.trim().is_empty() { p.model.trim() } else { name.trim() }
+    let row = Row { role: role.clone(), name: selected.clone() }
+    let key = canonical(selected)
+    if p.port != 11434 {
+        row.set("skipped", "此 OpenAI 相容服務不提供可驗證的本機 Ollama 常駐控制")
+    } else if key is .Some(id) {
+        for target in p.targets {
+            if target.key == id {
+                p.rows[target.index].role.push("、$role")
+                return
+            }
+        }
+        p.targets.push(Target { index: p.rows.len(), key: id.clone(), embedding })
+    } else {
+        row.set("skipped", NOT_LOCAL)
+    }
+    p.rows.push(row)
+}
+
+/// Submit fresh trusted observations on each call. Missing observations clear
+/// the attribution instead of reusing a previous helper's counters.
+pub fn Plan.observe(mut p: Plan, local: Local) {
+    p.local.push(local_row(local))
+}
+
+priv fn Plan.prepare(mut p: Plan, cmd: Command) -> Result<(), str> {
+    if p.server {
+        if cmd.local_hearing || cmd.wake || cmd.system_voice { return .Err("伺服器不接受用戶端的語音偏好") }
+        if cmd.vision_model is .Some(name) {
+            if !name.is_empty() && canonical(name).is_none() { return .Err("看圖模型名稱無效") }
+            p.add("看圖", name, false)
+        }
+    } else {
+        if cmd.vision_model.is_some() { return .Err("本機只使用已儲存的看圖設定") }
+        for role in ["本機聽寫", "語音喚醒", "朗讀"] {
+            let wanted = (role == "本機聽寫" && cmd.local_hearing) || (role == "語音喚醒" && cmd.wake) ||
+                (role == "朗讀" && !cmd.system_voice)
+            if wanted && !p.local.any({ item => item.role == role }) {
+                p.rows.push(Row { role: role.clone(), name: "", state: "skipped", detail: "沒有本機服務提供的載入狀態" })
+            }
+        }
+    }
+    .Ok(())
+}
+
+/// One controller per physical host. It owns only short Ollama leases, never
+/// an installed model or another application's residency.
+pub struct Stress {
+    priv owner: str = ""
+    priv heartbeat: u64 = 0
+    priv last_poll: Option<u64> = .None
+    priv targets: Vec<Target> = []
+    priv report: Snapshot = Snapshot {}
+    priv local_start: u64 = 0
+    priv card: str = ""
+    priv capacity: u64 = 0
+}
+
+pub fn Stress.new() -> Stress { Stress {} }
+
+pub fn Stress.active(s: Stress, now_ms: u64) -> bool {
+    s.report.active && now_ms >= s.heartbeat && now_ms - s.heartbeat < 60000
+}
+
+// Host shutdown or owner stop releases our leases by ceasing renewal. Sending
+// keep_alive=0 could evict the model from an unrelated conversation.
+pub fn Stress.cancel(mut s: Stress) { s = Stress.new() }
+
+priv fn Stress.sample(mut s: Stress, sample: Option<Sample>) {
+    s.report.vram = checked(sample)
+    if s.report.vram is .Some(now) {
+        if s.card != now.card || s.capacity != now.total_mb {
+            s.report.min_free_mb = .None
+            s.report.peak_used_mb = .None
+            s.card = now.card.clone()
+            s.capacity = now.total_mb
+        }
+        s.report.min_free_mb = .Some(std.num.min(now.free_mb, s.report.min_free_mb ?? std.u64.MAX))
+        s.report.peak_used_mb = .Some(std.num.max(now.used_mb, s.report.peak_used_mb ?? 0))
+    }
+}
+
+priv fn Stress.refresh(mut s: Stress, plan: Plan, sample: Option<Sample>) {
+    s.sample(sample)
+    for i in s.local_start..s.report.models.len() {
+        let role = s.report.models[i].role.clone()
+        let name = s.report.models[i].name.clone()
+        if plan.local.find_index({ item => item.name == name && item.role == role }) is .Some(j) {
+            s.report.models[i] = plan.local[j].clone()
+        } else {
+            s.report.models[i].set("failed", "已失去本機服務的載入狀態")
+        }
+    }
+}
+
+// Admit at most one cold model per poll. Already loaded models share one
+// /api/ps reading. An evicted model is not reloaded to compete for a slot.
+priv fn Stress.advance(mut s: Stress, now_ms: u64) needs { http.Client } {
+    let admitted = false
+    for target in mut s.targets {
+        if target.failed || target.leased.is_some() { continue }
+        let i = target.index
+        s.report.models[i].set("loading", "正在載入")
+        match hold(target.key, target.embedding) {
+            .Ok(_) => {
+                target.leased = .Some(now_ms)
+                admitted = true
+            }
+            .Err(detail) => {
+                target.failed = true
+                s.report.models[i].set("failed", detail)
+            }
+        }
+        break
+    }
+    if !s.targets.any({ t => !t.failed && t.leased.is_some() }) { return }
+    if !admitted && now_ms.saturating_sub(s.last_poll ?? 0) < 4000 { return }
+    s.last_poll = .Some(now_ms)
+    let usage = resident()
+    for target in mut s.targets {
+        if target.failed { continue }
+        let .Some(leased) = target.leased else { continue }
+        let i = target.index
+        let .Ok(list) = usage else {
+            s.report.models[i].set("failed", "無法確認本機 Ollama 常駐狀態")
+            continue
+        }
+        let .Some(mb) = list.lookup(target.key) else {
+            s.report.models[i].set("evicted", "目前未常駐，請確認 Ollama 顯存和同時載入上限。")
+            continue
+        }
+        if now_ms.saturating_sub(leased) >= 45000 {
+            if hold(target.key, target.embedding) is .Err(detail) {
+                target.failed = true
+                s.report.models[i].set("failed", detail)
+                continue
+            }
+            target.leased = .Some(now_ms)
+        }
+        let detail = if mb == 0 { "已載入，Ollama 回報 GPU 用量為零" } else { "已由 Ollama 確認常駐" }
+        s.report.models[i].set("ready", detail)
+        s.report.models[i].source = .Some("ollama")
+        s.report.models[i].vram_mb = .Some(mb)
+    }
+}
+
+/// Return the JSON value for vram_stress. Start queues work, successive polls
+/// drive it on the caller's worker. No timer, process or request survives stop.
+pub fn Stress.apply(mut s: Stress, value: str, plan: Plan, sample: Option<Sample>,
+                    now_ms: u64) -> Result<str, str> needs { http.Client } {
+    let cmd = std.json.decode<Command>(value) ?? return .Err("壓力測試設定格式不正確")
+    if !valid_owner(cmd.id) { return .Err("壓力測試識別碼無效") }
+    if cmd.op != "start" && cmd.op != "poll" && cmd.op != "stop" { return .Err("不支援的壓力測試操作") }
+    if s.report.active && !s.active(now_ms) { s.cancel() }
+    if s.report.active {
+        if s.owner != cmd.id { return .Err("此電腦已有另一個壓力測試進行中") }
+        if cmd.op == "stop" {
+            s.report.active = false
+            let final_report = std.json.encode(s.report)
+            s.cancel()
+            return .Ok(final_report)
+        }
+        s.heartbeat = now_ms
+        s.refresh(plan, sample)
+        if cmd.op == "poll" { s.advance(now_ms) }
+        return .Ok(std.json.encode(s.report))
+    }
+    if cmd.op != "start" { return .Ok(std.json.encode(Snapshot {})) }
+    let initial = plan.clone()
+    initial.prepare(cmd)?
+    s.owner = cmd.id.clone()
+    s.heartbeat = now_ms
+    s.targets = initial.targets
+    s.report.active = true
+    s.report.models = initial.rows
+    s.local_start = s.report.models.len()
+    for row in initial.local { s.report.models.push(row.clone()) }
+    s.sample(sample)
+    .Ok(std.json.encode(s.report))
+}

@@ -1,0 +1,173 @@
+namespace loki.vram
+
+// Local, read-only probes. No shell, PATH lookup, user-supplied executable,
+// command arguments or raw driver diagnostics. All attempts share a time budget.
+priv fn capture(move cmd: std.sys.Command, mut left_ms: u64) -> Option<str> needs { std.sys.Process } {
+    if left_ms == 0 { return .None }
+    std.sys.timeout(mut cmd, left_ms * 1000000)
+    let out = std.sys.Process.run_status(cmd) ?? return .None
+    left_ms = left_ms.saturating_sub(out.elapsed_ms)
+    if out.timed_out || out.status != (.Code { code: 0 }) || out.stdout.len() > 2097152 {
+        return .None
+    }
+    .Some(out.stdout)
+}
+
+priv fn decimal(s: str) -> Option<u64> {
+    if s.is_empty() { return .None }
+    for i in 0..s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) { return .None }
+    }
+    (try std.num.parse_u64(s)).ok()
+}
+
+priv fn nvidia(csv: str) -> Option<Sample> {
+    let best: Option<Sample> = .None
+    let size: u64 = 0
+    for line in csv.lines() {
+        let parts = line.split(",")
+        let n = parts.len()
+        if n < 4 { continue }
+        let .Some(total) = decimal(parts[n - 3].trim()) else { continue }
+        let .Some(used) = decimal(parts[n - 2].trim()) else { continue }
+        let .Some(free) = decimal(parts[n - 1].trim()) else { continue }
+        let card = std.text.join(parts.slice(0, n - 3), ",").trim().trim_matches("\"")
+        let row = checked(.Some(Sample { card, total_mb: total, used_mb: used, free_mb: free }))
+        if row.is_some() && total >= size {
+            size = total
+            best = row
+        }
+    }
+    best
+}
+
+// reg.exe emits one key line and one indented value per matching subkey.
+// Use the full key as a join key across three narrowly scoped value queries.
+priv fn registry_values(output: str, name: str, kind: str) -> Map<str, str> {
+    let values: Map<str, str> = Map.new()
+    let key = ""
+    for line in output.lines() {
+        let trimmed = line.trim()
+        if trimmed.starts_with("HKEY_") {
+            key = std.text.ascii_lower_str(trimmed)
+            continue
+        }
+        if key.is_empty() || !trimmed.starts_with(name) { continue }
+        let .Ok(field) = try trimmed.split_once(kind) else { continue }
+        if field.before.trim() != name { continue }
+        values.insert(key.clone(), field.after.trim())
+    }
+    values
+}
+
+priv fn hex(raw: str, width: u64) -> Option<u64> {
+    let digits = raw.strip_prefix("0x") ?? return .None
+    if digits.is_empty() || digits.len() > width { return .None }
+    for i in 0..digits.len() {
+        let b = digits.byte(i)
+        if !std.text.is_ascii_digit(b) && !(b >= 'a' && b <= 'f') && !(b >= 'A' && b <= 'F') { return .None }
+    }
+    (try std.num.parse_u64_radix(digits, 16)).ok()
+}
+
+priv fn counter_id(column: str) -> Option<u64> {
+    let lower = std.text.ascii_lower_str(column)
+    let found = lower.split_once(r"\gpu adapter memory(luid_") ?? return .None
+    let instance = found.after.strip_suffix(r")\dedicated usage") ?? return .None
+    let parts = instance.split("_")
+    if parts.len() != 4 || parts[2] != "phys" || decimal(parts[3]).is_none() { return .None }
+    let high = hex(parts[0], 8) ?? return .None
+    let low = hex(parts[1], 8) ?? return .None
+    .Some((high << 32) | low)
+}
+
+priv fn counter_bytes(raw: str) -> Option<u64> {
+    let parts = raw.replace(",", ".").split(".")
+    if parts.len() > 2 || (parts.len() == 2 && (parts[1].is_empty() || !parts[1].trim_matches("0").is_empty())) {
+        return .None
+    }
+    decimal(parts[0])
+}
+
+priv struct DirectX {
+    priv ids: str
+    priv capacities: str
+    priv descriptions: str
+}
+
+// Don't combine linked physical adapters, stale registry rows or shared RAM.
+// A duplicate LUID means there is no unique physical card for that counter.
+priv fn wddm(adapters: DirectX, counters: str) -> Option<Sample> {
+    let keys = registry_values(adapters.ids, "AdapterLuid", "REG_QWORD")
+    let sizes = registry_values(adapters.capacities, "DedicatedVideoMemory", "REG_QWORD")
+    let names = registry_values(adapters.descriptions, "Description", "REG_SZ")
+    let header: Vec<str> = []
+    let readings: Vec<str> = []
+    for line in counters.lines() {
+        let s = line.trim()
+        if !s.starts_with("\"") { continue }
+        let columns = s.trim_matches("\"").split("\",\"")
+        if header.is_empty() { header = columns } else {
+            readings = columns
+            break
+        }
+    }
+    if header.len() != readings.len() || header.len() < 2 { return .None }
+    let seen: Set<u64> = Set.new()
+    let used: Map<u64, u64> = Map.new()
+    for i in 1..header.len() {
+        let .Some(id) = counter_id(header[i]) else { continue }
+        if !seen.insert(id) {
+            let _ = used.remove(id)
+            continue
+        }
+        if counter_bytes(readings[i]) is .Some(bytes) { used.insert(id, bytes) }
+    }
+    let best: Option<Sample> = .None
+    let size: u64 = 0
+    for key in keys.keys_view() {
+        let .Some(id) = hex(keys.lookup(key) ?? "", 16) else { continue }
+        if id == 0 { continue }
+        let .Some(bytes) = used.lookup(id) else { continue }
+        let .Some(capacity) = hex(sizes.lookup(key) ?? "", 16) else { continue }
+        let .Some(card) = names.lookup(key) else { continue }
+        if capacity <= size || bytes > capacity { continue }
+        let sample = checked(.Some(Sample {
+            card, total_mb: capacity >> 20, used_mb: bytes >> 20,
+            free_mb: (capacity - bytes) >> 20
+        }))
+        if sample.is_some() {
+            best = sample
+            size = capacity
+        }
+    }
+    best
+}
+
+priv fn directx(field: str, mut left: u64) -> Option<str> needs { std.sys.Process } {
+    capture(std.sys.argv_command([
+        r"C:\Windows\System32\reg.exe", "query", r"HKLM\SOFTWARE\Microsoft\DirectX",
+        "/s", "/v", field.clone()
+    ]), mut left)
+}
+
+/// Run only on the host's blocking worker. Unsupported or missing counters
+/// return None. NVIDIA has priority over the largest dedicated WDDM adapter.
+pub fn measure() -> Option<Sample> needs { std.sys.Process } {
+    let left: u64 = 2000
+    for path in [r"C:\Windows\System32\nvidia-smi.exe", r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe"] {
+        let cmd = std.sys.argv_command([
+            path.clone(), "--query-gpu=name,memory.total,memory.used,memory.free", "--format=csv,noheader,nounits"
+        ])
+        if capture(move cmd, mut left) is .Some(csv) {
+            if nvidia(csv) is .Some(s) { return .Some(s) }
+        }
+    }
+    let counters = capture(std.sys.argv_command([
+        r"C:\Windows\System32\typeperf.exe", r"\GPU Adapter Memory(*)\Dedicated Usage", "-sc", "1", "-f", "CSV"
+    ]), mut left) ?? return .None
+    let ids = directx("AdapterLuid", mut left) ?? return .None
+    let sizes = directx("DedicatedVideoMemory", mut left) ?? return .None
+    let names = directx("Description", mut left) ?? return .None
+    wddm(DirectX { ids, capacities: sizes, descriptions: names }, counters)
+}
