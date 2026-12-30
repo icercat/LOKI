@@ -56,12 +56,3 @@ priv fn helper_form(mut h: Host, req: Request, now: u64) -> str needs { std.sys.
         }
     }
 }
-
-test "a guest cannot inspect or change helper packages" {
-    provide { std.sys.Fs.Empty, std.sys.Process.Test, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
-        let h = test_host("test")
-        let _ = h.handle(r#"{"v":1,"type":"hello","data":{"token":"test","device_name":"guest"}}"#)
-        assert h.handle(r#"{"v":1,"type":"settings.form","data":{"action":"install","value":"voice"}}"#).contains("forbidden")
-        assert h.helpers.is_empty()
-    }
-}

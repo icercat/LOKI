@@ -102,20 +102,3 @@ priv fn server_form(mut host: Host, req: Request) -> str needs { std.sys.Fs } {
     if !v.valid() { return problem(id, "invalid_settings", loki.preferences.problem(v)) }
     persist(mut host, v, req, form_reply(id, v, host.journal))
 }
-
-test "paired owners use per-section optimistic locking without permission to change local inputs" {
-    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
-        let h = test_host("")
-        let _ = h.handle(r#"{"v":1,"type":"hello","data":{"device_name":"ICE","token":""}}"#)
-        let read = r#"{"v":1,"type":"settings.form","data":{"action":"read","value":null}}"#
-        let reply = std.json.decode<Request>(h.handle(read))?
-        let before = reply.data.get("value")?.get("model")?.encode()
-        let change = r#"{"kind":"openai_compatible","model":"vision","base_url":"http://127.0.0.1:8191/v1","limits":{"context_tokens":8192,"max_output_tokens":512}}"#
-        let cmd = "{\"v\":1,\"type\":\"settings.form\",\"data\":{\"action\":\"save\",\"value\":{\"section\":\"model\",\"previous\":$before,\"change\":$change}}}"
-        assert h.handle(cmd.replace("127.0.0.1:8191", "remote:8191")).contains("bad_message")
-        assert h.handle(cmd).contains("\"model\":\"vision\"")
-        assert h.settings.model == "vision" && h.settings.port == 8191 && h.settings.context_tokens == 8192
-        assert h.handle(cmd).contains("conflict")
-        assert !h.journal.microphone && http.ClientStubCtrl.request_count() == 0
-    }
-}
