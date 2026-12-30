@@ -1,42 +1,32 @@
-# Loki Qwen 預覽版
+# Loki Omni 預覽版
 
-<img src="apps/desktop/src-tauri/icons/128x128.png" alt="戴雨帽的海綠色小企鵝麥吉" width="96" align="right" />
+<img src="apps/desktop/src-tauri/icons/128x128.png" alt="企鵝快遞員麥吉" width="96" align="right" />
 
-麥吉（Mugi）是一隻戴黃雨帽、繫橘領巾的企鵝快遞員。這個實驗將模型運算集中到主機，讓玩遊戲或使用 OBS 的 Client 保留本機顯存。[下載 0.3.24-qwen.1 預覽版](https://github.com/icercat/LOKI/releases/tag/qwen-v0.3.24-qwen.1) · [穩定版](https://github.com/icercat/LOKI/tree/main)
+[下載 Windows x64 預覽版](https://github.com/icercat/LOKI/releases/tag/omni-v0.3.25-omni.1) · [主機安裝與模型驗證](tools/omni/README.md) · [上一個 Qwen 實驗](https://github.com/icercat/LOKI/tree/experiment/qwen-server) · [穩定版](https://github.com/icercat/LOKI/tree/main)
 
-### 兩台電腦怎麼用
+麥吉（Mugi）可以直接聽錄音、看你附上的圖片，再用同一個 [Qwen2.5-Omni-3B](https://huggingface.co/Qwen/Qwen2.5-Omni-3B) 產生文字和語音。回覆先顯示文字，完整語音就緒後播放。連續對話期間模型留在顯存，閒置約 10 分鐘釋放權重。首輪載入和原生語音生成都需要時間。
 
-1. **主機**先備份穩定版資料。兩台電腦都安裝 `Loki-Qwen_0.3.24-qwen.1_x64-setup.exe`。可和穩定版並存，請使用不同的安裝資料夾。
-2. **只在主機**安裝 Ollama 和 Python 3.11 x64，保持 Ollama 運作。依照[語音與模型準備說明](tools/qwen-audio/README.md)執行下方命令。Install 會連網下載多 GB 模型和套件，只需準備一次。Start 啟動語音轉接器，保留該視窗。需要語音走 CPU 時，安裝與啟動都加 `-Cpu`。
-3. **主機**開啟 Loki Qwen 的「主機與裝置」，選擇這台電腦、允許區網連線並建立新的配對裝置。只在可信任的私人網路或 Tailscale 上使用。穩定版權杖和 Qwen 權杖無法互用。
-4. **Client**開啟 Loki Qwen，選擇「另一台主機」，輸入主機位址和新權杖。預設連接埠為 `25655`。主機確認連線後可試聽中日文、按住說話、選擇要分享的畫面。啟用喚醒時才在 Client 安裝本機待機辨識元件。
-5. 在「設定 → 除錯主控台」核對兩端版本、顯存及資料是否到達。快速對話預設為 `Ctrl+Alt+Q`。
+## 使用方式
+
+1. 在 Windows 主機安裝 `Loki-Omni_0.3.25-omni.1_x64-setup.exe`。預設資料庫與穩定版共用，建議先備份。完整模型需另行下載，請參閱[安裝說明](tools/omni/README.md)。有可用的 CUDA GPU、Ollama 和 uv 或 Python 3.11 x64 時，可用下方命令準備。
+2. 同機試用時選擇「這台電腦」。雙機使用時安裝同一個桌面版，在主機開啟區網連線，Client 使用主機位址與新核發的權杖連到 **25656**。只有主機需要裝模型。僅在可信任的區網或 Tailscale 使用。
+3. 「設定 → 語音」預設開啟「直接傳給 Omni」。按住麥克風說話後放開。可以先在主視窗選取或貼上一張 JPEG／PNG，再對著圖片提問。快速聊天快捷鍵是 **Ctrl+Alt+O**。
+4. 中文和自動朗讀同時開啟時，用 Omni 的原生語音；選日文時先由 Omni 翻譯，再沿用舊版 Vivian 日文語音。若已裝舊語音環境，啟動腳本會一併檢查日文服務。關閉自動朗讀可只看文字。關閉直接模式後先聽寫，方便把內容補到草稿。
+5. 若想確認有沒有經過額外的聽寫，開啟「設定 → 除錯主控台」。也可於主機查詢 `http://127.0.0.1:18094/health`，查看模型是否載入、生成次數、最近一筆的輸入類型與處理時間。
 
 ```powershell
-Set-Location -LiteralPath "$env:LOCALAPPDATA\Loki Qwen\QwenHost"
-.\QwenHost.ps1 Check
-.\QwenHost.ps1 Install
-.\QwenHost.ps1 Start
+Set-Location -LiteralPath "$env:LOCALAPPDATA\Loki Omni\OmniHost"
+.\OmniHost.ps1 Install
+.\Start-LokiOmni.ps1
 ```
 
-### 預設模型
+## 資料與限制
 
-| 功能 | 主機採用的服務 |
-| --- | --- |
-| 對話、工具、看圖、遊戲連拍、日文翻譯、指令審查、記憶整理 | [Qwen3.5 9B](https://ollama.com/library/qwen3.5:9b) 由主機 Ollama 提供。預設上下文 32,768、輸出 4,096。指令和自動整理須另行開啟 |
-| 記憶向量 | [Qwen3 Embedding 0.6B](https://ollama.com/library/qwen3-embedding:0.6b) |
-| 語音合成 | [Qwen3 TTS 0.6B CustomVoice](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice)，預設 Vivian |
-| 按住說話和喚醒後的聽寫 | [Qwen3 ASR 0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) |
-
-主機沿用 Ollama 的 `127.0.0.1:11434`，語音服務只監聽主機的 `127.0.0.1:18093`。這兩個服務不需要開放到區網。Client 負責顯示、播放、麥克風與截圖。待機音訊留在本機，喚醒後新錄的語句才送往主機。朗讀與聽寫共用一個語音工作槽，切換時換載模型，閒置約 45 秒釋放。語音模型和 Ollama 的權重不在安裝檔內。
-
-### 資料互通
-
-- 同台主機、同一 Windows 帳號的預設 SQLite 模式下，穩定版和預覽版共用 `%APPDATA%\Loki\loki.db` 裡的已結束對話、記憶、知識和追蹤資料。**兩邊的刪除都會生效，兩版已配對裝置均可能讀到共用內容**。預覽版遇到不相容的資料庫結構會停止，勿用本方式共用 PostgreSQL。
-- 預覽版生成中的串流和未完成工作留在 `%APPDATA%\Loki Qwen`，完成後才發布到共用資料庫。預覽版的向量、配對、模型設定、角色、提示和登入啟動項目獨立。附件和截圖不跨版本搬移。完整移除穩定版資料亦會影響共用紀錄。
-- 預覽版切回視窗或定時檢查時會更新閒置對話，查記憶時會讀取外部變更。穩定版 0.3.23 沒有跨程序通知，若側欄或記憶快取還顯示舊內容，重新開啟對話或重新啟動穩定版主機。
-- 指定 `LOKI_QWEN_DATA_DIR` 可使用完全隔離的資料目錄。若同時指定 `LOKI_QWEN_LIBRARY_DIR`，將使用該絕對目錄內的 SQLite 資料庫。兩個目錄必須不同。預覽版 CLI 為 `loki-qwen.exe`，使用 `LOKI_QWEN_CLIENT_URL`、`LOKI_QWEN_CLIENT_TOKEN`。
-- 更新只接受 `qwen-v0.3.x-qwen.N` 的獨立 GitHub 預發布標籤、指定檔名與簽署清單，穩定版沿用 `v0.3.x`。
+- 直接對話的單段錄音上限 60 秒，圖片上限 2 MiB。待機喚醒留在本機，只有明確送出的錄音與選定圖片會傳給主機。直接模式不把這些原始媒體寫進對話及追蹤。只說話時，歷史會顯示「語音訊息」，不會另外轉錄發言。文字、回覆與普通附件仍按既有機制保存。
+- 主機的 Omni 服務只綁定 `127.0.0.1:18094`。同一輪產出的回覆音訊僅在記憶體暫存，保留最近 8 筆、最長 120 秒。Loki 會核對提出請求的裝置。請勿轉發本機模型端點或在不受信任的共用主機部署。
+- 主動看螢幕、文字聊天、一般聽寫與中文試聽也使用 Omni。記憶向量沿用 Ollama 的 Qwen3 Embedding 0.6B。選用的日文原聲使用 `127.0.0.1:18093`。原生視聽輸入不直接觸發工具，需執行操作時以明確的文字提出，仍受主機權限控制。
+- 預設使用同一 Windows 帳號下的 SQLite 資料庫 `%APPDATA%\Loki\loki.db`，共用已結束的對話、記憶與知識。**刪除和裝置讀取權限均會影響共用內容。** 三版的配對、設定、向量與未結束工作分開。穩定版的快取可能要重新開啟對話或重啟主機才更新。其他電腦的資料庫不會自動移轉。
+- 使用 `LOKI_OMNI_DATA_DIR` 可另指定隔離設定與資料目錄。需要自訂共用位置時，另指定 `LOKI_OMNI_LIBRARY_DIR`。預覽版 CLI 是 `loki-omni.exe`。更新僅接受 `omni-v0.3.x-omni.N` 的預發布標籤和驗證通過的預覽安裝檔。
 
 <details>
 <summary>沿用自穩定版 0.3.23 的參考文件（連接埠、模型、命令、更新和語音以本頁上方為準）</summary>
