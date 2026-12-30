@@ -41,7 +41,7 @@ priv fn unfilter(mut raw: Vec<u8>, stride: u64) -> bool {
     true
 }
 
-priv fn decode_sheet(png: [u8]) -> Option<Vec<u8>> {
+priv fn decode_sheet(png: [u8], first_row: bool = false) -> Option<Vec<u8>> {
     if png.len < 45 || png.len > 16777216 ||
         std.bytes.load_u32_be(png, 0) != 0x89504e47 || std.bytes.load_u32_be(png, 4) != 0x0d0a1a0a ||
         std.bytes.load_u32_be(png, 8) != 13 || std.bytes.load_u32_be(png, 12) != 0x49484452 ||
@@ -60,6 +60,18 @@ priv fn decode_sheet(png: [u8]) -> Option<Vec<u8>> {
             stream.push_bytes(png[(pos + 8)..end])
         } else if kind == 0x49454e44 {
             if len != 0 || end + 4 != png.len || stream.is_empty() { return .None }
+            // The tray only needs the first row of four poses. Check the
+            // whole PNG container and bound the inflater to this strip.
+            if first_row {
+                let limit = FRAME_H * SCAN
+                let strip: Vec<u8> = []
+                let kind = std.compress.deflate.inflate_zlib_prefix_into(stream,
+                    std.compress.deflate.Options { max_out: limit, size_hint: limit }, mut strip) ?? return .None
+                if !(kind is .PrefixReached { .. }) || strip.len() != limit || !unfilter(mut strip, SCAN) {
+                    return .None
+                }
+                return .Some(move strip)
+            }
             let size = SHEET_H * SCAN
             let raw = std.compress.deflate.inflate_zlib(stream, std.compress.deflate.Options {
                 max_out: size, size_hint: size
@@ -74,13 +86,13 @@ priv fn decode_sheet(png: [u8]) -> Option<Vec<u8>> {
     .None
 }
 
-priv fn load_sheet(root: str, classic: bool) -> Option<Vec<u8>> needs { std.sys.Fs } {
+priv fn load_sheet(root: str, classic: bool, first_row: bool = false) -> Option<Vec<u8>> needs { std.sys.Fs } {
     let theme = if classic { "classic" } else { "loki" }
     let path = std.path.join(root, "themes/$theme/sheet-complete.png")
     let stat = std.sys.Fs.lstat(path) ?? return .None
     if stat.len <= 0 || stat.len > 16777216 { return .None }
     let png = std.sys.Fs.read(path) ?? return .None
-    decode_sheet(png)
+    decode_sheet(png, first_row)
 }
 
 priv fn copy_frame(raw: [u8], tile: u64, flip: bool, mut out: Vec<u8>) {
@@ -95,5 +107,83 @@ priv fn copy_frame(raw: [u8], tile: u64, flip: bool, mut out: Vec<u8>) {
         } else {
             out.copy_from_slice(dst, raw, src, FRAME_W * 4)
         }
+    }
+}
+
+// Both built-ins are laid out on the same grid. The first idle frame has
+// the fox face slightly left of centre, and the classic face in the centre.
+// A curved lower edge keeps the torso and tail out of the small portrait.
+priv fn portrait(raw: [u8], classic: bool) -> Option<Vec<u8>> {
+    if raw.len() < FRAME_H * SCAN { return .None }
+    let left: u64 = if classic { 32 } else { 0 }
+    let top: u64 = if classic { 40 } else { 4 }
+    let bottom: u64 = if classic { 321 } else { 272 }
+    let out = Vec.filled<u8>(64 * 64 * 4, 0)
+    let visible = false
+    for y in 0..64 {
+        for x in 0..64 {
+            // Box-filter premultiplied colour, then return straight RGBA.
+            // Transparent pixels have no weight even if their RGB is white.
+            let alpha: u64 = 0
+            let r: u64 = 0
+            let g: u64 = 0
+            let b: u64 = 0
+            for dy in 0..5 {
+                let sy = top + y * 5 + dy
+                for dx in 0..5 {
+                    let sx = x * 5 + dx
+                    let d = if sx < 160 { 160 - sx } else { sx - 160 }
+                    if sy + d * d / 512 >= bottom { continue }
+                    let pos = sy * SCAN + 1 + (left + sx) * 4
+                    let a = raw[pos + 3].to_u64()
+                    alpha += a
+                    r += a * raw[pos].to_u64()
+                    g += a * raw[pos + 1].to_u64()
+                    b += a * raw[pos + 2].to_u64()
+                }
+            }
+            let opacity = (alpha + 12) / 25
+            if opacity == 0 { continue }
+            let dst = (y * 64 + x) * 4
+            out[dst] = ((r + alpha / 2) / alpha).to_u8()
+            out[dst + 1] = ((g + alpha / 2) / alpha).to_u8()
+            out[dst + 2] = ((b + alpha / 2) / alpha).to_u8()
+            out[dst + 3] = opacity.to_u8()
+            visible = true
+        }
+    }
+    if !visible { return .None }
+    .Some(move out)
+}
+
+/// 64 × 64, row-major, straight RGBA. Load once at tray creation and when
+/// Companion.classic() changes. No window or renderer is required.
+pub fn icon(classic: bool) -> Option<Vec<u8>> needs { std.sys.Process, std.sys.Fs } {
+    let exe = std.sys.Process.self_path() ?? return .None
+    let root = std.path.parent(exe) ?? return .None
+    let .Some(strip) = load_sheet(root, classic, true) else { return .None }
+    portrait(strip, classic)
+}
+
+test "tray portrait uses only idle pixels and alpha weights both theme crops" {
+    assert portrait([], false).is_none()
+    let strip = Vec.filled<u8>(FRAME_H * SCAN, 0)
+    assert portrait(strip, false).is_none()
+    for classic in [false, true] {
+        let left: u64 = if classic { 32 } else { 0 }
+        let top: u64 = if classic { 40 } else { 4 }
+        let src = (top + 160) * SCAN + 1 + (left + 160) * 4
+        strip[src] = 255
+        strip[src + 3] = 255
+        strip[src + 5] = 255
+        strip[src + 7] = 128
+        strip[src + 10] = 255
+        let assert .Some(rgba) = portrait(strip, classic)
+        let pixel: u64 = (32 * 64 + 32) * 4
+        assert rgba.len() == 16384
+        assert rgba[pixel] == 170 && rgba[pixel + 1] == 85 && rgba[pixel + 2] == 0 && rgba[pixel + 3] == 15
+        assert rgba[3] == 0 && rgba[16383] == 0
+        strip[src + 3] = 0
+        strip[src + 7] = 0
     }
 }

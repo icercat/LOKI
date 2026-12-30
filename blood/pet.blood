@@ -311,30 +311,247 @@ priv fn pixels_changed(sh: ui.Window, mut pixels: Vec<u8>) -> Option<u32> needs 
     .Some(std.hash.crc32(dst))
 }
 
-// Smoke exercises native texture upload, layout, rendering and readback.
-// A headless surface never opens an OS window, polls input or launches chat.
-priv fn check_render(mut sh: ui.Window, sheet: [u8], mut pic: Picture) -> bool needs { ui.WindowHost } {
-    let scene = ui.Scene.new<u8>(pic.pet.width, pic.pet.height)
-    let frame_bytes = Vec.filled<u8>(FRAME_W * FRAME_H * 4, 0)
-    let pixels = Vec.filled<u8>(pic.pet.width.to_u64() * pic.pet.height.to_u64() * 4, 0)
+// Exercise the same image slot, scene, frame selection and menu as the live
+// companion, but never show a panel, poll the OS or invoke quick chat.
+priv fn check_render(mut s: Surface) -> bool needs { ui.WindowHost } {
+    let p = s.pic.pet
+    let pixels = Vec.filled<u8>(p.width.to_u64() * p.height.to_u64() * 4, 0)
     let first: u32 = 0
+    p.menu = false
+    p.from = 1.0
+    p.to = 0.0
     for tile in [0u64, 29u64, 32u64] {
-        copy_frame(sheet, tile, tile == 29, mut frame_bytes)
-        pic.image = sh.replace_image(pic.image, frame_bytes, FRAME_W, FRAME_H)
-        if pic.image.is_none() { return false }
-        scene.invalidate()
-        let kind = scene.step_host_with(pic, mut sh, draw)
-        let _ = sh.present_offscreen(mut scene, kind, false)
-        let .Some(sum) = pixels_changed(sh, mut pixels) else { return false }
+        p.row = tile / 4
+        p.age = if tile == 29 { 125 } else { 0 }
+        if !draw_frame(mut s, p, true) || s.last_tile != tile || s.flipped != (tile == 29) { return false }
+        let .Some(sum) = pixels_changed(s.sh, mut pixels) else { return false }
         if tile == 0 { first = sum }
         else if first == sum { return false }
     }
-    pic.pet.menu = true
-    scene.invalidate()
-    let kind = scene.step_host_with(pic, mut sh, draw)
-    let _ = sh.present_offscreen(mut scene, kind, false)
-    let .Some(menu) = pixels_changed(sh, mut pixels) else { return false }
+    p.menu = true
+    if !draw_frame(mut s, p, true) { return false }
+    let .Some(menu) = pixels_changed(s.sh, mut pixels) else { return false }
     menu != first
+}
+
+// One surface lives on the desktop's UI thread. Hold it in place while
+// polling, rendering and closing, without copying native window handles.
+priv struct Surface {
+    sh: ui.Window
+    scene: ui.Scene<u8>
+    pic: Picture
+    sheet: Vec<u8>
+    bytes: Vec<u8>
+    events: Vec<ui.engine.HostEvent>
+    rng: std.rand.Rng
+    root: str
+    time: u64
+    display_at: u64
+    x: f32
+    y: f32
+    last_tile: u64 = 64
+    flipped: bool = false
+    shown: bool = false
+}
+
+/// Keep one instance in the event loop, outside the declarative view model.
+/// A hidden companion owns no window, GPU resources or decoded sheet.
+pub struct Companion {
+    priv pet: Pet = Pet { area: ui.Rect.zero() }
+    priv surface: Vec<Surface> = []
+    priv placed: bool = false
+    priv blocked: bool = false
+    priv last_action: str = ""
+}
+
+pub fn Companion.new() -> Companion { Companion {} }
+
+pub fn Companion.classic(c: Companion) -> bool { c.pet.classic }
+
+pub fn Companion.close(mut c: Companion) needs { ui.WindowHost } {
+    if !c.surface.is_empty() {
+        c.surface[0].sh.close()
+        if c.surface[0].sh.is_open() { return }
+        c.surface.clear()
+    }
+    // Keep the selected theme, motion preferences and last position.
+    c.pet.stop()
+    c.pet.held = false
+    c.pet.hover = false
+    c.pet.dragged = false
+    c.pet.menu = false
+    c.pet.highlight = 6
+    c.pet.last_up = 0
+    c.pet.preview_ms = 0
+    c.pet.activity = 0
+    c.pet.row = 0
+    c.pet.age = 0
+    c.last_action = ""
+    c.blocked = false
+}
+
+priv fn attach(mut c: Companion, root: str, move sheet: Vec<u8>) -> u8
+    needs { ui.WindowHost, std.sys.Clock } {
+    let p = c.pet
+    let sh = ui.Window.open(p.width, p.height, "Loki 桌寵", .Dark, .OverlayHud { start_hidden: true })
+    if !sh.is_open() { return 4 }
+    let .Some(display) = sh.window_display() else {
+        sh.close()
+        return 6
+    }
+    p.area = display.visible_rect()
+    if c.placed { p.place(p.x, p.y) } else { p.place(p.right() - 28.0, p.floor_y()) }
+    if !sh.set_panel_origin(p.x, p.y) {
+        sh.close()
+        return 6
+    }
+    c.placed = true
+    c.pet = p
+    mount(mut c, root, move sh, move sheet)
+    0
+}
+
+priv fn mount(mut c: Companion, root: str, move sh: ui.Window, move sheet: Vec<u8>) needs { std.sys.Clock } {
+    let p = c.pet
+    let stamp = std.sys.Clock.now()
+    let now = stamp / 1000000
+    let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    c.surface.push(Surface {
+        sh: move sh, scene: ui.Scene.new<u8>(p.width, p.height),
+        pic: Picture { pet: p, image: ui.ImageId.none() },
+        sheet: move sheet, bytes: Vec.filled(FRAME_W * FRAME_H * 4, 0),
+        events: Vec.filled(32, empty), rng: std.rand.seeded(stamp),
+        root: root.clone(), time: now, display_at: now, x: p.x, y: p.y
+    })
+}
+
+priv fn wait_ms(p: Pet, standalone: bool) -> u64 {
+    if !standalone { return 0 }
+    if p.duration > 0 { 16 } else if p.reduced || p.paused || p.menu { 200 } else { 50 }
+}
+
+priv fn advance(mut p: Pet, mut surface: Surface, now: u64) {
+    p.tick(std.num.min(250, now.saturating_sub(surface.time)), mut surface.rng)
+    surface.time = now
+}
+
+priv fn draw_frame(mut s: Surface, p: Pet, offscreen: bool = false) -> bool needs { ui.WindowHost } {
+    let tile = frame(p.row, p.age)
+    let flip = p.row == 7 && p.to < p.from
+    if tile != s.last_tile || s.flipped != flip {
+        copy_frame(s.sheet, tile, flip, mut s.bytes)
+        s.pic.image = s.sh.replace_image(s.pic.image, s.bytes, FRAME_W, FRAME_H)
+        if s.pic.image.is_none() { return false }
+        s.flipped = flip
+        s.last_tile = tile
+        s.scene.invalidate()
+    }
+    if s.pic.pet.menu != p.menu || (p.menu && s.pic.pet.highlight != p.highlight) {
+        s.scene.invalidate()
+    }
+    s.pic.pet = p
+    let kind = s.scene.step_host_with(s.pic, mut s.sh, draw)
+    if offscreen {
+        let _ = s.sh.present_offscreen(mut s.scene, kind, false)
+        return true
+    }
+    if !(kind is .Idle) || s.sh.has_pending_submit() {
+        let _ = s.sh.present(mut s.scene, kind, false)
+    }
+    if !s.shown {
+        s.sh.set_visible(true)
+        s.shown = true
+    }
+    true
+}
+
+// One frame and at most one bounded batch of events. All event coordinates
+// use the same origin, even while the pointer is dragging the window.
+priv fn pump(mut s: Surface, mut p: Pet, standalone: bool) -> Result<Command, u8>
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.now() / 1000000
+    if now.saturating_sub(s.display_at) >= 1000 {
+        s.display_at = now
+        if s.sh.window_display() is .Some(display) {
+            if display.visible_rect() != p.area {
+                p.area = display.visible_rect()
+                p.stop()
+                p.place(p.x, p.y)
+            }
+        } else if !standalone { return .Err(6) }
+    }
+    advance(mut p, mut s, now)
+    if p.x != s.x || p.y != s.y {
+        if !s.sh.set_panel_origin(p.x, p.y) { return .Err(6) }
+        s.x = p.x
+        s.y = p.y
+    }
+    if !draw_frame(mut s, p) { return .Err(5) }
+    let into = s.events.slice_mut(0, 32)
+    let n = s.sh.poll(wait_ms(p, standalone), mut into)
+    let result: Command = .None
+    for i in 0..n {
+        match p.input(into[i], s.x, s.y) {
+            .None => ()
+            .Leave => return .Ok(.Leave)
+            .Quick => result = .Quick
+            .Theme => {
+                if load_sheet(s.root, !p.classic) is .Some(next) {
+                    s.sheet = move next
+                    p.classic = !p.classic
+                    s.last_tile = 64
+                } else {
+                    p.signal("sad")
+                    return .Err(3)
+                }
+            }
+        }
+    }
+    .Ok(result)
+}
+
+priv fn activity(mut c: Companion, name: str) {
+    // A desktop may pass the current status on every frame. Repeating it
+    // must not restart one-shot gestures or erase the click preview.
+    if name.is_empty() {
+        c.last_action = ""
+    } else if name != c.last_action && name.len() <= 64 {
+        c.pet.signal(name)
+        c.last_action = name.clone()
+    }
+}
+
+priv fn stop_overlay(mut c: Companion, reason: str) -> str needs { ui.WindowHost } {
+    c.close()
+    // Wait for the owner to acknowledge a close or failure by hiding the
+    // pet. Never reopen a dismissed window or retry a missing asset per tick.
+    c.blocked = true
+    reason.clone()
+}
+
+/// Call from the main window thread. Use "" for no new activity and "idle"
+/// to return to rest. "quick" belongs to the existing chat, never a child.
+/// On "close" or "failed" clear visibility before enabling the pet again.
+pub fn Companion.tick(mut c: Companion, visible: bool, action: str) -> str
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    if !visible {
+        if c.blocked || !c.surface.is_empty() { c.close() }
+        return ""
+    }
+    if c.blocked { return "" }
+    if c.surface.is_empty() {
+        let exe = std.sys.Process.self_path() ?? return stop_overlay(mut c, "failed")
+        let root = std.path.parent(exe) ?? return stop_overlay(mut c, "failed")
+        let .Some(sheet) = load_sheet(root, c.pet.classic) else { return stop_overlay(mut c, "failed") }
+        if attach(mut c, root, move sheet) != 0 { return stop_overlay(mut c, "failed") }
+    }
+    activity(mut c, action)
+    match pump(mut c.surface[0], mut c.pet, false) {
+        .Ok(.Quick) => "quick"
+        .Ok(.Leave) => stop_overlay(mut c, "close")
+        .Err(_) => stop_overlay(mut c, "failed")
+        .Ok(_) => ""
+    }
 }
 
 pub fn run(smoke: bool) -> u8
@@ -350,103 +567,45 @@ pub fn run_with_activity(smoke: bool, inbox: std.sync.Channel<str>) -> u8
     needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
     let exe = std.sys.Process.self_path() ?? return 2
     let root = std.path.parent(exe) ?? return 2
-    let p = Pet { area: ui.Rect.zero() }
-    for arg in std.os.args() { p.option(arg) }
-    let .Some(sheet) = load_sheet(root, p.classic) else {
+    let c = Companion.new()
+    for arg in std.os.args() { c.pet.option(arg) }
+    let .Some(sheet) = load_sheet(root, c.pet.classic) else {
         std.sys.Stdio.eprintln("無法載入桌寵，請檢查程式旁 themes 內的 sheet-complete.png。")
         return 3
     }
-    let mode: ui.SurfaceMode = if smoke { .Headless { scale: .Scale1x } } else { .OverlayHud { start_hidden: true } }
-    let sh = ui.Window.open(p.width, p.height, "Loki 桌寵", .Dark, mode)
-    if !sh.is_open() { return 4 }
-    defer sh.close()
-    let pic = Picture { pet: p, image: ui.ImageId.none() }
     if smoke {
-        if !check_render(mut sh, sheet, mut pic) { return 5 }
+        let p = c.pet
+        let sh = ui.Window.open(p.width, p.height, "Loki 桌寵", .Dark, .Headless { scale: .Scale1x })
+        if !sh.is_open() { return 4 }
+        mount(mut c, root, move sh, move sheet)
+        defer c.close()
+        if !check_render(mut c.surface[0]) { return 5 }
         let .Some(other) = load_sheet(root, !p.classic) else { return 3 }
-        pic.pet.menu = false
-        if !check_render(mut sh, other, mut pic) { return 5 }
+        c.surface[0].sheet = move other
+        c.surface[0].pic.pet.classic = !p.classic
+        c.surface[0].last_tile = 64
+        if !check_render(mut c.surface[0]) { return 5 }
         return 0
     }
-    let .Some(display) = sh.window_display() else { return 6 }
-    p.area = display.visible_rect()
-    p.place(p.right() - 28.0, p.floor_y())
-    if !sh.set_panel_origin(p.x, p.y) { return 6 }
-    let rng = std.rand.seeded(std.sys.Clock.now())
-    let scene = ui.Scene.new<u8>(p.width, p.height)
-    let bytes = Vec.filled<u8>(FRAME_W * FRAME_H * 4, 0)
-    let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
-    let events = std.buf.filled<ui.engine.HostEvent>(32, empty)
-    let last_tile: u64 = 64
-    let flipped = false
-    let visible = false
-    let time = std.sys.Clock.now() / 1000000
-    let display_at = time
-    let x = p.x
-    let y = p.y
+    let opened = attach(mut c, root, move sheet)
+    if opened != 0 { return opened }
+    defer c.close()
     loop {
-        let now = std.sys.Clock.now() / 1000000
-        if now.saturating_sub(display_at) >= 1000 {
-            display_at = now
-            if sh.window_display() is .Some(current) && current.visible_rect() != p.area {
-                p.area = current.visible_rect()
-                p.stop()
-                p.place(p.x, p.y)
-            }
-        }
         for _ in 0..32 {
             let .Ok(name) = inbox.try_recv() else { break }
-            p.signal(name)
+            c.pet.signal(name)
         }
-        p.tick(std.num.min(250, now.saturating_sub(time)), mut rng)
-        time = now
-        if p.x != x || p.y != y {
-            if !sh.set_panel_origin(p.x, p.y) { return 6 }
-            x = p.x
-            y = p.y
-        }
-        let tile = frame(p.row, p.age)
-        let flip = p.row == 7 && p.to < p.from
-        if tile != last_tile || flipped != flip {
-            copy_frame(sheet, tile, flip, mut bytes)
-            pic.image = sh.replace_image(pic.image, bytes, FRAME_W, FRAME_H)
-            if pic.image.is_none() { return 5 }
-            flipped = flip
-            last_tile = tile
-            scene.invalidate()
-        }
-        if pic.pet.menu != p.menu || (p.menu && pic.pet.highlight != p.highlight) { scene.invalidate() }
-        pic.pet = p
-        let kind = scene.step_host_with(pic, mut sh, draw)
-        if !(kind is .Idle) || sh.has_pending_submit() { let _ = sh.present(mut scene, kind, false) }
-        if !visible {
-            sh.set_visible(true)
-            visible = true
-        }
-        let wait: u64 = if p.duration > 0 { 16 } else if p.reduced || p.paused || p.menu { 200 } else { 50 }
-        let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
-        let n = sh.poll(wait, mut into)
-        for i in 0..n {
-            match p.input(into[i], x, y) {
-                .None => ()
-                .Leave => return 0
-                .Quick => {
-                    if !quick(exe) {
-                        p.signal("sad")
-                        std.sys.Stdio.eprintln("無法開啟快速聊天。")
-                    }
-                }
-                .Theme => {
-                    if load_sheet(root, !p.classic) is .Some(next) {
-                        sheet = move next
-                        p.classic = !p.classic
-                        last_tile = 64
-                    } else {
-                        p.signal("sad")
-                        std.sys.Stdio.eprintln("找不到這個造型的圖檔。")
-                    }
+        match pump(mut c.surface[0], mut c.pet, true) {
+            .Ok(.Leave) => return 0
+            .Ok(.Quick) => {
+                if !quick(exe) {
+                    c.pet.signal("sad")
+                    std.sys.Stdio.eprintln("無法開啟快速聊天。")
                 }
             }
+            .Ok(_) => ()
+            .Err(3) => std.sys.Stdio.eprintln("找不到這個造型的圖檔。")
+            .Err(code) => return code
         }
     }
 }
@@ -606,4 +765,51 @@ test "RGBA filters reconstruct raw rows and malformed sheets are rejected" {
     assert decode_sheet(bad).is_none()
     let fake = Vec.filled<u8>(80, 0)
     assert decode_sheet(fake).is_none()
+}
+
+test "desktop companion never waits and repeated status samples do not restart gestures" {
+    let c = Companion.new()
+    assert !c.classic() && c.surface.is_empty()
+    let rng = std.rand.seeded(7)
+    assert wait_ms(c.pet, true) == 50 && wait_ms(c.pet, false) == 0
+    c.pet.duration = 400
+    assert wait_ms(c.pet, true) == 16 && wait_ms(c.pet, false) == 0
+    c.pet.duration = 0
+    c.pet.menu = true
+    assert wait_ms(c.pet, true) == 200 && wait_ms(c.pet, false) == 0
+    c.pet.menu = false
+    activity(mut c, "running_tool")
+    c.pet.tick(100, mut rng)
+    assert c.pet.row == 8
+    activity(mut c, "happy")
+    c.pet.tick(200, mut rng)
+    activity(mut c, "happy")
+    c.pet.tick(200, mut rng)
+    assert c.pet.row == 5 && c.pet.preview_ms == 1400 && c.pet.age == 200
+    activity(mut c, "")
+    c.pet.tick(1400, mut rng)
+    assert c.pet.row == 8
+    activity(mut c, "idle")
+    c.pet.tick(100, mut rng)
+    assert c.pet.row == 0
+}
+
+test "no display is touched on hide or failed resolution and failure is latched until hidden" {
+    provide { ui.WindowHost, std.sys.Fs.Empty, std.sys.Process.Test, std.sys.Clock.Fixed } {
+        let c = Companion.new()
+        assert c.tick(false, "") == ""
+        assert c.tick(true, "streaming") == "failed"
+        assert c.blocked && c.surface.is_empty()
+        assert c.tick(true, "") == ""
+        assert c.tick(false, "") == "" && !c.blocked
+        assert c.tick(true, "") == "failed"
+        c.pet.classic = true
+        c.pet.paused = true
+        c.pet.held = true
+        c.pet.menu = true
+        c.close()
+        c.close()
+        assert !c.blocked && !c.pet.held && !c.pet.menu && c.pet.paused && c.classic()
+        assert icon(false).is_none()
+    }
 }
