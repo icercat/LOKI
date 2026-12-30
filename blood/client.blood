@@ -10,6 +10,9 @@ pub struct Client {
     priv serial: u64
     priv submitted: str = ""
     priv awaiting: str = ""
+    priv partial: str = ""
+    priv units: u64 = 0
+    priv missed: bool = false
     pub ready: bool = false
     priv chat_draft: str = ""
     priv memory_draft: str = ""
@@ -63,6 +66,9 @@ priv fn open_room(mut c: Client, id: str) {
 
 priv fn send_text(mut c: Client) {
     c.serial += 1
+    c.partial = ""
+    c.units = 0
+    c.missed = false
     c.awaiting = "blood-${c.serial}"
     let tid = std.json.encode(c.awaiting)
     let cid = std.json.encode(c.view.active)
@@ -176,6 +182,38 @@ priv struct Snapshot {
     turns: Vec<Row>
 }
 
+@derive(std.Json)
+priv struct Delta {
+    turn_id: str
+    conversation_id: str
+    offset: u64
+    text: str
+}
+
+// The v1 stream counts UTF-16 code units. Drop overlaps and wait for the
+// authoritative snapshot on a gap. Never join two halves out of order.
+priv fn grow(mut c: Client, delta: Delta) {
+    if c.awaiting.is_empty() || delta.turn_id != c.awaiting || delta.conversation_id != c.view.active ||
+        delta.offset < c.units || c.missed || delta.text.is_empty() { return }
+    if delta.offset != c.units || c.partial.len() + delta.text.len() > 1048576 {
+        c.missed = true
+        return
+    }
+    for ch in delta.text.chars() {
+        if ch > 65535 { c.units += 2 } else { c.units += 1 }
+    }
+    c.partial.push(delta.text)
+    let n = c.view.lines.len()
+    if n == 0 || c.view.lines[n - 1].user {
+        c.view.lines.push(loki.view.Line { user: false, text: "" })
+    }
+    let last = c.view.lines.len() - 1
+    // Keep a partially streamed UI block out of the transcript.
+    let stop = c.partial.find("```ui") ?? c.partial.len()
+    let visible = c.partial[0..stop].clone()
+    c.view.lines[last].text = move visible
+}
+
 priv fn line(mut s: loki.view.State, row: Row) {
     if !row.user_text.is_empty() {
         s.lines.push(loki.view.Line { user: true, text: row.user_text.clone() })
@@ -235,11 +273,15 @@ priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, 
             if snapshot.conversation.id != c.view.active { return }
             c.view.lines.clear()
             c.view.choices.clear()
+            c.view.warning = ""
             for turn in snapshot.turns {
+                c.view.warning = ""
+                c.view.choices.clear()
                 line(mut c.view, turn)
             }
             c.view.busy = false
         }
+        "turn.delta" => grow(mut c, std.json.decode<Delta>(msg.data.encode())?)
         "turn.status" => {
             let turn = std.json.decode<Row>(msg.data.get("turn")?.encode())?
             if turn.conversation_id != c.view.active || turn.id != c.awaiting { return }
@@ -249,11 +291,19 @@ priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, 
             }
             if turn.status != "completed" && turn.status != "failed" && turn.status != "cancelled" { return }
             c.awaiting = ""
+            c.partial = ""
             if turn.status != "completed" && c.view.draft.is_empty() { c.view.draft = c.submitted.clone() }
             c.submitted = ""
             queue(mut c, "chats", "conversation.list", "")
             let room_id = std.json.encode(c.view.active)
             queue(mut c, "snapshot", "conversation.open", "{\"id\":$room_id}")
+        }
+        "resync" => {
+            queue(mut c, "chats", "conversation.list", "")
+            if !c.view.active.is_empty() {
+                let room_id = std.json.encode(c.view.active)
+                queue(mut c, "snapshot", "conversation.open", "{\"id\":$room_id}")
+            }
         }
         "memory.list" | "settings.form" if tag == "facts" || tag == "notes" => {
             if (tag == "notes" && c.view.page != "knowledge") || (tag == "facts" && c.view.page != "memory") { return }

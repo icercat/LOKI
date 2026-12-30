@@ -1,0 +1,71 @@
+namespace loki.client
+
+priv fn paired() -> Client {
+    let c = Client.new(true, 100)
+    c.receive(r#"{"v":1,"type":"welcome","data":{"owner":false,"host_name":"測試主機","device_name":"ICE"}}"#)
+    c.receive(r#"{"v":1,"type":"conversation.list","request_id":"chats","data":{"items":[]}}"#)
+    c.outbox.clear()
+    c
+}
+
+test "UTF-16 deltas preserve the first two characters and tolerate duplicate delivery" {
+    let c = paired()
+    c.event(.Draft { text: "晚餐吃什麼？" })
+    c.event(.Send)
+    assert c.view.busy
+    assert c.outbox.len() == 1
+    c.receive(r#"{"v":1,"request_id":"create","type":"conversation.changed","data":{"conversation":{"id":"x","title":""}}}"#)
+    assert c.outbox.len() == 2
+    assert c.view.active == "x"
+    let start = r#"{"v":1,"type":"turn.delta","data":{"conversation_id":"x","turn_id":"blood-101","offset":0,"text":"今晚"}}"#
+    c.receive(start)
+    c.receive(start)
+    c.receive(r#"{"v":1,"type":"turn.delta","data":{"conversation_id":"x","turn_id":"blood-101","offset":2,"text":"🦊"}}"#)
+    c.receive(r#"{"v":1,"type":"turn.delta","data":{"conversation_id":"x","turn_id":"blood-101","offset":4,"text":"吃咖哩"}}"#)
+    c.receive(r#"{"v":1,"type":"turn.delta","data":{"conversation_id":"x","turn_id":"blood-101","offset":90,"text":"不該顯示"}}"#)
+    assert c.view.lines.len() == 2
+    assert c.view.lines[1].text == "今晚🦊吃咖哩"
+    c.receive(r#"{"v":1,"type":"turn.status","data":{"turn":{"id":"blood-101","user_text":"晚餐吃什麼？","reply_text":"完整回答","status":"completed","conversation_id":"x"}}}"#)
+    assert c.outbox.len() == 4
+    c.receive(r#"{"v":1,"type":"conversation.snapshot","data":{"conversation":{"id":"x"},"turns":[{"id":"blood-101","user_text":"晚餐吃什麼？","reply_text":"完整回答","status":"completed","conversation_id":"x"}]}}"#)
+    assert !c.view.busy
+    assert c.view.lines[1].text == "完整回答"
+}
+
+test "cross-page drafts, stale knowledge responses and explicit confirmation" {
+    let c = paired()
+    c.event(.Draft { text: "未送出" })
+    c.event(.Page { name: "knowledge" })
+    c.event(.Draft { text: "遊戲筆記" })
+    c.event(.Page { name: "memory" })
+    assert c.view.draft.is_empty()
+    c.receive(r#"{"v":1,"type":"settings.form","request_id":"notes","data":{"value":{"items":[{"id":"a","text":"知識"}]}}}"#)
+    assert c.view.facts.is_empty()
+    c.receive(r#"{"v":1,"type":"memory.list","request_id":"facts","data":{"items":[{"id":"m","text":"記憶"}]}}"#)
+    assert c.view.facts.len() == 1
+    c.outbox.clear()
+    c.event(.Remove { id: "m" })
+    assert c.outbox.is_empty()
+    c.event(.Cancel)
+    assert c.view.confirm.is_empty()
+    c.event(.Page { name: "knowledge" })
+    assert c.view.draft == "遊戲筆記"
+    c.event(.Page { name: "chat" })
+    assert c.view.draft == "未送出"
+}
+
+test "receiving choices does not send a new request" {
+    let c = paired()
+    c.event(.Open { id: "x" })
+    c.outbox.clear()
+    let choices = "今天吃什麼？\n~~~ui\n{\"type\":\"choices\",\"prompt\":\"要哪種？\",\"options\":[\"炸物\",\"湯麵\"]}\n~~~"
+    let row = Row {
+        id: "1", conversation_id: "x", user_text: "午安", status: "completed", reply_text: choices
+    }
+    let chat = Snapshot { conversation: Item { id: "x" }, turns: [row] }
+    c.receive(loki.engine.envelope(.Some("snapshot"), "conversation.snapshot", std.json.encode(chat)))
+    assert c.view.choices.len() == 2
+    assert c.view.lines.len() == 2
+    assert c.outbox.is_empty()
+    assert !c.view.busy
+}
