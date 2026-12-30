@@ -1,5 +1,18 @@
 namespace loki.engine
 
+test "owner mutations broadcast and pairing credentials never cross the event boundary" {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let host = test_host("")
+        assert !host.registered()
+        assert host.owner_exchange(r#"{"v":1,"type":"hello","data":{"token":"","device_name":"PC"}}"#).contains("welcome")
+        assert host.owner_exchange(r#"{"v":1,"type":"device.add","data":{"name":"guest"}}"#).contains("device.added")
+        assert host.registered() && host.take_events().is_empty()
+        let _ = host.owner_exchange(r#"{"v":1,"type":"conversation.create","request_id":"qa"}"#)
+        let sent = host.take_events()
+        assert sent.len() == 1 && !sent[0].contains("request_id") && !sent[0].contains("token")
+    }
+}
+
 test "a paired client can share conversation events but never inherits another client's subscription or local ownership" {
     provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let host = test_host("local-fixture")

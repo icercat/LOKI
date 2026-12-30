@@ -102,6 +102,10 @@ pub fn Registry.active(r: Registry, id: str) -> bool {
     r.index(id).is_some()
 }
 
+pub fn Registry.has_devices(r: Registry) -> bool {
+    r.devices.any { device => device.revoked_at.is_none() }
+}
+
 pub fn Registry.admin(r: Registry, id: str) -> bool {
     r.settings_device == id && r.active(id)
 }

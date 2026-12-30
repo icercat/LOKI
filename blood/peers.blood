@@ -52,6 +52,24 @@ pub fn Host.take_events(mut host: Host) -> Vec<str> {
     std.mem.take(mut host.events)
 }
 
+pub fn Host.registered(host: Host) -> bool {
+    host.journal.devices.has_devices()
+}
+
+// Stdio is the owner transport. Only projected domain events cross over to
+// paired sockets, never the owner's direct response or device credentials.
+pub fn Host.owner_exchange(mut host: Host, frame: str) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    host.events.clear()
+    let .Ok(request) = try std.json.decode<Request>(frame) else { return invalid(.None) }
+    let duplicate = host.journal.history.turn(field(request.data, "turn_id")).is_some()
+    let result = host.local(frame)
+    if !duplicate && (try std.json.decode<Request>(result)) is .Ok(answer) {
+        broadcast(mut host, request, answer)
+    }
+    result
+}
+
 // Emit only committed mutations. Never echo the request body, pairing
 // responses, model prompts, settings, or a peer's request_id to anyone.
 priv fn broadcast(mut host: Host, request: Request, answer: Request) {
