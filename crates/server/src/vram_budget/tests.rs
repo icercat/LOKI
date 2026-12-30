@@ -93,7 +93,15 @@ async fn indexing_and_dreams_can_retry_while_interactive_memory_still_works() {
     );
 
     budget.apply(save(0, 600)).await.unwrap();
-    let model = Arc::new(Scripted::new(toml::from_str("").unwrap()).unwrap());
+    // Two distinct memories require a real consolidation response. The
+    // default chat script echoes the request instead of returning a verdict.
+    let model = Arc::new(
+        Scripted::from_script(
+            toml::from_str("").unwrap(),
+            "[[reply]]\ntext = 'NONE'\nfirst_token_ms = 0\ndelta_ms = 0",
+        )
+        .unwrap(),
+    );
     let engine = Engine::new(
         Parts {
             store,
@@ -115,6 +123,7 @@ async fn indexing_and_dreams_can_retry_while_interactive_memory_still_works() {
     assert!(matches!(engine.dream().await, Err(DreamError::Busy)));
     assert!(engine.store().last_dream().await.unwrap().is_none());
     budget.apply(save(600, 0)).await.unwrap();
-    assert!(engine.dream().await.is_ok());
+    engine.dream().await.unwrap();
+    assert!(engine.store().last_dream().await.unwrap().is_some());
     engine.shut_down().await;
 }
