@@ -75,6 +75,7 @@ pub fn main() -> u8 {
                 })
             }
             "--link" => loki.link.main()
+            "discover" => loki.discovery.cli(std.os.args())
             "--version" => {
                 std.sys.Stdio.write_out("Loki Blood ${loki.engine.VERSION} (base 0.3.24)\n") ?? return 1
                 0

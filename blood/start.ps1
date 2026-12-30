@@ -7,6 +7,8 @@ param(
     [Parameter(ParameterSetName='Local')]
     [string]$ShareAddress,
     [Parameter(ParameterSetName='Local')]
+    [switch]$Discoverable,
+    [Parameter(ParameterSetName='Local')]
     [ValidateRange(1024,65535)]
     [int]$SharePort = 25684,
     [Parameter(ParameterSetName='Local')]
@@ -41,6 +43,11 @@ if ($PSCmdlet.ParameterSetName -eq 'Paired') {
 } else {
     if ($PSBoundParameters.ContainsKey('Port')) { $vars['LOKI_BLOOD_PORT'] = [string]$Port }
     if ($Model) { $vars['LOKI_BLOOD_MODEL'] = $Model }
+}
+[void]$vars.Remove('LOKI_BLOOD_DISCOVERABLE')
+if ($Discoverable) {
+    if (!$ShareAddress -or $ShareAddress -like '100.*') { throw '請同時指定區網主機的私人 IPv4。' }
+    $vars['LOKI_BLOOD_DISCOVERABLE'] = 'yes'
 }
 if ($ShareAddress) {
     if ($Smoke -or $Window -ne 'Main') { throw '只有主視窗可明確啟用分享。' }

@@ -18,6 +18,7 @@ priv fn bind_ip(address: str) -> Option<std.sys.Ipv4Addr> {
     .Some(ip)
 }
 
+priv const DISCOVER: u64 = 0x7fff_ffff_ffff_fffd
 priv const OWNER_WAKE: u64 = 0x7fff_ffff_ffff_fffe
 
 // The reader owns no host, client, file state or socket. Close the sender
@@ -39,9 +40,16 @@ pub fn read_owner(move sink: std.sync.Sink<str>, move wake: std.sys.Waker) -> bo
 }
 
 priv fn owner_loop(mut host: loki.engine.Host, listener: std.os.Fd, mut poll: std.sys.Poller,
-    input: std.sync.Channel<str>)
+    input: std.sync.Channel<str>, address: str, port: u16)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs,
         std.sys.Random, std.sys.Stdio, http.Client } fails { std.sys.IoError } {
+    let responders = Vec.new_linear<loki.discovery.Answering>()
+    defer { for handle in move responders { loki.discovery.Answering.stop(move handle, mut poll) } }
+    if !address.is_empty() {
+        let token = std.sys.Token { raw: DISCOVER }
+        let server = loki.discovery.Answering.start(address, port, "Loki Blood", mut poll, token)?
+        responders.push_linear(move server)
+    }
     let wires = Vec.new_linear<Wire>()
     defer {
         for wire in move wires {
@@ -66,6 +74,11 @@ priv fn owner_loop(mut host: loki.engine.Host, listener: std.os.Fd, mut poll: st
             .Err(.Closed) => return
         }
         step(listener, mut poll, mut wires, mut events, mut host, immediate)?
+        if responders.len_linear() > 0 {
+            for e in events {
+                if e.token.raw == DISCOVER { responders[0].pump() }
+            }
+        }
     }
 }
 
@@ -100,7 +113,9 @@ pub fn shared(address: str, port: u16, reader_entry: (move (std.sync.Sink<str>, 
             return 1
         }
     }
-    let finished = (try owner_loop(mut host, listener, mut poll, input)).is_ok()
+    let visible = std.sys.Env.var("LOKI_BLOOD_DISCOVERABLE") == .Some("yes")
+    let lan = if visible { address.clone() } else { "" }
+    let finished = (try owner_loop(mut host, listener, mut poll, input, lan, port)).is_ok()
     input.close()
     // A failed poll or stdout pipe cannot cancel a blocking Windows read.
     // On normal EOF the sender is already released and joining is safe.

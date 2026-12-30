@@ -1,0 +1,137 @@
+namespace loki.discovery
+
+pub const PORT: u16 = 25654
+
+// Same manual Tailscale address policy as the desktop. Parsing never
+// resolves a name, follows a URL or opens a connection.
+@derive(std.Json)
+pub struct Target {
+    pub short: bool
+    pub url: Option<str> = .None
+    @std.Json(omit_empty)
+    pub domain: Option<str> = .None
+}
+
+priv fn lan(ip: std.sys.Ipv4Addr) -> bool {
+    let b = ip.octets()
+    b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31) || (b[0] == 192 && b[1] == 168)
+}
+
+priv fn tail(ip: std.sys.Ipv4Addr) -> bool {
+    let b = ip.octets()
+    b[0] == 100 && b[1] >= 64 && b[1] <= 127 &&
+        !(b[1] == 100 && (b[2] == 0 || b[2] == 100)) &&
+        !(b[1] == 115 && (b[2] == 92 || b[2] == 93)) &&
+        !(b[1] == 101 && b[2] == 102 && b[3] == 103)
+}
+
+priv fn label(name: str) -> bool {
+    if name.is_empty() || name.len() > 63 || name.starts_with("-") || name.ends_with("-") { return false }
+    for i in 0..name.len() {
+        if !std.text.is_ascii_alnum(name.byte(i)) && name.byte(i) != 45 { return false }
+    }
+    true
+}
+
+priv fn tailnet(name: str) -> bool {
+    let prefix = name.strip_suffix(".ts.net") ?? return false
+    label(prefix)
+}
+
+priv fn normalized(name: str) -> str {
+    let value = std.text.ascii_lower_str(name.trim())
+    value.strip_suffix(".") ?? value.clone()
+}
+
+priv fn numeric(name: str) -> bool {
+    let hex = name.starts_with("0x") && name.len() > 2
+    let start: u64 = if hex { 2 } else { 0 }
+    for i in start..name.len() {
+        let c = name.byte(i)
+        if !std.text.is_ascii_digit(c) && !(hex && c >= 97 && c <= 102) { return false }
+    }
+    true
+}
+
+priv fn endpoint(input: str) -> Option<(str, str, str)> {
+    if input.len() > 512 { return .None }
+    let value = std.text.ascii_lower_str(input.trim())
+    for c in value.chars() {
+        if c < 33 || c > 126 || c == '@' || c == '\\' || c == '?' || c == '#' { return .None }
+    }
+    let protocol = "ws"
+    let explicit = for scheme in ["ws", "http", "https", "wss"] {
+        if value.starts_with("$scheme://") {
+            value = value[scheme.len() + 3..].clone()
+            if scheme == "https" || scheme == "wss" { protocol = "wss" }
+            break true
+        }
+    } else { false }
+    if value.starts_with("fd7a:115c:a1e0:") && !explicit { value = "[$value]" }
+    if value.ends_with("/") { value = value[0..value.len() - 1].clone() }
+    if value.ends_with("/v1/ws") { value = value[0..value.len() - 6].clone() }
+    if value.contains("/") { return .None }
+    let end = value.len()
+    if value.starts_with("[") {
+        end = (value.find("]") ?? return .None) + 1
+    } else {
+        end = value.find(":") ?? value.len()
+    }
+    let service = if protocol == "ws" { ":25654" } else { "" }
+    if end < value.len() {
+        if value.byte(end) != 58 { return .None }
+        let raw = value[end + 1..].clone()
+        if raw.is_empty() || raw.len() > 5 { return .None }
+        for i in 0..raw.len() {
+            if !std.text.is_ascii_digit(raw.byte(i)) { return .None }
+        }
+        let port = std.num.parse_u64(raw) ?? return .None
+        if port == 0 || port > 65535 { return .None }
+        service = ":$port"
+    }
+    .Some((protocol, value[0..end].clone(), service))
+}
+
+pub fn tailscale_target(input: str, domain: str = "") -> Option<Target> {
+    let .Some((scheme, raw, port)) = endpoint(input) else { return .None }
+    let host = normalized(raw)
+    let short = label(host)
+    let suffix: Option<str> = .None
+    if host.starts_with("[") && host.ends_with("]") {
+        let ip = std.sys.Ipv6Addr.parse(host[1..host.len() - 1]) ?? return .None
+        let text = ip.text()
+        if !text.starts_with("fd7a:115c:a1e0:") || text == "fd7a:115c:a1e0::53" { return .None }
+        host = "[$text]"
+    } else if short {
+        if host == "localhost" || numeric(host) || domain.len() > 255 { return .None }
+        let d = normalized(domain)
+        if !tailnet(d) { return .Some(Target { short: true }) }
+        host = "$host.$d"
+        suffix = .Some(d)
+    } else if (try std.sys.Ipv4Addr.parse(host)) is .Ok(ip) {
+        if ip.text() != host || !tail(ip) { return .None }
+    } else {
+        let dot = host.find(".") ?? return .None
+        let d = host[dot + 1..].clone()
+        if !label(host[0..dot]) || !tailnet(d) { return .None }
+        suffix = .Some(d)
+    }
+    .Some(Target { short, url: .Some("$scheme://$host$port/v1/ws"), domain: suffix })
+}
+
+priv fn private_interface(address: str) -> Option<std.sys.Ipv4Addr> {
+    let ip = std.sys.Ipv4Addr.parse(address) ?? return .None
+    if ip.text() != address || !lan(ip) { return .None }
+    .Some(ip)
+}
+
+/// Local interface candidates for manual sharing. Never include public,
+/// link-local, loopback or reserved Tailscale service addresses.
+pub fn local_addresses() -> Result<Vec<str>, str> needs { std.sys.Net } {
+    let addresses = std.sys.Net.local_addrs() ?? return .Err("無法取得本機網路位址")
+    let result: Vec<str> = []
+    for ip in addresses {
+        if lan(ip) || tail(ip) { result.push(ip.text()) }
+    }
+    .Ok(move result)
+}

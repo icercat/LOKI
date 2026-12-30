@@ -1,0 +1,146 @@
+namespace loki.discovery
+
+// Loki v1 LAN discovery is unauthenticated. Advertisements are display
+// candidates only. Pairing and connecting require a separate user action.
+priv const MAGIC: str = "loki:find:1\n"
+priv const SIZE: u64 = 512
+priv const MAX_HOSTS: u64 = 32
+priv const LISTEN_MS: u64 = 1500
+
+@derive(std.Json)
+pub struct FoundHost {
+    pub name: str
+    pub address: str
+}
+
+@derive(std.Json)
+priv struct Answer {
+    v: u32
+    nonce: str
+    name: str
+    port: u16
+}
+
+priv fn hidden(c: std.text.Char) -> bool {
+    c < 32 || (c >= 127 && c <= 159) || c == 0xad || c == 0x61c || c == 0x180e ||
+        (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) ||
+        (c >= 0x2060 && c <= 0x206f) || c == 0xfeff || (c >= 0xfff9 && c <= 0xfffb) ||
+        (c >= 0xe0000 && c <= 0xe007f)
+}
+
+priv fn clean_name(name: str) -> str {
+    let value = ""
+    let gap = false
+    let count: u64 = 0
+    for c in name.chars() {
+        if hidden(c) { continue }
+        if std.text.is_whitespace(c) {
+            gap = !value.is_empty()
+            continue
+        }
+        if gap {
+            if count >= 62 { break }
+            value.push(" ")
+            count += 1
+            gap = false
+        }
+        value.push_char(c)
+        count += 1
+        if count >= 63 { break }
+    }
+    value
+}
+
+priv fn question(nonce: [u8]) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.with_capacity(SIZE)
+    bytes.push_str(MAGIC)
+    bytes.push_bytes(nonce)
+    bytes.resize(SIZE, 0)
+    bytes
+}
+
+// Discovery is limited to the private IPv4 ranges supported by the Blood
+// LAN client. Tailscale is a manually entered target, never a search range.
+priv fn nearby(sender: std.sys.SocketAddr) -> Option<std.sys.Ipv4Addr> {
+    let .V4(ip) = sender.ip() else { return .None }
+    if sender.port() == 0 || !lan(ip) { return .None }
+    .Some(ip)
+}
+
+priv struct Responder {
+    name: str
+    port: u16
+    since: u64 = 0
+    given: u64 = 0
+}
+
+priv fn answer(mut r: Responder, packet: [u8], sender: std.sys.SocketAddr, now: u64) -> Option<str> {
+    if packet.len() != SIZE || !std.bytes.starts_with(packet, MAGIC) ||
+        nearby(sender).is_none() || r.port == 0 { return .None }
+    if now.saturating_sub(r.since) >= 1000 || r.given == 0 {
+        r.since = now
+        r.given = 0
+    }
+    if r.given >= 40 || now < r.since { return .None }
+    r.given += 1
+    let reply = std.json.encode(Answer {
+        v: 1
+        nonce: std.enc.hex_str(packet[MAGIC.len()..MAGIC.len() + 8])
+        name: r.name.clone()
+        port: r.port
+    })
+    if reply.len() > packet.len() { return .None }
+    .Some(move reply)
+}
+
+priv struct Candidate {
+    name: str
+    ip: std.sys.Ipv4Addr
+    port: u16
+}
+
+priv struct Search {
+    nonce: str
+    own: Vec<std.sys.Ipv4Addr>
+    found: Vec<Candidate> = []
+    round: u64 = 0
+}
+
+priv fn due(mut s: Search, elapsed_ms: u64) -> bool {
+    if elapsed_ms >= LISTEN_MS || s.round >= 3 || elapsed_ms < s.round * 400 { return false }
+    s.round += 1
+    true
+}
+
+priv fn hear(mut s: Search, packet: [u8], sender: std.sys.SocketAddr) {
+    if packet.len() > SIZE { return }
+    let .Some(ip) = nearby(sender) else { return }
+    if s.own.contains(ip) { return }
+    let text = std.text.from_utf8_slice(packet) ?? return
+    let reply = std.json.decode<Answer>(text) ?? return
+    if reply.v != 1 || reply.nonce != s.nonce || reply.port == 0 { return }
+    let name = clean_name(reply.name)
+    if name.is_empty() { name = ip.text() }
+    // Never accept a host, path or URL from the body as a destination.
+    for item in mut s.found {
+        if item.ip == ip && item.port == reply.port {
+            item.name = name
+            return
+        }
+    }
+    if s.found.len() < MAX_HOSTS {
+        s.found.push(Candidate { name, ip, port: reply.port })
+    }
+}
+
+priv fn listed(mut s: Search) -> Vec<FoundHost> {
+    s.found.sort_by { a, b =>
+        std.text.cmp(std.text.lower(a.name), std.text.lower(b.name))
+            .then(a.ip.bits().cmp(b.ip.bits())).then(a.port.cmp(b.port))
+    }
+    let result: Vec<FoundHost> = []
+    for entry in s.found {
+        result.push(FoundHost { name: entry.name.clone(), address: std.sys.SocketAddr.v4(entry.ip, entry.port).text() })
+    }
+    result
+}

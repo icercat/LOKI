@@ -1,0 +1,137 @@
+namespace loki.discovery
+
+priv const NETWORK: str = "無法尋找主機，請檢查本機網路或直接輸入位址。"
+priv const CHOOSE: str = "請用 discover --addresses 查看本機位址，再指定一個區域網路 IPv4。"
+priv const USAGE: str = "discover [本機 IPv4] | discover --addresses | discover --tailscale 位址 [網域]"
+
+priv fn selected(own: [std.sys.Ipv4Addr], address: str) -> Option<std.sys.Ipv4Addr> {
+    if !address.is_empty() {
+        let .Some(ip) = private_interface(address) else { return .None }
+        for local in own { if local == ip { return .Some(ip) } }
+        return .None
+    }
+    let choice: Option<std.sys.Ipv4Addr> = .None
+    for ip in own {
+        if !lan(ip) { continue }
+        if choice is .Some(other) && other != ip { return .None }
+        choice = .Some(ip)
+    }
+    choice
+}
+
+pub linear struct Answering {
+    priv socket: std.os.Fd
+    priv responder: Responder
+}
+
+/// Opt in alongside a host already serving this exact private address.
+/// The caller chooses an unused poll token. On failure the TCP host can
+/// still be used by entering its address manually.
+pub fn Answering.start(address: str, port: u16, name: str, mut poll: std.sys.Poller, token: std.sys.Token)
+    -> Answering needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let .Some(ip) = private_interface(address) else { fail std.sys.io(.Invalid, "discovery") }
+    if port < 1024 || name.len() > 1024 { fail std.sys.io(.Invalid, "discovery") }
+    let socket = std.sys.bind_udp(std.sys.SocketAddr.v4(ip, PORT))?
+    errdefer std.sys.Net.close_quiet(move socket)
+    std.sys.Net.set_nonblocking(socket, true)?
+    std.sys.Poll.register_fd(mut poll, socket.borrow(), token, std.sys.Interest.of(.Readable))?
+    Answering { socket: move socket, responder: Responder { name: clean_name(name), port } }
+}
+
+/// Consume one packet per readable event so UDP cannot monopolize the host.
+/// Windows may return an earlier ICMP refusal on receive. Ignore that packet.
+pub fn Answering.pump(mut server: Answering) needs { std.sys.Net, std.sys.Clock } {
+    let buffer = std.bytes.Bytes.new()
+    let packet = std.sys.Net.recv_from(server.socket, mut buffer, SIZE + 1) ?? return
+    if packet.len != SIZE { return }
+    let .Some(reply) = answer(mut server.responder, buffer, packet.addr, std.sys.Clock.now() / 1_000_000)
+        else { return }
+    let _ = std.sys.Net.send_to(server.socket, packet.addr, reply) ?? return
+}
+
+pub fn Answering.stop(move server: Answering, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
+    let Answering { socket, responder: _ } = move server
+    std.sys.Poll.deregister_fd(mut poll, socket.borrow()) ?? ()
+    std.sys.Net.close_quiet(move socket)
+}
+
+// Only a limited broadcast from the chosen RFC1918 interface, at Loki's
+// fixed discovery port. Never guess a subnet mask or send to a peer list.
+priv fn collect(ip: std.sys.Ipv4Addr, move own: Vec<std.sys.Ipv4Addr>, nonce: [u8])
+    -> Vec<FoundHost> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let socket = std.sys.bind_udp(std.sys.SocketAddr.v4(ip, 0))?
+    defer std.sys.Net.close_quiet(move socket)
+    std.sys.Net.set_nonblocking(socket, true)?
+    std.sys.Net.set_broadcast(socket, true)?
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    std.sys.Poll.register_fd(mut poll, socket.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let destination = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([255, 255, 255, 255]), PORT)
+    let packet = question(nonce)
+    let search = Search { nonce: std.enc.hex_str(nonce), own: move own }
+    let events: Vec<std.sys.PollEvent> = []
+    let buffer = std.bytes.Bytes.with_capacity(SIZE + 1)
+    let started = std.sys.Clock.now()
+    let sent = false
+    loop {
+        let elapsed = std.sys.Clock.now().saturating_sub(started) / 1_000_000
+        if elapsed >= LISTEN_MS { break }
+        if due(mut search, elapsed) {
+            if (std.sys.Net.send_to(socket, destination, packet) ?? 0) == SIZE { sent = true }
+        }
+        let next = if search.round < 3 { 400 * search.round } else { LISTEN_MS }
+        let until = next.saturating_sub(elapsed) * 1_000_000
+        if http.poll.wait_once(mut poll, mut events, .Some(until))? == 0 { continue }
+        buffer.clear()
+        let .Ok(data) = try std.sys.Net.recv_from(socket, mut buffer, SIZE + 1) else {
+            std.sys.Clock.sleep(std.time.millis(10))
+            continue
+        }
+        if std.sys.Clock.now().saturating_sub(started) < LISTEN_MS * 1_000_000 {
+            hear(mut search, buffer, data.addr)
+        }
+    }
+    if !sent { fail std.sys.io(.Invalid, "discovery") }
+    listed(mut search)
+}
+
+/// Explicit user action only. Empty address requires exactly one eligible
+/// local interface. The return value has the same shape as Rust find_hosts.
+pub fn find_hosts(address: str = "") -> Result<Vec<FoundHost>, str>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let own = std.sys.Net.local_addrs() ?? return .Err(NETWORK)
+    let .Some(ip) = selected(own, address) else { return .Err(CHOOSE) }
+    let nonce = std.sys.Random.bytes(8) ?? return .Err(NETWORK)
+    if nonce.len() != 8 { return .Err(NETWORK) }
+    let list = collect(ip, move own, nonce) ?? return .Err(NETWORK)
+    .Ok(move list)
+}
+
+priv fn command(args: [str]) -> Result<str, str>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    if args.is_empty() || args[0] != "discover" { return .Err(USAGE) }
+    if args.len() == 2 && args[1] == "--addresses" { return .Ok(std.json.encode(local_addresses()?)) }
+    if args.len() >= 2 && args[1] == "--tailscale" {
+        if args.len() < 3 || args.len() > 4 { return .Err(USAGE) }
+        let domain = if args.len() == 4 { args[3].clone() } else { "" }
+        let .Some(target) = tailscale_target(args[2], domain) else { return .Err("Tailscale 位址格式不符") }
+        return .Ok(std.json.encode(target))
+    }
+    if args.len() > 2 || (args.len() == 2 && private_interface(args[1]).is_none()) { return .Err(USAGE) }
+    let ip = if args.len() == 2 { args[1].clone() } else { "" }
+    .Ok(std.json.encode(find_hosts(ip)?))
+}
+
+pub fn cli(args: [str]) -> u8
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    match command(args) {
+        .Ok(output) => {
+            std.sys.Stdio.write_out("$output\n") ?? return 1
+            0
+        }
+        .Err(why) => {
+            std.sys.Stdio.eprintln(why)
+            1
+        }
+    }
+}

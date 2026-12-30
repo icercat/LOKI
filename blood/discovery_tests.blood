@@ -1,0 +1,128 @@
+namespace loki.discovery
+
+// Synthetic datagrams only. None of these tests provides Net or calls the
+// live CLI, local interface inventory, OS name resolution or UDP transport.
+priv const EXPECTED: str = "0102030405060708"
+
+priv fn fixture() -> std.bytes.Bytes {
+    question([1, 2, 3, 4, 5, 6, 7, 8])
+}
+
+priv fn peer(id: u8) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([192, 168, 8, id]), PORT)
+}
+
+priv struct Stub {
+    sent: u64 = 0
+    host: Responder = Responder { name: "書房", port: PORT }
+    client: Search = Search { nonce: EXPECTED, own: [] }
+}
+
+priv fn relay(mut stub: Stub, tick: u64) {
+    if !due(mut stub.client, tick) { return }
+    stub.sent += 1
+    let .Some(reply) = answer(mut stub.host, fixture(), peer(3), tick) else { return }
+    hear(mut stub.client, reply, peer(9))
+}
+
+test "synthetic Loki discovery asks three times and deduplicates replies" {
+    let packet = fixture()
+    assert packet.len() == 512 && std.bytes.starts_with(packet, "loki:find:1\n")
+    assert std.enc.hex_str(packet.view_of()[12..20]) == EXPECTED
+    for i in 20..512 { assert packet.view_of()[i] == 0 }
+    let stub = Stub {}
+    let ticks: Vec<u64> = [0, 100, 399, 400, 401, 799, 800, 1499, 1500, 3000]
+    for t in ticks { relay(mut stub, t) }
+    assert stub.sent == 3
+    let hosts = listed(mut stub.client)
+    assert hosts.len() == 1 && hosts[0].name == "書房"
+    assert hosts[0].address == "192.168.8.9:25654"
+}
+
+test "only exact local questions get bounded single-sender replies, at most forty per second" {
+    let r = Responder { name: clean_name("\"字".repeat(200)), port: 31337 }
+    let packet = fixture()
+    assert answer(mut r, packet.view_of()[0..511], peer(1), 0).is_none()
+    packet.push_byte(0)
+    assert answer(mut r, packet, peer(1), 0).is_none()
+    packet.set(0, 88)
+    assert answer(mut r, packet.view_of()[0..512], peer(1), 0).is_none()
+    for ip in ["127.0.0.1", "203.0.113.9", "100.64.0.1", "169.254.0.1", "::1", "0.0.0.0"] {
+        let from = std.sys.SocketAddr.parse_ip(ip, 1234)?
+        assert answer(mut r, fixture(), from, 0).is_none()
+    }
+    for _ in 0..40 {
+        let assert .Some(reply) = answer(mut r, fixture(), peer(1), 23)
+        assert reply.len() <= 512
+        let parsed = std.json.decode<Answer>(reply)?
+        assert parsed.v == 1 && parsed.port == 31337 && parsed.nonce == EXPECTED
+        assert parsed.name.char_count() == 63
+    }
+    assert answer(mut r, fixture(), peer(1), 1022).is_none()
+    assert answer(mut r, fixture(), peer(1), 1023).is_some()
+}
+
+test "advertisements trust the sender address only, reject stale or oversized data and clean host names" {
+    let s = Search { nonce: EXPECTED, own: [std.sys.Ipv4Addr.parse("192.168.8.1")?] }
+    let body = r#"{"v":1,"nonce":"0102030405060708","name":"  書房\u202e　 房間\n ","port":8765,"address":"203.0.113.7"}"#
+    hear(mut s, body, peer(1))
+    hear(mut s, body, std.sys.SocketAddr.parse("203.0.113.7:1234")?)
+    for bad in ["", "{}", body.replace(EXPECTED, "stale"), body.replace("8765", "0"),
+        body.replace("8765", "65536"), body.replace("\"v\":1", "\"v\":2"), body.repeat(5)] {
+        hear(mut s, bad, peer(4))
+    }
+    assert s.found.is_empty()
+    hear(mut s, body, peer(2))
+    let first = listed(mut s)
+    assert first[0].address == "192.168.8.2:8765" && first[0].name == "書房 房間"
+    for i in 3..41 { hear(mut s, body, peer(i.to_u8())) }
+    assert s.found.len() == 32
+    hear(mut s, std.json.encode(Answer { v: 1, nonce: EXPECTED, name: "", port: 8765 }), peer(2))
+    assert s.found[0].name == "192.168.8.2"
+}
+
+test "interface choice must be explicit when ambiguous and cannot broadcast to Tailscale" {
+    let ip = std.sys.Ipv4Addr.parse("192.168.0.50")?
+    let tail_ip = std.sys.Ipv4Addr.parse("100.65.4.2")?
+    let other = std.sys.Ipv4Addr.parse("10.22.33.44")?
+    assert selected([ip, tail_ip], "") == .Some(ip)
+    assert selected([ip, other], "").is_none()
+    assert selected([ip, other], "10.22.33.44") == .Some(other)
+    assert selected([ip], "10.22.33.44").is_none()
+    assert selected([tail_ip], "100.65.4.2").is_none()
+}
+
+test "manual Tailscale targets preserve ports, IPv6 and short name qualification" {
+    for (input, expected) in [
+        ("100.64.0.1", "ws://100.64.0.1:25654/v1/ws"),
+        ("100.127.255.254:65535", "ws://100.127.255.254:65535/v1/ws"),
+        ("fd7a:115c:a1e0::42", "ws://[fd7a:115c:a1e0::42]:25654/v1/ws"),
+        ("[FD7A:115C:A1E0::42]:8080", "ws://[fd7a:115c:a1e0::42]:8080/v1/ws"),
+        (" Node-2.Example.ts.net. ", "ws://node-2.example.ts.net:25654/v1/ws"),
+        ("http://node.example.ts.net:80/", "ws://node.example.ts.net:80/v1/ws"),
+        ("https://node.example.ts.net", "wss://node.example.ts.net/v1/ws"),
+        ("wss://node.example.ts.net:8443/v1/ws", "wss://node.example.ts.net:8443/v1/ws")
+    ] {
+        let assert .Some(t) = tailscale_target(input)
+        assert t.url == .Some(expected.clone())
+        let assert .Some(again) = tailscale_target(expected)
+        assert again.url == t.url
+    }
+    let assert .Some(raw) = tailscale_target("node")
+    assert raw.short && raw.url.is_none()
+    let assert .Some(short) = tailscale_target("node", " Tailnet-1.TS.NET. ")
+    assert short.short && short.url == .Some("ws://node.tailnet-1.ts.net:25654/v1/ws")
+}
+
+test "invalid or service-only Tailscale destinations never become connection candidates" {
+    for input in ["", "localhost", "127.0.0.1", "::1", "[::1]:25654", "[fd7a:115c:a1ef::42]",
+        "[fd7a:115c:a1e0:::2]", "[fd7a:115c:a1e0::53]", "100.63.255.255", "100.128.0.0", "100.64.256.1",
+        "100.100.100.100", "100.100.0.10", "100.115.92.1", "100.115.93.5", "100.101.102.103",
+        "100.0100.1.1", "100.64.1", "0x64400001", "1681915905", "100.64.other.test",
+        "node.local", "example.ts.net", "-node", "node-", "a".repeat(64), "node..ts.net",
+        "node.example.ts.net.other", "node.example.ts.net:0", "node.example.ts.net:65536",
+        "ftp://100.64.0.1", "ws://user:pass@100.64.0.1", "100.64.0.1/v1/ws?token=x",
+        "100.64.0.1#fragment", "100.64.0.1/other", "100.64.0.1\\other", "100.64.0.1\n:1234"] {
+        assert tailscale_target(input, "example.ts.net").is_none()
+    }
+}
