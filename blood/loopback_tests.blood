@@ -1,0 +1,64 @@
+namespace loki.loopback
+
+priv fn probe(target: str, extra: str, mut tx: std.bytes.Bytes) -> u16 {
+    let request = "GET $target HTTP/1.1\r\nHost: 127.0.0.1\r\n$extra\r\n"
+    let scanned: u64 = 0
+    let .Whole { head, .. } = http.next_head(request, mut scanned) else { return 400 }
+    handshake(request, head, mut tx)
+}
+
+priv const UPGRADE: str = "Upgrade: WebSocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+
+test "only the v1 route upgrades and exactly one canonical key is required" {
+    let tx = std.bytes.Bytes.new()
+    assert probe("/health", "", mut tx) == 200
+    assert probe("/v1/ws?extra=1", UPGRADE, mut tx) == 404
+    assert probe("/v1/ws", "", mut tx) == 400
+    assert probe("/v1/ws", UPGRADE.replace("13", "12"), mut tx) == 400
+    assert probe("/v1/ws", UPGRADE.replace("Q==", "Q=a"), mut tx) == 400
+    assert probe("/v1/ws", UPGRADE.replace("keep-alive, Upgrade", "keep-alive"), mut tx) == 400
+    assert probe("/v1/ws", "${UPGRADE}sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n", mut tx) == 400
+    assert tx.is_empty()
+    assert probe("/v1/ws", UPGRADE, mut tx) == 101
+    assert tx.to_str()?.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+}
+
+test "allow native and Tauri origins only and reject ambiguous fields" {
+    let tx = std.bytes.Bytes.new()
+    for origin in ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"] {
+        assert probe("/v1/ws", "${UPGRADE}Origin: $origin\r\n", mut tx) == 101
+        tx.clear()
+    }
+    for origin in ["", "null", "http://localhost", "https://tauri.localhost.invalid", "tauri://localhost\r\noRiGiN: null"] {
+        assert probe("/v1/ws", "${UPGRADE}Origin: $origin\r\n", mut tx) == 403
+        assert probe("/health", "Origin: $origin\r\n", mut tx) == 403
+    }
+    assert tx.is_empty()
+}
+
+priv fn incoming(opcode: u8, payload: Vec<u8>, fin: bool = true) -> http.WsFrame {
+    http.WsFrame { fin, opcode, masked: true, payload: payload.clone() }
+}
+
+test "a ping between fragments preserves the pending UTF-8 message" {
+    let msg = Message {}
+    assert process_frame(mut msg, incoming(http.WS_OPCODE_TEXT, [0xe2], false)) is .More
+    assert process_frame(mut msg, incoming(http.WS_OPCODE_PING, [1])) is .Pong
+    let .Text(text) = process_frame(mut msg, incoming(http.WS_OPCODE_CONTINUATION, [0x82, 0xac])) else {
+        assert false
+        return
+    }
+    assert text == "€"
+    assert process_frame(mut msg, incoming(http.WS_OPCODE_CLOSE, [])) is .EchoClose
+}
+
+test "reject unmasked, binary, out-of-order and invalid fragmented messages" {
+    let msg = Message {}
+    let unmasked = http.WsFrame { opcode: http.WS_OPCODE_TEXT, fin: true, masked: false, payload: [] }
+    assert process_frame(mut msg, unmasked) is .Close(1002)
+    assert process_frame(mut msg, incoming(http.WS_OPCODE_BINARY, [])) is .Close(1003)
+    assert process_frame(mut msg, incoming(http.WS_OPCODE_CONTINUATION, [])) is .Close(1002)
+    assert process_frame(mut msg, incoming(http.WS_OPCODE_TEXT, [0xe2], false)) is .More
+    assert process_frame(mut msg, incoming(http.WS_OPCODE_TEXT, [])) is .Close(1002)
+    assert process_frame(mut msg, incoming(http.WS_OPCODE_CONTINUATION, [0])) is .Close(1007)
+}
