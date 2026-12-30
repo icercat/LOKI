@@ -1,0 +1,164 @@
+namespace loki.screen_archive
+
+// The profile comes from the desktop, never from a wire request. Verify the
+// existing directory chain before touching an archive child. Do not resolve
+// any user-supplied component through a junction, UNC path or device alias.
+priv const SUBDIR: str = "screen-archive-v1"
+priv const INDEX: str = "shots.json"
+priv const LOCK: str = "owner.lock"
+priv const MAGIC: str = "LOKI Blood screen archive v1\n"
+priv const UNSAFE: str = "截圖封存位置不安全或已變更"
+priv const IO: str = "無法存取本機截圖封存"
+priv const DAMAGED: str = "本機截圖封存驗證失敗"
+priv const BUSY: str = "截圖封存使用中，請稍後重試"
+
+priv fn safe_part(part: str) -> bool {
+    if part.is_empty() || part.len() > 255 || part.ends_with(".") || part.ends_with(" ") { return false }
+    for c in part.chars() {
+        if c < 32 || c == 34 || c == 42 || c == 58 || c == 60 || c == 62 || c == 63 || c == 124 {
+            return false
+        }
+    }
+    let stem = std.text.ascii_lower_str(part.split(".")[0].trim())
+    match stem {
+        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$" => false
+        _ => {
+            if stem.starts_with("com") || stem.starts_with("lpt") {
+                let n = stem[3..]
+                if n == "¹" || n == "²" || n == "³" || (n.len() == 1 && std.text.is_ascii_digit(n.byte(0))) {
+                    return false
+                }
+            }
+            true
+        }
+    }
+}
+
+priv fn absolute(path: str) -> bool {
+    path.len() >= 3 && std.text.is_ascii_alpha(path.byte(0)) && path.byte(1) == 58 && path.byte(2) == 47
+}
+
+priv fn acceptable(path: str) -> bool {
+    if path.is_empty() || path.len() > 4096 || path.starts_with("/") || path.ends_with("/") { return false }
+    let at: u64 = if absolute(path) { 3 } else { 0 }
+    for part in path[at..].clone().split("/") {
+        if !safe_part(part) { return false }
+    }
+    true
+}
+
+priv fn profile(dir: str) -> Result<str, str> needs { std.sys.Fs } {
+    let path = dir.replace("\\", "/")
+    if !acceptable(path) { return .Err(UNSAFE) }
+    if !absolute(path) {
+        let cwd = std.sys.Fs.resolve(".") ?? return .Err(UNSAFE)
+        let base = cwd.replace("\\", "/")
+        path = if base.ends_with("/") { "$base$path" } else { "$base/$path" }
+    }
+    if !absolute(path) || !acceptable(path) { return .Err(UNSAFE) }
+    .Ok(move path)
+}
+
+priv fn directory(path: str) -> Result<std.sys.FileId, str> needs { std.sys.Fs } {
+    let prefix = path[0..2].clone()
+    for part in path[3..].clone().split("/") {
+        prefix.push("/$part")
+        let stat = std.sys.Fs.lstat(prefix) ?? return .Err(UNSAFE)
+        if stat.kind != .Dir { return .Err(UNSAFE) }
+    }
+    let info = std.sys.Fs.lstat(path) ?? return .Err(UNSAFE)
+    if info.kind != .Dir { return .Err(UNSAFE) }
+    .Ok(info.file_id() ?? return .Err(UNSAFE))
+}
+
+// A missing file is distinct from a denied, linked or unreadable file.
+priv fn regular(path: str, limit: u64) -> Result<Option<std.sys.Stat>, str> needs { std.sys.Fs } {
+    match try std.sys.Fs.lstat(path) {
+        .Ok(info) => {
+            if info.kind != .File || info.nlink != 1 || info.file_id().is_none() || info.len > limit {
+                return .Err(UNSAFE)
+            }
+            .Ok(.Some(info))
+        }
+        .Err(e) => if e.kind == .NotFound { .Ok(.None) } else { .Err(IO) }
+    }
+}
+
+priv fn same_file(fd: std.os.Fd, known: std.sys.Stat) -> bool needs { std.sys.Fs } {
+    let stat = std.sys.Fs.stat_fd(fd) ?? return false
+    stat.kind == .File && stat.nlink == 1 && stat.len == known.len && stat.file_id() == known.file_id()
+}
+
+priv fn read_checked(path: str, known: std.sys.Stat) -> Result<Vec<u8>, str> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return .Err(IO)
+    defer std.sys.Fs.close_quiet(move fd)
+    if !same_file(fd, known) { return .Err(UNSAFE) }
+    let data = std.sys.Fs.read_exact_at(fd, 0, known.len) ?? return .Err(IO)
+    if !same_file(fd, known) { return .Err(UNSAFE) }
+    .Ok(move data)
+}
+
+priv fn create_owned(path: str, data: [u8]) -> Result<(), str> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384) ?? return .Err(IO)
+    defer std.sys.Fs.close_quiet(move fd)
+    let info = std.sys.Fs.stat_fd(fd) ?? return .Err(IO)
+    if info.kind != .File || info.nlink != 1 || info.len != 0 { return .Err(UNSAFE) }
+    std.sys.Fs.write_all(fd, data) ?? return .Err(IO)
+    .Ok(())
+}
+
+priv fn guard(a: Archive) -> Result<(), str> needs { std.sys.Fs } {
+    if directory(a.root)? != a.root_id { return .Err(UNSAFE) }
+    .Ok(())
+}
+
+priv fn initialize(dir: str, owner: str, limit: u64) -> Result<Archive, str> needs { std.sys.Fs } {
+    let base = profile(dir)?
+    let base_id = directory(base)?
+    let root = "$base/$SUBDIR"
+    let fresh = match try std.sys.Fs.lstat(root) {
+        .Ok(info) => {
+            if info.kind != .Dir { return .Err(UNSAFE) }
+            false
+        }
+        .Err(e) => {
+            if e.kind != .NotFound { return .Err(IO) }
+            std.sys.Fs.create_dir_mode(root, 448) ?? return .Err(IO)
+            true
+        }
+    }
+    if directory(base)? != base_id { return .Err(UNSAFE) }
+    let root_id = directory(root)?
+    if fresh {
+        create_owned("$root/$LOCK", MAGIC)?
+        if directory(root)? != root_id { return .Err(UNSAFE) }
+        create_owned("$root/$INDEX", std.json.encode(Catalog { format: "loki-screen-archive-v1", entries: [] }))?
+    }
+    let .Some(lock) = regular("$root/$LOCK", MAGIC.len())? else { return .Err(UNSAFE) }
+    let lock_id = lock.file_id() ?? return .Err(UNSAFE)
+    .Ok(Archive { root, root_id, lock_id, limit, owner: owner.clone() })
+}
+
+// Keep the marker locked for each operation, never cache the manifest across
+// calls. A different process can update the same profile between operations.
+priv fn acquire(a: Archive) -> Result<std.os.Fd, str> needs { std.sys.Fs } {
+    guard(a)?
+    let path = "${a.root}/$LOCK"
+    let .Some(known) = regular(path, MAGIC.len())? else { return .Err(UNSAFE) }
+    if known.file_id() != .Some(a.lock_id) || known.len != MAGIC.len() { return .Err(UNSAFE) }
+    let fd = std.sys.Fs.open(path, .ReadWriteNoFollow) ?? return .Err(IO)
+    if !same_file(fd, known) {
+        std.sys.Fs.close_quiet(move fd)
+        return .Err(UNSAFE)
+    }
+    if (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)).is_err() {
+        std.sys.Fs.close_quiet(move fd)
+        return .Err(BUSY)
+    }
+    let marker = std.sys.Fs.read_exact_at(fd, 0, MAGIC.len()) ?? []
+    if !std.bytes.eq(marker, MAGIC) {
+        std.sys.Fs.close_quiet(move fd)
+        return .Err(UNSAFE)
+    }
+    .Ok(move fd)
+}

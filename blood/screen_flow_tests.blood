@@ -106,7 +106,12 @@ test "less and wrong stay on the paired device and never save an image, a creden
             assert s.control("start", 1).is_ok() && s.poll(1).is_some()
             s.receive(ANSWER, 100)
             assert s.control(action, 101).is_ok()
-            assert s.control(action, 102).is_err() && s.said().is_none()
+            if action == "less" {
+                assert s.said() == .Some("這隻 狐狸 好可愛！")
+                let assert .Some(approved) = s.take_picture()
+                assert approved.picture == PIXEL && approved.score == .Some(8)
+            }
+            assert s.control(action, 102).is_err() && s.said().is_none() && s.take_picture().is_none()
             let saved = s.save(103)
             assert !saved.contains("host-A") && !saved.contains("synthetic-device")
             assert !saved.contains(PIXEL) && !saved.contains("狐狸") && !saved.contains("window")

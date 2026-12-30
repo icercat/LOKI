@@ -9,6 +9,9 @@ pub struct Client {
     pub glance: str = ""
     pub result: str = ""
     pub glance_error: str = ""
+    pub archiving: str = ""
+    pub bound_room: str = ""
+    pub removed: Vec<str> = []
     pub service: str = ""
     pub privileged: bool = false
     pub view: loki.view.State
@@ -343,6 +346,22 @@ pub fn Client.failed(mut c: Client, why: str) {
 
 priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, std.NotFound } {
     let tag = msg.request_id ?? ""
+    if tag == "archive-remark" {
+        if c.archiving.is_empty() { return }
+        if msg.kind == "turn.status" {
+            let row = msg.data.get("turn")?
+            if loki.engine.field(row, "id") == c.archiving && loki.engine.field(row, "status") == "completed" {
+                c.bound_room = loki.engine.field(row, "conversation_id")
+            }
+        }
+        if !c.bound_room.starts_with("remarks-") {
+            c.bound_room = ""
+            c.archiving = ""
+            c.view.warning = "主機未確認這次搭話，截圖未保存。"
+        }
+        queue(mut c, "chats", "conversation.list", "")
+        return
+    }
     if tag.starts_with("controls-") {
         if !c.remote || !c.local_control { c.control_response(msg) }
         return
@@ -411,7 +430,13 @@ priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, 
             if !c.view.active.is_empty() { send_text(mut c) }
             else { c.failed("無法建立對話") }
         }
-        "conversation.changed" | "conversation.removed" => queue(mut c, "chats", "conversation.list", "")
+        "conversation.changed" | "conversation.removed" => {
+            if msg.kind == "conversation.removed" {
+                let room = loki.engine.field(msg.data, "id")
+                if room.starts_with("remarks-") { c.removed.push(move room) }
+            }
+            queue(mut c, "chats", "conversation.list", "")
+        }
         "conversation.snapshot" => {
             let snapshot = std.json.decode<Snapshot>(msg.data.encode())?
             if snapshot.conversation.id != c.view.active { return }
@@ -466,6 +491,7 @@ priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, 
         }
         "settings.form" if tag == "select" && !c.remote => c.view.model = loki.engine.field(msg.data, "value")
         "ok" if tag == "delete" => {
+            if c.view.active.starts_with("remarks-") { c.removed.push(c.view.active.clone()) }
             c.view.active = ""
             c.view.lines.clear()
             c.view.choices.clear()

@@ -1,0 +1,260 @@
+namespace loki.screen_archive
+
+// Client-only. Only scores and opaque identifiers enter the catalog. Do
+// not use an attachment path, host name, pairing token, or a wire filename
+// to open a file. The 1 GiB JPEG budget spans every pairing on this device.
+priv const LIMIT: u64 = 1024 * 1024 * 1024
+priv const MAX_JPEG: u64 = 780_000
+priv const INDEX_LIMIT: u64 = 16 * 1024 * 1024
+priv const PREFIX: str = "data:image/jpeg;base64,"
+priv const BAD_ID: str = "主動搭話的對話或回合編號不符"
+priv const BAD_PICTURE: str = "無法辨識本機產生的 JPEG 截圖"
+
+pub struct Archive {
+    priv root: str
+    priv root_id: std.sys.FileId
+    priv lock_id: std.sys.FileId
+    priv owner: str
+    priv limit: u64
+}
+
+@derive(std.Json)
+pub struct Attachment {
+    pub jpeg: str
+    pub score: Option<u64>
+    pub threshold: Option<u64>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Entry {
+    room: str
+    turn: str
+    digest: str
+    bytes: u64
+    score: Option<u64>
+    threshold: Option<u64>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Catalog {
+    format: str
+    entries: Vec<Entry>
+}
+
+priv fn hash(data: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(data)) }
+
+priv fn owner_digest(host: str, pairing: str) -> Result<str, str> {
+    if host.is_empty() != pairing.is_empty() || host.contains("\u{0}") || pairing.contains("\u{0}") ||
+        host.len() > 4096 || pairing.len() > 4096 {
+        return .Err("請確認截圖所屬的主機與配對資料")
+    }
+    let h = std.crypto.Sha256.new()
+    h.update("loki-screen-archive-v1\u{0}")
+    h.update(host)
+    h.update("\u{0}")
+    h.update(pairing)
+    .Ok(std.enc.hex_32(h.finish()))
+}
+
+priv fn room_key(a: Archive, thread: str) -> Result<str, str> {
+    if !thread.starts_with("remarks-") || thread.len() <= 8 || thread.len() > 128 { return .Err(BAD_ID) }
+    for c in thread[8..].chars() {
+        if !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') &&
+            !(c >= '0' && c <= '9') && c != '-' && c != '_' { return .Err(BAD_ID) }
+    }
+    .Ok(hash("${a.owner}/$thread"))
+}
+
+priv fn turn_key(room: str, turn_id: str) -> Result<str, str> {
+    if turn_id.len() != 39 || !turn_id.starts_with("remark-") ||
+        !std.enc.is_lower_hex(std.text.ascii_lower_str(turn_id[7..].clone())) { return .Err(BAD_ID) }
+    .Ok(hash("$room/$turn_id"))
+}
+
+// Disallow paths and other data URIs. Decode with the same bounded baseline
+// reader the local feedback pipeline uses, rather than trusting JPEG markers.
+priv fn decoded(picture: str) -> Result<Vec<u8>, str> {
+    if picture.len() > std.enc.base64_encoded_len(MAX_JPEG, .Standard) + PREFIX.len() {
+        return .Err(BAD_PICTURE)
+    }
+    let start: u64 = if picture.starts_with(PREFIX) { PREFIX.len() } else { 0 }
+    let raw = std.enc.base64_decode_vec_with(picture[start..], .Standard, .Strict) ?? return .Err(BAD_PICTURE)
+    if raw.len() > MAX_JPEG { return .Err(BAD_PICTURE) }
+    let .Some((pixels, w, h)) = loki.attachments.feedback_luma(raw) else { return .Err(BAD_PICTURE) }
+    pixels.zeroize()
+    if w > 1440 || h > 1440 { return .Err(BAD_PICTURE) }
+    .Ok(move raw)
+}
+
+priv fn digest_ok(data: str) -> bool { data.len() == 64 && std.enc.is_lower_hex(data) }
+
+priv fn catalog(a: Archive) -> Result<Catalog, str> needs { std.sys.Fs } {
+    guard(a)?
+    let path = "${a.root}/$INDEX"
+    let .Some(info) = regular(path, INDEX_LIMIT)? else { return .Err(DAMAGED) }
+    let raw = read_checked(path, info)?
+    let json = std.text.from_utf8(raw) ?? return .Err(DAMAGED)
+    let book = std.json.decode<Catalog>(json) ?? return .Err(DAMAGED)
+    if book.format != "loki-screen-archive-v1" { return .Err(DAMAGED) }
+    let seen = Set.new<str>()
+    for e in book.entries {
+        if !digest_ok(e.room) || !digest_ok(e.turn) || !digest_ok(e.digest) || e.bytes > MAX_JPEG ||
+            (e.score ?? 0) > 10 || (e.threshold ?? 0) > 10 || !seen.insert(e.turn.clone()) {
+            return .Err(DAMAGED)
+        }
+    }
+    .Ok(move book)
+}
+
+priv fn publish(a: Archive, book: Catalog) -> Result<(), str> needs { std.sys.Fs } {
+    let data = std.json.encode(book)
+    if data.len() > INDEX_LIMIT { return .Err("截圖索引已滿，請先清除不需要的主動搭話") }
+    guard(a)?
+    let path = "${a.root}/$INDEX"
+    if regular(path, INDEX_LIMIT)?.is_none() { return .Err(UNSAFE) }
+    std.sys.Fs.write_atomic(path, data) ?? return .Err(IO)
+    .Ok(())
+}
+
+priv fn filename(a: Archive, e: Entry) -> str {
+    let name = hash("${e.room}/${e.turn}/${e.digest}")
+    "${a.root}/shot-$name.jpg"
+}
+
+// Missing payload after an interrupted operation is metadata-only. Never
+// return or delete a file whose identity or digest differs from the record.
+priv fn payload(a: Archive, e: Entry, remove: bool) -> Result<Option<Vec<u8>>, str> needs { std.sys.Fs } {
+    if e.bytes == 0 { return .Ok(.None) }
+    guard(a)?
+    let path = filename(a, e)
+    let .Some(info) = regular(path, MAX_JPEG)? else { return .Ok(.None) }
+    if info.len != e.bytes { return .Err(DAMAGED) }
+    let data = read_checked(path, info)?
+    if hash(data) != e.digest { return .Err(DAMAGED) }
+    if !remove { return .Ok(.Some(move data)) }
+    data.zeroize()
+    guard(a)?
+    let .Some(last) = regular(path, MAX_JPEG)? else { return .Err(UNSAFE) }
+    if last.file_id() != info.file_id() || last.len != info.len { return .Err(UNSAFE) }
+    std.sys.Fs.remove(path) ?? return .Err(IO)
+    .Ok(.None)
+}
+
+// Preserve the newest whole-image prefix, never fill a small gap with an
+// older picture. All metadata survives, including the original optional score.
+priv fn trim(a: Archive, mut book: Catalog) -> Result<bool, str> needs { std.sys.Fs } {
+    let total: u64 = 0
+    let changed = false
+    let n = book.entries.len()
+    for offset in 0..n {
+        let index = n - 1 - offset
+        let size = book.entries[index].bytes
+        total += size
+        if total > a.limit && size > 0 {
+            let _ = payload(a, book.entries[index], true)?
+            book.entries[index].bytes = 0
+            changed = true
+        }
+    }
+    .Ok(changed)
+}
+
+priv fn with_limit(dir: str, host: str, pairing: str, limit: u64) -> Result<Archive, str> needs { std.sys.Fs } {
+    let owner = owner_digest(host, pairing)?
+    let a = initialize(dir, owner, limit)?
+    let lock = acquire(a)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let book = catalog(a)?
+    if trim(a, mut book)? { publish(a, book)? }
+    .Ok(move a)
+}
+
+/// The trusted local profile directory must already exist. Use "" and ""
+/// for embedded mode, otherwise supply both host and device pairing.
+pub fn Archive.open(dir: str, host: str, pairing: str) -> Result<Archive, str> needs { std.sys.Fs } {
+    with_limit(dir, host, pairing, LIMIT)
+}
+
+/// Supply the client's accepted screenshot only, after feedback and thread
+/// binding. Replaying an identical message never refreshes its retention.
+pub fn Archive.add(a: Archive, thread: str, turn_id: str, picture: str, score: Option<u64>, threshold: Option<u64>)
+    -> Result<(), str> needs { std.sys.Fs } {
+    let room = room_key(a, thread)?
+    let turn = turn_key(room, turn_id)?
+    if (score ?? 0) > 10 || (threshold ?? 0) > 10 { return .Err("畫面評分與門檻必須介於 0 至 10") }
+    let bytes = decoded(picture)?
+    defer { bytes.zeroize() }
+    let entry = Entry { room, turn, digest: hash(bytes), bytes: bytes.len(), score, threshold }
+    let lock = acquire(a)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let book = catalog(a)?
+    let path = filename(a, entry)
+    let retry = false
+    for old in book.entries {
+        if old.turn != entry.turn { continue }
+        if old.room != entry.room || old.digest != entry.digest || old.score != score || old.threshold != threshold {
+            return .Err("此回合已有其他截圖或評分")
+        }
+        if old.bytes == 0 { return .Ok(()) }
+        if payload(a, old, false)? is .Some(existing) {
+            existing.zeroize()
+            return .Ok(())
+        }
+        retry = true
+    }
+    guard(a)?
+    if regular(path, MAX_JPEG)?.is_some() { return .Err(UNSAFE) }
+    if !retry {
+        book.entries.push(move entry)
+        if std.json.encode(book).len() > INDEX_LIMIT { return .Err("截圖索引已滿") }
+        let _ = trim(a, mut book)?
+        // Publish the reference before the payload. A crash cannot leave
+        // an unindexed JPEG; a retry can fill a missing referenced image.
+        publish(a, book)?
+    }
+    if bytes.len() <= a.limit {
+        guard(a)?
+        if regular(path, MAX_JPEG)?.is_some() { return .Err(UNSAFE) }
+        std.sys.Fs.write_atomic(path, bytes) ?? return .Err(IO)
+    }
+    .Ok(())
+}
+
+pub fn Archive.picture(a: Archive, thread: str, turn_id: str)
+    -> Result<Option<Attachment>, str> needs { std.sys.Fs } {
+    let room = room_key(a, thread)?
+    let turn = turn_key(room, turn_id)?
+    let lock = acquire(a)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let book = catalog(a)?
+    for e in book.entries {
+        if e.turn == turn && e.room == room {
+            let jpeg = ""
+            if payload(a, e, false)? is .Some(data) {
+                jpeg.push(PREFIX)
+                jpeg.push(std.enc.base64_str(data, .Standard))
+                data.zeroize()
+            }
+            return .Ok(.Some(Attachment { jpeg, score: e.score, threshold: e.threshold }))
+        }
+    }
+    .Ok(.None)
+}
+
+/// Only delete digest-verified JPEGs named by this scope's entries.
+/// Never recursively remove a folder or enumerate unrelated profile files.
+pub fn Archive.forget(a: Archive, thread: str) -> Result<(), str> needs { std.sys.Fs } {
+    let room = room_key(a, thread)?
+    let lock = acquire(a)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let book = catalog(a)?
+    let n = book.entries.len()
+    for e in book.entries {
+        if e.room == room { let _ = payload(a, e, true)? }
+    }
+    book.entries.retain { e => e.room != room }
+    if book.entries.len() != n { publish(a, book)? }
+    .Ok(())
+}

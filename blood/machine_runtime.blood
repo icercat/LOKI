@@ -13,6 +13,8 @@ priv struct Runtime {
     changed: bool = false
     dictation_until: u64 = 0
     request_serial: u64 = 0
+    archive: Option<loki.screen_archive.Archive> = .None
+    pending: Option<loki.screen_flow.Kept> = .None
 }
 
 priv fn start(window: u64, url: str, token: str, live: bool) -> Runtime
@@ -22,6 +24,11 @@ priv fn start(window: u64, url: str, token: str, live: bool) -> Runtime
     let runtime = Runtime { dir: root.clone(), standby: loki.wake_live.Controller.new(root) }
     runtime.screen.bind(url, token)
     if live {
+        if (try std.sys.Fs.make_dir_all(root)).is_ok() {
+            if loki.screen_archive.Archive.open(root, url, token) is .Ok(archive) {
+                runtime.archive = .Some(move archive)
+            }
+        }
         runtime.companion.start(window, root, true)
         let path = std.path.join(root, "screen-preferences.json")
         if (try std.sys.Fs.lstat(path)) is .Ok(meta) && meta.kind == .File && meta.len <= 131072 {
@@ -176,12 +183,40 @@ priv fn poll_screen(mut r: Runtime, mut c: loki.client.Client, now: u64)
         c.glance = "screen-${r.request_serial}"
         c.outbox.push(loki.engine.envelope(.Some(c.glance.clone()), "settings.form", "{\"action\":\"look\",\"value\":$packet}"))
     }
-    if r.screen.said() is .Some(remark) && remark.char_count() <= 240 {
+    if c.archiving.is_empty() && r.screen.said() is .Some(remark) {
+        let held = r.screen.take_picture()
+        if remark.char_count() > 240 { return }
         let bytes = std.sys.Random.bytes(16) ?? return
         let id = "remark-"
         std.enc.push_hex(mut id, bytes, 16)
+        r.pending = move held
+        c.archiving = id.clone()
         let data = "{\"turn_id\":\"$id\",\"text\":${std.json.encode(remark)}}"
         c.outbox.push(loki.engine.envelope(.Some("archive-remark"), "conversation.remark", data))
+    }
+}
+
+priv fn archive(mut r: Runtime, mut c: loki.client.Client) needs { std.sys.Fs } {
+    if !c.online || c.view.paused || c.archiving.is_empty() {
+        r.pending = .None
+        c.archiving = ""
+        c.bound_room = ""
+    }
+    if !c.bound_room.is_empty() {
+        let picture = std.mem.replace(mut r.pending, .None)
+        if picture is .Some(kept) && r.archive is .Some(store) {
+            if store.add(c.bound_room, c.archiving, kept.picture, kept.score, kept.threshold) is .Err(problem) {
+                c.view.warning = problem.clone()
+            }
+        } else { c.view.warning = "無法存取本機主動搭話圖片資料夾。" }
+        c.archiving = ""
+        c.bound_room = ""
+    }
+    let removed = std.mem.take(mut c.removed)
+    if r.archive is .Some(store) {
+        for room in removed {
+            if store.forget(room) is .Err(why) { c.view.warning = why.clone() }
+        }
     }
 }
 
@@ -270,6 +305,7 @@ priv fn service(mut r: Runtime, mut c: loki.client.Client, now: u64, mono: u64) 
         r.dictation_until = 0
     }
     poll_screen(mut r, mut c, now)
+    archive(mut r, mut c)
     let after = r.screen.summary()
     if before != after { c.view.panel.summary = after.clone() }
     r.changed = r.changed || signal.changed || before != after ||

@@ -34,6 +34,7 @@ priv struct Evidence {
 }
 
 priv struct Pending {
+    picture: str
     ticket: loki.screen_feedback.Frame
     revision: u64
     at: u64
@@ -43,10 +44,19 @@ priv struct Pending {
 }
 
 priv struct Review {
+    picture: str
+    score: Option<u64>
+    threshold: Option<u64>
     id: str
     at: u64
     revision: u64
     text: str
+}
+
+pub struct Kept {
+    pub picture: str
+    pub score: Option<u64>
+    pub threshold: Option<u64>
 }
 
 pub struct Flow {
@@ -63,6 +73,7 @@ pub struct Flow {
     priv draining: bool = false
     priv review: Option<Review> = .None
     priv approved: Option<str> = .None
+    priv kept: Option<Kept> = .None
     priv message: str = IDLE
 }
 
@@ -101,6 +112,7 @@ priv fn clear_flow(mut s: Flow) {
     s.pending = .None
     s.review = .None
     s.approved = .None
+    s.kept = .None
     s.session.reset()
     s.once = false
     s.mode = .Off
@@ -137,6 +149,10 @@ priv fn Flow.rate(mut s: Flow, action: str, now: u64) -> Result<(), str> {
     if outcome is .Err(problem) {
         s.message = problem.clone()
         return .Err(move problem)
+    }
+    if action == "less" {
+        s.approved = .Some(r.text.clone())
+        s.kept = .Some(Kept { picture: r.picture.clone(), score: r.score, threshold: r.threshold })
     }
     s.message = if action == "less" { "七天內會少聊這個話題" } else { "一天內不再評論這個畫面" }
     .Ok(())
@@ -225,7 +241,10 @@ priv fn Flow.advance(mut s: Flow, now: u64) needs { lokicapture.Device } {
             return
         }
         if now - r.at >= REVIEW_MS {
-            if s.session.expire(r.id, now) { s.approved = .Some(r.text.clone()) }
+            if s.session.expire(r.id, now) {
+                s.approved = .Some(r.text.clone())
+                s.kept = .Some(Kept { picture: r.picture.clone(), score: r.score, threshold: r.threshold })
+            }
             s.review = .None
             s.message = "已結束這則搭話的回饋時間"
         }
@@ -255,6 +274,7 @@ priv fn Flow.request(mut s: Flow, move picture: str, now: u64) -> Option<str> ne
     }
     let digest = std.enc.hex_32(std.crypto.sha256(bytes))
     s.pending = .Some(Pending {
+        picture: if manual { "" } else { picture.clone() }
         ticket, revision, at: now, manual, bytes: bytes.len(), picture_id: digest[0..16].clone()
     })
     s.message = if manual { "正在查看畫面…" } else { "正在評估是否搭話…" }
@@ -416,7 +436,8 @@ pub fn Flow.receive(mut s: Flow, value: str, now_ms: u64) needs { lokicapture.De
     if verdict.remark is .Some(line) {
         s.message = "$prefix$line"
         if verdict.feedback_id is .Some(id) {
-            s.review = .Some(Review { id, at: now_ms, revision: p.revision, text: line })
+            s.review = .Some(Review { id, at: now_ms, revision: p.revision, text: line,
+                picture: p.picture.clone(), score: report.score, threshold: report.threshold })
         }
     } else {
         s.message = "$prefix${why(verdict.decision, verdict.filtered)}"
@@ -443,4 +464,8 @@ pub fn Flow.failed(mut s: Flow, reason: str) {
 /// Only a reviewed, unflagged automatic remark can be consumed, once.
 pub fn Flow.said(mut s: Flow) -> Option<str> {
     std.mem.replace(mut s.approved, .None)
+}
+
+pub fn Flow.take_picture(mut s: Flow) -> Option<Kept> {
+    std.mem.replace(mut s.kept, .None)
 }

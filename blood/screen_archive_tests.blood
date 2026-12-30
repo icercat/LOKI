@@ -1,0 +1,177 @@
+namespace loki.screen_archive
+
+// Synthetic 8x8 single-MCU baseline JPEG, exactly 137 bytes.
+priv const PHOTO: str = "/9j/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAALCAAIAAgBAREA/8QAJgABAAAAAAAAAAAAAAAAAAAAABABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAAPwA//9k="
+priv const FIRST: str = "remark-00000000000000000000000000000001"
+priv const SECOND: str = "remark-00000000000000000000000000000002"
+priv const THIRD: str = "remark-00000000000000000000000000000003"
+priv const A: str = "remarks-1"
+priv const B: str = "remarks-2"
+
+test "archive stores only generated data, reopens and forgets by exact conversation" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("loki-archive-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let assert .Ok(a) = Archive.open(dir, "", "")
+        assert a.add(A, FIRST, PHOTO, .Some(8), .Some(4)).is_ok()
+        assert a.add(B, SECOND, "$PREFIX$PHOTO", .None, .None).is_ok()
+        let assert .Ok(b) = Archive.open(dir, "", "")
+        let assert .Ok(.Some(photo)) = b.picture(A, FIRST)
+        assert photo.jpeg == "$PREFIX$PHOTO"
+        assert photo.score == .Some(8) && photo.threshold == .Some(4)
+        assert b.picture(B, FIRST) is .Ok(.None)
+        assert b.forget(A).is_ok()
+        assert a.picture(A, FIRST) is .Ok(.None)
+        let assert .Ok(.Some(other)) = a.picture(B, SECOND)
+        assert other.jpeg == "$PREFIX$PHOTO" && other.score.is_none()
+        assert b.forget(A).is_ok()
+    }
+}
+
+test "device-wide limit keeps whole recent pictures, old scores and separate pairing scopes" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("loki-budget-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let manual = tmp.join("manual.jpg")?
+        std.sys.write_text(manual, "personal")?
+        let assert .Ok(a) = with_limit(dir, "local-pair-host", "synthetic-one", 274)
+        let assert .Ok(b) = with_limit(dir, "local-pair-host", "synthetic-two", 274)
+        assert a.add(A, FIRST, PHOTO, .Some(9), .Some(5)).is_ok()
+        assert b.picture(A, FIRST) is .Ok(.None)
+        assert b.add(A, FIRST, PHOTO, .Some(8), .Some(4)).is_ok()
+        assert a.add(A, FIRST, PHOTO, .Some(9), .Some(5)).is_ok()
+        assert a.add(A, FIRST, PHOTO, .Some(8), .Some(5)).is_err()
+        let assert .Ok(.Some(before)) = a.picture(A, FIRST)
+        assert !before.jpeg.is_empty()
+        assert a.add(A, THIRD, PHOTO, .None, .None).is_ok()
+        let assert .Ok(.Some(old)) = a.picture(A, FIRST)
+        assert old.jpeg.is_empty() && old.score == .Some(9) && old.threshold == .Some(5)
+        let assert .Ok(.Some(second)) = b.picture(A, FIRST)
+        assert second.jpeg == "$PREFIX$PHOTO" && second.score == .Some(8)
+        let raw = std.sys.Fs.read_text("${a.root}/$INDEX")?
+        assert !raw.contains("synthetic") && !raw.contains("local-pair-host")
+        assert !raw.contains(A) && !raw.contains(FIRST) && !raw.contains(PHOTO)
+        let assert .Ok(tighter) = with_limit(dir, "local-pair-host", "synthetic-two", 137)
+        let assert .Ok(.Some(less)) = tighter.picture(A, FIRST)
+        assert less.jpeg.is_empty() && less.threshold == .Some(4)
+        let assert .Ok(.Some(latest)) = a.picture(A, THIRD)
+        assert !latest.jpeg.is_empty()
+        assert a.forget(A).is_ok()
+        assert a.picture(A, FIRST) is .Ok(.None) && a.picture(A, THIRD) is .Ok(.None)
+        assert b.picture(A, FIRST) is .Ok(.Some(_))
+        assert std.sys.Fs.read_text(manual)? == "personal"
+        assert std.sys.Fs.list(a.root)?.len() == 2
+    }
+}
+
+test "invalid paths, input, score and ordinary conversations cannot select files" {
+    provide { std.sys.MemFs } {
+        let dir = "C:/synthetic/profile"
+        std.sys.Fs.make_dir_all(dir)?
+        for bad in ["", ".", "..", "../other", "C:", "C:/", "//server/share", "\\\\?\\C:\\secret",
+            "C:/p/../other", "C:/tmp/file:other", "C:/con.txt", "C:/name. ", "C:/lpt2", "C:/x\u{0}y"] {
+            assert Archive.open(bad, "", "").is_err()
+        }
+        assert Archive.open(dir, "host", "").is_err() && Archive.open(dir, "", "pair").is_err()
+        let assert .Ok(a) = Archive.open(dir, "", "")
+        for bad in ["other", "remarks-", "remarks-..", "remarks-../secret", "remarks-x\\y", "remarks-a:b"] {
+            assert a.add(bad, FIRST, PHOTO, .None, .None).is_err()
+            assert a.picture(bad, FIRST).is_err() && a.forget(bad).is_err()
+        }
+        assert a.add(A, "remark-../../x", PHOTO, .None, .None).is_err()
+        assert a.add(A, FIRST, PHOTO, .Some(11), .None).is_err()
+        assert a.add(A, FIRST, PHOTO, .None, .Some(11)).is_err()
+        for bad in ["", "C:/images/local.jpg", "data:image/png;base64,$PHOTO", "/9j/2Q==", "A".repeat(1049000)] {
+            assert a.add(A, FIRST, bad, .None, .None).is_err()
+        }
+        assert std.sys.Fs.list(a.root)?.len() == 2
+    }
+}
+
+test "unowned archive directories, symlink parents, linked payloads and substituted roots fail closed" {
+    provide { std.sys.MemFs } {
+        let dir = "C:/synthetic/profile"
+        let foreign = "C:/synthetic/unrelated"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.make_dir_all(foreign)?
+        std.sys.write_text("$foreign/sentinel", "untouched")?
+        std.sys.Fs.symlink(foreign, "C:/synthetic/link")?
+        assert Archive.open("C:/synthetic/link", "", "").is_err()
+        std.sys.Fs.symlink(foreign, "$dir/$SUBDIR")?
+        assert Archive.open(dir, "", "").is_err()
+        assert std.sys.Fs.list(foreign)?.len() == 1
+        std.sys.Fs.remove("$dir/$SUBDIR")?
+        std.sys.Fs.create_dir("$dir/$SUBDIR")?
+        assert Archive.open(dir, "", "").is_err()
+        assert std.sys.Fs.list("$dir/$SUBDIR")?.is_empty()
+        std.sys.Fs.remove("$dir/$SUBDIR")?
+        let assert .Ok(a) = Archive.open(dir, "", "")
+        assert a.add(A, FIRST, PHOTO, .None, .None).is_ok()
+        let assert .Ok(book) = catalog(a)
+        let shot = filename(a, book.entries[0])
+        std.sys.Fs.remove(shot)?
+        std.sys.Fs.symlink("$foreign/sentinel", shot)?
+        assert a.picture(A, FIRST).is_err() && a.forget(A).is_err()
+        assert std.sys.Fs.lstat(shot)?.kind == .Symlink
+        std.sys.Fs.rename(a.root, "$dir/old")?
+        std.sys.Fs.symlink(foreign, a.root)?
+        assert a.add(A, SECOND, PHOTO, .None, .None).is_err()
+        assert a.forget(A).is_err()
+        assert std.sys.Fs.read_text("$foreign/sentinel")? == "untouched"
+        assert std.sys.Fs.list(foreign)?.len() == 1
+    }
+}
+
+test "bad index, locked marker, hard links and replaced JPEG bytes never get overwritten or deleted" {
+    provide { std.sys.MemFs } {
+        let dir = "C:/test/profile"
+        std.sys.Fs.make_dir_all(dir)?
+        let assert .Ok(a) = Archive.open(dir, "", "")
+        {
+            let assert .Ok(fd) = acquire(a)
+            defer std.sys.Fs.close_quiet(move fd)
+            assert a.add(A, FIRST, PHOTO, .None, .None).is_err()
+        }
+        assert a.add(A, FIRST, PHOTO, .None, .None).is_ok()
+        let assert .Ok(book) = catalog(a)
+        let file = filename(a, book.entries[0])
+        let copy = "$dir/other.jpg"
+        std.sys.Fs.link_os(std.path.OsPath.from_str(file), std.path.OsPath.from_str(copy))?
+        assert a.picture(A, FIRST).is_err() && a.forget(A).is_err()
+        assert std.sys.Fs.lstat(copy)?.nlink == 2
+        std.sys.Fs.remove(copy)?
+        std.sys.write_text(file, "x".repeat(137))?
+        assert a.picture(A, FIRST).is_err() && a.forget(A).is_err()
+        assert std.sys.Fs.read_text(file)? == "x".repeat(137)
+        std.sys.write_text("${a.root}/$INDEX", "{}")?
+        assert Archive.open(dir, "", "").is_err()
+        assert a.add(B, SECOND, PHOTO, .None, .None).is_err()
+        assert std.sys.Fs.read_text("${a.root}/$INDEX")? == "{}"
+    }
+}
+
+test "recovery fills a missing published payload without duplicate records or resurrection after eviction" {
+    provide { std.sys.MemFs } {
+        let dir = "C:/test/profile"
+        std.sys.Fs.make_dir_all(dir)?
+        let assert .Ok(a) = with_limit(dir, "", "", 137)
+        assert a.add(A, FIRST, PHOTO, .Some(5), .Some(4)).is_ok()
+        let assert .Ok(book) = catalog(a)
+        let file = filename(a, book.entries[0])
+        std.sys.Fs.remove(file)?
+        let assert .Ok(.Some(missing)) = a.picture(A, FIRST)
+        assert missing.jpeg.is_empty() && missing.score == .Some(5)
+        assert a.add(A, FIRST, PHOTO, .Some(5), .Some(4)).is_ok()
+        assert std.sys.Fs.lstat(file)?.len == 137
+        assert a.add(B, SECOND, PHOTO, .None, .None).is_ok()
+        assert !std.sys.Fs.exists(file)?
+        assert a.add(A, FIRST, PHOTO, .Some(5), .Some(4)).is_ok()
+        assert !std.sys.Fs.exists(file)?
+        let assert .Ok(again) = catalog(a)
+        assert again.entries.len() == 2
+        let assert .Ok(.Some(latest)) = a.picture(B, SECOND)
+        assert latest.jpeg == "$PREFIX$PHOTO"
+    }
+}
