@@ -1,0 +1,115 @@
+namespace loki.choices
+
+priv fn unchanged(source: str) {
+    let shown = display(source)
+    assert shown.text == source
+    assert shown.options.is_empty()
+}
+
+test "the two dinner replies preserve the prose and all six Traditional Chinese labels" {
+    for (first, last, pick) in [
+        ("今晚我推薦 **一碗咖哩飯**。", "還有其他口味。", "你決定就好"),
+        ("你剛看過這份菜單。", "再挑一次吧。", "讓狐狸決定")
+    ] {
+        let prose = "$first\n\n$last\n\n"
+        let options: Vec<str> = ["火鍋", "炸物", "沙拉", "牛排", "三明治", pick.clone()]
+        let line = "{\"type\":\"choices\",\"prompt\":\"今晚想吃哪一種？\",\"options\":${std.json.encode(options)}}"
+        let whole = "$prose```ui\n$line\n```"
+        unchanged(whole[0..whole.floor_char_boundary(whole.len() - 15)])
+        let shown = display(whole)
+        assert shown.text == "${prose}今晚想吃哪一種？"
+        assert shown.options == options
+    }
+}
+
+test "Japanese prompt with CRLF prose, escaped text, whitespace and duplicate options" {
+    let line = r#"{"options":["　お茶　","お茶","　","コーヒー☕","\u6c34"],"prompt":"　何を飲みますか？ ","type":"choices"}"#
+    let shown = display("お疲れさまです。\r\n  ~~~~ UI json\r\n$line\r\n~~~~~\r\nゆっくりどうぞ。")
+    assert shown.text == "お疲れさまです。\r\n何を飲みますか？\r\nゆっくりどうぞ。"
+    assert shown.options == ["お茶", "コーヒー☕", "水"]
+}
+
+test "plain text, raw JSON, generic code, Markdown examples and quoted blocks stay literal" {
+    let json = r#"{"type":"choices","options":["本物？"]}"#
+    let example = "```ui\n$json\n```"
+    for source in [
+        "", "　\n", "要吃哪個？\n- [ ] 火鍋\n- [ ] 炸物\n", "`選項` 1. 是 2. 否", json.clone(),
+        "Here's $json", "```json\n$json\n```", "```ui-example\n$json\n```",
+        "See $example", "> ```ui\n> $json\n> ```", "    ```ui\n    $json\n    ```",
+        "````markdown\n$example\n````", "~~~md example\n$example\n~~~",
+        "```ui\n{\"type\":\"card\",\"title\":\"食事\"}\n```\n",
+        "```ui other\n$json\n```", "```\n$example\n```"
+    ] { unchanged(source) }
+}
+
+test "no prefix, mismatched fence or broken JSON can expose an early choice" {
+    let line = r#"{"type":"choices","options":["選択"]}"#
+    let whole = "```ui\n$line\n```"
+    for (at, _) in whole.char_indices() { unchanged(whole[0..at]) }
+    for source in [
+        "```ui\n$line\n~~~", "````ui\n$line\n```", "```ui\n$line\n``` extra",
+        "```ui\n$line\n說明", "```ui\n$line\n{broken\n```", "```ui\n$line junk\n```",
+        "```ui\n[$line]\n```", "```ui\n$line$line\n```", "```ui\n\n```",
+        "```ui\n{\"type\":\"choices\",\"options\":[\"a\",]}\n```"
+    ] { unchanged(source) }
+}
+
+test "reject unknown or duplicate fields, actions and non-string options even beyond the cap" {
+    for line in [
+        r#"{"type":"choices","options":["Yes"],"tool_calls":[]}"#,
+        r#"{"type":"choices","options":["Yes"],"action":{"command":"example"}}"#,
+        r#"{"type":"choices","options":["Yes",{"label":"No","url":"example"}]}"#,
+        r#"{"type":"choices","options":["1","2","3","4","5","6","7","8",["nested"]]}"#,
+        r#"{"type":"choices","options":["Yes",null,1,true]}"#,
+        r#"{"type":"choices","options":["bad\uD800"]}"#,
+        r#"{"type":"choices","options":["safe\u0000hidden"]}"#,
+        r#"{"type":"choices","options":"Yes"}"#,
+        r#"{"type":"choices","prompt":{"tool":"example"},"options":["Yes"]}"#,
+        r#"{"type":"choices","options":[],"options":["Yes"]}"#,
+        r#"{"type":"choices","options":["Yes"],"\u0074ype":"choices"}"#,
+        r#"{"type":"choices","options":["","  ","　"]}"#,
+        r#"{"type":"choices","options":["Yes"],"__proto__":{}}"#,
+        r#"{"type":"tool","options":["Yes"]}"#, r#"{"options":["Yes"]}"#
+    ] { unchanged("```ui\n$line\n```") }
+}
+
+test "an unsupported sibling prevents a complete fence from publishing any labels" {
+    let valid = r#"{"type":"choices","prompt":"どうする？","options":["はい"]}"#
+    let action = r#"{"type":"tool","name":"example","arguments":{}}"#
+    unchanged("```ui\n$valid\n$action\n```")
+    unchanged("```ui\n$action\n$valid\n```")
+}
+
+test "only the first twelve components across fences are interpreted" {
+    let block = "```ui\n{\"type\":\"choices\",\"prompt\":\"問\",\"options\":[\"答\"]}\n```\n"
+    let last = "```ui\n{\"type\":\"choices\",\"options\":[\"第十三\"]}\n```"
+    let shown = display("${std.text.repeat(block, 12)}$last")
+    assert shown.text == "${std.text.repeat("問\n", 12)}$last"
+    assert shown.options == ["答"]
+}
+
+test "accept complete choice lines together, deduplicate in order and cap the reply at eight" {
+    let a = r#"{"type":"choices","prompt":"北？","options":["甲","乙","丙"]},"#
+    let b = r#"{"type":"choices","prompt":"南？","options":["乙","丁","戊"]}"#
+    let c = r#"{"type":"choices","options":["己","庚","辛","壬","癸"]}"#
+    let shown = display("```ui\n$a\n\n$b\n```\n普通文字\n~~~ui\n$c~~~\n以上")
+    assert shown.text == "北？\n南？\n普通文字\n以上"
+    assert shown.options == ["甲","乙","丙","丁","戊","己","庚","辛"]
+}
+
+test "a later valid block leaves earlier unsupported code and malformed blocks intact" {
+    let before = "```rust\nlet ok = true;\n```\n```ui\n{broken}\n```\n"
+    let line = r#"{"type":"choices","options":["繼續"]}"#
+    let shown = display("${before}```ui\n$line\n```\n後面")
+    assert shown.text == "${before}後面"
+    assert shown.options == ["繼續"]
+}
+
+test "limits never cut a Unicode scalar or accept options after the first fifty entries" {
+    let base = std.text.repeat("日", 498)
+    let line = "{\"type\":\"choices\",\"options\":[\"${base}🌸\",\"${base}🌸花\"]}"
+    let shown = display("```ui\n$line\n```")
+    assert shown.options == ["${base}🌸", "${base}…"]
+    let blanks = std.text.repeat("\" \",", 50)
+    unchanged("```ui\n{\"type\":\"choices\",\"options\":[$blanks\"後面\"]}\n```")
+}

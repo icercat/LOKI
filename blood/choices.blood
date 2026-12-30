@@ -1,0 +1,171 @@
+namespace loki.choices
+
+pub struct Display {
+    pub text: str
+    pub options: Vec<str>
+}
+
+priv const MAX_OPTIONS: u64 = 8
+priv const MAX_COMPONENTS: u64 = 12
+
+// Match the desktop's trim and 500 UTF-16 unit limit without splitting a scalar.
+priv fn label(s: str) -> str {
+    let start = s.len()
+    let end = s.len()
+    for (at, c) in s.char_indices() {
+        if !std.text.is_whitespace(c) {
+            if start == s.len() { start = at }
+            end = s.len()
+        } else if start < at && end == s.len() {
+            end = at
+        }
+    }
+    let units: u64 = 0
+    let cut = end
+    for (at, c) in s[start..end].char_indices() {
+        units += if c > 65535 { 2 } else { 1 }
+        if units >= 500 && cut == end { cut = start + at }
+        if units > 500 { return "${s[start..cut]}…" }
+    }
+    s[start..end].clone()
+}
+
+priv fn offer(mut options: Vec<str>, value: str) {
+    if options.len() < MAX_OPTIONS && !options.contains(value) {
+        options.push(value.clone())
+    }
+}
+
+// Only the three data fields are allowed. Validate even the tail beyond the
+// button limit so a nested action or duplicate field invalidates the block.
+priv fn read_choice(line: str, mut pending: Display) -> bool fails { std.json.Bad } {
+    let json = std.json.Pull.with_surrogates(line, .Reject)
+    let keys = std.bytes.Bytes.new()
+    let typed = false
+    let prompted = false
+    let offered = false
+    json.enter_object()?
+    while json.next_field_key_bytes(mut keys)? is .Some(key) {
+        if std.bytes.eq(key, "type") && !typed {
+            if json.read_str()? != "choices" { return false }
+            typed = true
+        } else if std.bytes.eq(key, "prompt") && !prompted {
+            let raw = json.read_str()?
+            if raw.contains("\u{0}") { return false }
+            let prompt = label(raw)
+            if !prompt.is_empty() {
+                if !pending.text.is_empty() { pending.text.push("\n") }
+                pending.text.push(prompt)
+            }
+            prompted = true
+        } else if std.bytes.eq(key, "options") && !offered {
+            json.enter_array()?
+            let index: u64 = 0
+            while json.next_elem_kind()?.is_some() {
+                let value = json.read_str()?
+                if value.contains("\u{0}") { return false }
+                if index < 50 {
+                    let option = label(value)
+                    if !option.is_empty() {
+                        offer(mut pending.options, option)
+                        offered = true
+                    }
+                }
+                index += 1
+            }
+            if !offered { return false }
+        } else {
+            return false
+        }
+    }
+    typed && offered && json.at_end()
+}
+
+// The wire format is one object per line. Publish the whole fence atomically.
+priv fn read_block(body: str, remaining: u64) -> Option<(Display, u64)> fails { std.json.Bad } {
+    let pending = Display { text: "", options: [] }
+    let count: u64 = 0
+    let at: u64 = 0
+    while at < body.len() {
+        let start = at
+        let end = std.bytes.next_line(body, mut at)
+        let line = body[start..end].trim()
+        if line.is_empty() { continue }
+        if count == remaining { return .None }
+        let stop = if line.ends_with(",") { line.len() - 1 } else { line.len() }
+        let source = line[0..stop].clone()
+        if !read_choice(source, mut pending)? { return .None }
+        count += 1
+    }
+    if count == 0 { return .None }
+    .Some((pending, count))
+}
+
+// Remember ordinary fences too, including long fences around Markdown examples.
+priv fn fence(line: str) -> (str, str) {
+    let start: u64 = 0
+    while start < line.len() && line.byte(start) == ' ' { start += 1 }
+    if start > 3 || start == line.len() { return ("", "") }
+    let marker = line.byte(start)
+    if marker != '`' && marker != '~' { return ("", "") }
+    let end = start
+    while end < line.len() && line.byte(end) == marker { end += 1 }
+    if end - start < 3 { return ("", "") }
+    (line[start..end].clone(), line[end..].trim())
+}
+
+priv fn is_ui(info: str) -> bool {
+    let words = info.split_whitespace()
+    (words.len() == 1 || words.len() == 2 && std.text.eq_ignore_ascii_case(words[1], "json"))
+        && std.text.eq_ignore_ascii_case(words[0], "ui")
+}
+
+/// Replace complete choices fences with their prompts. Labels are plain draft
+/// text only. Preserve all prose and unrecognized or unfinished fences verbatim.
+pub fn display(text: str) -> Display {
+    let result = Display { text: "", options: [] }
+    let at: u64 = 0
+    let copied: u64 = 0
+    let opening: u64 = 0
+    let body: u64 = 0
+    let marker = ""
+    let ui = false
+    let remaining = MAX_COMPONENTS
+    while at < text.len() && remaining > 0 {
+        let start = at
+        let end = std.bytes.next_line(text, mut at)
+        let line = text[start..end]
+        let (run, info) = fence(line)
+        if marker.is_empty() {
+            if !run.is_empty() {
+                marker = run
+                ui = is_ui(info)
+                opening = start
+                body = at
+            }
+            continue
+        }
+        let stop = start
+        if !run.starts_with(marker) || !info.is_empty() {
+            // Some models put the closing marker directly after the object.
+            if !ui || !line.trim_start_view().starts_with("{") { continue }
+            let trimmed = line.trim_end_view()
+            if !trimmed.ends_with(marker) { continue }
+            stop = start + trimmed.len() - marker.len()
+        }
+        marker = ""
+        if !ui { continue }
+        let parsed = read_block(text[body..stop], remaining) ?? .None
+        let .Some((block, count)) = parsed else { continue }
+        result.text.push(text[copied..opening])
+        if !block.text.is_empty() {
+            result.text.push(block.text)
+            result.text.push(text[end..at])
+        }
+        for option in block.options { offer(mut result.options, option) }
+        remaining -= count
+        copied = at
+    }
+    result.text.push(text[copied..])
+    result
+}
