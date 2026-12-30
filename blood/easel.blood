@@ -1,0 +1,223 @@
+namespace loki.pet
+
+// One replaceable draft per locked profile. Import and preview do not publish
+// anything to the theme catalogue. Only pet_use changes the active character.
+priv const NO_PREVIEW: str = "還沒有畫好的角色，請先匯入角色圖。"
+priv const INVALID_DRAFT: str = "無法驗證桌寵預覽，已保留原檔。"
+priv const NO_ART: str = "請先描述角色的樣子，最多 2000 字。"
+priv const EASEL_FILE: str = "blood-pet-easel-v1.bin"
+priv const EASEL_MAGIC: str = "Loki Blood Pet Preview 1\n"
+priv const EASEL_LIMIT: u64 = MAX_PNG + MAX_TEXT + 128
+
+@derive(std.Json)
+pub struct PetView {
+    pub state: str
+    pub problem: Option<str> = .None
+    pub seconds: u64 = 0
+}
+
+@derive(Copy, std.Json)
+pub struct PetFrame {
+    pub width: u64 = FRAME_W
+    pub height: u64 = FRAME_H
+}
+
+@derive(Copy, std.Json)
+pub struct PetAction {
+    pub row: u64
+    pub frames: u64 = 4
+    pub fps: f32
+    @std.Json(rename: "loop")
+    pub repeats: bool
+}
+
+@derive(std.Json)
+pub struct Character {
+    pub image: str = "sheet.png"
+    pub frame: PetFrame = PetFrame {}
+    pub actions: Map<str, PetAction>
+    @std.Json(omit_empty)
+    pub source: str = ""
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct PreviewInfo {
+    rows: u64
+    appearance: str
+}
+
+priv struct Preview {
+    info: PreviewInfo
+    png: Vec<u8>
+}
+
+priv struct Easel {
+    folder: str
+    directory: std.sys.Stat
+    previous: Option<std.sys.Stat> = .None
+    preview: Option<Preview> = .None
+}
+
+// Length-prefixed JSON followed by the original preview PNG and a digest
+// over both. A bad header, a link or a changed file is never overwritten.
+priv fn pack_preview(info: PreviewInfo, png: [u8]) -> std.bytes.Bytes {
+    let data = std.json.encode(info)
+    let out = std.bytes.Bytes.with_capacity(png.len() + data.len() + 64)
+    out.push_str(EASEL_MAGIC)
+    out.push_u32_be(data.len().to_u32())
+    out.push_str(data)
+    out.push_bytes(png)
+    let digest = std.crypto.sha256(out)
+    out.push_bytes(digest)
+    move out
+}
+
+priv fn unpack_preview(data: [u8]) -> Option<Preview> {
+    let start = EASEL_MAGIC.len() + 4
+    if data.len() < start + 32 + 45 || !std.bytes.starts_with(data, EASEL_MAGIC) { return .None }
+    let end = data.len() - 32
+    let offset = start + std.bytes.load_u32_be(data, start - 4).to_u64()
+    if offset > start + MAX_TEXT || offset + 45 > end || end - offset > MAX_PNG { return .None }
+    if !std.crypto.ct_eq(std.crypto.sha256(data[0..end]), data[end..]) { return .None }
+    let json = std.text.from_utf8_slice(data[start..offset]) ?? return .None
+    let info = std.json.decode<PreviewInfo>(json) ?? return .None
+    if (info.rows != 7 && info.rows != 16) || !safe_text(info.appearance, 2000, true) ||
+        std.json.encode(info) != json { return .None }
+    let png = data[offset..end]
+    if !strip_header(png, info.rows) { return .None }
+    .Some(Preview { info: move info, png: png.to_vec() })
+}
+
+priv fn same_easel(slot: Easel) -> bool needs { std.sys.Fs } {
+    let .Some(dir) = directory_id(slot.folder) else { return false }
+    if dir.file_id() != slot.directory.file_id() { return false }
+    let path = "${slot.folder}/$EASEL_FILE"
+    match try std.sys.Fs.lstat(path) {
+        .Ok(info) => plain_file(info, EASEL_LIMIT) && slot.previous == .Some(info)
+        .Err(e) => e.kind == .NotFound && slot.previous.is_none()
+    }
+}
+
+priv fn easel(root: str) -> Result<Easel, str> needs { std.sys.Fs } {
+    let .Some(folder) = local_file(root) else { return .Err(UNSAFE_PATH) }
+    let .Some(directory) = directory_id(folder) else { return .Err(UNSAFE_PATH) }
+    let path = "$folder/$EASEL_FILE"
+    let slot = Easel { folder: move folder, directory }
+    let stat = match try std.sys.Fs.lstat(path) {
+        .Err(e) => {
+            if e.kind == .NotFound { return .Ok(move slot) }
+            return .Err(INVALID_DRAFT)
+        }
+        .Ok(info) => info
+    }
+    if !plain_file(stat, EASEL_LIMIT) { return .Err(INVALID_DRAFT) }
+    let data = bounded(path, EASEL_LIMIT)?
+    let .Some(preview) = unpack_preview(data) else { return .Err(INVALID_DRAFT) }
+    slot.previous = .Some(stat)
+    slot.preview = .Some(move preview)
+    if !same_easel(slot) { return .Err(INVALID_DRAFT) }
+    .Ok(move slot)
+}
+
+pub fn pet_status(root: str) -> PetView needs { std.sys.Fs } {
+    match easel(root) {
+        .Ok(s) => PetView { state: if s.preview.is_some() { "done" } else { "idle" } }
+        .Err(why) => PetView { state: "failed", problem: .Some(move why) }
+    }
+}
+
+pub fn pet_import(root: str, picture: [u8], appearance: str = "") -> Result<PetView, str> needs { std.sys.Fs } {
+    let text = clean_appearance(appearance)
+    if !safe_text(text, 2000, true) { return .Err(NO_ART) }
+    if picture.is_empty() || picture.len() > MAX_PNG { return .Err("角色圖必須介於 1 位元組與 12 MiB 之間。") }
+    let slot = easel(root)?
+    let (png, rows) = cut_picture(picture)?
+    let bytes = pack_preview(PreviewInfo { rows, appearance: move text }, png)
+    if !same_easel(slot) { return .Err(INVALID_DRAFT) }
+    let path = "${slot.folder}/$EASEL_FILE"
+    if slot.previous.is_none() {
+        let _ = exclusive(path, bytes)?
+    } else {
+        std.sys.Fs.write_atomic(path, bytes) ?? return .Err(SAVE_FAILED)
+    }
+    .Ok(PetView { state: "done" })
+}
+
+pub fn pet_character(root: str, include_source: bool = true) -> Result<Character, str> needs { std.sys.Fs } {
+    let slot = easel(root)?
+    let .Some(preview) = slot.preview else { return .Err(NO_PREVIEW) }
+    let names = ["idle", "thinking", "talking", "working", "asking", "happy", "sad", "walk",
+        "tool", "listening", "mischievous", "amused", "annoyed", "confused", "worried", "tired"]
+    let fps: [f32; 16] = [2.0, 3.0, 7.0, 5.0, 4.0, 6.0, 4.0, 8.0, 6.0, 3.0, 4.0, 5.0, 4.0, 3.5, 4.0, 2.5]
+    let actions: Map<str, PetAction> = Map.new()
+    for row in 0..preview.info.rows {
+        actions.insert(names[row].clone(), PetAction {
+            row, fps: fps[row], repeats: row != 5 && row != 6 && row < 10
+        })
+    }
+    let source = if include_source { "data:image/png;base64,${std.enc.base64_str(preview.png, .Standard)}" } else { "" }
+    .Ok(Character { actions: move actions, source: move source })
+}
+
+priv fn discard_preview(slot: Easel) -> bool needs { std.sys.Fs } {
+    if !same_easel(slot) { return false }
+    if slot.previous.is_some() {
+        std.sys.Fs.remove("${slot.folder}/$EASEL_FILE") ?? return false
+    }
+    true
+}
+
+pub fn pet_cancel(root: str) -> Result<PetView, str> needs { std.sys.Fs } {
+    let slot = easel(root)?
+    if !discard_preview(slot) { return .Err("無法安全清除桌寵預覽。") }
+    .Ok(PetView { state: "idle" })
+}
+
+// Both bundled manifests use the default ThemeColors and the same voice.
+// A custom character inherits the selected local theme, never its name or art.
+priv fn inherited(book: Book) -> Result<ThemeDraft, str> {
+    if builtin(book.data.selected) {
+        return .Ok(ThemeDraft { voice: "可愛的卡通角色聲音，台灣口音，音調偏高，活潑有精神" })
+    }
+    let .Some(i) = find_theme(book.data, book.data.selected) else { return .Err(BAD_CATALOG) }
+    .Ok(book.data.items[i].manifest.clone())
+}
+
+pub fn pet_use(root: str, name: str, appearance: str = "") -> Result<str, str> needs { std.sys.Fs } {
+    let slot = easel(root)?
+    let .Some(preview) = std.mem.replace(mut slot.preview, .None) else { return .Err(NO_PREVIEW) }
+    let book = open_catalog(root)?
+    let draft = inherited(book)?
+    draft.name = clean_appearance(name)
+    draft.appearance = if appearance.is_empty() { preview.info.appearance.clone() } else { clean_appearance(appearance) }
+    if !metadata_ok(draft) || std.json.encode(draft).len() > MAX_TEXT {
+        return .Err("角色名稱請填 1 到 24 字，外觀描述最多 2000 字。")
+    }
+    let png = installable(move preview)?
+    let digest = theme_hash(png)
+    let id = theme_key(draft, digest)
+    if !same_easel(slot) || slot.directory.file_id() != book.directory.file_id() { return .Err(INVALID_DRAFT) }
+    // One catalogue commit publishes and selects the theme. A retry after
+    // interrupted preview cleanup reuses the verified asset without duplication.
+    if find_theme(book.data, id) is .Some(i) {
+        let existing = book.data.items[i]
+        if existing.digest != digest || std.json.encode(existing.manifest) != std.json.encode(draft) ||
+            verified_png(book, existing).is_err() { return .Err(CHANGED) }
+        if book.data.selected != id {
+            book.data.selected = id.clone()
+            commit_catalog(book)?
+        }
+    } else {
+        if book.data.items.len() >= 64 { return .Err("自訂主題已達 64 個上限。") }
+        let item = install_png(book, id, move draft, digest, png)?
+        book.data.items.push(item.clone())
+        book.data.selected = id.clone()
+        if commit_catalog(book) is .Err(why) {
+            let _ = delete_png(book, item)
+            return .Err(move why)
+        }
+    }
+    if !discard_preview(slot) { return .Err("角色已套用，但預覽已變更或無法清除。") }
+    .Ok(move id)
+}

@@ -1,0 +1,232 @@
+namespace loki.pet
+
+// Synthetic cells: a flat numbered rectangle, with the right-hand action
+// lower than the left-hand one to exercise separate floors per four frames.
+priv fn grid_fixture(cols: u64, rows: u64, missing: u64) -> Raster {
+    let w = cols * 48
+    let h = rows * 48
+    let rgba = Vec.filled<u8>(w * h * 4, 255)
+    for y in 0..h {
+        for x in 0..w {
+            let place = y / 48 * cols + x / 48
+            let top: u64 = if x / 48 < 4 { 8 } else { 14 }
+            let at = 4 * (y * w + x)
+            rgba[at + 1] = 0
+            if place != missing && x % 48 >= 11 && x % 48 < 37 && y % 48 >= top && y % 48 < top + 26 {
+                rgba[at] = 20
+                rgba[at + 1] = (place * 3).to_u8()
+                rgba[at + 2] = 30
+            }
+        }
+    }
+    Raster { w, h, rgba: move rgba }
+}
+
+priv fn example_png(cols: u64, rows: u64) -> Vec<u8> {
+    let image = grid_fixture(cols, rows, 999)
+    let raw = std.bytes.Bytes.new()
+    for y in 0..image.h {
+        raw.push_byte(0)
+        raw.push_bytes(image.rgba[y * image.w * 4..(y + 1) * image.w * 4])
+    }
+    let header = std.bytes.Bytes.new()
+    header.push_u32_be(image.w.to_u32())
+    header.push_u32_be(image.h.to_u32())
+    header.push_bytes(b"\x08\x06\0\0\0")
+    let png = std.bytes.Bytes.new()
+    png.push_bytes(b"\x89PNG\r\n\x1a\n")
+    chunk(mut png, "IHDR", header)
+    chunk(mut png, "IDAT", std.compress.deflate.deflate_zlib(raw))
+    chunk(mut png, "IEND", [])
+    std.bytes.Bytes.into_vec(move png)
+}
+
+test "an import is a separate preview, preserved on failure and published only after explicit use" {
+    provide { std.sys.MemFs } {
+        let root = "profile"
+        std.sys.Fs.make_dir_all(root)?
+        assert pet_status(root).state == "idle"
+        assert pet_character(root).is_err() && pet_use(root, "test").is_err()
+        assert theme_use(root, "loki-classic").is_ok()
+        let picture = example_png(8, 8)
+        let assert .Ok(done) = pet_import(root, picture, "  模擬外觀  ")
+        assert std.json.encode(done) == r#"{"state":"done","problem":null,"seconds":0}"#
+        assert pet_status(root).state == "done"
+        assert theme_selected(root).ok() == .Some("loki-classic")
+        assert pet_import(root, b"not a png").is_err()
+        assert pet_use(root, "  ").is_err() && pet_status(root).state == "done"
+        let assert .Ok(character) = pet_character(root)
+        assert character.image == "sheet.png" && character.frame.width == 384 && character.frame.height == 410
+        assert character.actions.len() == 16 && character.actions.get("walk")?.row == 7
+        assert character.actions.get("confused")?.fps == 3.5 && !character.actions.get("tired")?.repeats
+        assert character.source.starts_with("data:image/png;base64,")
+        let assert .Ok(info) = easel_command(root, ["pet", "character", "--info"])
+        assert !info.contains("source") && !info.contains("模擬外觀")
+        assert std.json.Cursor.new(info).field("actions")?.field("idle")?.field("loop")?.as_bool()?
+        let assert .Ok(id) = pet_use(root, "測試一號")
+        assert pet_status(root).state == "idle" && pet_character(root).is_err()
+        assert theme_selected(root).ok() == .Some(id.clone())
+        let assert .Ok(draft) = theme_metadata(root, id)
+        assert draft.name == "測試一號" && draft.appearance == "模擬外觀" && !draft.voice.is_empty()
+        let assert .Some(strip) = theme_sheet(root, "", id)
+        for i in 0..64 {
+            let start = i / 4 * FRAME_H * SCAN + 1 + i % 4 * FRAME_W * 4
+            let middle = start + 200 * SCAN + 192 * 4
+            assert strip[middle] == 20 && strip[middle + 1] == (3 * i).to_u8()
+            assert strip[middle + 2] == 30 && strip[middle + 3] == 255
+            assert strip[start + 3] == 0
+            let rim = start + 400 * SCAN + 192 * 4
+            for c in 0..4 { assert strip[rim + c] == 255 }
+        }
+        assert pet_cancel(root).is_ok() && theme_selected(root).ok() == .Some(id)
+    }
+}
+
+test "legacy preview keeps seven actions and only adoption pads missing runtime rows with idle" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let root = "profile"
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.write("profile/grid.png", example_png(4, 7))?
+        assert easel_cli(root, ["pet", "import", "profile/grid.png"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains(r#""state":"done""#)
+        let assert .Ok(view) = pet_character(root)
+        assert view.actions.len() == 7 && view.actions.get("sad")?.row == 6 && !view.actions.contains("walk")
+        let source = view.source
+        let png = std.enc.base64_decode_vec(source["data:image/png;base64,".len()..], .Standard)?
+        assert strip_header(png, 7)
+        let assert .Ok(answer) = easel_command(root, ["pet", "use", "舊版", "舊版外觀"])
+        let id = std.json.Cursor.new(answer).field("selected")?.as_str()?
+        let assert .Some(strip) = theme_sheet(root, "", id)
+        let n = FRAME_H * SCAN
+        assert strip.len() == n * 16 && strip[0..n] == strip[15 * n..16 * n]
+        assert std.sys.Fs.exists("profile/grid.png")?
+        let assert .Ok(expected) = theme_png(root, id)
+        let assert .Ok(saved) = theme_metadata(root, id)
+        assert saved.appearance == "舊版外觀"
+        assert pet_import(root, expected).is_ok()
+        assert pet_cancel(root).is_ok() && pet_status(root).state == "idle"
+        assert theme_selected(root).ok() == .Some(id)
+    }
+}
+
+test "grid validation rejects missing, extra, merged or undersized poses and keeps a detached detail" {
+    let assert .Err(missing) = cut_grid(grid_fixture(8, 8, 63))
+    assert missing.contains("第 8 排第 8 格")
+    let assert .Err(legacy) = cut_grid(grid_fixture(4, 7, 5))
+    assert legacy.contains("第 2 排第 2 格")
+    for (w, h) in [(4u64, 8u64), (5, 7), (8, 7), (7, 8), (8, 9), (9, 8)] {
+        let p = grid_fixture(w, h, 999)
+        prepare_grid(mut p)
+        assert poses_for(p).is_err()
+    }
+    let pic = grid_fixture(8, 8, 999)
+    prepare_grid(mut pic)
+    for y in 4..7 {
+        for x in 4..7 { pic.rgba[(y * pic.w + x) * 4 + 3] = 255 }
+    }
+    let assert .Ok(cells) = poses_for(pic)
+    assert cells[0].left == 4 && cells[0].top == 4
+    for x in 37..59 { pic.rgba[(20 * pic.w + x) * 4 + 3] = 255 }
+    assert poses_for(pic).is_err()
+    let tiny = Raster { w: 1, h: 1, rgba: [0, 0, 0, 0] }
+    assert cut_grid(move tiny).is_err()
+}
+
+test "prompt export is text only, bounded and never interpolates a description twice" {
+    provide { std.sys.Fs.Empty, std.sys.Stdio.Capture } {
+        let description = "　紙狐狸 {appearance}　"
+        assert easel_cli("unused", ["pet", "draw", description]) == 0
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        assert text.contains("8 columns and 8 rows") && text.contains("2048x2048")
+        assert text.trim().ends_with("Character: 紙狐狸 {appearance}.")
+        assert pet_draw("　 \n").is_err() && pet_draw("字".repeat(2001)).is_err()
+        assert pet_draw("x\u{1b}").is_err()
+        assert easel_command("unused", ["pet", "draw", "x", "--exec"]).is_err()
+    }
+}
+
+test "the easel refuses unknown files, invalid CRCs, changed bytes, and links in the file or its parents" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("safe")?
+        let original = example_png(4, 7)
+        original[29] = original[29] ^ 1
+        assert pet_import("safe", original).is_err()
+        assert pet_import("safe", Vec.filled<u8>(MAX_PNG + 1, 0)).is_err()
+        assert pet_status("safe").state == "idle"
+        let path = "safe/$EASEL_FILE"
+        std.sys.write_text(path, "unrelated")?
+        assert pet_status("safe").state == "failed"
+        assert pet_cancel("safe").is_err() && pet_import("safe", original).is_err()
+        assert std.sys.Fs.read_text(path)? == "unrelated"
+        std.sys.Fs.symlink("safe", "alias")?
+        assert pet_cancel("alias").is_err() && pet_cancel("../safe").is_err()
+        std.sys.Fs.make_dir_all("other")?
+        std.sys.Fs.symlink("../safe/$EASEL_FILE", "other/$EASEL_FILE")?
+        assert pet_cancel("other").is_err() && pet_use("other", "fake").is_err()
+        assert std.sys.Fs.read_text(path)? == "unrelated"
+        let data = pack_preview(PreviewInfo { appearance: "", rows: 7 }, original)
+        let bytes = std.bytes.Bytes.into_vec(move data)
+        bytes[bytes.len() - 1] = bytes[bytes.len() - 1] ^ 1
+        assert unpack_preview(bytes).is_none()
+    }
+}
+
+test "taking a preview inherits only local descriptive settings and never overwrites a colliding asset" {
+    provide { std.sys.MemFs } {
+        let root = "sandbox"
+        std.sys.Fs.make_dir_all(root)?
+        let assert .Ok((png, _)) = cut_picture(example_png(8, 8))
+        let base = ThemeDraft { name: "合成底稿", appearance: "舊描述", voice: "合成聲音", personality: "只供測試的文字" }
+        base.colors.dark.ink = "#ddddee"
+        let assert .Ok(original) = theme_create(root, base, png)
+        assert theme_use(root, original).is_ok()
+        assert pet_import(root, png, "新描述").is_ok()
+        let replacement = ThemeDraft { name: "新角色", appearance: "新描述", ..base }
+        let id = theme_key(replacement, theme_hash(png))
+        let path = "$root/blood-theme-$id.png"
+        std.sys.write_text(path, "foreign")?
+        assert pet_use(root, "新角色").is_err()
+        assert std.sys.Fs.read_text(path)? == "foreign"
+        assert theme_selected(root).ok() == .Some(original.clone()) && pet_status(root).state == "done"
+        std.sys.Fs.remove(path)?
+        assert pet_use(root, "新角色").ok() == .Some(id.clone())
+        let assert .Ok(saved) = theme_metadata(root, id)
+        assert std.json.encode(saved) == std.json.encode(replacement)
+        assert theme_metadata(root, original).is_ok()
+        assert pet_import(root, png, "新描述").is_ok()
+        assert pet_use(root, "新角色").ok() == .Some(id)
+        let assert .Ok(themes) = theme_list(root)
+        assert themes.len() == 4 && pet_status(root).state == "idle"
+    }
+}
+
+test "sixteen bit and indexed PNG samples preserve their alpha before segmentation" {
+    for color in [6u8, 3] {
+        let header = std.bytes.Bytes.new()
+        header.push_u32_be(128)
+        header.push_u32_be(224)
+        header.push_byte(if color == 6 { 16 } else { 1 })
+        header.push_byte(color)
+        header.push_bytes(b"\0\0\0")
+        let raw = std.bytes.Bytes.new()
+        for _ in 0..224 {
+            raw.push_byte(0)
+            if color == 6 {
+                for _ in 0..128 { raw.push_bytes(b"\x09\0\x08\0\x07\0\x06\0") }
+            } else {
+                for _ in 0..16 { raw.push_byte(255) }
+            }
+        }
+        let png = std.bytes.Bytes.new()
+        png.push_bytes(b"\x89PNG\r\n\x1a\n")
+        chunk(mut png, "IHDR", header)
+        if color == 3 {
+            chunk(mut png, "PLTE", b"\0\0\0\x09\x08\x07")
+            chunk(mut png, "tRNS", b"\0\x06")
+        }
+        chunk(mut png, "IDAT", std.compress.deflate.deflate_zlib(raw))
+        chunk(mut png, "IEND", [])
+        let assert .Some(decoded) = source_png(png)
+        assert std.bytes.eq(decoded.rgba[0..4], b"\x09\x08\x07\x06")
+    }
+}

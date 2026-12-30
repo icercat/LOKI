@@ -1,0 +1,66 @@
+namespace loki.pet
+
+// Bundled template from apps/desktop/src-tauri/themes/avatar-prompt.md.
+// This is plain text for export. No process, account or network capability.
+priv const PET_TEMPLATE: str = "Create one square 2D game character sprite sheet, preferably 2048x2048 pixels. Use a strict invisible grid of 8 columns and 8 rows covering the entire square. Draw exactly 64 full-body poses, one per equal cell. No borders, grid lines, text, labels, numbers or symbols.\n\nKeep the same original character, proportions, colours and scale throughout. Use clean flat vector shapes with crisp edges. Centre each pose horizontally and keep the ground level constant. Draw a single connected silhouette with hands touching any props. Leave generous clear space around the entire figure, including ears, tail and props, so neighbouring poses never touch. Face front except for the walk cycle.\n\nUse a solid pure magenta #FF00FF background throughout, including the gaps between poses. No shadows, gradients, glow or texture. Keep magenta and pink off the character and props.\n\nDraw 16 animations with 4 distinct consecutive frames each. Each horizontal row contains two animations. Read left to right, then top to bottom. Left means columns 1–4 and Right means columns 5–8. Keep spacing uniform, including between columns 4 and 5.\n\nRow 1 — Left idle, breathe gently and blink. Right thinking, look up and tilt the head with one hand on the chin.\nRow 2 — Left talking, vary the mouth from closed to wide open and back. Right working, carefully turn a small wrench.\nRow 3 — Left asking, raise a hand and wave for attention with wide eyes. Right happy, crouch, jump with both arms up and land smiling.\nRow 4 — Left sad, droop the head and shoulders and lower the gaze. Right walk, face RIGHT in profile in all four frames. Walk in place with the left foot forward, feet passing, right foot forward, then feet passing with the legs reversed.\nRow 5 — Left tool, type on a tiny laptop with alternating hands, looking at its screen. Right listening, cup one hand beside the ear, lean closer and nod.\nRow 6 — Left mischievous, raise one eyebrow, smirk and wink. Right amused, giggle with eyes squeezed shut and shoulders bouncing.\nRow 7 — Left annoyed, cross the arms, frown and tap one foot. Right confused, tilt the head from side to side and shrug.\nRow 8 — Left worried, clasp the hands and glance nervously from side to side. Right tired, droop the eyelids, yawn and nod off.\n\nUse the following description only for appearance. Keep the grid, background and actions specified above.\nCharacter: {appearance}."
+priv const EASEL_HELP: str = "pet status\npet import FILE [APPEARANCE]\npet character [--info]\npet use NAME [APPEARANCE]\npet cancel\npet draw APPEARANCE\n匯入只會更新預覽。選用後才會變更目前的主題。draw 只輸出提示詞，不會上傳資料或產生圖片。"
+
+priv fn clean_appearance(text: str) -> str {
+    let lo = text.len()
+    let hi = text.len()
+    for (i, c) in text.char_indices() {
+        if std.text.is_whitespace(c) {
+            if lo < i && hi == text.len() { hi = i }
+        } else {
+            if lo == text.len() { lo = i }
+            hi = text.len()
+        }
+    }
+    text[lo..hi].clone()
+}
+
+pub fn pet_draw(appearance: str) -> Result<str, str> {
+    let text = clean_appearance(appearance)
+    if text.is_empty() || !safe_text(text, 2000, true) { return .Err(NO_ART) }
+    .Ok(PET_TEMPLATE.replace("{appearance}", text))
+}
+
+/// The caller holds the profile lock. Only an explicit character request
+/// includes the data URI, and draw/prompt writes inert text to stdout.
+pub fn easel_command(root: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Fs } {
+    if args.is_empty() || args[0] != "pet" { return .Err(EASEL_HELP) }
+    let n = args.len()
+    if n == 1 { return .Ok(EASEL_HELP) }
+    match args[1] {
+        "help" | "--help" | "-h" if n == 2 => .Ok(EASEL_HELP)
+        "draw" | "prompt" if n == 3 => pet_draw(args[2])
+        "status" if n == 2 => .Ok(std.json.encode(pet_status(root)))
+        "cancel" if n == 2 => .Ok(std.json.encode(pet_cancel(root)?))
+        "character" if n == 2 || (n == 3 && args[2] == "--info") => {
+            .Ok(std.json.encode(pet_character(root, n == 2)?))
+        }
+        "import" if n == 3 || n == 4 => {
+            let picture = import_file(args[2], MAX_PNG)?
+            let result = pet_import(root, picture, args.get(3) ?? "")?
+            .Ok(std.json.encode(result))
+        }
+        "use" if n == 3 || n == 4 => {
+            let id = pet_use(root, args[2], args.get(3) ?? "")?
+            .Ok("{\"selected\":${std.json.encode(id)}}")
+        }
+        _ => .Err(EASEL_HELP)
+    }
+}
+
+pub fn easel_cli(root: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    match easel_command(root, args) {
+        .Ok(text) => {
+            std.sys.Stdio.write_out("$text\n") ?? return 1
+            0
+        }
+        .Err(why) => {
+            std.sys.Stdio.eprintln("Loki · $why")
+            1
+        }
+    }
+}

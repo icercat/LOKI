@@ -1,0 +1,253 @@
+namespace loki.pet
+
+// The built-in decoder accepts only the final 1536 x 6560 RGBA strip.
+// Raw grids can also be RGB, grayscale or indexed, up to 4096 on either side.
+priv const GRID: str = "請提供 8 欄 8 排的角色圖，舊版可用 4 欄 7 排。"
+priv const UNREADABLE: str = "無法讀取角色圖，請使用未交錯的 PNG 或小型基線 JPEG。"
+priv const TOO_LARGE: str = "切好的角色圖超過 12 MiB，請減少紋理或簡化配色。"
+
+priv struct Raster {
+    w: u64
+    h: u64
+    rgba: Vec<u8>
+}
+
+priv fn png_header(data: [u8]) -> bool {
+    data.len() >= 45 && std.bytes.load_u64_be(data, 0) == 0x89504e470d0a1a0a &&
+        std.bytes.load_u32_be(data, 8) == 13 && std.bytes.eq(data[12..16], "IHDR") &&
+        data[26] == 0 && data[27] == 0 && data[28] == 0
+}
+
+priv fn strip_header(data: [u8], rows: u64) -> bool {
+    png_header(data) && data[24] == 8 && data[25] == 6 &&
+        std.bytes.load_u32_be(data, 16).to_u64() == SHEET_W &&
+        std.bytes.load_u32_be(data, 20).to_u64() == rows * FRAME_H
+}
+
+// Already cut sheets bypass shape detection. Still reject an entirely
+// invisible cell to avoid installing a character that disappears mid-loop.
+priv fn complete_frames(data: [u8], rows: u64, stride: u64) -> bool {
+    if stride < ROW_BYTES || data.len() != stride * rows * FRAME_H { return false }
+    for tile in 0..rows * 4 {
+        let start = (tile / 4) * FRAME_H * stride + (stride - ROW_BYTES) + tile % 4 * FRAME_W * 4
+        let visible = false
+        for y in 0..FRAME_H {
+            let line = start + stride * y
+            for x in 0..FRAME_W {
+                if data[line + 4 * x + 3] > 127 {
+                    visible = true
+                    break
+                }
+            }
+            if visible { break }
+        }
+        if !visible { return false }
+    }
+    true
+}
+
+priv struct PngParts {
+    stream: Vec<u8> = []
+    palette: Vec<u8> = []
+    alpha: Vec<u8> = []
+}
+
+priv fn chunks(png: [u8], color: u8) -> Option<PngParts> {
+    let p = PngParts {}
+    let at: u64 = 8
+    let count: u64 = 0
+    let ended = false
+    while at + 12 <= png.len() {
+        count += 1
+        let size = std.bytes.load_u32_be(png, at).to_u64()
+        let end = at + 8 + size
+        if count > 8192 || end + 4 > png.len() ||
+            std.hash.crc32(png[at + 4..end]) != std.bytes.load_u32_be(png, end) { return .None }
+        let tag = png[at + 4..at + 8]
+        if !p.stream.is_empty() && !std.bytes.eq(tag, "IDAT") { ended = true }
+        if std.bytes.eq(tag, "IHDR") {
+            if at != 8 { return .None }
+        } else if std.bytes.eq(tag, "PLTE") {
+            if !p.palette.is_empty() || !p.stream.is_empty() || size == 0 || size > 768 ||
+                size % 3 != 0 || color == 0 || color == 4 { return .None }
+            p.palette = png[at + 8..end].to_vec()
+        } else if std.bytes.eq(tag, "tRNS") {
+            if !p.alpha.is_empty() || !p.stream.is_empty() ||
+                !((color == 3 && size > 0 && size <= p.palette.len() / 3) ||
+                   (color == 2 && size == 6) || (color == 0 && size == 2)) { return .None }
+            p.alpha = png[at + 8..end].to_vec()
+        } else if std.bytes.eq(tag, "IDAT") {
+            if ended || (color == 3 && p.palette.is_empty()) { return .None }
+            p.stream.push_bytes(png[at + 8..end])
+        } else if std.bytes.eq(tag, "IEND") {
+            if size != 0 || end + 4 != png.len() || p.stream.is_empty() { return .None }
+            return .Some(move p)
+        } else if (tag[0] & 32) == 0 || std.bytes.eq(tag, "acTL") { return .None }
+        at = end + 4
+    }
+    .None
+}
+
+priv fn restore_rows(mut raw: Vec<u8>, stride: u64, step: u64) -> bool {
+    if step == 4 { return unfilter(mut raw, stride) }
+    for row in 0..raw.len() / stride {
+        let line = row * stride
+        let filter = raw[line]
+        if filter > 4 { return false }
+        if filter == 0 { continue }
+        for i in (line + 1)..(line + stride) {
+            let left: u8 = if i > line + step { raw[i - step] } else { 0 }
+            let above: u8 = if row > 0 { raw[i - stride] } else { 0 }
+            let add = match filter {
+                1 => left
+                2 => above
+                3 => ((left.to_u16() + above.to_u16()) / 2).to_u8()
+                _ => paeth(left, above, if row > 0 && i > line + step { raw[i - stride - step] } else { 0 })
+            }
+            raw[i] = raw[i].wrapping_add(add)
+        }
+    }
+    true
+}
+
+priv fn source_png(data: [u8]) -> Option<Raster> {
+    if !png_header(data) { return .None }
+    let w = std.bytes.load_u32_be(data, 16).to_u64()
+    let h = std.bytes.load_u32_be(data, 20).to_u64()
+    if w < 128 || h < 224 || w > 4096 || h > 4096 { return .None }
+    let color = data[25]
+    let depth = data[24].to_u64()
+    let channels: u64 = match color {
+        0 | 3 => 1
+        2 => 3
+        4 => 2
+        6 => 4
+        _ => return .None
+    }
+    if depth != 8 && !(depth == 16 && color != 3) &&
+        !(channels == 1 && (depth == 1 || depth == 2 || depth == 4)) { return .None }
+    let .Some(parts) = chunks(data, color) else { return .None }
+    let step: u64 = if depth == 16 { 2 } else { 1 }
+    let stride = 1 + (w * channels * depth + 7) / 8
+    let size = h * stride
+    let rows: Vec<u8> = []
+    let info = std.compress.deflate.inflate_zlib_consumed_into(parts.stream,
+        std.compress.deflate.Options { max_out: size, size_hint: size }, mut rows) ?? return .None
+    if info.consumed != parts.stream.len() || info.written != size || !restore_rows(mut rows, stride, channels * step) {
+        return .None
+    }
+    let rgba = Vec.filled<u8>(w * h * 4, 0)
+    for y in 0..h {
+        let start = y * stride + 1
+        if color == 6 && depth == 8 {
+            rgba.copy_from_slice(y * w * 4, rows, start, w * 4)
+            continue
+        }
+        for x in 0..w {
+            let i = start + (x * channels * depth) / 8
+            let dst = (y * w + x) * 4
+            let mask: u64 = (1 << depth) - 1
+            let sample = if depth == 16 { std.bytes.load_u16_be(rows, i).to_u64() }
+                else { (rows[i].to_u64() >> (8 - depth - x * depth % 8)) & mask }
+            let alpha: u8 = 255
+            if color == 3 {
+                if sample * 3 + 2 >= parts.palette.len() { return .None }
+                for c in 0..3 { rgba[dst + c] = parts.palette[sample * 3 + c] }
+                if sample < parts.alpha.len() { alpha = parts.alpha[sample] }
+            } else if color == 2 || color == 6 {
+                let clear = parts.alpha.len() == 6
+                for c in 0..3 {
+                    let pos = i + c * step
+                    rgba[dst + c] = rows[pos]
+                    if clear {
+                        let actual = if depth == 16 { std.bytes.load_u16_be(rows, pos) } else { rows[pos].to_u16() }
+                        if std.bytes.load_u16_be(parts.alpha, c * 2) != actual { clear = false }
+                    }
+                }
+                if color == 6 { alpha = rows[i + 3 * step] }
+                if clear { alpha = 0 }
+            } else {
+                for c in 0..3 { rgba[dst + c] = (sample * 255 / mask).to_u8() }
+                if color == 4 { alpha = rows[i + step] }
+                else if parts.alpha.len() == 2 && std.bytes.load_u16_be(parts.alpha, 0).to_u64() == sample { alpha = 0 }
+            }
+            rgba[dst + 3] = alpha
+        }
+    }
+    .Some(Raster { w, h, rgba: move rgba })
+}
+
+priv fn chunk(mut output: std.bytes.Bytes, kind: str, data: [u8]) {
+    output.push_u32_be(data.len().to_u32())
+    let offset = output.len()
+    output.push_str(kind)
+    output.push_bytes(data)
+    let crc = std.hash.crc32(output.view_of()[offset..])
+    output.push_u32_be(crc)
+}
+
+priv fn encode_strip(pixels: [u8], rows: u64) -> Result<Vec<u8>, str> {
+    let height = rows * FRAME_H
+    if (rows != 7 && rows != 16) || pixels.len() != height * ROW_BYTES { return .Err(INVALID_DRAFT) }
+    // PNG Sub filter. Flat areas and adjacent transparent pixels become runs of zeroes.
+    let raw = Vec.filled<u8>(SCAN * height, 0)
+    for y in 0..height {
+        let src = y * ROW_BYTES
+        let out = y * SCAN
+        raw[out] = 1
+        raw.copy_from_slice(out + 1, pixels, src, 4)
+        for x in 4..ROW_BYTES {
+            raw[out + x + 1] = pixels[src + x].wrapping_sub(pixels[src + x - 4])
+        }
+    }
+    let stream = std.compress.deflate.deflate_zlib(raw)
+    if stream.len() + 57 > MAX_PNG { return .Err(TOO_LARGE) }
+    let header = std.bytes.Bytes.new()
+    header.push_u32_be(SHEET_W.to_u32())
+    header.push_u32_be(height.to_u32())
+    header.push_bytes(b"\x08\x06\0\0\0")
+    let png = std.bytes.Bytes.new()
+    png.push_bytes(b"\x89PNG\r\n\x1a\n")
+    chunk(mut png, "IHDR", header)
+    chunk(mut png, "IDAT", stream)
+    chunk(mut png, "IEND", [])
+    .Ok(std.bytes.Bytes.into_vec(move png))
+}
+
+priv fn cut_picture(data: [u8]) -> Result<(Vec<u8>, u64), str> {
+    if strip_header(data, 16) {
+        let .Some(raw) = decode_sheet(data) else { return .Err(UNREADABLE) }
+        if !complete_frames(raw, 16, SCAN) { return .Err(GRID) }
+        return .Ok((data.to_vec(), 16))
+    }
+    let source = if std.bytes.starts_with(data, b"\xff\xd8") && data.len() <= 780000 {
+        let uri = "data:image/jpeg;base64,${std.enc.base64_str(data, .Standard)}"
+        let .Some((rgba, w, h)) = loki.attachments.archive_pixels(uri) else { return .Err(UNREADABLE) }
+        Raster { w, h, rgba: move rgba }
+    } else {
+        let .Some(image) = source_png(data) else { return .Err(UNREADABLE) }
+        move image
+    }
+    if source.w == SHEET_W && source.h == FRAME_H * 7 && transparent(source) {
+        if !complete_frames(source.rgba, 7, ROW_BYTES) { return .Err(GRID) }
+        if strip_header(data, 7) { return .Ok((data.to_vec(), 7)) }
+        return .Ok((encode_strip(source.rgba, 7)?, 7))
+    }
+    cut_grid(move source)
+}
+
+// Keep the real seven-row preview. Only when accepting an old character
+// fill unavailable actions with its idle loop for the fixed 16-row runtime.
+priv fn installable(move preview: Preview) -> Result<Vec<u8>, str> {
+    if preview.info.rows == 16 {
+        if decode_sheet(preview.png).is_none() { return .Err(INVALID_DRAFT) }
+        return .Ok(preview.png)
+    }
+    let .Some(old) = source_png(preview.png) else { return .Err(INVALID_DRAFT) }
+    let row = ROW_BYTES * FRAME_H
+    if old.w != SHEET_W || old.h != 7 * FRAME_H { return .Err(INVALID_DRAFT) }
+    let pixels = Vec.with_capacity<u8>(ROW_BYTES * SHEET_H)
+    pixels.push_bytes(old.rgba)
+    for _ in 7..16 { pixels.push_bytes(old.rgba[0..row]) }
+    encode_strip(pixels, 16)
+}

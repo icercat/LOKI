@@ -1,0 +1,221 @@
+namespace loki.pet
+
+// Bounds are exclusive at right and bottom. A detached accessory belongs to
+// the cell containing its centre, just like the character's main silhouette.
+@derive(Copy)
+priv struct Pose {
+    left: u64 = 4096
+    top: u64 = 4096
+    right: u64 = 0
+    bottom: u64 = 0
+    area: u64 = 0
+}
+
+priv fn transparent(p: Raster) -> bool {
+    let n = p.w * p.h
+    let clear: u64 = 0
+    for i in 0..n {
+        if p.rgba[4 * i + 3] < 128 { clear += 1 }
+        if clear * 10 > n { return true }
+    }
+    false
+}
+
+priv fn edge_color(p: Raster, c: u64) -> u8 {
+    let hist = Vec.filled<u64>(256, 0)
+    for x in 0..p.w {
+        hist[p.rgba[x * 4 + c].to_u64()] += 1
+        hist[p.rgba[((p.h - 1) * p.w + x) * 4 + c].to_u64()] += 1
+    }
+    for y in 0..p.h {
+        hist[p.rgba[y * p.w * 4 + c].to_u64()] += 1
+        hist[p.rgba[((y + 1) * p.w - 1) * 4 + c].to_u64()] += 1
+    }
+    let seen: u64 = 0
+    for i in 0..256 {
+        seen += hist[i]
+        if seen > p.w + p.h { return i.to_u8() }
+    }
+    0
+}
+
+// Preserve real transparency. Otherwise key against the median border,
+// remove reflected tint and keep premultiplied pixels through resizing.
+priv fn prepare_grid(mut p: Raster) {
+    let clear = transparent(p)
+    let back = [edge_color(p, 0), edge_color(p, 1), edge_color(p, 2)]
+    for i in 0..p.w * p.h {
+        let at = i * 4
+        if clear {
+            let a = p.rgba[at + 3].to_u32()
+            for j in at..at + 3 { p.rgba[j] = ((p.rgba[j].to_u32() * a + 127) / 255).to_u8() }
+            continue
+        }
+        let d: i64 = 0
+        for c in 0..3 {
+            let v = p.rgba[at + c].to_i64() - back[c].to_i64()
+            d += v * v
+        }
+        if d <= 416 {
+            for j in at..at + 4 { p.rgba[j] = 0 }
+            continue
+        }
+        if d >= 19671 {
+            p.rgba[at + 3] = 255
+            continue
+        }
+        let a = ((d.to_f32().sqrt() - 20.4) / 0.47).clamp(0.0, 255.0)
+        let strong: f32 = 255.0
+        let weak: f32 = 0.0
+        let has_strong = false
+        let has_weak = false
+        for c in 0..3 {
+            let value = (p.rgba[at + c].to_f32() - (1.0 - a / 255.0) * back[c].to_f32()).clamp(0.0, a)
+            if back[c] > 127 {
+                has_strong = true
+                strong = strong.min(value)
+            } else {
+                has_weak = true
+                weak = weak.max(value)
+            }
+            p.rgba[at + c] = value.round().to_u8()
+        }
+        if has_strong && has_weak && strong > weak {
+            let excess = (strong - weak).round().to_u8()
+            for c in 0..3 {
+                if back[c] > 127 {
+                    let own = p.rgba[at + c]
+                    p.rgba[at + c] = if own > excess { own - excess } else { 0 }
+                }
+            }
+        }
+        p.rgba[at + 3] = a.round().to_u8()
+    }
+}
+
+priv fn visit(mut solid: Vec<u8>, mut todo: Vec<u32>, at: u64) {
+    if solid[at] == 0 { return }
+    solid[at] = 0
+    todo.push(at.to_u32())
+}
+
+priv fn components(p: Raster) -> Vec<Pose> {
+    let n = p.w * p.h
+    let solid = Vec.filled<u8>(n, 0)
+    for i in 0..n { if p.rgba[i * 4 + 3] > 127 { solid[i] = 1 } }
+    let result: Vec<Pose> = []
+    let todo: Vec<u32> = []
+    for first in 0..n {
+        if solid[first] == 0 { continue }
+        visit(mut solid, mut todo, first)
+        let part = Pose {}
+        while !todo.is_empty() {
+            let at = (todo.pop() ?? break).to_u64()
+            let x = at % p.w
+            let y = at / p.w
+            part.left = std.num.min(part.left, x)
+            part.top = std.num.min(part.top, y)
+            part.right = std.num.max(part.right, x + 1)
+            part.bottom = std.num.max(part.bottom, y + 1)
+            part.area += 1
+            if x > 0 { visit(mut solid, mut todo, at - 1) }
+            if x + 1 < p.w { visit(mut solid, mut todo, at + 1) }
+            if y > 0 { visit(mut solid, mut todo, at - p.w) }
+            if y + 1 < p.h { visit(mut solid, mut todo, at + p.w) }
+        }
+        if part.area * 64 * 2000 >= n { result.push(part) }
+    }
+    move result
+}
+
+priv fn poses_for(p: Raster) -> Result<Vec<Pose>, str> {
+    let parts = components(p)
+    let biggest: u64 = 0
+    for part in parts { biggest = std.num.max(biggest, part.area) }
+    let bodies: u64 = 0
+    for part in parts { if part.area * 4 >= biggest { bodies += 1 } }
+    // The nearer of 64 and 28 poses selects the grid for error reporting.
+    let columns: u64 = if bodies > 46 { 8 } else { 4 }
+    let rows: u64 = if columns == 8 { 8 } else { 7 }
+    if p.w < columns * 32 || p.h < rows * 32 { return .Err("圖片太小，每格至少需要 32 × 32 像素。") }
+    let cells = Vec.filled<Pose>(columns * rows, Pose {})
+    for part in parts {
+        if part.area * columns * rows * 2000 < p.w * p.h { continue }
+        let column = (part.left + part.right) * columns / (2 * p.w)
+        let row = (part.top + part.bottom) * rows / (2 * p.h)
+        let index = row * columns + column
+        let cell = cells[index]
+        if part.area * 4 >= biggest {
+            if cell.area != 0 { return .Err("第 ${row + 1} 排第 ${column + 1} 格有多個角色。$GRID") }
+            cell.area = part.area
+        }
+        cell.left = std.num.min(cell.left, part.left)
+        cell.top = std.num.min(cell.top, part.top)
+        cell.right = std.num.max(cell.right, part.right)
+        cell.bottom = std.num.max(cell.bottom, part.bottom)
+        cells[index] = cell
+    }
+    for i in 0..cells.len() {
+        let cell = cells[i]
+        let row = i / columns + 1
+        let column = i % columns + 1
+        if cell.area == 0 { return .Err("第 $row 排第 $column 格沒有角色。$GRID") }
+        if cell.right - cell.left > p.w / columns * 3 / 2 || cell.bottom - cell.top > p.h / rows * 3 / 2 {
+            return .Err("第 $row 排第 $column 格和旁邊連在一起，請增加角色間距。")
+        }
+    }
+    .Ok(move cells)
+}
+
+priv fn feet(p: Raster, cell: Pose) -> f32 {
+    let bottom = cell.bottom
+    let from = bottom - std.num.max(1, (bottom - cell.top) / 10)
+    let left = cell.right
+    let right = cell.left
+    for y in from..bottom {
+        for x in cell.left..cell.right {
+            if p.rgba[(y * p.w + x) * 4 + 3] <= 127 { continue }
+            left = std.num.min(left, x)
+            right = std.num.max(right, x + 1)
+        }
+    }
+    if left < right { (left + right).to_f32() / 2.0 }
+    else { (cell.left + cell.right).to_f32() / 2.0 }
+}
+
+priv fn cut_grid(move p: Raster) -> Result<(Vec<u8>, u64), str> {
+    if p.w < 128 || p.h < 224 || p.w > 4096 || p.h > 4096 || p.rgba.len() != p.w * p.h * 4 {
+        return .Err(GRID)
+    }
+    prepare_grid(mut p)
+    let cells = poses_for(p)?
+    let rows = cells.len() / 4
+    let floor = Vec.filled<u64>(rows, 0)
+    let anchor: Vec<f32> = []
+    for i in 0..cells.len() {
+        let base = std.num.max(floor[i / 4], cells[i].bottom)
+        floor[i / 4] = base
+        anchor.push(feet(p, cells[i]))
+    }
+    let reach: f32 = 1.0
+    let rise: f32 = 1.0
+    for i in 0..cells.len() {
+        reach = reach.max(anchor[i] - cells[i].left.to_f32()).max(cells[i].right.to_f32() - anchor[i])
+        rise = rise.max((floor[i / 4] - cells[i].top).to_f32())
+    }
+    let scale = (184.0f32 / reach).min(390.0 / rise)
+    let output = Vec.filled<u8>(rows * FRAME_H * ROW_BYTES, 0)
+    let brush = outline_brush()
+    for i in 0..cells.len() {
+        let cell = cells[i]
+        let left = (192.0f32 - (anchor[i] - cell.left.to_f32()) * scale).round().to_u64()
+        let lift = (floor[i / 4] - cell.bottom).to_f32() * scale
+        let scaled = resized(p, cell, scale)
+        let top = (398.0f32 - lift - scaled.h.to_f32()).round().to_u64()
+        if left < 5 || top < 5 || left + scaled.w + 5 > FRAME_W || top + scaled.h + 5 > FRAME_H {
+            return .Err(GRID)
+        }
+        stamp(mut output, i, scaled, left, top, brush)
+    }
+    .Ok((encode_strip(output, rows)?, rows))
+}
