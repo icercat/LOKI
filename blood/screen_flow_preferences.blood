@@ -1,0 +1,55 @@
+namespace loki.screen_flow
+
+// Settings never restore consent or a target. The GUI owns the local file
+// and can persist this JSON alongside its other device preferences.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Settings {
+    every_minutes: u64 = 5
+    threshold: u64 = 4
+    game_cooldown: u64 = 20
+    game_title: str = ""
+    rules: loki.screen_feedback.Preferences = loki.screen_feedback.Preferences.new()
+}
+
+priv fn Settings.valid(p: Settings) -> bool {
+    p.every_minutes >= 1 && p.every_minutes <= 120 && p.threshold <= 10 &&
+        p.game_cooldown >= 10 && p.game_cooldown <= 120 && p.rules.valid() &&
+        match p.game_title {
+            "" | "hsr" | "genshin" | "mc" | "apex" | "d2" => true
+            _ => false
+        }
+}
+
+pub fn Flow.configure(mut s: Flow, every_minutes: u64, threshold: u64, game_cooldown: u64)
+    -> Result<(), str> {
+    if !(Settings { every_minutes, threshold, game_cooldown }).valid() {
+        return .Err("間隔需為 1 至 120 分鐘，門檻 0 至 10 分，遊戲冷卻 10 至 120 秒")
+    }
+    if s.mode == .Desktop && !s.once && s.desktop_at is .Some(last) {
+        s.due = last.saturating_add(every_minutes * 60_000)
+    }
+    s.settings.every_minutes = every_minutes
+    s.settings.threshold = threshold
+    s.settings.game_cooldown = game_cooldown
+    .Ok(())
+}
+
+pub fn Flow.options(s: Flow) -> (u64, u64, u64) {
+    (s.settings.every_minutes, s.settings.threshold, s.settings.game_cooldown)
+}
+
+pub fn Flow.load(mut s: Flow, json: str, now_ms: u64) -> Result<(), str> {
+    if json.len() > 131072 { return .Err("本機畫面觀察偏好過大") }
+    let prefs = std.json.decode<Settings>(json) ?? return .Err("無法讀取本機畫面觀察偏好")
+    if !prefs.valid() { return .Err("本機畫面觀察偏好無效") }
+    prefs.rules.prune(now_ms)
+    clear_flow(mut s)
+    s.settings = prefs
+    .Ok(())
+}
+
+pub fn Flow.save(mut s: Flow, now_ms: u64) -> str {
+    s.settings.rules.prune(now_ms)
+    std.json.encode(s.settings)
+}

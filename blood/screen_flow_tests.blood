@@ -1,0 +1,235 @@
+namespace loki.screen_flow
+
+// Synthetic baseline JPEG, one grey 8x8 MCU with zero DC and EOB.
+priv const PIXEL: str = "/9j/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAALCAAIAAgBAREA/8QAJgABAAAAAAAAAAAAAAAAAAAAABABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAAPwA//9k="
+priv const ANSWER: str = r#"{"receipt":{"jpeg_bytes":137,"picture_id":"9c2cd5b056a60ad9"},"decision":"answered","score":8,"threshold":4,"remark":" <think>秘密</think> 這隻  狐狸\n好可愛！ "}"#
+
+priv service Fixture {
+    fn blur()
+    fn reads() -> u64
+}
+
+priv fn release_fake(move n: std.sync.Shared<std.sync.Mutex<u64>>) {
+    std.sync.Shared.release_mutex(move n)
+}
+
+priv layer Memory: lokicapture.Device, Fixture {
+    let count: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    defer release_fake(count)
+
+    fn blur() {
+        std.sync.Shared.with_mutex<u64, ()>(count, |mut n: u64| { n += 1000 })
+    }
+    fn reads() -> u64 {
+        std.sync.Shared.with_mutex<u64, u64>(count, |mut n: u64| { n % 1000 })
+    }
+    fn scroll() -> bool { false }
+    fn foreground(mut window: u64, mut pid: u32, mut thread: u32) -> bool {
+        window = 123
+        pid = 456
+        thread = 789
+        std.sync.Shared.with_mutex<u64, bool>(count, |mut n: u64| { n < 1000 })
+    }
+    fn read(game: bool, window: u64, pid: u32, thread: u32, mut pixels: [u8], mut width: u32, mut height: u32) -> bool {
+        std.sync.Shared.with_mutex<u64, ()>(count, |mut n: u64| { n += 1 })
+        if game && (window != 123 || pid != 456 || thread != 789) { return false }
+        width = 64
+        height = 36
+        for i in 0..64 * 36 * 3 { pixels[i] = if i < 3456 { 16 } else { 127 } }
+        true
+    }
+    fn jpeg(pixels: [u8], width: u32, height: u32, quality: u32, mut output: [u8]) -> u32 {
+        if width != 64 || (height != 36 && height != 108) { return 0 }
+        let fixture = std.enc.base64_decode_vec(PIXEL, .Standard) ?? return 0
+        for i in 0..fixture.len() { output[i] = fixture[i] }
+        fixture.len().to_u32()
+    }
+}
+
+test "manual consent yields one picture only, no host identity, settings, storage or automatic archiving" {
+    provide { Memory, std.sys.Random.Fixed } {
+        let flow = Flow.new()
+        flow.bind("host", "synthetic-pair")
+        assert !flow.active() && flow.poll(1).is_none() && Fixture.reads() == 0
+        assert flow.control("manual", 2).is_ok()
+        let assert .Some(value) = flow.poll(2)
+        assert value == "{\"picture\":\"$PIXEL\"}"
+        assert flow.poll(3).is_none() && Fixture.reads() == 1
+        flow.receive(r#"{"remark":"這裡有一隻狐狸。","decision":"answered"}"#, 10)
+        assert flow.summary().contains("這裡有一隻狐狸。")
+        assert !flow.active() && !flow.reviewing() && flow.said().is_none()
+        assert flow.poll(500000).is_none() && Fixture.reads() == 1
+        let saved = flow.save(500000)
+        assert !saved.contains("synthetic") && !saved.contains("狐狸") && !saved.contains(PIXEL)
+    }
+}
+
+test "automatic values use local marker, enforce client score and avoid inference on unchanged frames" {
+    provide { Memory, std.sys.Random.Fixed } {
+        let s = Flow.new()
+        assert s.configure(1, 9, 20).is_ok()
+        assert s.control("start", 100).is_ok()
+        let assert .Some(value) = s.poll(100)
+        let assert .Ok(req) = try std.json.decode<Look>(value)
+        assert req.threshold == .Some(9) && req.service == .Some("blood:local")
+        assert req.picture == PIXEL && !value.contains("model")
+        s.receive(ANSWER, 200)
+        assert s.summary().contains("8/10") && s.summary().contains("未達")
+        assert !s.reviewing() && s.said().is_none()
+        assert s.poll(60199).is_none() && Fixture.reads() == 1
+        assert s.poll(60200).is_none() && Fixture.reads() == 2
+        assert s.summary().contains("變化")
+        assert s.control("stop", 60300).is_ok()
+        assert s.poll(999999).is_none() && Fixture.reads() == 2
+    }
+}
+
+test "one clean remark is released only after the full review window" {
+    provide { Memory, std.sys.Random.Fixed } {
+        let s = Flow.new()
+        assert s.control("start", 0).is_ok() && s.poll(0).is_some()
+        s.receive(ANSWER, 100)
+        assert s.summary().contains("這隻 狐狸 好可愛！") && !s.summary().contains("秘密")
+        assert s.reviewing() && s.said().is_none()
+        assert s.poll(60099).is_none() && s.said().is_none()
+        assert s.poll(60100).is_none() && s.said() == .Some("這隻 狐狸 好可愛！")
+        assert s.said().is_none() && !s.reviewing()
+        assert s.control("wrong", 60101).is_err()
+    }
+}
+
+test "less and wrong stay on the paired device and never save an image, a credential or a caption" {
+    for action in ["less", "wrong"] {
+        provide { Memory, std.sys.Random.Fixed } {
+            let s = Flow.new()
+            s.bind("host-A", "synthetic-device")
+            assert s.control("start", 1).is_ok() && s.poll(1).is_some()
+            s.receive(ANSWER, 100)
+            assert s.control(action, 101).is_ok()
+            assert s.control(action, 102).is_err() && s.said().is_none()
+            let saved = s.save(103)
+            assert !saved.contains("host-A") && !saved.contains("synthetic-device")
+            assert !saved.contains(PIXEL) && !saved.contains("狐狸") && !saved.contains("window")
+            let fresh = Flow.new()
+            assert fresh.load(saved, 104).is_ok() && !fresh.active()
+            fresh.bind("host-A", "synthetic-device")
+            assert fresh.control("start", 105).is_ok() && fresh.poll(105).is_some()
+            fresh.receive(ANSWER, 106)
+            assert !fresh.reviewing() && fresh.summary().contains("偏好")
+            fresh.bind("host-B", "synthetic-device")
+            assert fresh.control("start", 107).is_ok() && fresh.poll(107).is_some()
+            fresh.receive(ANSWER, 108)
+            assert fresh.reviewing()
+        }
+    }
+}
+
+test "pause and host change revoke consent and a cancelled callback cannot claim a new ticket" {
+    provide { Memory, std.sys.Random.Fixed } {
+        let s = Flow.new()
+        s.bind("server", "")
+        assert s.control("start", 0).is_err()
+        s.bind("", "")
+        assert s.control("start", 10).is_ok() && s.poll(10).is_some()
+        assert s.control("pause", 11).is_ok()
+        assert !s.active() && s.control("manual", 12).is_err()
+        assert s.poll(13).is_none()
+        assert s.control("resume", 14).is_ok() && s.poll(15).is_none()
+        assert s.control("manual", 16).is_ok() && s.poll(16).is_none()
+        s.receive(ANSWER, 17)
+        assert !s.summary().contains("狐狸") && !s.reviewing()
+        assert s.poll(18).is_some() && Fixture.reads() == 2
+        s.bind("synthetic", "pair")
+        s.receive(ANSWER, 19)
+        assert !s.active() && !s.summary().contains("狐狸") && s.said().is_none()
+        assert s.control("start", 20).is_ok() && s.poll(20).is_some()
+        s.receive(ANSWER, 21)
+        assert s.reviewing() && s.control("pause", 22).is_ok()
+        assert s.poll(100000).is_none() && s.said().is_none() && !s.reviewing()
+    }
+}
+
+test "game waits four seconds, produces a strip only and drops on foreground loss even after send" {
+    provide { Memory, std.sys.Random.Fixed } {
+        let s = Flow.new()
+        assert s.control("game", 100).is_ok()
+        assert s.poll(4099).is_none() && Fixture.reads() == 0
+        for i in 0..6 { assert s.poll(4100 + i * 217).is_none() }
+        let assert .Some(value) = s.poll(4100 + 6 * 217)
+        let assert .Ok(req) = try std.json.decode<Look>(value)
+        assert req.game == .Some(true) && req.service == .Some("blood:local")
+        assert Fixture.reads() == 7
+        Fixture.blur()
+        s.receive(ANSWER, 5600)
+        assert !s.active() && !s.reviewing() && s.said().is_none()
+        assert s.poll(80000).is_none() && Fixture.reads() == 7
+        assert s.control("game", 81000).is_ok()
+        assert s.poll(85000).is_none() && !s.active() && Fixture.reads() == 7
+    }
+}
+
+test "late, wrongly identified, markup-only and malformed reports are not remarks" {
+    provide { Memory, std.sys.Random.Fixed } {
+        let s = Flow.new()
+        for value in [
+            "oops", "{}", ANSWER.replace("9c2cd5b056a60ad9", "bad-id"),
+            ANSWER.replace("137", "138"), r#"{"score":11,"remark":"狐狸"}"#,
+            r#"{"score":8,"remark":"<think>狐狸"}"#, r#"{"score":8,"remark":"https://invalid.example"}"#
+        ] {
+            assert s.control("start", 10).is_ok() && s.poll(10).is_some()
+            s.receive(value, 11)
+            assert !s.summary().contains("狐狸") && !s.reviewing() && s.said().is_none()
+        }
+        assert s.control("start", 100).is_ok() && s.poll(100).is_some()
+        s.receive(ANSWER, 30101)
+        assert s.summary().contains("太晚") && !s.reviewing()
+        assert s.control("start", 40000).is_ok() && s.poll(40000).is_some()
+        s.failed("synthetic-secret")
+        assert !s.summary().contains("synthetic-secret") && s.active()
+    }
+}
+
+test "watch settings validate atomically and never restore opt-in or a pending screen" {
+    let s = Flow.new()
+    assert s.configure(2, 7, 15).is_ok()
+    let saved = s.save(1)
+    for bad in [r#"{"threshold":11}"#, r#"{"game_title":"untrusted"}"#,
+        r#"{"enabled":true}"#, r#"{"rules":{"entries":[{}]}}"#] {
+        assert s.load(bad, 1).is_err() && s.save(1) == saved
+    }
+    assert s.configure(0, 7, 15).is_err() && s.configure(1, 9, 121).is_err()
+    assert s.control("start", 2).is_ok()
+    assert s.load(saved, 2).is_ok() && !s.active()
+    let (interval, threshold, rest) = s.options()
+    assert interval == 2 && threshold == 7 && rest == 15
+}
+
+test "changing interval updates the live desktop deadline, and a bad receipt never counts as seen" {
+    provide { Memory, std.sys.Random.Fixed } {
+        let s = Flow.new()
+        assert s.control("start", 1).is_ok() && s.poll(1).is_some() && s.waiting()
+        s.receive(ANSWER.replace("137", "138"), 100)
+        assert !s.waiting() && !s.reviewing()
+        assert s.configure(1, 7, 60).is_ok()
+        assert s.poll(60099).is_none() && Fixture.reads() == 1
+        assert s.poll(60100).is_some() && Fixture.reads() == 2
+        assert s.control("stop", 60101).is_ok()
+        assert s.waiting() && !s.active()
+        s.failed("cancelled")
+        assert !s.waiting() && !s.active()
+    }
+}
+
+test "privacy pause during a partial game strip erases all samples, no automatic resume" {
+    provide { Memory } {
+        let s = Flow.new()
+        assert s.control("game", 1).is_ok()
+        assert s.poll(4001).is_none() && s.poll(4218).is_none()
+        assert Fixture.reads() == 2
+        assert s.control("pause", 4220).is_ok() && !s.active()
+        assert s.poll(4400).is_none() && s.control("resume", 4500).is_ok()
+        assert s.poll(65000).is_none() && Fixture.reads() == 2
+        assert s.control("game", 65001).is_ok()
+        assert s.poll(73000).is_none() && !s.active() && Fixture.reads() == 2
+    }
+}

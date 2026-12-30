@@ -1,0 +1,440 @@
+namespace loki.screen_flow
+
+// All times are Unix milliseconds. Only poll can request pixels and it
+// returns a settings.form value, never a transport or a network request.
+priv const REVIEW_MS: u64 = 60_000
+priv const HOST_MS: u64 = 140_000
+priv const CHOOSE_MS: u64 = 4_000
+priv const IDLE: str = "畫面觀察已關閉"
+priv const PAUSED: str = "隱私暫停中，已清除待處理畫面"
+
+@derive(Copy, std.Eq)
+priv enum Mode { Off, Desktop, Choosing, Game }
+
+@derive(std.Json)
+priv struct Look {
+    picture: str
+    @std.Json(omit_empty)
+    service: Option<str> = .None
+    @std.Json(omit_empty)
+    threshold: Option<u64> = .None
+    @std.Json(omit_empty)
+    game: Option<bool> = .None
+}
+
+@derive(std.Json)
+priv struct Receipt {
+    picture_id: Option<str> = .None
+    jpeg_bytes: Option<u64> = .None
+}
+
+@derive(std.Json)
+priv struct Evidence {
+    receipt: Option<Receipt> = .None
+}
+
+priv struct Pending {
+    ticket: loki.screen_feedback.Frame
+    revision: u64
+    at: u64
+    manual: bool
+    bytes: u64
+    picture_id: str
+}
+
+priv struct Review {
+    id: str
+    at: u64
+    revision: u64
+    text: str
+}
+
+pub struct Flow {
+    priv screen: loki.winscreen.Screen
+    priv session: loki.screen_feedback.Session
+    priv owner: loki.screen_feedback.Owner
+    priv bound: bool = true
+    priv settings: Settings = Settings {}
+    priv mode: Mode = .Off
+    priv once: bool = false
+    priv due: u64 = 0
+    priv desktop_at: Option<u64> = .None
+    priv pending: Option<Pending> = .None
+    priv draining: bool = false
+    priv review: Option<Review> = .None
+    priv approved: Option<str> = .None
+    priv message: str = IDLE
+}
+
+pub fn Flow.new() -> Flow {
+    Flow {
+        screen: loki.winscreen.Screen.new()
+        session: loki.screen_feedback.Session.new()
+        owner: loki.screen_feedback.Owner.embedded()
+    }
+}
+
+pub fn Flow.active(s: Flow) -> bool {
+    !s.screen.paused() && (s.mode != .Off || s.once || s.pending.is_some())
+}
+
+pub fn Flow.summary(s: Flow) -> str {
+    if s.draining && s.active() { return "正在等上一個已取消的看圖請求結束" }
+    s.message.clone()
+}
+
+pub fn Flow.waiting(s: Flow) -> bool { s.pending.is_some() || s.draining }
+
+pub fn Flow.reviewing(s: Flow) -> bool { s.review.is_some() }
+
+/// Single-flight transport. An already sent request still needs exactly one
+/// receive or failed on cancellation. Its late callback cannot consume the
+/// ticket of the next observation, even when both images are identical.
+priv fn clear_flow(mut s: Flow) {
+    if s.pending.is_some() { s.draining = true }
+    s.pending = .None
+    s.review = .None
+    s.approved = .None
+    s.session.reset()
+    s.once = false
+    s.mode = .Off
+    s.due = 0
+    s.desktop_at = .None
+    s.screen.set_enabled(false)
+    s.screen.cancel()
+    s.message = if s.screen.paused() { PAUSED } else { IDLE }
+}
+
+pub fn Flow.bind(mut s: Flow, host: str, pairing: str) {
+    let owner: Option<loki.screen_feedback.Owner> = if host.is_empty() && pairing.is_empty() {
+        .Some(loki.screen_feedback.Owner.embedded())
+    } else {
+        loki.screen_feedback.Owner.paired(host, pairing)
+    }
+    let .Some(next) = owner else {
+        clear_flow(mut s)
+        s.bound = false
+        s.message = "請確認主機與配對資料後再啟用畫面觀察"
+        return
+    }
+    if s.bound && s.owner == next { return }
+    clear_flow(mut s)
+    s.owner = next
+    s.bound = true
+}
+
+priv fn Flow.rate(mut s: Flow, action: str, now: u64) -> Result<(), str> {
+    let .Some(r) = std.mem.replace(mut s.review, .None) else { return .Err("目前沒有可回饋的搭話") }
+    // Even if no visual signature could be extracted, never archive a
+    // rejected line. Keep the review ID and all rules entirely local.
+    let outcome = s.session.rate(mut s.settings.rules, r.id, action, now)
+    if outcome is .Err(problem) {
+        s.message = problem.clone()
+        return .Err(move problem)
+    }
+    s.message = if action == "less" { "七天內會少聊這個話題" } else { "一天內不再評論這個畫面" }
+    .Ok(())
+}
+
+pub fn Flow.control(mut s: Flow, action: str, now_ms: u64) -> Result<(), str> {
+    match action {
+        "pause" | "resume" => {
+            let pause = action == "pause"
+            if pause != s.screen.paused() {
+                s.screen.set_paused(pause)
+                clear_flow(mut s)
+            }
+            return .Ok(())
+        }
+        "stop" => {
+            clear_flow(mut s)
+            return .Ok(())
+        }
+        _ => ()
+    }
+    if s.screen.paused() { return .Err(PAUSED) }
+    if !s.bound { return .Err("請先完成主機配對") }
+    match action {
+        "less" | "wrong" => return s.rate(action, now_ms)
+        "manual" => {
+            if s.once || s.pending.is_some() || s.review.is_some() { return .Err("請等目前的觀察或回饋結束") }
+            if s.mode == .Choosing { return .Err("請先切回遊戲視窗") }
+            if s.mode == .Off { s.screen.select_desktop() }
+            s.screen.set_enabled(true)
+            s.once = true
+            s.due = now_ms
+            s.message = "已要求單次查看畫面"
+        }
+        "start" | "game" => {
+            clear_flow(mut s)
+            s.screen.set_enabled(true)
+            if action == "game" {
+                s.mode = .Choosing
+                s.due = now_ms.saturating_add(CHOOSE_MS)
+                s.message = "請在 4 秒內切回要觀察的遊戲視窗"
+            } else {
+                s.screen.select_desktop()
+                s.mode = .Desktop
+                s.due = now_ms
+                s.message = "已啟用桌面觀察，每 ${s.settings.every_minutes} 分鐘查看一次"
+            }
+        }
+        _ => return .Err("不支援這個畫面觀察操作")
+    }
+    .Ok(())
+}
+
+priv fn Flow.schedule(mut s: Flow, now: u64, decision: str) {
+    let delay = if s.mode == .Game {
+        match decision {
+            "failed" | "deferred" => 30_000
+            "answered" => s.settings.game_cooldown * 1000
+            _ => 3_000
+        }
+    } else { s.settings.every_minutes * 60_000 }
+    if s.mode == .Desktop { s.desktop_at = .Some(now) }
+    s.due = now.saturating_add(delay)
+    if s.mode == .Off { s.screen.set_enabled(false) }
+}
+
+priv fn Flow.interrupt(mut s: Flow, message: str) {
+    clear_flow(mut s)
+    s.message = message.clone()
+}
+
+priv fn Flow.advance(mut s: Flow, now: u64) needs { lokicapture.Device } {
+    if s.mode == .Game && !s.screen.current(s.screen.revision()) {
+        s.interrupt("遊戲已失焦，已停止觀察。請重新選定遊戲。")
+        return
+    }
+    if s.pending is .Some(p) {
+        if now < p.at || now - p.at >= HOST_MS {
+            s.interrupt("等待看圖回覆逾時，已停止觀察")
+        }
+        return
+    }
+    if s.review is .Some(r) {
+        if now < r.at || !s.screen.current(r.revision) {
+            s.interrupt("畫面來源已變更，已捨棄這則搭話")
+            return
+        }
+        if now - r.at >= REVIEW_MS {
+            if s.session.expire(r.id, now) { s.approved = .Some(r.text.clone()) }
+            s.review = .None
+            s.message = "已結束這則搭話的回饋時間"
+        }
+    }
+}
+
+priv fn Flow.request(mut s: Flow, move picture: str, now: u64) -> Option<str> needs { lokicapture.Device } {
+    let manual = s.once
+    s.once = false
+    let game = s.mode == .Game
+    let revision = s.screen.revision()
+    if !s.screen.current(revision) {
+        s.interrupt("畫面來源已變更，未送出圖片")
+        return .None
+    }
+    let scope: Option<str> = if game { Option.Some(s.settings.game_title.clone()) } else { .None }
+    s.session.bind(s.owner, scope, revision)
+    let bytes = std.enc.base64_decode_vec_with(picture, .Standard, .Strict) ?? {
+        s.interrupt("畫面格式錯誤，未送出圖片")
+        return .None
+    }
+    defer { bytes.zeroize() }
+    let .Some(ticket) = s.session.begin(bytes, manual, now) else {
+        s.message = "畫面沒有明顯變化，已略過這次看圖"
+        s.schedule(now, "unchanged")
+        return .None
+    }
+    let digest = std.enc.hex_32(std.crypto.sha256(bytes))
+    s.pending = .Some(Pending {
+        ticket, revision, at: now, manual, bytes: bytes.len(), picture_id: digest[0..16].clone()
+    })
+    s.message = if manual { "正在查看畫面…" } else { "正在評估是否搭話…" }
+    let value = Look { picture }
+    if game { value.game = .Some(true) }
+    if !manual {
+        value.service = .Some("blood:local")
+        value.threshold = .Some(s.settings.threshold)
+    }
+    .Some(std.json.encode(value))
+}
+
+/// Invoke once per desktop tick, even while a model response is outstanding.
+/// No sleep, background work, network calls, or persistence happens here.
+pub fn Flow.poll(mut s: Flow, now_ms: u64) -> Option<str> needs { lokicapture.Device } {
+    if !s.active() || !s.bound { return .None }
+    s.advance(now_ms)
+    if !s.active() || s.pending.is_some() || s.review.is_some() || s.draining || now_ms < s.due {
+        return .None
+    }
+    if s.mode == .Choosing {
+        if now_ms - s.due > 1000 {
+            s.interrupt("已錯過遊戲選取時間，請重新選定")
+            return .None
+        }
+        if s.screen.select_game() is .Err(why) {
+            s.interrupt(why)
+            return .None
+        }
+        s.mode = .Game
+        s.message = "已鎖定前景遊戲，正在擷取連續畫面"
+    }
+    if s.mode == .Game {
+        match s.screen.game_step(now_ms) {
+            .Ok(.Some(picture)) => s.request(move picture, now_ms)
+            .Ok(.None) => .None
+            .Err(why) => {
+                s.interrupt(why)
+                .None
+            }
+        }
+    } else {
+        match s.screen.screenshot() {
+            .Ok(picture) => s.request(move picture, now_ms)
+            .Err(why) => {
+                s.once = false
+                s.message = why
+                s.schedule(now_ms, "failed")
+                .None
+            }
+        }
+    }
+}
+
+// A delayed receipt may correspond to a previous host or image. Legacy
+// replies omit evidence. When provided, check both v1 receipt fields.
+priv fn matches(p: Pending, value: str) -> bool {
+    let evidence = std.json.decode<Evidence>(value) ?? return false
+    let .Some(r) = evidence.receipt else { return true }
+    if r.picture_id is .Some(id) && id != p.picture_id { return false }
+    if r.jpeg_bytes is .Some(n) && n != p.bytes { return false }
+    true
+}
+
+priv fn clean(text: str, manual: bool) -> Option<str> {
+    let lower = std.text.ascii_lower_str(text)
+    let start: u64 = 0
+    for tag in ["think", "thinking", "analysis"] {
+        let end = "</$tag>"
+        if (try lower.rfind(end)) is .Ok(at) { start = std.num.max(start, at + end.len()) }
+    }
+    let rest = text[start..]
+    if rest.contains("<") || rest.contains(">") || rest.contains("```") { return .None }
+    if !manual && (rest.contains("://") || rest.contains("{") || rest.contains("}")) { return .None }
+    let line = ""
+    let limit: u64 = if manual { 4096 } else { 600 }
+    let space = false
+    let count: u64 = 0
+    for (i, c) in rest.char_indices() {
+        if std.text.is_whitespace(c) {
+            space = !line.is_empty()
+            continue
+        }
+        if c < 32 || (c >= 127 && c <= 159) || (c >= 0x202a && c <= 0x202e) ||
+            (c >= 0x2066 && c <= 0x2069) { return .None }
+        if space {
+            line.push(" ")
+            space = false
+        }
+        count += 1
+        if count > limit { return .None }
+        let end = i + 1
+        while end < rest.len() && !rest.is_char_boundary(end) { end += 1 }
+        line.push(rest[i..end])
+    }
+    if line.is_empty() { return .None }
+    .Some(move line)
+}
+
+priv fn why(decision: str, filtered: Option<str>) -> str {
+    if filtered.is_some() { return "依照你的搭話偏好，這次先不說" }
+    match decision {
+        "below_threshold" => "未達搭話門檻"
+        "unchanged" => "畫面沒有明顯變化"
+        "duplicate" => "最近已聊過相同內容"
+        "quoted_text" => "沒有足夠畫面依據"
+        "unfocused" => "遊戲不在前景"
+        "unconfirmed" => "畫面事件尚未確認"
+        "no_event" => "沒有明顯事件"
+        "empty" | "thinking_only" => "沒有可顯示的短評"
+        "late" => "回覆太晚，已略過"
+        "changed" | "disabled" => "觀察設定或畫面來源已變更"
+        "deferred" => "主機忙碌，稍後再查看"
+        "failed" => "本次看圖失敗"
+        _ => "看圖回覆格式不符"
+    }
+}
+
+priv fn score_text(report: loki.screen_feedback.Report) -> str {
+    let .Some(score) = report.score else { return "" }
+    if score > 10 || (report.threshold ?? 0) > 10 { return "" }
+    if report.threshold is .Some(limit) { return "評分 $score/10，門檻 $limit 分。 " }
+    "評分 $score/10。 "
+}
+
+/// Pass only the returned settings.form value. Manual answers are displayed
+/// immediately but never enter the automatic remark archive.
+pub fn Flow.receive(mut s: Flow, value: str, now_ms: u64) needs { lokicapture.Device, std.sys.Random } {
+    if s.draining {
+        s.draining = false
+        return
+    }
+    let .Some(p) = std.mem.replace(mut s.pending, .None) else { return }
+    if !s.bound || !s.screen.current(p.revision) {
+        s.interrupt("畫面來源已變更，已捨棄過期回覆")
+        return
+    }
+    if now_ms < p.at || now_ms - p.at >= HOST_MS {
+        s.message = "看圖回覆已過期"
+        s.schedule(now_ms, "failed")
+        return
+    }
+    if value.len() > 65_536 || !matches(p, value) {
+        s.message = "無法確認看圖回覆與本次畫面相符，已捨棄回覆"
+        s.schedule(now_ms, "failed")
+        return
+    }
+    let report = std.json.decode<loki.screen_feedback.Report>(value) ?? loki.screen_feedback.Report { decision: "invalid_format" }
+    if !p.manual {
+        report.threshold = .Some(std.num.max(s.settings.threshold, report.threshold ?? 0))
+        if report.score.is_none() && (report.decision == "answered" || report.decision == "legacy") {
+            report.decision = "invalid_format"
+        }
+    }
+    if report.remark is .Some(raw) { report.remark = clean(raw, p.manual) }
+    let prefix = score_text(report)
+    let verdict = s.session.filter(s.settings.rules, move p.ticket, report, now_ms)
+    s.schedule(now_ms, verdict.decision)
+    if verdict.remark is .Some(line) {
+        s.message = "$prefix$line"
+        if verdict.feedback_id is .Some(id) {
+            s.review = .Some(Review { id, at: now_ms, revision: p.revision, text: line })
+        }
+    } else {
+        s.message = "$prefix${why(verdict.decision, verdict.filtered)}"
+    }
+}
+
+/// A terminal transport error also acknowledges a cancelled request. Avoid
+/// reflecting raw service diagnostics, paths or credentials into the UI.
+pub fn Flow.failed(mut s: Flow, reason: str) {
+    if s.draining {
+        s.draining = false
+        return
+    }
+    let .Some(p) = std.mem.replace(mut s.pending, .None) else { return }
+    s.message = match reason {
+        "busy" => "主機忙碌，稍後再查看"
+        "timeout" => "等待看圖回覆逾時"
+        "forbidden" => "主機未允許這次看圖"
+        _ => "無法完成看圖，請確認連線和看圖模型"
+    }
+    s.schedule(p.at, "failed")
+}
+
+/// Only a reviewed, unflagged automatic remark can be consumed, once.
+pub fn Flow.said(mut s: Flow) -> Option<str> {
+    std.mem.replace(mut s.approved, .None)
+}
