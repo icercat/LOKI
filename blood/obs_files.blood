@@ -158,7 +158,9 @@ priv fn owned_file(file: str, name: str) -> bool needs { std.sys.Fs } {
         }
         "viewer.json" => {
             let data = std.json.decode<Overlay>(text) ?? return false
-            data.width > 0 && data.height > 0 && data.pose.row < 16 && std.json.encode(data) == text
+            data.width > 0 && data.height > 0 && data.pose.row < 16 &&
+                (data.caption.is_none() || data.caption == .Some(fixed_label(data.pose.row))) &&
+                std.json.encode(data) == text
         }
         "avatar.json" => {
             let state = std.json.decode<Snapshot>(text) ?? return false

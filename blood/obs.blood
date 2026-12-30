@@ -96,6 +96,7 @@ pub struct Bridge {
 
 pub fn Bridge.new() -> Bridge { Bridge {} }
 pub fn Bridge.enabled(b: Bridge) -> bool { !b.folder.is_empty() }
+pub fn Bridge.viewer_enabled(b: Bridge) -> bool { b.enabled() && b.viewer.is_some() }
 pub fn Bridge.problem(b: Bridge) -> str { b.problem.clone() }
 pub fn Bridge.path(b: Bridge) -> Option<str> {
     if !b.enabled() { return .None }
@@ -173,7 +174,10 @@ priv fn same_folder(b: Bridge) -> bool needs { std.sys.Fs } {
 
 priv fn update_viewer(folder: str, settings: Option<Viewer>, t: Timing) -> bool needs { std.sys.Fs } {
     let .Some(v) = settings else {
-        return remove_output(folder, "caption.txt") && remove_output(folder, "viewer.json")
+        // An unrelated file at one path must not keep the other output live.
+        let caption = remove_output(folder, "caption.txt")
+        let overlay = remove_output(folder, "viewer.json")
+        return caption && overlay
     }
     if v.captions {
         if !replace(folder, "caption.txt", fixed_label(t.row)) { return false }
@@ -271,8 +275,18 @@ pub fn Bridge.viewer(mut b: Bridge, settings: Option<Viewer>) -> bool needs { st
     if settings is .Some(v) && (v.width == 0 || v.height == 0 || v.width > 16384 || v.height > 16384) {
         return reject(mut b, "請確認 OBS 畫布尺寸。")
     }
-    if settings == b.viewer { return true }
-    if !same_folder(b) || !update_viewer(b.folder, settings, b.timing) {
+    // Revoke before attempting cleanup. Failed removal must not allow a
+    // later pose or theme refresh to resume publishing without consent.
+    if settings.is_none() { b.viewer = .None }
+    if !same_folder(b) { return reject(mut b, "OBS 資料夾已變更，請重新選取。") }
+    if !update_viewer(b.folder, settings, b.timing) {
+        if settings.is_none() {
+            return reject(mut b, "觀眾標籤已停止更新，部分檔案無法移除。")
+        }
+        // The caption may have been written before the JSON write failed.
+        if b.viewer.is_none() && same_folder(b) {
+            let _ = update_viewer(b.folder, .None, b.timing)
+        }
         return reject(mut b, "無法設定觀眾畫面。")
     }
     b.viewer = settings

@@ -110,6 +110,7 @@ priv fn operation(mut r: Runtime, mut c: loki.client.Client, item: loki.machine.
         "privacy" => c.voice_event("privacy")
         "pet" => visibility(mut c, !p.pet)
         "theme" => r.companion.toggle_theme()
+        "viewer_enable" | "viewer_disable" => c.view.panel.obs = r.companion.obs(name)
         "login_main" | "login_pet" | "login_off" => c.view.panel.login = login_change(p.login, name)
         "obs_enable" | "obs_disable" | "obs_play" | "pranks" => {
             let task = match name {

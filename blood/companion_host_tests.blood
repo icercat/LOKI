@@ -6,6 +6,9 @@ priv struct Calls {
     opened: u64 = 0
     detached: u64 = 0
     cleared: u64 = 0
+    resets: u64 = 0
+    uploads: u64 = 0
+    reject_upload: bool = false
     flags: u32 = 0
     events: Vec<u32> = []
 }
@@ -13,6 +16,7 @@ priv struct Calls {
 priv service Probe {
     fn calls() -> Calls
     fn send(code: u32)
+    fn reject_upload()
 }
 
 priv fn release(move state: std.sync.Shared<std.sync.Mutex<Calls>>) {
@@ -27,6 +31,9 @@ priv layer Mock: lokitray.Device, lokiicon.Device, Probe {
     }
     fn send(code: u32) {
         std.sync.Shared.with_mutex<Calls, ()>(state, |mut s: Calls| { s.events.push(code) })
+    }
+    fn reject_upload() {
+        std.sync.Shared.with_mutex<Calls, ()>(state, |mut s: Calls| { s.reject_upload = true })
     }
     fn attach(window: u64, flags: u32) -> u64 {
         assert window == 17 && flags == 0
@@ -47,7 +54,17 @@ priv layer Mock: lokitray.Device, lokiicon.Device, Probe {
         std.sync.Shared.with_mutex<Calls, ()>(state, |mut s: Calls| { s.detached += 1 })
     }
     fn icon(ticket: u64, side: u32, bgra: [u8]) -> bool {
-        ticket == 91 && side == 64 && bgra.len() == 16384
+        assert ticket == 91
+        if side == 0 {
+            assert bgra.len() == 0
+            std.sync.Shared.with_mutex<Calls, ()>(state, |mut s: Calls| { s.resets += 1 })
+            return true
+        }
+        assert side == 64 && bgra.len() == 16384
+        std.sync.Shared.with_mutex<Calls, bool>(state, |mut s: Calls| {
+            s.uploads += 1
+            !s.reject_upload
+        })
     }
     fn apply(side: u32, rgba: [u8]) -> bool { side == 64 && rgba.len() == 16384 }
     fn clear() {
@@ -62,6 +79,8 @@ test "smoke and invalid window are inert even with explicit actions" {
         r.start(0,"F:/test",true)
         assert r.tick(true,"talking",false) == ""
         assert r.obs("enable").contains("主視窗")
+        assert r.obs("viewer_enable").contains("主視窗")
+        assert Probe.calls().resets == 0
         assert !r.live && !r.bridge.enabled()
         r.close()
         assert Probe.calls().opened == 0 && Probe.calls().cleared == 0 && Probe.calls().detached == 0
@@ -112,18 +131,44 @@ test "chat text and prank-like poses never become commands and failed opt-in cre
     provide { Mock, ui.WindowHost, std.sys.Process.Test, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let r = Runtime.new()
         r.start(17,"F:/profile",true)
-        for pose in ["PRIVATE CHAT", "enable", "prank_play", "hello\nworld"] {
+        for pose in ["PRIVATE CHAT", "enable", "prank_play", "viewer_enable", "viewer_disable", "hello\nworld"] {
             assert r.tick(false,pose,false) == ""
             assert r.action == "idle" && !r.bridge.enabled()
         }
         assert r.obs("status").contains("已關閉")
         assert r.obs("enable").contains("同一磁碟")
         assert r.obs("enable F:/other").contains("不支援")
+        assert r.obs("viewer_enable").contains("請先開啟")
+        assert r.obs("viewer_disable").contains("請先開啟")
+        assert r.obs("viewer_enable private chat").contains("不支援")
+        assert !r.bridge.viewer_enabled()
         for key in ["prank_enable","prank_disable","prank_play","prank_trio","prank_teleport","prank_flip","prank_stop"] {
             assert r.obs(key).contains("請先開啟")
         }
         assert r.obs("disable").contains("已關閉")
         assert !std.sys.Fs.exists("F:/profile/obs")?
         r.close()
+    }
+}
+
+test "tray falls back on missing portrait, invalid pixels or native rejection only" {
+    provide { Mock, ui.WindowHost, std.sys.Process.Test, std.sys.Fs.Empty, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let r = Runtime.new()
+        assert !install_icon(r.tray, .None)
+        assert Probe.calls().resets == 0
+        r.start(17, "F:/test", true)
+        // Process.Test supplies no executable or atlas.
+        assert Probe.calls().resets == 1 && Probe.calls().uploads == 0
+        assert r.tick(false, "idle", false).is_empty()
+        assert Probe.calls().resets == 1
+        assert install_icon(r.tray, .Some(Vec.filled(16384, 128)))
+        assert Probe.calls().uploads == 1 && Probe.calls().resets == 1
+        assert install_icon(r.tray, .Some([0, 0, 0, 0]))
+        assert Probe.calls().uploads == 1 && Probe.calls().resets == 2
+        Probe.reject_upload()
+        assert install_icon(r.tray, .Some(Vec.filled(16384, 64)))
+        assert Probe.calls().uploads == 2 && Probe.calls().resets == 3
+        r.close()
+        assert !install_icon(r.tray, .None) && Probe.calls().resets == 3
     }
 }

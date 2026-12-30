@@ -51,10 +51,16 @@ priv fn window_image(mut r: Runtime) needs { std.sys.Fs, std.sys.Process, lokiic
     r.refresh_window = false
 }
 
+// A missing atlas or failed native upload must not leave a stale theme.
+// Reset asks the tray provider for its own safe application icon.
+priv fn install_icon(tray: loki.tray.Tray, pixels: Option<Vec<u8>>) -> bool needs { lokitray.Device } {
+    if !tray.active() { return false }
+    if pixels is .Some(rgba) && tray.set_icon(64, rgba) { return true }
+    tray.reset_icon()
+}
+
 priv fn tray_image(r: Runtime) needs { std.sys.Fs, std.sys.Process, lokitray.Device } {
-    if r.tray.active() && loki.pet.icon(r.classic) is .Some(pixels) {
-        let _ = r.tray.set_icon(64, pixels)
-    }
+    if r.tray.active() { let _ = install_icon(r.tray, loki.pet.icon(r.classic)) }
 }
 
 /// Call once after opening the main window. Smoke mode is completely inert.
@@ -130,7 +136,10 @@ pub fn Runtime.tick(mut r: Runtime, show: bool, pose: str, paused: bool) -> str
 }
 
 priv fn status(r: Runtime) -> str needs { std.sys.Clock } {
-    if r.suspended { return "OBS 角色更新已暫停。${r.bridge.problem()}" }
+    let viewer = if r.bridge.viewer_enabled() {
+        "觀眾標籤已開啟。可在同一資料夾讀取 viewer.json，文字來源請選 caption.txt。"
+    } else { "觀眾標籤已關閉。" }
+    if r.suspended { return "OBS 角色更新已暫停。${r.bridge.problem()}$viewer" }
     let .Some(script) = r.bridge.path() else { return "OBS 角色來源已關閉。" }
     let info = r.bridge.status()
     let note = if !info.enabled { "觀眾惡作劇已關閉。" }
@@ -142,11 +151,11 @@ priv fn status(r: Runtime) -> str needs { std.sys.Clock } {
             }
         } else if info.ready_in_ms > 0 { "惡作劇冷卻中，還有 ${(info.ready_in_ms + 999) / 1000} 秒。" }
         else { "觀眾惡作劇已開啟。" }
-    "OBS 角色來源已開啟。$note\n請在 OBS 的「工具 → 腳本」載入 $script"
+    "OBS 角色來源已開啟。$note$viewer\n請在 OBS 的「工具 → 腳本」載入 $script"
 }
 
-/// Local GUI commands only. This never launches OBS or enables the optional
-/// viewer/caption export. The result is for local display, not chat.
+/// Local GUI commands only. The viewer has a separate explicit opt-in.
+/// No process is launched. The result is for local display, not chat.
 pub fn Runtime.obs(mut r: Runtime, action: str) -> str
     needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if !r.live { return "請在主視窗操作 OBS 角色來源。" }
@@ -168,7 +177,20 @@ pub fn Runtime.obs(mut r: Runtime, action: str) -> str
         }
         return status(r)
     }
+    // Opt-out remains available while publication is suspended. Neither a
+    // pose, a prank nor enabling the main source can opt into the viewer.
+    if action == "viewer_disable" {
+        if !r.bridge.viewer(.None) { return r.bridge.problem() }
+        return status(r)
+    }
     if r.suspended { return status(r) }
+    if action == "viewer_enable" {
+        // A fixed OBS canvas centre, independent of the local screen, pet
+        // position and chat. Bridge supplies only its built-in status labels.
+        let overlay = loki.obs.Viewer { x: 960, y: 540, width: 1920, height: 1080, captions: true }
+        if !r.bridge.viewer(.Some(overlay)) { return r.bridge.problem() }
+        return status(r)
+    }
     let command: loki.obs.Prank = match action {
         "prank_enable" => .Enable
         "prank_disable" => .Disable

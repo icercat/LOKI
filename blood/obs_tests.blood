@@ -88,6 +88,7 @@ test "synthetic GUI output uses 2500 ms heartbeats, fixed optional labels, and s
             assert !contents(folder, "viewer.json").contains("caption")
             assert !b.viewer(.Some(Viewer { width: 0, ..v }))
             assert b.viewer(.Some(Viewer { captions: true, ..v }))
+            assert b.viewer_enabled()
             assert contents(folder, "caption.txt") == "說話中"
             assert b.pose("PRIVATE-CHAT")
             let idle = contents(folder, "avatar.json")
@@ -97,6 +98,7 @@ test "synthetic GUI output uses 2500 ms heartbeats, fixed optional labels, and s
             std.sys.Clock.Test.advance(std.time.millis(3000))
             assert b.pose("idle") && contents(folder, "avatar.json") == idle
             assert b.viewer(.None)
+            assert !b.viewer_enabled()
             assert contents(folder, "caption.txt") == "missing" && contents(folder, "viewer.json") == "missing"
         }
         assert b.disable() && b.disable()
@@ -158,5 +160,44 @@ test "an unrelated directory and a damaged script are both refused unchanged" {
         assert !replace(folder, "caption.txt", "思考中")
         assert !remove_output(folder, "caption.txt")
         assert contents(folder, "caption.txt") == "unrelated caption"
+    }
+}
+
+test "viewer opt out stops writes even if a foreign file prevents complete cleanup" {
+    provide { std.sys.Host } {
+        let assert .Ok(temp) = try std.r#test.TempDir.with_prefix("obs-viewer")
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = temp.path().replace("\\", "/")
+        let b = fixture(folder)
+        let v = Viewer { x: 960, y: 540, width: 1920, height: 1080, captions: true }
+        assert b.pose("calling_model") && !b.viewer_enabled()
+        assert b.viewer(.Some(v)) && b.viewer_enabled()
+        assert contents(folder, "caption.txt") == "思考中"
+        assert contents(folder, "viewer.json").contains(r#""caption":"思考中""#)
+        std.sys.write_text("$folder/caption.txt", "foreign")?
+        assert !b.viewer(.None) && !b.viewer_enabled()
+        assert contents(folder, "viewer.json") == "missing"
+        assert b.pose("running_tool") && b.pose("streaming")
+        assert contents(folder, "caption.txt") == "foreign"
+        assert contents(folder, "viewer.json") == "missing"
+        assert b.disable()
+    }
+}
+
+test "viewer refuses arbitrary labels and rolls back a partial opt in" {
+    provide { std.sys.Host } {
+        let assert .Ok(temp) = try std.r#test.TempDir.with_prefix("obs-partial")
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = temp.path().replace("\\", "/")
+        let b = fixture(folder)
+        let v = Viewer { x: 960, y: 540, width: 1920, height: 1080, captions: true }
+        assert b.pose("talking")
+        let foreign = overlay(v, Timing { row: 2 }).replace("說話中", "foreign")
+        std.sys.write_text("$folder/viewer.json", foreign)?
+        assert !b.viewer(.Some(v)) && !b.viewer_enabled()
+        assert contents(folder, "caption.txt") == "missing"
+        assert contents(folder, "viewer.json") == foreign
+        assert b.pose("idle") && b.disable()
+        assert contents(folder, "viewer.json") == foreign
     }
 }
