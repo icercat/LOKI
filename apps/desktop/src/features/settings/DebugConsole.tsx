@@ -5,7 +5,7 @@ import { clearDiagnostics, EVENT_LIMIT, LINK_LABELS, useDiagnostics } from "../.
 import { openConversation, useLoki } from "../../state/store";
 import { isFinished } from "../../state/reduce";
 import { CopyButton } from "../../ui/CopyButton";
-import { useReducedMotion } from "../../ui/motion";
+import { useCharacterMotion } from "../../ui/motion";
 import "./debug.css";
 
 const clock = new Intl.DateTimeFormat("zh-TW", {
@@ -24,7 +24,9 @@ function memory(card: { used_mb: number; total_mb: number }) {
 }
 
 export function DebugConsole() {
-  const motion = useReducedMotion() ? "系統要求減少動畫" : "系統允許動畫";
+  const { reduced, always } = useCharacterMotion();
+  const motion = [reduced ? "系統要求減少動畫" : "系統允許動畫",
+    always ? "角色動畫獨立開啟" : "角色跟隨系統"].join(" · ");
   const link = useLoki(s => s.link);
   const remote = useLoki(s => s.session?.mode === "remote");
   const status = useLoki(s => s.status);

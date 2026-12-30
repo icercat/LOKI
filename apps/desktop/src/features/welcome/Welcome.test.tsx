@@ -86,6 +86,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
@@ -97,6 +98,28 @@ const showStep = async (step: "brain" | "memory" | "voice" | "character" | "read
   act(() => useWelcome.setState({ step }));
 };
 const settled = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+it("offers a local character-only opt-in when Windows has reduced motion", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  await showStep("character");
+  await screen.findByText(/系統已減少動畫/);
+  const toggle = screen.getByRole("switch", { name: "只開啟 Loki 角色動畫" });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  press("下一步");
+  await screen.findByText("住在桌面上");
+  press("上一步");
+  expect((await screen.findByRole("switch", { name: "只開啟 Loki 角色動畫" }))
+    .getAttribute("aria-checked")).toBe("true");
+});
+
+it("keeps the character step quiet when animations are already on", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  await showStep("character");
+  await screen.findByText("你想看到誰？");
+  expect(screen.queryByText(/系統已減少動畫/)).toBeNull();
+});
 
 it("opens by itself when nobody has used the app yet", async () => {
   render(<App />);

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Character } from "../lib/theme";
+import { useCharacterMotion } from "./motion";
 
 interface Props {
   character: Character;
@@ -12,11 +13,10 @@ interface Props {
   onEnd?(): void;
 }
 
-const prefersStill = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
-
 /** One pose of the character, cut out of the sheet and stepped through. */
 export function Sprite({ character, action, height, className = "", mouth = 0, onEnd }: Props) {
   const move = character.actions[action] ?? character.actions.idle;
+  const { still: reduced } = useCharacterMotion();
   const [frame, setFrame] = useState(0);
   const ended = useRef(onEnd);
   ended.current = onEnd;
@@ -24,7 +24,7 @@ export function Sprite({ character, action, height, className = "", mouth = 0, o
   useEffect(() => {
     setFrame(0);
     if (!move) return;
-    const still = prefersStill() || move.frames < 2;
+    const still = reduced || move.frames < 2;
     if (still && move.loop) return;
     let at = 0;
     const timer = setInterval(() => {
@@ -37,12 +37,12 @@ export function Sprite({ character, action, height, className = "", mouth = 0, o
       ended.current?.();
     }, 1000 / move.fps);
     return () => clearInterval(timer);
-  }, [move]);
+  }, [move, reduced]);
 
   if (!move) return null;
   const { frame: size, source } = character;
   const scale = height / size.height;
-  const lips = Math.min(1, Math.max(0, mouth)) * (prefersStill() ? 0 : 0.32);
+  const lips = Math.min(1, Math.max(0, mouth)) * (reduced ? 0 : 0.32);
   const origin = Math.round(height * 0.54);
   const transform = `scale(${scale}) translate(${-frame * size.width}px, ${-move.row * size.height}px)`;
   return (

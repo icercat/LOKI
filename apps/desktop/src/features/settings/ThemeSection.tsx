@@ -14,6 +14,7 @@ import { Icon } from "../../ui/Icon";
 import { Slider } from "../../ui/Slider";
 import { Sprite } from "../../ui/Sprite";
 import { PetMaker } from "./PetMaker";
+import { CharacterMotion } from "./CharacterMotion";
 import { ObsSection } from "./ObsSection";
 import { PromptSyncSection } from "./PromptSyncSection";
 import { SwitchRow } from "./SwitchRow";
@@ -176,6 +177,7 @@ function AvatarSettingsRows({ avatar, saveAvatar }: Pick<Props, "avatar" | "save
             onClick={() => void change({ shown: !avatar.shown })}
           />
         </div>
+        <CharacterMotion />
         {avatar.shown && (
           <div className="setting-row">
             <p className="setting-name" id="avatar-roams">

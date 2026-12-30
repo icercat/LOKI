@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { haltAvatar, type Outing, walkAvatar } from "../lib/platform";
+import { useCharacterMotion } from "../ui/motion";
 
 /** How long it stands around before the next walk. */
 const REST_MS = { least: 7_000, most: 24_000 };
@@ -10,8 +11,6 @@ const LANDING_MS = 320;
 
 export type Step = { gait: "walk" | "fall" | "land"; direction: number } | null;
 
-const prefersStill = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
-
 /** To one side or the other, and rarely all the way. */
 export function anywhere(random = Math.random): number {
   const side = random() < 0.5 ? -1 : 1;
@@ -21,9 +20,10 @@ export function anywhere(random = Math.random): number {
 /** Goes for a walk now and then while `isFree`, and stops at once when not. */
 export function useStroll(isFree: boolean, singleScreen = true): Step {
   const [step, setStep] = useState<Step>(null);
+  const { still } = useCharacterMotion();
   // A new range cancels the native walk. Reset its animation as well.
   useEffect(() => {
-    if (!isFree || prefersStill()) return;
+    if (!isFree || still) return;
     let isOver = false;
     let timer: ReturnType<typeof setTimeout>;
     const later = (then: () => void, ms: number) => {
@@ -56,6 +56,6 @@ export function useStroll(isFree: boolean, singleScreen = true): Step {
       setStep(null);
       void haltAvatar().catch(console.error);
     };
-  }, [isFree, singleScreen]);
+  }, [isFree, singleScreen, still]);
   return step;
 }

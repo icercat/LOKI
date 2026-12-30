@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useTheme } from "../../lib/theme";
 import { usePet } from "../../state/pet";
 import { PetMaker } from "../settings/PetMaker";
+import { CharacterMotion } from "../settings/CharacterMotion";
 import { type Act, useAct } from "./acting";
 import { Options } from "./Options";
 import { Sheet } from "./Sheet";
@@ -23,6 +24,7 @@ export function Looks() {
   ] as const;
   return (
     <Sheet title="你想看到誰？">
+      <CharacterMotion welcome />
       <Options label="角色" options={options} value={look} onChange={(next: Look) => setLook(next)}>
         {look === "make" && <PetMaker onUsed={() => setNew(true)} />}
       </Options>

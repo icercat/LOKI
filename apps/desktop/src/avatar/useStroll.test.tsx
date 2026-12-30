@@ -1,5 +1,6 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setCharacterMotion } from "../ui/motion";
 
 const platform = vi.hoisted(() => ({ walkAvatar: vi.fn(), haltAvatar: vi.fn() }));
 vi.mock("../lib/platform", () => platform);
@@ -16,8 +17,25 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
+  localStorage.clear();
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+it("respects reduced motion until the user opts in and still honors the roaming switch", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  platform.walkAvatar.mockResolvedValue({ gait: "walk", direction: 1, ms: 10_000 });
+  const { rerender } = renderHook((free: boolean) => useStroll(free), { initialProps: true });
+  await wait(4_000);
+  expect(platform.walkAvatar).not.toHaveBeenCalled();
+  act(() => setCharacterMotion(true));
+  await wait(4_000);
+  expect(platform.walkAvatar).toHaveBeenCalledOnce();
+  rerender(false);
+  expect(platform.haltAvatar).toHaveBeenCalledOnce();
+  await wait(20_000);
+  expect(platform.walkAvatar).toHaveBeenCalledOnce();
 });
 
 it("walks, rests and walks again", async () => {
