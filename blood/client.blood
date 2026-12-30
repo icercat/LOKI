@@ -1,0 +1,298 @@
+namespace loki.client
+
+// UI state is independent from both transports. The view only knows display
+// values. Pairing secrets and the transcript store stay off the rendering thread.
+pub struct Client {
+    pub view: loki.view.State
+    pub remote: bool
+    pub online: bool = false
+    pub outbox: Vec<str> = []
+    priv serial: u64
+    priv submitted: str = ""
+    priv awaiting: str = ""
+    pub ready: bool = false
+    priv chat_draft: str = ""
+    priv memory_draft: str = ""
+    priv knowledge_draft: str = ""
+}
+
+pub fn Client.new(remote: bool, time_ns: u64) -> Client {
+    Client { view: loki.view.State { status: "連線中…" }, remote, serial: time_ns }
+}
+
+priv fn queue(mut c: Client, tag: str, kind: str, payload: str) {
+    c.outbox.push(loki.engine.envelope(.Some(tag.clone()), kind, payload))
+}
+
+priv fn form(mut c: Client, tag: str, name: str, value: str) {
+    queue(mut c, tag, "settings.form", "{\"action\":${std.json.encode(name)},\"value\":$value}")
+}
+
+priv fn listing(mut c: Client) {
+    match c.view.page {
+        "memory" => queue(mut c, "facts", "memory.list", "")
+        "knowledge" => form(mut c, "notes", "knowledge_list", r#"{"query":"","offset":0}"#)
+        _ => queue(mut c, "chats", "conversation.list", "")
+    }
+}
+
+priv fn page(mut c: Client, name: str) {
+    match c.view.page {
+        "memory" => c.memory_draft = c.view.draft.clone()
+        "knowledge" => c.knowledge_draft = c.view.draft.clone()
+        _ => c.chat_draft = c.view.draft.clone()
+    }
+    c.view.draft = match name {
+        "memory" => c.memory_draft.clone()
+        "knowledge" => c.knowledge_draft.clone()
+        _ => c.chat_draft.clone()
+    }
+    c.view.page = name.clone()
+    c.view.facts.clear()
+    c.view.confirm = ""
+}
+
+priv fn open_room(mut c: Client, id: str) {
+    page(mut c, "chat")
+    c.view.active = id.clone()
+    c.view.lines.clear()
+    c.view.choices.clear()
+    c.view.busy = true
+    queue(mut c, "snapshot", "conversation.open", "{\"id\":${std.json.encode(id)}}")
+}
+
+priv fn send_text(mut c: Client) {
+    c.serial += 1
+    c.awaiting = "blood-${c.serial}"
+    let tid = std.json.encode(c.awaiting)
+    let cid = std.json.encode(c.view.active)
+    let text = std.json.encode(c.submitted)
+    c.view.lines.push(loki.view.Line { user: true, text: c.submitted.clone() })
+    c.view.choices.clear()
+    queue(mut c, "turn", "turn.start", "{\"turn_id\":$tid,\"conversation_id\":$cid,\"text\":$text}")
+}
+
+priv fn select_next(mut c: Client) {
+    let models = c.view.models
+    if c.remote || models.is_empty() { return }
+    let next: u64 = 0
+    for i in 0..models.len() {
+        if c.view.model == models[i] { next = (i + 1) % models.len() }
+    }
+    form(mut c, "select", "select_model", std.json.encode(models[next]))
+}
+
+pub fn Client.event(mut c: Client, move msg: loki.view.Msg) {
+    if msg is .Draft { text } {
+        c.view.draft = text.clone()
+        return
+    }
+    if !c.online || c.view.busy { return }
+    c.view.warning = ""
+    match move msg {
+        .Open { id } => open_room(mut c, id)
+        .NewChat => {
+            page(mut c, "chat")
+            c.view.active = ""
+            c.view.lines.clear()
+            c.view.choices.clear()
+            c.view.draft = ""
+        }
+        .Page { name } => {
+            page(mut c, name)
+            listing(mut c)
+        }
+        .Refresh => {
+            listing(mut c)
+            queue(mut c, "status", "status.get", "")
+            if !c.remote { form(mut c, "models", "models", "null") }
+            if c.view.page == "chat" && !c.view.active.is_empty() {
+                let id = c.view.active.clone()
+                open_room(mut c, id)
+            }
+        }
+        .CycleModel => select_next(mut c)
+        .Send => {
+            let text = c.view.draft.trim()
+            if text.is_empty() { return }
+            if text.len() > 65536 {
+                c.view.warning = "訊息過長，請分段傳送。"
+                return
+            }
+            c.submitted = text.clone()
+            c.view.draft = ""
+            c.view.busy = true
+            if c.view.page == "chat" {
+                if c.view.active.is_empty() { queue(mut c, "create", "conversation.create", "") }
+                else { send_text(mut c) }
+            } else {
+                let action = if c.view.page == "memory" { "memory_import" } else { "knowledge_import" }
+                let batch: Vec<str> = [text]
+                form(mut c, "add", action, std.json.encode(batch))
+            }
+        }
+        .Remove { id } => c.view.confirm = move id
+        .Confirm => {
+            if c.view.confirm.is_empty() { return }
+            let id = std.json.encode(c.view.confirm)
+            if c.view.page == "memory" {
+                queue(mut c, "remove", "memory.remove", "{\"id\":$id}")
+            } else if c.view.page == "knowledge" {
+                form(mut c, "remove", "knowledge_remove", id)
+            }
+            c.view.confirm = ""
+            c.view.busy = true
+        }
+        .Cancel => c.view.confirm = ""
+        .Draft { .. } => {}
+    }
+}
+
+@derive(std.Json)
+priv struct Item {
+    id: str
+    text: str = ""
+    title: str = ""
+}
+
+@derive(std.Json)
+priv struct Items {
+    items: Vec<Item>
+}
+
+@derive(std.Json)
+priv struct Row {
+    id: str
+    conversation_id: str
+    user_text: str
+    reply_text: str
+    status: str
+    error: std.json.Value = .Null
+}
+
+@derive(std.Json)
+priv struct Snapshot {
+    conversation: Item
+    turns: Vec<Row>
+}
+
+priv fn line(mut s: loki.view.State, row: Row) {
+    if !row.user_text.is_empty() {
+        s.lines.push(loki.view.Line { user: true, text: row.user_text.clone() })
+    }
+    if row.status == "failed" {
+        let reason = loki.engine.field(row.error, "detail")
+        s.warning = if reason.is_empty() { "模型回覆失敗" } else { move reason }
+    }
+    if !row.reply_text.is_empty() {
+        let answer = loki.choices.display(row.reply_text)
+        s.lines.push(loki.view.Line { user: false, text: move answer.text })
+        s.choices = move answer.options
+    }
+}
+
+pub fn Client.failed(mut c: Client, why: str) {
+    c.view.busy = false
+    if c.view.draft.is_empty() { c.view.draft = c.submitted.clone() }
+    c.submitted = ""
+    c.awaiting = ""
+    c.view.warning = why.clone()
+}
+
+priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, std.NotFound } {
+    let tag = msg.request_id ?? ""
+    match msg.kind {
+        "welcome" => {
+            if c.online { return }
+            c.online = true
+            c.view.status = if c.remote { "已連線 · ${loki.engine.field(msg.data, "host_name")}" } else { "內建主機 · Blood" }
+            queue(mut c, "status", "status.get", "")
+            listing(mut c)
+            if !c.remote { form(mut c, "models", "models", "null") }
+        }
+        "status" => {
+            let model = loki.engine.field(msg.data.get("status")?, "model")
+            if !model.is_empty() { c.view.model = move model }
+        }
+        "conversation.list" if tag == "chats" => {
+            let list = std.json.decode<Items>(msg.data.encode())?
+            c.view.chats.clear()
+            for item in list.items {
+                c.view.chats.push(loki.view.Item { id: item.id.clone(), text: item.title.clone() })
+            }
+            if !c.ready && !c.view.busy && c.view.page == "chat" && !list.items.is_empty() {
+                open_room(mut c, list.items[0].id)
+            }
+            c.ready = true
+        }
+        "conversation.changed" if tag == "create" => {
+            c.view.active = loki.engine.field(msg.data.get("conversation")?, "id")
+            if !c.view.active.is_empty() { send_text(mut c) }
+            else { c.failed("無法建立對話") }
+        }
+        "conversation.snapshot" => {
+            let snapshot = std.json.decode<Snapshot>(msg.data.encode())?
+            if snapshot.conversation.id != c.view.active { return }
+            c.view.lines.clear()
+            c.view.choices.clear()
+            for turn in snapshot.turns {
+                line(mut c.view, turn)
+            }
+            c.view.busy = false
+        }
+        "turn.status" => {
+            let turn = std.json.decode<Row>(msg.data.get("turn")?.encode())?
+            if turn.conversation_id != c.view.active || turn.id != c.awaiting { return }
+            if turn.status == "awaiting_approval" {
+                c.failed("這個版本不能核准工具，請在原版處理。")
+                return
+            }
+            if turn.status != "completed" && turn.status != "failed" && turn.status != "cancelled" { return }
+            c.awaiting = ""
+            if turn.status != "completed" && c.view.draft.is_empty() { c.view.draft = c.submitted.clone() }
+            c.submitted = ""
+            queue(mut c, "chats", "conversation.list", "")
+            let room_id = std.json.encode(c.view.active)
+            queue(mut c, "snapshot", "conversation.open", "{\"id\":$room_id}")
+        }
+        "memory.list" | "settings.form" if tag == "facts" || tag == "notes" => {
+            if (tag == "notes" && c.view.page != "knowledge") || (tag == "facts" && c.view.page != "memory") { return }
+            let raw = if tag == "facts" { msg.data.encode() } else { msg.data.get("value")?.encode() }
+            let items = std.json.decode<Items>(raw)?
+            c.view.facts.clear()
+            for item in items.items {
+                c.view.facts.push(loki.view.Item { id: item.id.clone(), text: item.text.clone() })
+            }
+        }
+        "settings.form" if tag == "models" && !c.remote => {
+            c.view.models = std.json.decode<Vec<str>>(msg.data.get("value")?.encode())?
+            if c.view.model.is_empty() { select_next(mut c) }
+        }
+        "settings.form" if tag == "select" && !c.remote => c.view.model = loki.engine.field(msg.data, "value")
+        "settings.form" | "ok" if tag == "add" || tag == "remove" => {
+            c.submitted = ""
+            c.view.busy = false
+            listing(mut c)
+        }
+        "error" => {
+            let reason = loki.engine.field(msg.data, "message")
+            if tag != "status" && tag != "models" { c.failed(reason) }
+        }
+        _ => {}
+    }
+}
+
+pub fn Client.receive(mut c: Client, frame: str) {
+    let .Ok(msg) = try std.json.decode<loki.engine.Request>(frame) else {
+        c.failed("無法解析主機回覆")
+        return
+    }
+    if msg.v != 1 {
+        c.failed("主機通訊版本不相容")
+        return
+    }
+    let handled: Option<()> = try dispatch(mut c, msg)
+    if handled.is_none() {
+        c.failed("主機通訊格式不相容")
+    }
+}

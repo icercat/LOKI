@@ -12,7 +12,6 @@ priv fn observe(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds
         .Confirm => s.status = "confirmed"
         .Cancel => s.confirm = ""
         .Refresh => s.status = "refreshed"
-        .Tick => {}
         .CycleModel => s.status = "cycle"
     }
     move cmds

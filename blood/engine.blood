@@ -227,8 +227,14 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
             envelope(id, "conversation.snapshot", std.json.encode(room))
         }
         "settings.form" if field(req.data, "action") == "models" => {
+            if !host.token.is_empty() { return problem(id, "forbidden", "只有本機可以選擇模型") }
             let names = std.json.encode(loki.model.models(host.settings.port))
             envelope(id, "settings.form", "{\"value\":$names}")
+        }
+        "settings.form" if field(req.data, "action") == "select_model" => {
+            let selected = field(req.data, "value")
+            if !host.select(selected) { return problem(id, "forbidden", "無法切換模型") }
+            envelope(id, "settings.form", "{\"value\":${std.json.encode(selected)}}")
         }
         "conversation.create" | "conversation.delete" | "turn.start" | "memory.list" | "memory.remove" | "settings.form" => {
             // Commit a consistent image first. A failed write never changes

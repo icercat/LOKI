@@ -38,17 +38,26 @@ priv fn local(mode: str) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, tls.Disabled, http.DnsLookup,
+    provide { std.sys.Host, std.sys.Threads.Live, tls.Disabled, http.LiteralLookup,
         http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let mode = std.sys.Env.arg(0) ?? ""
         match mode {
+            "" | "--smoke" => provide { ui.WindowHost } {
+                loki.desktop.run(mode == "--smoke", { move args =>
+                    provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+                        std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemStdio } {
+                        loki.desktop.transport(move args)
+                    }
+                })
+            }
+            "--link" => loki.link.main()
             "--version" => {
                 std.sys.Stdio.write_out("Loki Blood ${loki.engine.VERSION} (base 0.3.24)\n") ?? return 1
                 0
             }
             "--stdio" | "--serve" => local(mode)
             _ => {
-                std.sys.Stdio.eprintln("Loki Blood   --stdio | --serve PORT | --version")
+                std.sys.Stdio.eprintln("Loki Blood   --stdio | --serve PORT | --link | --version")
                 2
             }
         }

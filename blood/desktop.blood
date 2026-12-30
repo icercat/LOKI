@@ -1,0 +1,133 @@
+namespace loki.desktop
+
+// The UI sends protocol requests through the same queues in embedded and
+// paired mode. Inference, journal writes and sockets never block the UI pump.
+// Use the same executable's private stdin/stdout endpoint for embedded
+// mode. The local profile and HTTP runtime have one owner, even on Windows
+// where the Blood compiler disallows sharing them with the window thread.
+priv fn exchange(mut child: std.sys.PipeChild, line: str) -> Option<str> needs { std.sys.Process } {
+    child.write_all("$line\n") ?? return .None
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let n = child.read_within(mut bytes, 70000000000) ?? return .None
+        if n == 0 || bytes.len() > 16777216 { return .None }
+        let last = bytes.len() - 1
+        if bytes.view_of()[last] == 10 {
+            return try bytes.to_str_range(0, last)
+        }
+    }
+}
+
+priv fn embedded(input: std.sync.Channel<str>, output: std.sync.Sink<str>) -> bool needs { std.sys.Process } {
+    let exe = std.sys.Process.self_path() ?? return false
+    let cmd = std.sys.Command { args: ["--stdio"], ..std.sys.command(exe) }
+    let child = std.sys.spawn_stdin(cmd) ?? return false
+    defer std.sys.PipeChild.abort(move child)
+    let hello = r#"{"v":1,"request_id":"hello","type":"hello","data":{"token":"","device_name":"Blood Desktop"}}"#
+    let .Some(welcome) = exchange(mut child, hello) else { return false }
+    if output.send(move welcome).is_err() { return false }
+    loop {
+        let .Ok(frame) = try input.recv() else { break }
+        let .Some(result) = exchange(mut child, frame) else { return false }
+        if output.send(move result).is_err() { break }
+    }
+    child.close_stdin()
+    true
+}
+
+pub fn transport(move args: (std.sync.Channel<str>, std.sync.Sink<str>, str, str)) -> bool
+    needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let (input, output, url, token) = move args
+    defer std.sync.Channel.release(move input)
+    defer std.sync.Sink.release(move output)
+    defer output.close()
+    if url.is_empty() { embedded(input, output) }
+    else { loki.link.desktop(url, token, input, output) }
+}
+
+priv fn draw(c: loki.client.Client, mut view: ui.View<loki.view.Msg>) {
+    loki.view.draw(c.view, mut view)
+}
+
+priv fn dispatch(mut c: loki.client.Client, move msg: loki.view.Msg, move cmds: ui.Cmds<loki.view.Msg>) -> ui.Cmds<loki.view.Msg> {
+    c.event(move msg)
+    move cmds
+}
+
+priv fn pump(mut c: loki.client.Client, send: std.sync.Sink<str>, inbox: std.sync.Channel<str>) -> bool {
+    let dirty = false
+    for _ in 0..128 {
+        let .Ok(frame) = inbox.try_recv() else { break }
+        c.receive(frame)
+        dirty = true
+    }
+    if inbox.is_closed() && inbox.len() == 0 && c.view.status != "已中斷連線" {
+        c.online = false
+        c.view.status = "已中斷連線"
+        let reason = if c.remote { "請檢查主機位址與裝置權杖，再重新開啟。" }
+            else { "無法開啟本機資料，請檢查設定或是否已啟動另一個視窗。" }
+        c.failed(reason)
+        dirty = true
+    }
+    let requests = std.mem.take(mut c.outbox)
+    for frame in requests {
+        if send.try_send(frame.clone()).is_err() {
+            c.failed("主機忙碌，請稍後重試。")
+            return true
+        }
+    }
+    dirty
+}
+
+pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sink<str>, str, str)) -> bool) -> u8 needs { ui.WindowHost, std.sys.Threads, std.sys.Clock, std.sys.Env } {
+    let sh = ui.Window.open(1120.0, 760.0, "Loki · Blood", .Dark, .Standard {})
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let url = std.sys.Env.var("LOKI_BLOOD_URL") ?? ""
+    let token = std.sys.Env.var("LOKI_BLOOD_TOKEN") ?? ""
+    let client = loki.client.Client.new(!url.is_empty(), std.sys.Clock.wall().ns.to_u64())
+    let input = std.sync.Channel.new<str>(16)
+    let send = input.sink()
+    defer std.sync.Sink.release(move send)
+    let inbox = std.sync.Channel.new<str>(256)
+    defer std.sync.Channel.release(move inbox)
+    let spawned = std.sys.Thread.spawn((move input, inbox.sink(), move url, move token), worker_entry)
+    let worker = match move spawned {
+        .Ok(t) => move t
+        .Err(e) => {
+            let (rx, tx, _, _) = move e.arg
+            std.sync.Channel.release(move rx)
+            std.sync.Sink.release(move tx)
+            return 3
+        }
+    }
+    let scene = ui.Scene.new<loki.view.Msg>(1120.0, 760.0)
+    let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events = std.buf.filled<ui.engine.HostEvent>(32, empty)
+    let started = std.sys.Clock.now()
+    let status_at = started
+    // Poll the UI and background thread together. Unlike an animation timer
+    // this also delivers the initial greeting before the first input event.
+    loop {
+        let now = std.sys.Clock.now()
+        if client.remote && client.online && now.saturating_sub(status_at) >= 20000000000 {
+            client.outbox.push(r#"{"v":1,"request_id":"status","type":"status.get"}"#)
+            status_at = now
+        }
+        if pump(mut client, send, inbox) { scene.invalidate() }
+        let frame = scene.step_host_with(client, mut sh, draw)
+        if !(frame is .Idle) || sh.has_pending_submit() {
+            let active = scene.wants_frame()
+            let _ = sh.present(mut scene, frame, active)
+        }
+        if smoke && now.saturating_sub(started) >= 1800000000 { break }
+        let wait: u64 = if scene.wants_frame_now() { 16 } else { 45 }
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
+        if !sh.poll_inputs_with(wait, mut into, mut scene, mut client, ui.OutlineText {}, draw, dispatch) { break }
+    }
+    send.close()
+    inbox.close()
+    let ok = std.sys.Thread.join(move worker)
+    if smoke && (!ok || !client.online || !client.ready) { return 4 }
+    0
+}
