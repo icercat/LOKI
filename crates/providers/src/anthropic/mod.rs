@@ -61,7 +61,7 @@ pub struct AnthropicConfig {
     pub idle_timeout_seconds: u64,
 }
 
-fn default_context() -> u32 {
+pub(crate) fn default_context() -> u32 {
     32_768
 }
 pub(crate) fn default_output() -> u32 {

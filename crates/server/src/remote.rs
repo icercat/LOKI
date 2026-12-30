@@ -88,7 +88,7 @@ async fn save(folder: &Path, config: HostConfig, name: &str, value: Value) -> Re
             let change: model::ModelChange = decode(value)?;
             let secrets = load_secrets(folder).map_err(failed)?;
             let key = model::stored_key(&config.model, &secrets, None);
-            let table = model::changed(&config.model, &change, key.as_ref());
+            let table = model::changed(&config.model, &change, key.as_ref())?;
             let new_key = change.api_key.as_deref().map(|key| (model::KEY_NAME, key));
             write(folder, name, &table, new_key)
         }

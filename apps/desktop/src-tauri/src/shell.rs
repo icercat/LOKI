@@ -656,7 +656,7 @@ impl Shell {
         let config = HostConfig::load(&self.data_dir).map_err(|error| error.to_string())?;
         let secrets = load_secrets(&self.data_dir).map_err(|error| error.to_string())?;
         let stored = self.stored_key(&config.model, &secrets);
-        let table = model::changed(&config.model, &change, stored.as_ref());
+        let table = model::changed(&config.model, &change, stored.as_ref())?;
         let new_key = change.api_key.as_deref();
 
         // Refuse a bad form before anything is written or stopped.
@@ -864,6 +864,7 @@ mod tests {
             base_url: "http://127.0.0.1:11434/v1".into(),
             model: model.into(),
             api_key: None,
+            limits: None,
         }
     }
 
@@ -936,9 +937,27 @@ mod tests {
             "the host kept running"
         );
 
-        let session = shell.apply_model(ollama("m")).await.unwrap();
+        let mut change = ollama("m");
+        change.limits = Some(model::TokenLimits {
+            context_tokens: 4096,
+            max_output_tokens: 4096,
+        });
+        assert!(shell.apply_model(change).await.is_err());
+        assert_eq!(shell.session().await.url, before.url);
+        let limits = model::TokenLimits {
+            context_tokens: 16384,
+            max_output_tokens: 4096,
+        };
+        let session = shell
+            .apply_model(ModelChange {
+                limits: Some(limits),
+                ..ollama("m")
+            })
+            .await
+            .unwrap();
         assert_eq!(session.error, None);
         assert_eq!(shell.settings(None).model.model, "m");
+        assert_eq!(shell.settings(None).model.limits, Some(limits));
         shell.stop_host().await;
     }
 

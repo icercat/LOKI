@@ -41,7 +41,7 @@ const IDLE: Duration = Duration::from_secs(120);
 const GLANCE_TIMEOUT: Duration = Duration::from_secs(120);
 const HEARING_TIMEOUT: Duration = Duration::from_secs(60);
 /// Kept free when the prompt is built. The service takes no limit itself.
-const OUTPUT_TOKENS: u32 = 8_192;
+pub(crate) const OUTPUT_TOKENS: u32 = 8_192;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,7 +58,7 @@ pub struct CodexConfig {
     pub program: String,
 }
 
-fn default_context() -> u32 {
+pub(crate) fn default_context() -> u32 {
     65_536
 }
 fn default_effort() -> String {

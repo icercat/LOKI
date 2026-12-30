@@ -1,6 +1,6 @@
 //! The model form, translated to and from the host's `[model]` table.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use loki_providers::{ANTHROPIC, OPENAI};
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,31 @@ pub const KEY_NAME: &str = "LOKI_MODEL_API_KEY";
 const SCRIPTED: &str = "scripted";
 pub const CODEX: &str = "codex";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenLimits {
+    pub context_tokens: u32,
+    pub max_output_tokens: u32,
+}
+
+impl TokenLimits {
+    fn defaults(kind: &str) -> Option<Self> {
+        let (context_tokens, max_output_tokens) = loki_providers::default_token_limits(kind)?;
+        Some(Self {
+            context_tokens,
+            max_output_tokens,
+        })
+    }
+
+    fn configured(kind: &str, table: &Table) -> Option<Self> {
+        let defaults = Self::defaults(kind)?;
+        let count = |name: &str| u32::try_from(table.get(name)?.as_integer()?).ok();
+        Some(Self {
+            context_tokens: count("context_tokens").unwrap_or(defaults.context_tokens),
+            max_output_tokens: count("max_output_tokens").unwrap_or(defaults.max_output_tokens),
+        })
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct ModelSettings {
     pub kind: String,
@@ -17,6 +42,8 @@ pub struct ModelSettings {
     pub model: String,
     /// The only address the stored key is for.
     pub key_url: Option<String>,
+    pub limits: Option<TokenLimits>,
+    pub token_defaults: BTreeMap<&'static str, TokenLimits>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -26,6 +53,8 @@ pub struct ModelChange {
     pub model: String,
     /// `None` uses the stored key, if it was entered for this address.
     pub api_key: Option<String>,
+    /// Absent in older clients and in the onboarding flow.
+    pub limits: Option<TokenLimits>,
 }
 
 /// An API key and the one address it may be sent to.
@@ -72,16 +101,52 @@ pub fn stored_key(
 }
 
 pub fn describe(table: &Table, key: Option<&StoredKey>) -> ModelSettings {
+    let kind = text(table, "kind");
     ModelSettings {
-        kind: text(table, "kind"),
+        limits: TokenLimits::configured(&kind, table),
+        token_defaults: [OPENAI, ANTHROPIC, CODEX]
+            .into_iter()
+            .filter_map(|k| Some((k, TokenLimits::defaults(k)?)))
+            .collect(),
+        kind,
         base_url: text(table, "base_url"),
         model: text(table, "model"),
         key_url: key.map(|key| key.url.clone()),
     }
 }
 
+/// Validate before writing a secret, changing the profile or restarting a host.
+pub fn changed(
+    table: &Table,
+    change: &ModelChange,
+    key: Option<&StoredKey>,
+) -> Result<Table, String> {
+    let mut next = model_fields(table, change, key);
+    let Some(limits) = change.limits else {
+        return Ok(next);
+    };
+    let defaults = TokenLimits::defaults(&change.kind).ok_or("此模型不支援自訂 token 額度")?;
+    if limits.max_output_tokens == 0 || limits.max_output_tokens >= limits.context_tokens {
+        return Err("輸出上限必須大於 0 且小於上下文長度".into());
+    }
+    if change.kind == CODEX && limits.max_output_tokens != defaults.max_output_tokens {
+        return Err("ChatGPT 的輸出預留量固定，請調整上下文長度".into());
+    }
+    next.insert(
+        "context_tokens".into(),
+        i64::from(limits.context_tokens).into(),
+    );
+    if change.kind != CODEX {
+        next.insert(
+            "max_output_tokens".into(),
+            i64::from(limits.max_output_tokens).into(),
+        );
+    }
+    Ok(next)
+}
+
 /// Fine tuning written by hand survives a change of model on one service.
-pub fn changed(table: &Table, change: &ModelChange, key: Option<&StoredKey>) -> Table {
+fn model_fields(table: &Table, change: &ModelChange, key: Option<&StoredKey>) -> Table {
     if change.kind == SCRIPTED {
         return Table::from_iter([("kind".to_owned(), SCRIPTED.into())]);
     }
@@ -136,13 +201,54 @@ mod tests {
             base_url: base_url.into(),
             model: "b".into(),
             api_key: api_key.map(str::to_owned),
+            limits: None,
         }
+    }
+
+    #[test]
+    fn limits_follow_the_service_and_legacy_edits_preserve_them() {
+        let settings = describe(&service(), None);
+        assert_eq!(settings.limits, Some(settings.token_defaults[OPENAI]));
+        let limits = TokenLimits {
+            context_tokens: 16384,
+            max_output_tokens: 4096,
+        };
+        let mut edit = change(ONE, None);
+        edit.limits = Some(limits);
+        let saved = changed(&service(), &edit, None).unwrap();
+        assert_eq!(saved["temperature"], service()["temperature"]);
+        let legacy = changed(&saved, &change(ONE, None), None).unwrap();
+        assert_eq!(describe(&legacy, None).limits, Some(limits));
+        let other = changed(&saved, &change(TWO, None), None).unwrap();
+        assert_eq!(describe(&other, None).limits, settings.limits);
+        for output in [0, 16384, 16385] {
+            edit.limits = Some(TokenLimits {
+                max_output_tokens: output,
+                ..limits
+            });
+            assert!(changed(&saved, &edit, None).is_err());
+        }
+    }
+
+    #[test]
+    fn codex_only_takes_a_context_window() {
+        let mut edit = change("", None);
+        edit.kind = CODEX.into();
+        let mut budget = TokenLimits::defaults(CODEX).unwrap();
+        budget.context_tokens = 32768;
+        edit.limits = Some(budget);
+        let saved = changed(&service(), &edit, None).unwrap();
+        assert_eq!(saved["context_tokens"].as_integer(), Some(32768));
+        assert!(!saved.contains_key("max_output_tokens"));
+        assert_eq!(describe(&saved, None).limits, Some(budget));
+        edit.limits.as_mut().unwrap().max_output_tokens = 1;
+        assert!(changed(&saved, &edit, None).is_err());
     }
 
     #[test]
     fn the_same_service_keeps_its_tuning_and_key() {
         let key = stored_key(&service(), &secrets(), None);
-        let next = changed(&service(), &change(ONE, None), key.as_ref());
+        let next = changed(&service(), &change(ONE, None), key.as_ref()).unwrap();
         assert_eq!(text(&next, "model"), "b");
         assert_eq!(text(&next, "api_key_env"), "LOKI_TEST_KEY");
         assert!(next.contains_key("temperature"));
@@ -153,7 +259,7 @@ mod tests {
         let key = stored_key(&service(), &secrets(), None).unwrap();
         assert!(key.is_for("https://one.example/v1/"));
         assert!(!key.is_for(TWO));
-        let next = changed(&service(), &change(TWO, None), Some(&key));
+        let next = changed(&service(), &change(TWO, None), Some(&key)).unwrap();
         assert!(!next.contains_key("api_key_env"));
     }
 
@@ -164,7 +270,7 @@ mod tests {
             kind: ANTHROPIC.into(),
             ..change(ONE, None)
         };
-        let next = changed(&service(), &change, key.as_ref());
+        let next = changed(&service(), &change, key.as_ref()).unwrap();
         assert_eq!(text(&next, "kind"), ANTHROPIC);
         assert_eq!(text(&next, "api_key_env"), "LOKI_TEST_KEY");
         assert!(!next.contains_key("temperature"));
@@ -177,18 +283,18 @@ mod tests {
             kind: CODEX.into(),
             ..change(ONE, None)
         };
-        let next = changed(&service(), &change, key.as_ref());
+        let next = changed(&service(), &change, key.as_ref()).unwrap();
         assert_eq!(next.len(), 2);
         let tuned: Table =
             toml::from_str("kind = \"codex\"\nmodel = \"a\"\nreasoning_effort = \"high\"").unwrap();
-        let next = changed(&tuned, &change, None);
+        let next = changed(&tuned, &change, None).unwrap();
         assert_eq!(text(&next, "model"), "b");
         assert_eq!(text(&next, "reasoning_effort"), "high");
     }
 
     #[test]
     fn a_new_key_is_stored_under_the_apps_own_name() {
-        let next = changed(&service(), &change(TWO, Some("new")), None);
+        let next = changed(&service(), &change(TWO, Some("new")), None).unwrap();
         assert_eq!(text(&next, "api_key_env"), KEY_NAME);
     }
 }

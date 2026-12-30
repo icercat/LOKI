@@ -278,6 +278,30 @@ async fn only_the_designated_device_can_configure_a_standalone_server() {
     let answer = admin.ask("settings.form", set).await;
     assert_eq!(answer["type"], "settings.form", "{answer}");
     assert!(!answer.to_string().contains("test-private-value"));
+    let model = &answer["data"]["value"]["model"];
+    assert_eq!(model["limits"]["max_output_tokens"], 2048);
+    let limits = json!({"context_tokens":32768,"max_output_tokens":4096});
+    let edit = json!({"action":"save","value":{"section":"model","previous":model,
+        "change":{"kind":"openai_compatible","model":"test","base_url":"http://127.0.0.1:11434/v1",
+        "api_key":null,"limits":limits}}});
+    let denied = guest.ask("settings.form", edit.clone()).await;
+    assert_eq!(denied["data"]["code"], "forbidden");
+    let mut invalid = edit.clone();
+    invalid["value"]["change"]["limits"]["max_output_tokens"] = json!(32768);
+    assert_eq!(
+        admin.ask("settings.form", invalid).await["data"]["code"],
+        "settings_failed"
+    );
+    let saved = admin.ask("settings.form", edit.clone()).await;
+    assert_eq!(saved["data"]["value"]["model"]["limits"], limits);
+    assert_eq!(
+        HostConfig::look(path).unwrap().model["max_output_tokens"].as_integer(),
+        Some(4096)
+    );
+    assert_eq!(
+        admin.ask("settings.form", edit).await["data"]["code"],
+        "settings_failed"
+    );
     // A picture goes only to the service its sender was told about.
     let look = json!({"action":"look","value":{"picture":"","said":[],"model":"",
         "service":"https://elsewhere.example/v1"}});

@@ -46,10 +46,10 @@ pub struct OpenAiConfig {
     pub idle_timeout_seconds: u64,
 }
 
-fn default_context() -> u32 {
+pub(crate) fn default_context() -> u32 {
     32_768
 }
-fn default_output() -> u32 {
+pub(crate) fn default_output() -> u32 {
     2_048
 }
 fn default_tools() -> bool {

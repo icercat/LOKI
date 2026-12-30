@@ -57,3 +57,14 @@ pub use tools::{
     AvatarStage, CommandsConfig, GONE, Offered, OnStage, Screens, ToolsConfig, Workshop,
     build_tools, is_deceiving, is_public, risk_of,
 };
+
+/// Context window and output reservation, using the same defaults as the
+/// provider constructors. Codex reserves space without setting a wire limit.
+pub fn default_token_limits(kind: &str) -> Option<(u32, u32)> {
+    match kind {
+        OPENAI => Some((openai::default_context(), openai::default_output())),
+        ANTHROPIC => Some((anthropic::default_context(), anthropic::default_output())),
+        "codex" => Some((codex::default_context(), codex::OUTPUT_TOKENS)),
+        _ => None,
+    }
+}
