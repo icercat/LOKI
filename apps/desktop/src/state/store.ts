@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { listen } from "@tauri-apps/api/event";
 import { HostLink, type LinkState, RequestError, type Welcome } from "../lib/socket";
 import { canShowScreen, isDesktop, loadSession, onLooked, type Session } from "../lib/platform";
 import { archiveHost, RemarkArchive } from "./remarks";
@@ -145,6 +146,9 @@ export function connect(session: Session): void {
 export async function start(): Promise<void> {
   if (home.remembers && isDesktop) {
     void onLooked((look) => { void archive?.observed(look); }).catch(console.error);
+    void listen<string | null>("watch-archive-ready", event => {
+      void archive?.ready(event.payload);
+    }).catch(console.error);
   }
   connect(await loadSession());
 }

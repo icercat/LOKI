@@ -173,6 +173,7 @@ export interface ScreenReport {
   characters?: number | null;
 }
 export interface Look {
+  feedback_id?: string;
   epoch?: number;
   debug?: { manual: boolean; route: string; model: string; frames: number;
     ratings?: { at: number; score: number | null; threshold: number | null; decision: string }[];

@@ -31,6 +31,17 @@ it("archives only spoken auto remarks, in a separate thread, without sending the
   expect(invoke).toHaveBeenCalledWith("bind_remark", { host: "one", thread: "remarks-1", id: item.id });
 });
 
+it("does not upload a caption while feedback can reject it", async () => {
+  await archive.observed({ ...look, feedback_id: "review" });
+  expect(invoke).not.toHaveBeenCalled();
+  expect(request).not.toHaveBeenCalled();
+  await archive.ready(null);
+  expect(request).toHaveBeenCalledExactlyOnceWith({ type: "conversation.remark", data: { turn_id: item.id, text: item.text } });
+  connected = false;
+  await archive.ready(null);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
 it("keeps the photo on failure and retries the same id after reconnecting", async () => {
   request.mockRejectedValueOnce(new Error("offline"));
   await archive.observed(look);

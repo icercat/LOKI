@@ -31,9 +31,15 @@ export class RemarkArchive {
   }
 
   observed(look: Look) {
-    if (look.debug?.manual !== false || look.outcome.kind !== "said") return;
-    if (look.debug.archive_error) {
-      this.notify("無法儲存主動搭話截圖。" + look.debug.archive_error);
+    if (look.feedback_id || look.debug?.manual !== false || look.outcome.kind !== "said") return;
+    return this.ready(look.debug.archive_error ?? null);
+  }
+
+  /** A reviewable remark becomes eligible only after the native hold ends.
+   * The event carries no caption or screenshot, and only our host can flush. */
+  ready(problem: string | null) {
+    if (problem) {
+      this.notify("無法儲存主動搭話截圖。" + problem);
       return;
     }
     return this.enqueue(() => this.flush());

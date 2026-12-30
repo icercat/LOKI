@@ -1,0 +1,16 @@
+/* Allow three lines and both actions inside the native 118px bubble. */
+.remark-feedback .bubble-words {
+  display: block;
+  max-height: 58px;
+  overflow-y: auto;
+  line-height: 1.42;
+}
+
+.remark-feedback .bubble-actions {
+  margin-top: 6px;
+}
+
+.remark-feedback .button-small {
+  flex: 1;
+  padding-inline: 6px;
+}

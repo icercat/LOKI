@@ -4,13 +4,20 @@
 //! on. Only a delivered automatic remark keeps its capture as an attachment.
 //! Manual, quiet and skipped previews stay in memory.
 
+mod feedback;
+
 use std::{
     collections::VecDeque,
     hash::{DefaultHasher, Hash, Hasher},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use feedback::{Candidate, Kind, Owner, Preference, Rules};
 use loki_core::slots::{Glimpse, ScreenDecision as Decision, ScreenReport};
 use loki_server::forms::look::explain;
 use serde::Serialize;
@@ -29,6 +36,10 @@ use crate::{
 const LOOKED: &str = "watch-looked";
 const CHANGED: &str = "watch-changed";
 const ERRAND: &str = "watch-errand";
+const PREFERENCES_CHANGED: &str = "remark-preferences-changed";
+// Longer than the ordinary 10–40 s bubble, with room for speech playback.
+const REVIEW_TIME: Duration = Duration::from_secs(60);
+const STALE: &str = "這則搭話已失效";
 /// Longer than a host waits for its model, and than the window waits for the host.
 const HOST_TIMEOUT: Duration = Duration::from_secs(140);
 const REMEMBERED: usize = 5;
@@ -105,6 +116,8 @@ pub enum Outcome {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Look {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    feedback_id: Option<String>,
     /// A webview may receive a queued event after a pause and resume.
     epoch: u64,
     /// Milliseconds since 1970.
@@ -118,6 +131,8 @@ pub struct Look {
 
 #[derive(Debug, Clone, Serialize)]
 struct Rating {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    filtered: Option<Kind>,
     at: i64,
     score: Option<u32>,
     threshold: Option<u32>,
@@ -126,6 +141,8 @@ struct Rating {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct DebugLook {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    filtered: Option<Kind>,
     ratings: VecDeque<Rating>,
     manual: bool,
     route: &'static str,
@@ -228,7 +245,10 @@ pub struct Watch {
     /// Held during a look, so two never happen at once.
     seen: Mutex<Seen>,
     last_prank: std::sync::Mutex<Option<Instant>>,
-    last: std::sync::Mutex<Option<Look>>,
+    last: std::sync::Mutex<Option<Arc<Look>>>,
+    revision: AtomicU64,
+    // A quiet check may replace the preview while the bubble is still visible.
+    review: std::sync::Mutex<Option<Review>>,
     /// The errand the main window is on.
     errand: std::sync::Mutex<Option<Pending>>,
     changed: Notify,
@@ -241,7 +261,56 @@ struct Pending {
     send: oneshot::Sender<Answer>,
 }
 
+/// Only this in-memory draft can be archived. Cancellation drops it, including
+/// its capture. Never enqueue a caption before the user can mark it wrong.
+struct Review {
+    cycle: Cycle,
+    owner: Owner,
+    game: Option<String>,
+    candidate: Candidate,
+    look: Arc<Look>,
+    deadline: Instant,
+}
+
+impl Review {
+    fn archive(&self, app: &AppHandle, host: &str) {
+        let (Outcome::Said(text), Some(photo)) = (&self.look.outcome, &self.look.picture) else {
+            return;
+        };
+        if !self.cycle.current() {
+            return;
+        }
+        let error = app
+            .state::<crate::archive::Archive>()
+            .keep(host, text, photo, &self.look.debug.report)
+            .err()
+            .map(|_| "無法儲存主動搭話截圖");
+        let _ = app.emit_to("main", "watch-archive-ready", error);
+    }
+}
+
 impl Watch {
+    fn replace_review(&self, next: Option<Review>) -> Option<Review> {
+        std::mem::replace(
+            &mut *self
+                .review
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            next,
+        )
+    }
+
+    fn take_review(&self, id: &str, cycle: Cycle, now: Instant, timeout: bool) -> Option<Review> {
+        self.review
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take_if(|r| {
+                r.look.feedback_id.as_deref() == Some(id)
+                    && r.cycle == cycle
+                    && (now >= r.deadline) == timeout
+            })
+    }
+
     fn take_errand(&self, id: &str) -> Option<Pending> {
         self.errand
             .lock()
@@ -266,6 +335,7 @@ impl Drop for Waiting<'_> {
 impl Watch {
     pub fn update_idle(&self) -> bool {
         self.seen.try_lock().is_ok()
+            && self.review.try_lock().is_ok_and(|draft| draft.is_none())
             && self
                 .errand
                 .try_lock()
@@ -279,6 +349,12 @@ async fn interval(app: &AppHandle) -> Option<Duration> {
 
 /// Tells the windows, and the timer, about a setting that may have changed.
 pub fn announce(app: &AppHandle, watch: &WatchPrefs) {
+    // A host change can also be a new pairing at the very same URL.
+    app.state::<Watch>()
+        .last
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
     refresh(app);
     if let Err(error) = app.emit(CHANGED, watch) {
         tracing::warn!(%error, "a window missed the new setting");
@@ -493,7 +569,10 @@ async fn automatic(app: &AppHandle, cycle: Cycle) {
 /// Re-evaluate the timer after a visibility, settings or privacy change.
 pub fn refresh(app: &AppHandle) {
     let watch = app.state::<Watch>();
-    if privacy::paused() {
+    watch.revision.fetch_add(1, Ordering::Release);
+    watch.replace_review(None);
+    let paused = privacy::paused() || screen::paused();
+    if paused {
         listen(app, false);
         if let Ok(mut seen) = watch.seen.try_lock() {
             *seen = Seen::default();
@@ -503,7 +582,7 @@ pub fn refresh(app: &AppHandle) {
         .last
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _ = last.take_if(|look| privacy::paused() || look.epoch != privacy::epoch());
+    let _ = last.take_if(|look| paused || look.epoch != privacy::epoch());
     drop(last);
     watch.changed.notify_one();
 }
@@ -515,6 +594,7 @@ async fn look(
     cycle: Cycle,
 ) -> Option<Look> {
     let watch = app.state::<Watch>();
+    let revision = watch.revision.load(Ordering::Acquire);
     let mut seen = watch.seen.lock().await;
     if !cycle.current() {
         return None;
@@ -536,15 +616,19 @@ async fn look(
     };
     let (picture, mut outcome) =
         glance(app, &mut seen, is_asked_for, buffered, &mut debug, cycle).await;
+    let candidate = candidate_for(cycle, is_asked_for, &outcome, picture.as_deref()).await;
     // Finish all asynchronous checks before committing any part of a result.
-    let avatar = {
-        let shell = app.state::<Mutex<Shell>>();
-        let shell = shell.lock().await;
-        if !is_asked_for && (shell.watching().is_none() || shell.seeing_host() != seen.host) {
-            return None;
-        }
-        shell.avatar()
-    };
+    let shell = app.state::<Mutex<Shell>>();
+    let shell = shell.lock().await;
+    if !is_asked_for
+        && (shell.watching().is_none()
+            || shell.seeing_host() != seen.host
+            || (matches!(outcome, Outcome::Said(_)) && candidate.is_none())
+            || revision != watch.revision.load(Ordering::Acquire))
+    {
+        return None;
+    }
+    let avatar = shell.avatar();
     let publish = screen::finish_if_current(cycle.generation)?;
     if !cycle.current() {
         return None;
@@ -567,27 +651,35 @@ async fn look(
             .into(),
         );
     }
+    let offer = if let Some(candidate) = candidate {
+        let owner = Owner::current(&seen.host).ok()?;
+        let game = shell
+            .watch()
+            .game
+            .then(|| match shell.watch().game_title.as_str() {
+                title @ ("hsr" | "genshin" | "mc" | "apex" | "d2") => title.to_owned(),
+                _ => String::new(),
+            });
+        // Re-read after inference: the previous bubble can be rated or undone
+        // while the Client is waiting for an answer from the Server.
+        debug.filtered = Rules::load(&shell.data_dir, owner, loki_core::now_ms())
+            .ok()
+            .and_then(|rules| rules.filtered(game.as_deref(), &candidate));
+        Some((owner, game, candidate))
+    } else {
+        None
+    };
     if let Outcome::Said(text) = &outcome {
-        if !seen.recent.accept(text, is_asked_for, Instant::now()) {
+        if debug.filtered.is_some() || !seen.recent.accept(text, is_asked_for, Instant::now()) {
             debug.report.decision = Decision::Duplicate;
             outcome = Outcome::Quiet;
         } else if !is_asked_for {
             seen.attention.reacted(Instant::now());
         }
     }
-    if !is_asked_for && let (Outcome::Said(text), Some(photo)) = (&outcome, &picture) {
-        if !cycle.current() {
-            return None;
-        }
-        if let Err(problem) =
-            app.state::<crate::archive::Archive>()
-                .keep(&seen.host, text, photo, &debug.report)
-        {
-            debug.archive_error = Some(problem);
-        }
-    }
     if !is_asked_for && let Some(at) = debug.captured_at {
         seen.ratings.push_front(Rating {
+            filtered: debug.filtered,
             at,
             score: debug.report.score,
             threshold: debug.report.threshold,
@@ -596,30 +688,62 @@ async fn look(
         seen.ratings.truncate(12);
     }
     debug.ratings.clone_from(&seen.ratings);
-    let look = Look {
+    let said = matches!(outcome, Outcome::Said(_));
+    let look = Arc::new(Look {
+        feedback_id: (said && offer.is_some()).then(|| Uuid::new_v4().to_string()),
         epoch: cycle.epoch,
         at,
         took_ms: started.elapsed().as_millis() as u64,
         picture,
         outcome,
         debug,
-    };
+    });
+    if said {
+        let next = offer.map(|(owner, game, candidate)| Review {
+            cycle,
+            owner,
+            game,
+            candidate,
+            look: look.clone(),
+            deadline: Instant::now() + REVIEW_TIME,
+        });
+        if let Some(previous) = watch.replace_review(next)
+            && Owner::current(shell.seeing_host()).ok() == Some(previous.owner)
+        {
+            previous.archive(app, shell.seeing_host());
+        }
+    }
     {
         let mut last = watch
             .last
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !cycle.current() {
+            // A pause may have cleared the old draft while we were computing
+            // this one. Don't leave a new frame without a valid deadline.
+            drop(last);
+            watch.replace_review(None);
             return None;
         }
         *last = Some(look.clone());
     }
     if !cycle.current() {
+        watch.replace_review(None);
         return None;
     }
-    if let Err(error) = app.emit(LOOKED, &look) {
+    if let Err(error) = app.emit(LOOKED, look.as_ref()) {
+        if said {
+            watch.replace_review(None);
+        }
         tracing::warn!(%error, "a remark was not heard");
+    } else if let Some(id) = look.feedback_id.clone() {
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(REVIEW_TIME).await;
+            let _ = finish_review(&handle, &id, None, true).await;
+        });
     }
+    drop(shell);
     drop(publish);
     if !is_asked_for && matches!(look.outcome, Outcome::Said(_)) && avatar.pranks && avatar.shown {
         let mut last = watch
@@ -640,7 +764,7 @@ async fn look(
             });
         }
     }
-    Some(look)
+    Some(look.as_ref().clone())
 }
 
 /// A look that waited its turn may come after the user said stop.
@@ -942,13 +1066,129 @@ async fn glance(
         Ok(Some(remark)) => Outcome::Said(remark),
         Ok(None) => Outcome::Quiet,
         Err(problem) => {
-            tracing::warn!(%problem, "no remark");
+            tracing::warn!("no remark");
             return (Some(picture), Outcome::Failed(problem));
         }
     };
     // Only what the model has really seen counts as seen.
     seen.sketch = Some(shot.sketch);
     (Some(picture), outcome)
+}
+
+async fn candidate_for(
+    cycle: Cycle,
+    manual: bool,
+    outcome: &Outcome,
+    photo: Option<&str>,
+) -> Option<Candidate> {
+    let (false, Outcome::Said(text), Some(photo)) = (manual, outcome, photo) else {
+        return None;
+    };
+    let text = text.clone();
+    let photo = photo.to_owned();
+    cycle
+        .capture(move || {
+            let jpeg = photo
+                .strip_prefix("data:image/jpeg;base64,")
+                .and_then(|data| STANDARD.decode(data).ok())
+                .unwrap_or_default();
+            Ok(Some(Candidate::new(&text, &jpeg)))
+        })
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Stale clicks and old timers must never consume a newer bubble. Serialize
+/// with the final publish check, but don't wait on the in-flight model's lock.
+async fn finish_review(
+    app: &AppHandle,
+    id: &str,
+    kind: Option<Kind>,
+    timeout: bool,
+) -> Result<(), String> {
+    let cycle = Cycle::now();
+    let shell = app.state::<Mutex<Shell>>();
+    let shell = shell.lock().await;
+    let watch = app.state::<Watch>();
+    let _permit = screen::finish_if_current(cycle.generation).ok_or(STALE)?;
+    if !cycle.current() || shell.watching().is_none() {
+        return Err(STALE.into());
+    }
+    let review = watch
+        .take_review(id, cycle, Instant::now(), timeout)
+        .ok_or(STALE)?;
+    let owner = Owner::current(shell.seeing_host())?;
+    if !cycle.current() || owner != review.owner {
+        return Err(STALE.into());
+    }
+    if kind != Some(Kind::Wrong) {
+        review.archive(app, shell.seeing_host());
+    } else {
+        // Even if saving the preference fails, never retry this caption.
+        watch
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take_if(|look| look.feedback_id.as_deref() == Some(id));
+    }
+    if let Some(kind) = kind {
+        let now = loki_core::now_ms();
+        let mut rules = Rules::load(&shell.data_dir, owner, now)?;
+        rules.add(kind, review.game, &review.candidate, now)?;
+        if !cycle.current() {
+            return Err(STALE.into());
+        }
+        rules.save(&shell.data_dir)?;
+        let _ = app.emit_to(
+            "main",
+            PREFERENCES_CHANGED,
+            (kind == Kind::Wrong).then_some(id),
+        );
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn rate_remark(
+    window: tauri::WebviewWindow,
+    id: String,
+    kind: Option<Kind>,
+) -> Result<(), String> {
+    if window.label() != "avatar" {
+        return Err("請從桌面角色的搭話氣泡回饋".into());
+    }
+    finish_review(window.app_handle(), &id, kind, false).await
+}
+
+#[tauri::command]
+pub(crate) async fn remark_preferences(
+    window: tauri::WebviewWindow,
+    shell: State<'_, Mutex<Shell>>,
+) -> Result<Vec<Preference>, String> {
+    if window.label() != "main" {
+        return Err("請從主視窗查看搭話偏好".into());
+    }
+    let shell = shell.lock().await;
+    let owner = Owner::current(shell.seeing_host())?;
+    Ok(Rules::load(&shell.data_dir, owner, loki_core::now_ms())?.list())
+}
+
+#[tauri::command]
+pub(crate) async fn undo_remark_preference(
+    window: tauri::WebviewWindow,
+    shell: State<'_, Mutex<Shell>>,
+    id: String,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("請從主視窗復原搭話偏好".into());
+    }
+    let shell = shell.lock().await;
+    let owner = Owner::current(shell.seeing_host())?;
+    let mut rules = Rules::load(&shell.data_dir, owner, loki_core::now_ms())?;
+    rules.undo(&id)?;
+    rules.save(&shell.data_dir)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1004,6 +1244,7 @@ pub async fn look_now(app: AppHandle) -> Result<Look, String> {
 
 impl Watch {
     pub(crate) fn clear_archived_preview(&self) {
+        self.replace_review(None);
         self.last
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1020,7 +1261,7 @@ pub fn last_look(watch: State<'_, Watch>) -> Option<Look> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
         .filter(|look| look.epoch == cycle.epoch && cycle.current())
-        .cloned()
+        .map(|look| look.as_ref().clone())
 }
 
 /// What came of an errand. An answer to an earlier one counts for nothing.
@@ -1043,6 +1284,98 @@ pub fn answer_look(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn offer(id: &str, deadline: Instant) -> Review {
+        let cycle = Cycle::now();
+        Review {
+            cycle,
+            owner: Owner::current("").unwrap(),
+            game: None,
+            candidate: Candidate::new("漂亮的一球", &[]),
+            look: Arc::new(Look {
+                feedback_id: Some(id.into()),
+                epoch: cycle.epoch,
+                at: 10,
+                took_ms: 5,
+                picture: Some("in-memory-only".into()),
+                outcome: Outcome::Said("漂亮的一球".into()),
+                debug: DebugLook::default(),
+            }),
+            deadline,
+        }
+    }
+
+    #[test]
+    fn replayed_decisions_and_stale_timers_cannot_claim_a_new_bubble() {
+        let watch = Watch::default();
+        let now = Instant::now();
+        let deadline = now + REVIEW_TIME;
+        let current = offer("new", deadline);
+        let cycle = current.cycle;
+        let old_epoch = Cycle {
+            epoch: cycle.epoch.wrapping_sub(2),
+            ..cycle
+        };
+        let old_generation = Cycle {
+            generation: cycle.generation.wrapping_sub(1),
+            ..cycle
+        };
+        watch.replace_review(Some(current));
+        assert!(watch.take_review("old", cycle, now, false).is_none());
+        assert!(watch.take_review("old", cycle, deadline, true).is_none());
+        assert!(watch.take_review("new", old_epoch, now, false).is_none());
+        assert!(
+            watch
+                .take_review("new", old_generation, now, false)
+                .is_none()
+        );
+        assert!(watch.take_review("new", cycle, now, true).is_none());
+        assert!(watch.take_review("new", cycle, deadline, false).is_none());
+        assert!(watch.take_review("new", cycle, now, false).is_some());
+        assert!(watch.take_review("new", cycle, now, false).is_none());
+        assert!(watch.take_review("new", cycle, deadline, true).is_none());
+    }
+
+    #[test]
+    fn deleting_a_preview_cancels_delayed_archival_and_releases_the_frame() {
+        let watch = Watch::default();
+        let deadline = Instant::now() + REVIEW_TIME;
+        let current = offer("current", deadline);
+        let cycle = current.cycle;
+        let frame = Arc::downgrade(&current.look);
+        *watch.last.lock().unwrap() = Some(current.look.clone());
+        watch.replace_review(Some(current));
+        watch.clear_archived_preview();
+        assert!(frame.upgrade().is_none());
+        assert!(
+            watch
+                .take_review("current", cycle, deadline, true)
+                .is_none()
+        );
+        assert!(
+            watch
+                .take_review("current", cycle, Instant::now(), false)
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_quiet_and_cancelled_looks_never_enter_the_feedback_filter() {
+        let said = Outcome::Said("好球！".into());
+        let photo = Some("data:image/jpeg;base64,AQ==");
+        let current = Cycle::now();
+        let stale = Cycle {
+            epoch: current.epoch.wrapping_sub(2),
+            ..current
+        };
+        assert!(candidate_for(current, true, &said, photo).await.is_none());
+        assert!(
+            candidate_for(current, false, &Outcome::Quiet, photo)
+                .await
+                .is_none()
+        );
+        assert!(candidate_for(stale, false, &said, photo).await.is_none());
+    }
 
     #[tokio::test]
     async fn old_frames_are_rejected_even_after_a_quick_pause_and_resume() {

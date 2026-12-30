@@ -1,6 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   gameWindows,
+  isDesktop,
   loadLastLook,
   type Look,
   lookNow,
@@ -17,9 +20,13 @@ import { SwitchRow } from "./SwitchRow";
 import { RemarkMemory } from "./RemarkMemory";
 import { maySee, modelLabel, useModels } from "./useModels";
 import { useGameMic } from "../../state/gameMic";
+import { usePrivacy } from "../../state/privacy";
 
 const INTERVALS = ["1", "5", "15", "30"].map((value) => ({ value, label: `${value} 分鐘` }));
 const TIME = new Intl.DateTimeFormat("zh-TW", { hour: "2-digit", minute: "2-digit" });
+const DATE_TIME = new Intl.DateTimeFormat("zh-TW", {
+  month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+});
 
 /** Where pictures end up, and the host they pass on the way. */
 function receiver({ kind, base_url: url }: Settings["model"], server: string | null): string {
@@ -52,6 +59,12 @@ const reasons: Record<string, string> = {
   unchanged: "畫面變化很小，本次截圖未送模型",
   failed: "查看失敗，請參考上方錯誤",
 };
+
+function filtered(value?: object) {
+  if (!value || !("filtered" in value)) return;
+  if (value.filtered === "less") return "依「少聊這個」略過相似話題";
+  if (value.filtered === "wrong") return "依「這張看錯了」略過相似畫面";
+}
 
 function Rating({ look }: { look: Look }) {
   const debug = look.debug;
@@ -99,7 +112,7 @@ function Diagnostics({ look }: { look: Look }) {
       )}
       <div>正文　{report.characters == null ? "長度未知" : `${report.characters} 字`}</div>
       {report.threshold != null && <div>評分　{report.score ?? "無"} / 10　搭話門檻 {report.threshold}</div>}
-      <div>判定　{reasons[report.decision ?? "legacy"] ?? "未提供"}</div>
+      <div>判定　{filtered(debug) ?? reasons[report.decision ?? "legacy"] ?? "未提供"}</div>
       <p className="setting-note">收到服務回應不代表模型看懂圖片。此處只顯示最近一次結果，不記錄思考內容或被過濾的文字。</p>
     </details>
   );
@@ -109,6 +122,86 @@ const games = [
   ["mc", "Minecraft"], ["apex", "Apex Legends"], ["d2", "Destiny 2"],
   ["hsr", "崩壞：星穹鐵道"], ["genshin", "原神"],
 ] as const;
+
+type Preference = {
+  id: string;
+  game: string | null;
+  kind: "less" | "wrong";
+  at: number;
+  until: number;
+};
+
+function RemarkPreferences({ onWrong }: { onWrong(id: string): void }) {
+  const [rows, setRows] = useState<Preference[] | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [version, setVersion] = useState(0);
+  const reload = () => setVersion(v => v + 1);
+  useEffect(() => {
+    let current = true;
+    const following = listen<string | null>("remark-preferences-changed", ({ payload }) => {
+      if (!current) return;
+      if (payload) onWrong(payload);
+      reload();
+    }).catch(() => undefined);
+    return () => { current = false; void following.then(stop => stop?.()); };
+  }, [onWrong]);
+  useEffect(() => {
+    let current = true;
+    setError("");
+    void invoke<Preference[]>("remark_preferences").then((items) => {
+      if (current) setRows(items);
+    }, () => { if (current) setError("無法讀取搭話偏好"); });
+    return () => { current = false; };
+  }, [version]);
+  useEffect(() => {
+    if (!rows?.length) return;
+    const firstExpiry = Math.min(...rows.map(row => row.until));
+    const timer = window.setTimeout(reload, Math.max(1000, firstExpiry - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [rows]);
+
+  const undo = async (id: string) => {
+    setSaving(true);
+    try {
+      await invoke("undo_remark_preference", { id });
+      reload();
+    } catch {
+      setError("無法復原，請重新整理搭話偏好");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="field" role="group" aria-label="搭話偏好">
+      <span className="field-label">搭話偏好</span>
+      <p className="setting-note">在桌面角色的氣泡按「少聊這個」，7 天內減少相似話題。按「這張看錯了」，這則搭話不存檔，24 小時內略過相似畫面。</p>
+      <p className="setting-note">只套用到這台電腦與目前主機的自動搭話。偏好只在本機保留比對特徵，不保存原文或截圖。手動查看不受影響。</p>
+      {error ? <div className="setting-row">
+        <p className="settings-error" role="alert">{error}</p>
+        <button type="button" className="button button-small" onClick={reload}>重新整理偏好</button>
+      </div> : !rows?.length ? (
+        <p className="setting-note">{rows ? "目前沒有生效中的搭話偏好" : "正在讀取搭話偏好…"}</p>
+      ) : <div className="rows">
+        {rows.map(row => {
+          const source = row.game === null ? "桌面" : games.find(([id]) => id === row.game)?.[1] ?? "遊戲";
+          const name = row.kind === "less" ? "少聊這個" : "這張看錯了";
+          const time = DATE_TIME.format(row.at);
+          return <div key={row.id} className="setting-row">
+            <div>
+              <p className="setting-name">{name} · {source}</p>
+              <p className="setting-note">{time} 設定 · {DATE_TIME.format(row.until)} 到期</p>
+            </div>
+            <button type="button" className="button button-small" disabled={saving}
+              aria-label={`復原「${name}」· ${source} · ${time}`} onClick={() => void undo(row.id)}>復原</button>
+          </div>;
+        })}
+      </div>}
+    </div>
+  );
+}
+
 function titleFrom(name: string) {
   if (/minecraft/i.test(name)) return "mc";
   if (/apex legends/i.test(name)) return "apex";
@@ -124,7 +217,7 @@ function outcomeOf({ outcome, debug }: Look): string {
     case "failed":
       return outcome.text;
     case "quiet":
-      return reasons[debug?.report.decision ?? "legacy"] ?? "未取得詳細原因";
+      return filtered(debug) ?? reasons[debug?.report.decision ?? "legacy"] ?? "未取得詳細原因";
     case "unchanged":
       return "畫面變化很小，已更新預覽，未送模型";
   }
@@ -137,7 +230,15 @@ export function WatchSection({ values }: { values: Settings }) {
   const [watch, setSaved] = useState(values.watch);
   const [model, setModel] = useState(values.watch.model);
   const [look, setLook] = useState<Look | null>(null);
+  const paused = usePrivacy(state => state.paused);
+  const device = useLoki(state => state.welcome?.device_id);
+  const rejected = useRef<string | null>(null);
+  const discard = useCallback((id: string) => {
+    rejected.current = id;
+    setLook(previous => previous?.feedback_id === id ? null : previous);
+  }, []);
   const showLatest = (next: Look | null) => {
+    if (usePrivacy.getState().paused || next?.feedback_id === rejected.current) return;
     setLook((previous) => (previous && (!next || previous.at > next.at)) ? previous : next);
   };
   const [isLooking, setLooking] = useState(false);
@@ -170,10 +271,14 @@ export function WatchSection({ values }: { values: Settings }) {
   const canEnable = local || canUseHost;
 
   useEffect(() => {
-    void loadLastLook().then(showLatest);
-    const following = onLooked(showLatest);
-    return () => void following.then(stop => stop());
-  }, []);
+    setLook(null);
+    if (paused) return;
+    let active = true;
+    const receive = (next: Look | null) => { if (active) showLatest(next); };
+    void loadLastLook().then(receive);
+    const following = onLooked(receive);
+    return () => { active = false; void following.then(stop => stop()); };
+  }, [paused, values.mode, values.remote_url, device]);
 
   const attempt = async (action: () => Promise<void>) => {
     setProblem(null);
@@ -275,7 +380,7 @@ export function WatchSection({ values }: { values: Settings }) {
                   <>截圖會傳給{receiver(values.model, isRemote ? hostName : null)}上的 {watch.model || values.model.model}。</> :
                   "請先確認主機權限與模型。"}
               </p>
-              <p className="setting-note">主動發話會存入側欄中有眼睛圖示的「主動搭話」。文字由主機保存，截圖只存在這台電腦，合計超過 1 GiB 時會從最舊的截圖開始清理，保留文字與分數。刪除對話時也會移除對應截圖。手動查看及未發話的畫面不會存入對話。</p>
+              <p className="setting-note">主動發話會等你回饋，最長 1 分鐘後存入側欄的「主動搭話」。文字由主機保存，截圖只存在這台電腦，合計超過 1 GiB 時會從最舊的截圖開始清理，保留文字與分數。刪除對話時也會移除對應截圖。手動查看及未發話的畫面不會存入對話。</p>
             </div>
             <button
               type="button"
@@ -322,6 +427,7 @@ export function WatchSection({ values }: { values: Settings }) {
               isOn={lively} onToggle={() => void change({ lively: !lively })} />
             <RemarkMemory canManage={!isRemote || managed} />
           </div>
+          {isDesktop && <RemarkPreferences key={JSON.stringify([values.mode, values.remote_url, device])} onWrong={discard} />}
           <label className="field">
             <span className="field-label">主動搭話門檻</span>
             <select aria-label="主動搭話門檻" className="input" value={watch.threshold ?? "auto"}
@@ -448,7 +554,7 @@ export function WatchSection({ values }: { values: Settings }) {
           </button>
         </div>
         {isLooking && <p role="status" className="setting-note">正在等待{local ? "本機模型" : isRemote ? "伺服器" : "主機"}回覆，手動查看不受評分門檻限制。</p>}
-        {!isLooking && look && (
+        {!paused && !isLooking && look && (
           <figure className="look">
             {look.picture && <img src={look.picture} alt={look.outcome.kind === "unchanged" ? "本次擷取的畫面，未送模型" : "傳給模型的截圖"} />}
             <figcaption>
@@ -467,7 +573,7 @@ export function WatchSection({ values }: { values: Settings }) {
                 <div key={entry.at} className="rating-row">
                   <time>{new Date(entry.at).toLocaleTimeString("zh-TW", { hour12: false })}</time>
                   <span>{entry.score == null ? "未評分" : `${entry.score}/10 · 門檻 ${entry.threshold ?? "未知"}`}</span>
-                  <span>{reasons[entry.decision] ?? "無判定"}</span>
+                  <span>{filtered(entry) ?? reasons[entry.decision] ?? "無判定"}</span>
                 </div>
               ))}
             </details>}

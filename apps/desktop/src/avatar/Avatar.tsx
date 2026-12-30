@@ -1,4 +1,6 @@
 import { usePose } from "./usePose";
+import { invoke } from "@tauri-apps/api/core";
+import "./remarkFeedback.css";
 import { useObsPose, useObsSource } from "./Obs";
 import { useAvatarDrag } from "./useAvatarDrag";
 import { useEffect, useMemo, useState } from "react";
@@ -100,7 +102,9 @@ export function Avatar({
           />
         </div>
       )}
-      {comment.visible && (
+      {comment.visible && look?.debug?.manual === false && look.feedback_id ? (
+        <RemarkBubble key={look.feedback_id} id={look.feedback_id} words={remark} dismiss={comment.dismiss} />
+      ) : comment.visible && (
         <div className="bubble" role="status">
           <button type="button" className="bubble-words" onClick={comment.dismiss}>
             {remark}
@@ -145,6 +149,39 @@ export function Avatar({
           </span>
         )}
       </button>
+    </div>
+  );
+}
+
+/** Only send the offer id. The Client already knows the picture and words. */
+function RemarkBubble({ id, words, dismiss }: { id: string; words: string; dismiss(): void }) {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState("");
+  const rate = async (kind: "less" | "wrong") => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await invoke("rate_remark", { id, kind });
+      setResult(kind === "less" ? "接下來 7 天會少聊相似話題" : "這則不存檔，24 小時內略過相似畫面");
+    } catch (error) {
+      setResult(error === "這則搭話已失效" ? error : "無法儲存這次回饋");
+    }
+  };
+  const close = () => {
+    if (!busy) void invoke("rate_remark", { id, kind: null }).catch(() => {});
+    dismiss();
+  };
+  return (
+    <div className="bubble remark-feedback" role="status">
+      <button type="button" className="bubble-words" onClick={close}>{result || words}</button>
+      {!result && (
+        <div className="bubble-actions">
+          <button type="button" className="button button-small" disabled={busy}
+            title="7 天內減少相似話題" onClick={() => void rate("less")}>少聊這個</button>
+          <button type="button" className="button button-small" disabled={busy}
+            title="不存這則搭話，24 小時內略過相似畫面" onClick={() => void rate("wrong")}>這張看錯了</button>
+        </div>
+      )}
     </div>
   );
 }
