@@ -1,18 +1,19 @@
 # From the Blood checkout, use the unified desktop EXE as both host and relay:
-#   .\blood\verify\compat.ps1 -HostExe ..\.build\blood-lab\LokiBlood.exe
+#   .\blood\verify\compat.ps1
 # For separate development builds add: -LinkExe ..\.build\blood-lab\link\link.exe
 # The same --link command drives each host. No Blood build or installation here.
 [CmdletBinding()]
 param(
     [string] $HostExe,
-    [string] $LinkExe
+    [string] $LinkExe,
+    [switch] $Quick
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $build = (Resolve-Path -LiteralPath (Join-Path $repo '..\.build')).Path
 $lab = Join-Path $build 'blood-lab'
-if (!$HostExe) { $HostExe = Join-Path $lab 'LokiBlood.exe' }
+if (!$HostExe) { $HostExe = Join-Path $PSScriptRoot '..\out\Loki-Blood.exe' }
 if (!$LinkExe) { $LinkExe = $HostExe }
 $HostExe = (Resolve-Path -LiteralPath $HostExe).Path
 $LinkExe = (Resolve-Path -LiteralPath $LinkExe).Path
@@ -41,7 +42,8 @@ try {
     $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $cargoHome 'bin\cargo.exe'))
     $start.UseShellExecute = $false
     $start.WorkingDirectory = $scratch
-    $start.Arguments = 'test --locked --offline -p loki-server --test compat --config profile.dev.package.\"*\".opt-level=0 -- --nocapture'
+    $flags = if ($Quick) { '--config profile.dev.package.\"*\".opt-level=0' } else { '--release' }
+    $start.Arguments = "test --locked --offline -p loki-server --test compat $flags -- --nocapture"
     $vars = $start.EnvironmentVariables
     $vars.Clear()
     foreach ($name in 'SystemRoot','WINDIR','COMSPEC','PATHEXT','ProgramData','ProgramFiles','ProgramFiles(x86)','ProgramW6432','PROCESSOR_ARCHITECTURE') {
@@ -53,7 +55,7 @@ try {
     $vars['CARGO_HOME'] = $cargoHome
     $vars['RUSTUP_HOME'] = Join-Path $build 'rustup'
     $vars['CARGO_TARGET_DIR'] = Join-Path $root 'target'
-    $vars['CARGO_BUILD_JOBS'] = '6'
+    $vars['CARGO_BUILD_JOBS'] = '10'
     $vars['CARGO_PROFILE_DEV_DEBUG'] = '0'
     $vars['CARGO_INCREMENTAL'] = '0'
     $vars['LOKI_COMPAT_HOST'] = $HostExe
