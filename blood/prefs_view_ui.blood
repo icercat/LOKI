@@ -170,6 +170,11 @@ priv fn memory<PMsg>(mut v: ui.View<PMsg>, values: Values, style: Look, wrap: fn
     let group = section(mut v, "memory", "個人記憶", style)
     toggle(mut v, "memory", "使用個人記憶", values.memory, style, wrap)
     if values.memory {
+        editor(mut v, values, "embedding_model", "本機向量模型（留空使用文字搜尋）", values.embedding_model, style, wrap)
+        if !values.embedding_model.is_empty() {
+            editor(mut v, values, "embedding_port", "本機向量服務連接埠", values.embedding_port, style, wrap)
+            copy_line(mut v, "embed-note", "查詢與個人記憶會傳給這台電腦上的向量服務。若服務中斷，會改用文字搜尋。", style.hint)
+        }
         toggle(mut v, "remember_remarks", "一般聊天可搜尋主動搭話文字", values.remember_remarks, style, wrap)
     }
     toggle(mut v, "dream", "做夢時整理記憶", values.dream, style, wrap)

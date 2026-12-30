@@ -1,5 +1,28 @@
 namespace loki.engine
 
+test "vector indexing defaults to disabled and keeps the journal private on failures" {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let h = test_host("")
+        let _ = h.handle(r#"{"v":1,"type":"hello","data":{"device_name":"ICE","token":""}}"#)
+        let index = r#"{"v":1,"type":"settings.form","data":{"action":"index_memory","value":null}}"#
+        assert h.handle(index).contains("invalid_settings")
+        assert http.ClientStubCtrl.request_count() == 0
+        let opts = values(h)
+        opts.embedding_model = "text-embedding"
+        let r = Request { v: 1, kind: "settings.form" }
+        assert persist(mut h, opts, r, "saved") == "saved"
+        assert h.handle(r#"{"v":1,"type":"settings.form","data":{"action":"memory_import","value":["private sample"]}}"#).contains("added")
+        http.ClientStubCtrl.on_post("/v1/embeddings", 503, "{}")
+        let error = h.handle(index)
+        assert error.contains("index_failed") && !error.contains("private sample")
+        assert http.ClientStubCtrl.request_count() == 1
+        opts.memory = false
+        assert persist(mut h, opts, r, "saved") == "saved"
+        assert !h.journal.embeddings.enabled && h.handle(index).contains("invalid_settings")
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
 test "remark text is optional, scoped to its room and withdrawn immediately on deletion" {
     provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let h = test_host("")

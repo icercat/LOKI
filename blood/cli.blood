@@ -267,6 +267,7 @@ priv fn execute(mut host: loki.engine.Host, args: Vec<str>) -> Result<str, str>
             if server.is_empty() { return .Err(BAD_REPLY) }
             .Ok("{\"client\":${std.json.encode(version)},\"server\":${std.json.encode(server)}}")
         }
+        "memory" if n == 2 && sub == "index" => .Ok(form(mut host, "index_memory", "null")?.encode())
         "memory" if n == 2 && sub == "list" => {
             let data = ask(mut host, "memory.list", "", "memory.list")?
             let items = data.get("items") ?? return .Err(BAD_REPLY)

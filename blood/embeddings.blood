@@ -1,0 +1,176 @@
+namespace loki.notes
+
+// Opt-in, host-local only. No arbitrary URL, redirect target, system prompt,
+// helper credential or note text belongs in the persisted configuration.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct EmbeddingSettings {
+    pub enabled: bool = false
+    pub port: u64 = 0
+    pub model: str = ""
+    pub built_in: bool = false
+    /// Zero learns the dimension from the first complete, valid response.
+    pub dimensions: u64 = 0
+    pub min_score: Option<f32> = .None
+    pub query_prefix: Option<str> = .None
+    pub document_prefix: Option<str> = .None
+}
+
+priv const EMBED_BATCH: u64 = 16
+
+pub fn EmbeddingSettings.valid(cfg: EmbeddingSettings) -> bool {
+    !cfg.enabled || plan(cfg).is_some()
+}
+priv const EMBED_DIM: u64 = 4096
+priv const EMBED_BODY: u64 = 2097152
+priv const ARCTIC: str = "snowflake-arctic-embed-l-v2.0"
+priv const BAD_SETTINGS: str = "請確認本機記憶模型、連接埠與向量設定。"
+priv const BAD_RESPONSE: str = "本機記憶服務回傳的向量格式不符。"
+priv const UNAVAILABLE: str = "本機記憶服務暫時無法使用。"
+
+priv struct EmbeddingPlan {
+    url: str
+    model: str
+    query: str
+    document: str
+    threshold: f32
+    dimensions: u64
+    helper: bool
+}
+
+priv fn usable(s: str) -> bool {
+    if s.len() > 256 { return false }
+    for c in s.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { return false }
+    }
+    true
+}
+
+priv fn plan(cfg: EmbeddingSettings) -> Option<EmbeddingPlan> {
+    if !cfg.enabled || cfg.port < 1 || cfg.port > 65535 || cfg.dimensions > EMBED_DIM { return .None }
+    let model = if cfg.built_in { ARCTIC } else { trimmed(cfg.model) }
+    if model.is_empty() || !usable(model) || !usable(cfg.model) { return .None }
+    if cfg.built_in && !cfg.model.is_empty() && cfg.model != ARCTIC { return .None }
+    let name = std.text.ascii_lower_str(model)
+    let defaults: (str, str, f32) = if name.contains("arctic-embed") { ("query: ", "", 0.30) }
+        else if name.contains("nomic-embed-text") { ("search_query: ", "search_document: ", 0.60) }
+        else { ("", "", 0.35) }
+    let (q, d, minimum) = defaults
+    let query = cfg.query_prefix.clone() ?? q
+    let document = cfg.document_prefix.clone() ?? d
+    let threshold = cfg.min_score ?? minimum
+    if !threshold.is_finite() || threshold < 0.0 || threshold > 1.0 ||
+        !usable(query) || !usable(document) { return .None }
+    .Some(EmbeddingPlan {
+        url: "http://127.0.0.1:${cfg.port}/v1/embeddings"
+        model: move model, query: move query, document: move document,
+        threshold, dimensions: cfg.dimensions, helper: cfg.built_in
+    })
+}
+
+@derive(std.Json)
+priv struct EmbeddingRequest {
+    model: str
+    input: Vec<str>
+}
+
+// Normalize in f64 so even very large representable f32 values cannot
+// overflow a squared norm. No zero vectors, NaN, infinities or ragged rows.
+priv fn unit(mut values: Vec<f32>) -> bool {
+    if values.is_empty() || values.len() > EMBED_DIM { return false }
+    let squares = 0.0
+    for value in values {
+        if !value.is_finite() { return false }
+        let x = value.to_f64()
+        squares += x * x
+    }
+    if !squares.is_finite() || squares <= 0.0 { return false }
+    let norm = squares.sqrt()
+    for x in mut values { x = (x.to_f64() / norm).to_f32() }
+    true
+}
+
+priv fn read_embedding(mut p: std.json.Pull) -> Option<(Option<u64>, Vec<f32>)> fails { std.json.Bad } {
+    let key = std.bytes.Bytes.new()
+    let index: Option<u64> = .None
+    let row: Vec<f32> = []
+    let seen = false
+    p.enter_object()?
+    while p.next_field_key_bytes(mut key)? is .Some(k) {
+        if std.bytes.eq(k, "index") {
+            if index.is_some() { return .None }
+            index = .Some(p.read_u64()?)
+        } else if std.bytes.eq(k, "embedding") {
+            if seen { return .None }
+            seen = true
+            p.enter_array()?
+            while p.next_elem_kind()?.is_some() {
+                if row.len() == EMBED_DIM { return .None }
+                let x = p.read_f64()?
+                if !x.is_finite() || x.abs() > std.f32.MAX.to_f64() { return .None }
+                row.push(x.to_f32())
+            }
+        } else { p.skip_value()? }
+    }
+    if !unit(mut row) { return .None }
+    .Some((index, move row))
+}
+
+// Bind by index even when a service reorders the response. Some single-host
+// adapters omit all indices. Mixing indexed and positional rows is ambiguous.
+priv fn decode_embeddings(data: [u8], count: u64, dimensions: u64)
+    -> Option<Vec<Vec<f32>>> fails { std.json.Bad } {
+    if count == 0 || count > EMBED_BATCH || data.len() > EMBED_BODY { return .None }
+    let p = std.json.Pull.with_surrogates(data, .Reject)
+    let key = std.bytes.Bytes.new()
+    let vectors = Vec.filled<Vec<f32>>(count, [])
+    let width = dimensions
+    let n: u64 = 0
+    let indexed = false
+    let found = false
+    p.enter_object()?
+    while p.next_field_key_bytes(mut key)? is .Some(k) {
+        if std.bytes.eq(k, "error") { return .None }
+        if !std.bytes.eq(k, "data") { p.skip_value()?; continue }
+        if found { return .None }
+        found = true
+        p.enter_array()?
+        while p.next_elem_kind()?.is_some() {
+            if n == count { return .None }
+            let .Some((index, row)) = read_embedding(mut p)? else { return .None }
+            if n == 0 { indexed = index.is_some() }
+            if index.is_some() != indexed { return .None }
+            let i = index ?? n
+            if i >= count || !vectors[i].is_empty() { return .None }
+            if width == 0 { width = row.len() }
+            if row.len() != width { return .None }
+            vectors[i] = move row
+            n += 1
+        }
+    }
+    if n != count || !p.at_end() { return .None }
+    .Some(move vectors)
+}
+
+// Provide the desktop's single-hop http.Client, without a Redirects layer.
+// The already-running built-in helper uses the same endpoint and a transient
+// local bearer. No launch, discovery, environment or secret-store access here.
+priv fn embed(service: EmbeddingPlan, move texts: Vec<str>, key: str, width: u64)
+    -> Result<Vec<Vec<f32>>, str> needs { http.Client } {
+    let count = texts.len()
+    if count == 0 || count > EMBED_BATCH || key.len() > 4096 ||
+        (service.helper && key.is_empty()) { return .Err(BAD_SETTINGS) }
+    for c in key.chars() {
+        if c <= 32 || c >= 127 { return .Err(BAD_SETTINGS) }
+    }
+    let request = EmbeddingRequest { model: service.model.clone(), input: move texts }
+    let limits = http.ClientTimeout { connect_ms: 2000, headers_ms: 8000, idle_ms: 8000, total_ms: 8000 }
+    let req = http.ClientRequest.post(service.url).with_json(request)
+        .with_timeout(limits).with_max_response_bytes(EMBED_BODY)
+    if !key.is_empty() { req = req.with_bearer(key) ?? return .Err(BAD_SETTINGS) }
+    let response = http.Client.execute(req) ?? return .Err(UNAVAILABLE)
+    if !response.is_ok() { return .Err(UNAVAILABLE) }
+    let decoded = decode_embeddings(response.body, count, width) ?? return .Err(BAD_RESPONSE)
+    let .Some(vectors) = decoded else { return .Err(BAD_RESPONSE) }
+    .Ok(move vectors)
+}

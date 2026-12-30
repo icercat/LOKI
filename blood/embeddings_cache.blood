@@ -1,0 +1,231 @@
+namespace loki.notes
+
+// At most 4 MiB of f32 values per host. Only the newest 256 personal notes
+// occupy slots; unindexed rows are still discoverable through lexical recall.
+priv const EMBED_ROWS: u64 = 256
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct StoredVector {
+    fingerprint: str
+    values: Vec<f32> = []
+}
+
+/// Keep one per personal library, outside the model's context, knowledge
+/// store and settings wire format. Optional JSON snapshots contain only
+/// fingerprints and vectors. These are private data, never a client reply.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct EmbeddingCache {
+    priv service: str = ""
+    priv width: u64 = 0
+    priv rows: Vec<StoredVector> = []
+}
+
+pub fn EmbeddingCache.new() -> EmbeddingCache { EmbeddingCache {} }
+pub fn EmbeddingCache.clear(mut cache: EmbeddingCache) { cache = EmbeddingCache {} }
+
+pub struct Recall {
+    pub text: str
+    /// True only when a validated query vector was used, even on no match.
+    pub semantic: bool = false
+    pub indexed: u64 = 0
+    pub pending: u64 = 0
+    pub warning: str = ""
+}
+
+priv fn service_key(service: EmbeddingPlan) -> str {
+    let name = "${service.url}\u{0}${service.model}\u{0}${service.document}\u{0}${service.dimensions}\u{0}${service.helper}"
+    std.enc.hex_32(std.crypto.sha256(name))
+}
+
+priv fn note_key(row: Entry) -> str {
+    let state = std.crypto.Sha256.new()
+    state.update(row.id)
+    state.update("\u{0}")
+    state.update(row.text)
+    std.enc.hex_32(state.finish())
+}
+
+priv fn normalized_vector(values: [f32], width: u64) -> bool {
+    if width == 0 || width > EMBED_DIM || values.len() != width { return false }
+    let norm = 0.0
+    for x in values {
+        if !x.is_finite() { return false }
+        norm += x.to_f64() * x.to_f64()
+    }
+    (norm - 1.0).abs() <= 0.00001
+}
+
+// Reconcile before *any* HTTP request, including a failed one. Text edits,
+// dream merges, deletions and moves to knowledge cannot reuse the old row.
+// Reordering moves a validated vector instead of pairing it with another ID.
+priv fn reconcile(mut cache: EmbeddingCache, rows: Vec<Entry>, service: EmbeddingPlan) {
+    let key = service_key(service)
+    if cache.service != key || cache.rows.len() > EMBED_ROWS || cache.width > EMBED_DIM ||
+        service.dimensions != 0 && cache.width != service.dimensions {
+        cache.clear()
+    }
+    let old: Map<str, u64> = Map.new()
+    for i in 0..cache.rows.len() {
+        let row = cache.rows[i]
+        if row.fingerprint.len() == 64 && std.enc.is_lower_hex(row.fingerprint) {
+            old.insert(row.fingerprint.clone(), i)
+        }
+    }
+    let next: Vec<StoredVector> = []
+    let reused = false
+    for i in 0..std.num.min(rows.len(), EMBED_ROWS) {
+        let fingerprint = note_key(rows[i])
+        let values: Vec<f32> = []
+        if old.lookup(fingerprint) is .Some(index) && normalized_vector(cache.rows[index].values, cache.width) {
+            values = std.mem.take(mut cache.rows[index].values)
+            reused = true
+        }
+        next.push(StoredVector { fingerprint: move fingerprint, values: move values })
+    }
+    cache.rows = move next
+    cache.service = move key
+    if !reused { cache.width = service.dimensions }
+}
+
+/// Call after mutation and before saving a separate local cache snapshot.
+/// This is pure and never embeds a note or sends a request.
+pub fn EmbeddingCache.sync(mut cache: EmbeddingCache, lib: Library, settings: EmbeddingSettings) {
+    if !lib.memories.is_empty() && plan(settings) is .Some(service) {
+        reconcile(mut cache, lib.memories, service)
+    } else { cache.clear() }
+}
+
+priv fn missing(cache: EmbeddingCache) -> u64 {
+    let n: u64 = 0
+    for row in cache.rows { if row.values.is_empty() { n += 1 } }
+    n
+}
+
+// Batch the query and the first few misses in one bounded call. The query is
+// never cached. No mutation of vectors until every response row is validated.
+priv fn fetch_vectors(mut cache: EmbeddingCache, rows: Vec<Entry>, service: EmbeddingPlan,
+    query: str, key: str) -> Result<Vec<f32>, str> needs { http.Client } {
+    let inputs: Vec<str> = []
+    let indices: Vec<u64> = []
+    if !query.is_empty() { inputs.push("${service.query}$query") }
+    for i in 0..cache.rows.len() {
+        if inputs.len() == EMBED_BATCH { break }
+        if !cache.rows[i].values.is_empty() { continue }
+        let text = rows[i].text
+        if text.is_empty() || text.contains("\u{0}") { return .Err(BAD_SETTINGS) }
+        let document = clipped(text, 1900)
+        inputs.push("${service.document}$document")
+        indices.push(i)
+    }
+    if inputs.is_empty() { return .Ok([]) }
+    let vectors = embed(service, move inputs, key, cache.width)?
+    cache.width = vectors[0].len()
+    let offset: u64 = if query.is_empty() { 0 } else { 1 }
+    for i in 0..indices.len() {
+        cache.rows[indices[i]].values = std.mem.take(mut vectors[i + offset])
+    }
+    if offset == 0 { return .Ok([]) }
+    .Ok(std.mem.take(mut vectors[0]))
+}
+
+/// Optional idle indexing. Process at most one batch, returning the number
+/// still pending inside the cache window. The caller owns retry and budget.
+pub fn Library.index_embeddings(lib: Library, mut cache: EmbeddingCache, settings: EmbeddingSettings,
+    key: str = "") -> Result<u64, str> needs { http.Client } {
+    cache.sync(lib, settings)
+    if !settings.enabled || lib.memories.is_empty() { return .Ok(0) }
+    let .Some(service) = plan(settings) else { return .Err(BAD_SETTINGS) }
+    let _ = fetch_vectors(mut cache, lib.memories, service, "", key)?
+    .Ok(missing(cache))
+}
+
+priv fn similarity(a: [f32], b: [f32]) -> f32 {
+    if a.len() != b.len() || a.len() == 0 { return -1.0 }
+    let sum = 0.0
+    for i in 0..a.len() { sum += a[i].to_f64() * b[i].to_f64() }
+    std.num.clamp(sum, -1.0, 1.0).to_f32()
+}
+
+priv fn semantic_hits(cache: EmbeddingCache, rows: Vec<Entry>, query: str, target: [f32], minimum: f32) -> Vec<Hit> {
+    let ranked: Vec<Hit> = []
+    for i in 0..cache.rows.len() {
+        let score = similarity(cache.rows[i].values, target)
+        if score >= minimum { ranked.push(Hit { index: i, score }) }
+    }
+    ranked.sort_by { a, b =>
+        strongest(a, b).then(chronological(rows[b.index], rows[a.index]))
+    }
+    let found: Vec<Hit> = []
+    for hit in ranked {
+        let value = cache.rows[hit.index].values
+        if found.any({ other => similarity(value, cache.rows[other.index].values) > 0.98 }) { continue }
+        found.push(hit)
+        if found.len() == 6 { break }
+    }
+    // v0.3.24 brings up all explicit facts for a small library. In larger
+    // collections, supplement only unindexed notes while the cache fills.
+    if rows.len() <= 20 {
+        for i in 0..rows.len() {
+            if !found.any({ hit => hit.index == i }) { found.push(Hit { index: i, score: 0.0 }) }
+        }
+    } else if found.len() < 6 && (rows.len() > cache.rows.len() || missing(cache) > 0) {
+        // Rank only the uncached rows. Do not copy their text or apply the
+        // small-library rule to a subset of a larger collection.
+        let words = vector(query)
+        let extras: Vec<Hit> = []
+        for i in 0..rows.len() {
+            if i >= cache.rows.len() || cache.rows[i].values.is_empty() {
+                let score = dot(vector(rows[i].text), words)
+                if score >= 0.1 { extras.push(Hit { index: i, score }) }
+            }
+        }
+        extras.sort_by(strongest)
+        let kept: Vec<Map<u64, f32>> = []
+        for hit in extras {
+            let value = vector(rows[hit.index].text)
+            if kept.any({ prior => dot(prior, value) > 0.98 }) { continue }
+            found.push(hit)
+            kept.push(move value)
+            if found.len() == 6 { break }
+        }
+    }
+    move found
+}
+
+priv fn lexical(lib: Library, query: str, games: GamePacks, seeded: bool, warning: str) -> Recall {
+    let text = if seeded { lib.game_recall(games, query, true) } else { lib.recall(query) }
+    Recall { text: move text, warning: warning.clone() }
+}
+
+/// Use only on the existing personal-memory-enabled branch. With embeddings
+/// off, no notes or a failed request, keep the original lexical behavior.
+/// When personal memory is disabled, clear the cache and use knowledge only.
+pub fn Library.semantic_recall(lib: Library, mut cache: EmbeddingCache, settings: EmbeddingSettings,
+    query: str, key: str = "", games: GamePacks = GamePacks.empty(), seeded: bool = false)
+    -> Recall needs { http.Client } {
+    cache.sync(lib, settings)
+    let subject = clipped(trimmed(query), 500)
+    if !settings.enabled || lib.memories.is_empty() || subject.is_empty() {
+        return lexical(lib, query, games, seeded, "")
+    }
+    let .Some(service) = plan(settings) else { return lexical(lib, query, games, seeded, BAD_SETTINGS) }
+    if subject.contains("\u{0}") { return lexical(lib, query, games, seeded, BAD_SETTINGS) }
+    let target = match fetch_vectors(mut cache, lib.memories, service, subject, key) {
+        .Ok(vector) => move vector
+        .Err(reason) => {
+            let result = lexical(lib, query, games, seeded, reason)
+            result.pending = missing(cache)
+            result.indexed = cache.rows.len() - result.pending
+            return move result
+        }
+    }
+    let facts = quotes(lib.memories, semantic_hits(cache, lib.memories, subject, target, service.threshold), "facts")
+    let knowledge = if seeded { quotes(lib.knowledge, game_hits(lib.knowledge, games, subject), "knowledge") }
+        else { quotes(lib.knowledge, ranked(lib.knowledge, subject), "knowledge") }
+    let text = if facts.is_empty() { move knowledge } else if knowledge.is_empty() { move facts }
+        else { "$facts\n$knowledge" }
+    let pending = missing(cache)
+    Recall { text: move text, semantic: true, indexed: cache.rows.len() - pending, pending }
+}

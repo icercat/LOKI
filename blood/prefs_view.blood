@@ -12,6 +12,8 @@ pub struct Values {
     pub max_output: str = "2048"
     pub persona: str = ""
     pub memory: bool = false
+    pub embedding_model: str = ""
+    pub embedding_port: str = "11434"
     pub remember_remarks: bool = false
     pub dream: bool = false
     pub idle_minutes: str = "30"
@@ -83,6 +85,8 @@ priv fn issue(v: Values, key: str) -> str {
         "idle_minutes" if digits(v.idle_minutes) == 0 || digits(v.idle_minutes) > std.u32.MAX.to_u64() =>
             "請以正整數填寫閒置分鐘數，最多可填 4294967295。"
         "language" if v.language != "zh" && v.language != "ja" => "請選擇繁體中文或日文。"
+        "embedding_port" if !port_ok(v.embedding_port) => "向量服務連接埠請填 1 到 65535 的整數。"
+        "embedding_model" if !clean(v.embedding_model, false) || v.embedding_model.len() > 256 => "請輸入有效的向量模型名稱。"
         "tts_port" if !port_ok(v.tts_port) => "語音連接埠請填 1 到 65535 的整數。"
         "tts_model" if !clean(v.tts_model, false) || v.tts_model.len() > 256 =>
             "語音模型名稱限單行，最多 256 個 UTF-8 位元組。"
@@ -98,7 +102,7 @@ priv fn issue(v: Values, key: str) -> str {
 /// fields can be converted to the host's settings types.
 pub fn problem(values: Values) -> str {
     for key in ["provider", "model", "port", "context_tokens", "max_output", "persona", "idle_minutes",
-        "language", "tts_model", "tts_voice", "tts_port", "shortcut"] {
+        "language", "tts_model", "tts_voice", "tts_port", "shortcut", "embedding_port", "embedding_model"] {
         let message = issue(values, key)
         if !message.is_empty() { return move message }
     }
@@ -120,6 +124,7 @@ pub fn update(mut values: Values, move msg: Msg) -> Action {
         .Save => {
             if !values.valid() { return .Invalid }
             values.model = values.model.trim()
+            values.embedding_model = values.embedding_model.trim()
             values.tts_model = values.tts_model.trim()
             values.tts_voice = values.tts_voice.trim()
             if loki.shortcut.parse(values.shortcut) is .Ok(combo) { values.shortcut = move combo.name }
@@ -142,6 +147,8 @@ pub fn update(mut values: Values, move msg: Msg) -> Action {
             match key {
                 "provider" => values.provider = move text
                 "model" => values.model = move text
+                "embedding_model" => values.embedding_model = move text
+                "embedding_port" => values.embedding_port = move text
                 "port" => values.port = move text
                 "context_tokens" => values.context_tokens = move text
                 "max_output" => values.max_output = move text

@@ -34,6 +34,8 @@ priv fn values(host: Host) -> loki.preferences.Values {
         provider: m.provider.clone(), port: "${m.port}", model: m.model.clone(), persona: m.persona.clone(),
         max_output: "${m.max_output}", context_tokens: "${m.context_tokens}",
         memory: j.memories, remember_remarks: j.remember_remarks, dream: j.dreams, idle_minutes: "${j.idle_minutes}",
+        embedding_model: j.embeddings.model.clone(),
+        embedding_port: if j.embeddings.port == 0 { "11434" } else { "${j.embeddings.port}" },
         microphone: j.microphone, output: j.voice.speak_enabled(), language: j.voice.language.clone(), shortcut: j.shortcut.clone(),
         tts_model: j.voice.voice.model.clone(), tts_voice: j.voice.voice.voice.clone(),
         tts_port: "${j.voice.voice.port}", avatar: j.avatar
@@ -120,6 +122,12 @@ priv fn persist(mut host: Host, s: loki.preferences.Values, req: Request, reply:
     }
     next.preferences = .Some(config.clone())
     next.memories = s.memory
+    next.embeddings = loki.notes.EmbeddingSettings {
+        enabled: s.memory && !s.embedding_model.trim().is_empty(), model: s.embedding_model.trim(),
+        port: std.num.parse_u64(s.embedding_port) ?? 0
+    }
+    if !next.embeddings.valid() { return problem(req.request_id, "invalid_settings", "請檢查向量模型與連接埠") }
+    if s.memory { next.vectors.sync(next.notes, next.embeddings) } else { next.vectors.clear() }
     if s.remember_remarks && !s.memory && !next.remember_remarks {
         return problem(req.request_id, "invalid_settings", "請先啟用個人記憶")
     }

@@ -21,6 +21,8 @@ priv struct Journal {
     games_seeded: bool = false
     tools_enabled: bool = false
     memories: bool = true
+    embeddings: loki.notes.EmbeddingSettings = loki.notes.EmbeddingSettings {}
+    vectors: loki.notes.EmbeddingCache = loki.notes.EmbeddingCache.new()
     remember_remarks: bool = false
     dreams: bool = false
     idle_minutes: u64 = 30
@@ -205,8 +207,11 @@ priv fn chat(mut journal: Journal, games: loki.notes.GamePacks, settings: loki.c
         port: settings.port, model: settings.model.clone(), finish: "", called: false
     }
     let metrics = loki.model.Metrics {}
-    let refs = if journal.games_seeded { journal.notes.game_recall(games, text, journal.memories) }
-        else if journal.memories { journal.notes.recall(text) } else { journal.notes.recall_knowledge(text) }
+    let refs = if journal.memories {
+        let recall = journal.notes.semantic_recall(mut journal.vectors, journal.embeddings, text, "", games, journal.games_seeded)
+        move recall.text
+    } else if journal.games_seeded { journal.notes.game_recall(games, text, false) }
+        else { journal.notes.recall_knowledge(text) }
     if journal.memories && journal.remember_remarks && !room_id.starts_with("remarks-") {
         let extra = loki.notes.observations(journal.history.remark_text(), text)
         if refs.len() + extra.len() + text.len() + settings.persona.len() + 512 <= stat.budget { refs.push(extra) }
@@ -288,6 +293,7 @@ priv fn note(mut journal: Journal, games: loki.notes.GamePacks, req: Request, no
 
 pub fn Host.commit(mut host: Host, move next: Journal, answer: str, id: Option<str>) -> str
     needs { std.sys.Fs } {
+    if next.memories { next.vectors.sync(next.notes, next.embeddings) } else { next.vectors.clear() }
     if !save(host.path, next) {
         return problem(id, "storage", "無法儲存資料。請檢查磁碟權限與 64 MiB 測試限制。")
     }
@@ -308,6 +314,18 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
     let now = clock_ms()
     if host.activity_ms == 0 || req.kind == "turn.start" || req.kind == "turn.retry" { host.activity_ms = now }
     match req.kind {
+        "settings.form" if field(req.data, "action") == "index_memory" => {
+            if !owner(host) { return problem(id, "forbidden", "請在主機建立向量索引") }
+            if !host.journal.memories || !host.journal.embeddings.enabled {
+                return problem(id, "invalid_settings", "請先在個人記憶中選擇向量模型")
+            }
+            if host.journal.server_budget.reason(true, host.sample) is .Some(reason) { return problem(id, "busy", reason) }
+            let next = host.journal.clone()
+            match next.notes.index_embeddings(mut next.vectors, next.embeddings) {
+                .Err(why) => problem(id, "index_failed", why)
+                .Ok(count) => host.commit(move next, envelope(id, "settings.form", "{\"value\":{\"pending\":$count}}"), id)
+            }
+        }
         "settings.form" if field(req.data,"action") == "dream_control" => dream_control(mut host, req)
         "settings.form" if field(req.data, "action").starts_with("prompt_") => prompt_form(mut host, req)
         "settings.form" if field(req.data, "action") == "stream_chat" => {
