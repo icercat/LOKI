@@ -7,6 +7,7 @@ pwsh -File .\blood\packaging\package.ps1 -MakeNSIS 'C:\Tools\NSIS\makensis.exe'
 #>
 [CmdletBinding()]
 param(
+    [string]$VCRuntime,
     [string]$MakeNSIS,
     [string]$ProjectRoot = (Join-Path $PSScriptRoot '..\..'),
     [string]$InputDirectory,
@@ -43,7 +44,7 @@ function Assert-BloodPackagingPath([string]$Path, [bool]$Directory) {
     }
 }
 
-function Assert-BloodX64Image([string]$Path) {
+function Assert-BloodX64Image([string]$Path, [switch]$Library) {
     # Parse only the PE header. Never execute a binary from the input directory.
     $stream = [IO.File]::OpenRead($Path)
     $reader = [IO.BinaryReader]::new($stream)
@@ -54,12 +55,13 @@ function Assert-BloodX64Image([string]$Path) {
         if ($pe -lt 64 -or $pe -gt $stream.Length - 26) { throw 'PE 標頭位置無效。' }
         $stream.Position = $pe
         if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
-            throw '只接受 AMD64 版 Loki-Blood.exe。'
+            throw '只接受 AMD64 執行檔或程式庫。'
         }
         $stream.Position = $pe + 22
         $flags = $reader.ReadUInt16()
-        if (($flags -band 0x2002) -ne 2 -or $reader.ReadUInt16() -ne 0x20B) {
-            throw '需要 PE32+ 應用程式。'
+        $kind = if ($Library) { 0x2002 } else { 2 }
+        if (($flags -band 0x2002) -ne $kind -or $reader.ReadUInt16() -ne 0x20B) {
+            throw 'PE32+ 檔案類型不符。'
         }
     } finally {
         $reader.Dispose()
@@ -88,6 +90,25 @@ foreach ($relative in @(
     'themes\classic\theme.json', 'themes\classic\sheet-complete.png',
     'assets\games\star-rail.md', 'assets\games\star-rail-portraits.md', 'assets\games\genshin-impact.md'
 )) { $files[$relative] = Join-Path $InputDirectory $relative }
+# Blood links the x64 MSVC runtime dynamically. Prefer the Visual Studio
+# redistributable, never a copy taken from System32 or a PATH search.
+if (!$VCRuntime) {
+    $redist = Join-Path $env:ProgramFiles 'Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140.dll'
+    $VCRuntime = Get-ChildItem -Path $redist -File -ErrorAction SilentlyContinue |
+        Sort-Object { $_.VersionInfo.FileVersionRaw } -Descending |
+        Select-Object -First 1 -ExpandProperty FullName
+}
+if (!$VCRuntime) { throw '請以 -VCRuntime 指定 Visual Studio Redist 的 x64 vcruntime140.dll。' }
+$VCRuntime = (Resolve-Path -LiteralPath $VCRuntime).ProviderPath
+Assert-BloodPackagingPath $VCRuntime $false
+Assert-BloodX64Image $VCRuntime -Library
+$signature = Get-AuthenticodeSignature -LiteralPath $VCRuntime
+if ([IO.Path]::GetFileName($VCRuntime) -ine 'vcruntime140.dll' -or $signature.Status -ne 'Valid' -or
+    $signature.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)' -or
+    [Diagnostics.FileVersionInfo]::GetVersionInfo($VCRuntime).OriginalFilename -ine 'vcruntime140.dll') {
+    throw '無法確認 Microsoft x64 vcruntime140.dll 的檔名或簽章。'
+}
+$files['vcruntime140.dll'] = $VCRuntime
 $obs = Join-Path $ProjectRoot 'tools\obs\loki.lua'
 if (Test-Path -LiteralPath $obs) { $files['tools\obs\loki.lua'] = $obs }
 $files['notices\Blood-LICENSE.txt'] = Join-Path $BloodHome 'LICENSE'

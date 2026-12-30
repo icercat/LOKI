@@ -116,6 +116,7 @@ try {
     $appDigest = Get-GuestDigest $exe
     $changed = Join-Path $program 'themes\classic\theme.json'
     $unchanged = @(
+        'vcruntime140.dll',
         'themes\loki\theme.json', 'themes\loki\sheet-complete.png',
         'themes\classic\sheet-complete.png', 'assets\games\genshin-impact.md',
         'assets\games\star-rail.md', 'assets\games\star-rail-portraits.md',
@@ -132,6 +133,14 @@ try {
     $versionFile = Join-Path $work 'version.txt'
     $probe = Start-Process -FilePath $exe -ArgumentList '--version' -WorkingDirectory $homeDir -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $versionFile
     $expected = 'Loki Blood ' + $case.version + ' (base 0.3.24)'
+    if ($probe.ExitCode -ne 0) {
+        $runtime = (Test-Path -LiteralPath (Join-Path $program 'vcruntime140.dll')) -or
+            (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32\vcruntime140.dll'))
+        throw ("Version probe failed with exit {0:X8}. VC runtime present = {1}." -f $probe.ExitCode, $runtime)
+    }
+    if ([IO.File]::ReadAllText($versionFile).Trim() -cne $expected) {
+        throw ("Unexpected version report. Output length = {0} bytes." -f (Get-Item -LiteralPath $versionFile).Length)
+    }
     Assert-GuestCheck ($probe.ExitCode -eq 0 -and [IO.File]::ReadAllText($versionFile).Trim() -ceq $expected) 'installed-version'
 
     $report.phase = 'preservation'
