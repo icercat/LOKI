@@ -1,0 +1,378 @@
+namespace loki.view
+
+pub struct Item {
+    pub id: str
+    pub text: str
+}
+
+pub struct Line {
+    pub user: bool
+    pub text: str
+}
+
+pub struct State {
+    pub chats: Vec<Item> = []
+    pub active: str = ""
+    pub lines: Vec<Line> = []
+    pub facts: Vec<Item> = []
+    pub page: str = "chat"
+    pub draft: str = ""
+    pub status: str = ""
+    pub model: str = ""
+    pub busy: bool = false
+    pub warning: str = ""
+    /// ID of the fact awaiting removal on the current page.
+    pub confirm: str = ""
+    /// Optional suggested replies. Picking one fills the draft for review.
+    pub choices: Vec<str> = []
+}
+
+pub enum Msg {
+    Draft { text: str }
+    Send
+    NewChat
+    Open { id: str }
+    Page { name: str }
+    Remove { id: str }
+    Confirm
+    Cancel
+    Refresh
+}
+
+priv struct Palette {
+    canvas: ui.Color = ui.Color.from_rgb(0x0e1013, 1.0)
+    sheet: ui.Color = ui.Color.from_rgb(0x191b1f, 1.0)
+    raised: ui.Color = ui.Color.from_rgb(0x292c31, 1.0)
+    hover: ui.Color = ui.Color.from_rgb(0x35383e, 1.0)
+    edge: ui.Color = ui.Color.from_rgb(0xffffff, 0.10)
+    ink: ui.Color = ui.Color.from_rgb(0xf3f4f6, 1.0)
+    muted: ui.Color = ui.Color.from_rgb(0xadb2bc, 1.0)
+    accent: ui.Color = ui.Color.from_rgb(0xffd84d, 1.0)
+    negative: ui.Color = ui.Color.from_rgb(0xff9ea3, 1.0)
+}
+
+priv fn type_style(mut v: ui.View<Msg>, pt: f32, face: u8, ink: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(ink) })
+}
+
+priv fn control(mut v: ui.View<Msg>, fill: ui.Color, ink: ui.Color) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center)
+        pad: ui.Insets.xy(10.0, 0.0)
+        radius: 8.0
+        bg: .Some(fill)
+        color: .Some(ink)
+        hover_bg: .Some(ui.Color.over_srgb(fill, ink, 0.08))
+        pressed_bg: .Some(ui.Color.over_srgb(fill, ink, 0.16))
+    })
+}
+
+// Only abbreviate navigation labels. Never split a Chinese character or an emoji sequence.
+priv fn preview(text: str, cells: u64) -> str {
+    let at: u64 = 0
+    let width: u64 = 0
+    while at < text.len() {
+        let cluster = std.text.cluster_at(text, at)
+        width += cluster.width
+        if width > cells || text.byte(at) == 10 || text.byte(at) == 13 {
+            return "${text[0..at]}…"
+        }
+        at = cluster.end
+    }
+    text.clone()
+}
+
+priv fn heading(s: State) -> str {
+    if s.page == "memory" { return "個人記憶" }
+    if s.page == "knowledge" { return "知識庫" }
+    for chat in s.chats {
+        if chat.id == s.active && !chat.text.is_empty() { return chat.text.clone() }
+    }
+    "新對話"
+}
+
+priv fn history(s: State, mut v: ui.View<Msg>, p: Palette, cells: u64) {
+    let selected = v.style(ui.Style { bg: .Some(p.raised), hover_bg: .Some(p.hover), radius: 9.0 })
+    let plain = v.style(ui.Style { hover_bg: .Some(p.sheet), pressed_bg: .Some(p.raised), radius: 9.0 })
+    let mark = v.style(ui.Style { bg: .Some(p.accent), radius: 2.0 })
+    let label = type_style(mut v, 14.0, ui.FACE_REGULAR, p.ink)
+    let muted = type_style(mut v, 13.0, ui.FACE_REGULAR, p.muted)
+    v.scroll("history", ui.Box { h: .Fill, gap: 3.0 }) { mut v =>
+        if s.chats.is_empty() { v.text("empty", "尚無對話紀錄", muted) }
+        for chat in s.chats {
+            let active = chat.id == s.active
+            let style = if active { selected } else { plain }
+            let name = if chat.text.is_empty() { "新對話" } else { chat.text.clone() }
+            v.row(chat.id, ui.Box {
+                h: .Fixed(38.0), align: .Center, style, gap: 8.0, pad: ui.Insets.xy(6.0, 0.0)
+            }) { mut v =>
+                v.on_click(.Open { id: chat.id.clone() })
+                v.describe_label(name)
+                v.describe_radio(active)
+                if active {
+                    v.rect("mark", ui.Box { w: .Fixed(3.0), h: .Fixed(16.0), style: mark })
+                } else {
+                    v.spacer("indent", .Fixed(3.0), .Fixed(1.0))
+                }
+                v.text("name", preview(name, cells), label)
+            }
+        }
+    }
+}
+
+priv fn connection(s: State, mut v: ui.View<Msg>, p: Palette, cells: u64) {
+    let status = if s.status.is_empty() { "尚未連線" } else { s.status.clone() }
+    let model = if s.model.is_empty() { "尚未選擇模型" } else { s.model.clone() }
+    let label = type_style(mut v, 13.0, ui.FACE_MEDIUM, p.ink)
+    let detail = type_style(mut v, 13.0, ui.FACE_REGULAR, p.muted)
+    v.text("model", preview(model, cells), label)
+    v.describe_label(model)
+    v.text("status", preview(status, cells), detail)
+    v.describe_label(status)
+    v.describe_live_polite()
+}
+
+priv fn sidebar(s: State, mut v: ui.View<Msg>, p: Palette, width: f32, compact: bool) {
+    let brand = type_style(mut v, 22.0, ui.FACE_SEMIBOLD, p.ink)
+    let create = control(mut v, p.raised, p.ink)
+    let cells = ((width - 36.0) / 8.5).to_u64()
+    if compact {
+        v.row("sidebar", ui.Box { h: .Fixed(80.0), gap: 12.0 }) { mut v =>
+            v.col("brand", ui.Box { w: .Fixed(98.0), gap: 6.0, align: .Center }) { mut v =>
+                v.text("name", "Loki", brand)
+                v.button_box("new", "＋ 新對話", .Fill, .Fixed(36.0), create, .NewChat)
+            }
+            history(s, mut v, p, cells)
+        }
+        return
+    }
+    let caption = type_style(mut v, 13.0, ui.FACE_MEDIUM, p.muted)
+    let divider = v.style(ui.Style { bg: .Some(p.edge) })
+    v.col("sidebar", ui.Box {
+        w: .Fixed(width), h: .Fill, gap: 12.0, pad: ui.Insets.xy(8.0, 14.0)
+    }) { mut v =>
+        v.text("name", "Loki", brand)
+        v.button_box("new", "＋ 新對話", .Fill, .Fixed(40.0), create, .NewChat)
+        v.text("caption", "對話紀錄", caption)
+        history(s, mut v, p, cells)
+        v.rect("divider", ui.Box { h: .Fixed(1.0), style: divider })
+        v.col("connection", ui.Box { gap: 5.0 }) { mut v =>
+            connection(s, mut v, p, cells)
+        }
+    }
+}
+
+priv fn tab(mut v: ui.View<Msg>, page: str, name: str, title: str, on: ui.StyleId, off: ui.StyleId) {
+    let active = page == name
+    let style = if active { on } else { off }
+    v.button_box(name, title, .Hug, .Fixed(34.0), style, .Page { name: name.clone() })
+    v.describe_radio(active)
+}
+
+priv fn header(s: State, mut v: ui.View<Msg>, p: Palette, width: f32, compact: bool) {
+    let title = heading(s)
+    let label = type_style(mut v, 17.0, ui.FACE_SEMIBOLD, p.ink)
+    let on = control(mut v, p.hover, p.ink)
+    let off = control(mut v, p.sheet, p.muted)
+    let stacked = width < 460.0 || compact
+    v.row("tabs", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        if !stacked {
+            v.text_box("title", preview(title, ((width - 290.0) / 10.0).to_u64()), .Fill, .Hug, label)
+            v.describe_heading()
+            v.describe_label(title)
+        }
+        tab(mut v, s.page, "chat", "對話", on, off)
+        tab(mut v, s.page, "memory", "記憶", on, off)
+        tab(mut v, s.page, "knowledge", "知識庫", on, off)
+        if stacked { v.space() }
+        v.button_box("refresh", "重新整理", .Hug, .Fixed(34.0), off, .Refresh)
+        if s.busy { v.describe(ui.DISABLED, "") }
+    }
+    if stacked {
+        v.row("detail", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text_box("title", preview(title, 12), .Fill, .Hug, label)
+            v.describe_heading()
+            v.describe_label(title)
+            if compact {
+                v.col("connection", ui.Box { w: .Hug, align: .End, gap: 2.0 }) { mut v =>
+                    connection(s, mut v, p, 17)
+                }
+            }
+        }
+    }
+}
+
+priv fn conversation(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let body = v.style(ui.Style {
+        font: ui.Font { line_height: 26.0, ..ui.Font.sized(16.0, ui.FACE_REGULAR) }
+        color: .Some(p.ink)
+    })
+    let bubble = v.style(ui.Style { bg: .Some(p.raised), radius: 15.0, pad: ui.Insets.xy(16.0, 11.0) })
+    let speaker = type_style(mut v, 13.0, ui.FACE_SEMIBOLD, p.muted)
+    for i in 0..s.lines.len() {
+        let line = s.lines[i]
+        if line.user {
+            v.col_ix(i, ui.Box { align: .End, pad: ui.Insets { left: 40.0 } }) { mut v =>
+                v.col("user", ui.Box { w: .Hug, style: bubble }) { mut v =>
+                    v.text("text", line.text, body)
+                }
+            }
+        } else {
+            v.col_ix(i, ui.Box { gap: 6.0 }) { mut v =>
+                v.text("speaker", "Loki", speaker)
+                v.text_box("text", line.text, .Fill, .Hug, body)
+            }
+        }
+    }
+    if !s.busy && !s.choices.is_empty() {
+        let choice = v.style(ui.Style {
+            bg: .Some(p.raised), hover_bg: .Some(p.hover), radius: 10.0
+            pad: ui.Insets.xy(14.0, 10.0), color: .Some(p.ink)
+            font: ui.Font.sized(15.0, ui.FACE_REGULAR)
+        })
+        v.col("choices", ui.Box { gap: 6.0 }) { mut v =>
+            for i in 0..s.choices.len() {
+                v.button_box("choice-$i", s.choices[i], .Hug, .Hug, choice, .Draft { text: s.choices[i].clone() })
+            }
+        }
+    }
+}
+
+priv fn library(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let body = v.style(ui.Style {
+        font: ui.Font { line_height: 25.0, ..ui.Font.sized(16.0, ui.FACE_REGULAR) }
+        color: .Some(p.ink)
+    })
+    let remove = control(mut v, p.sheet, p.negative)
+    let edge = v.style(ui.Style { bg: .Some(p.edge) })
+    for fact in s.facts {
+        v.col(fact.id, ui.Box { gap: 14.0 }) { mut v =>
+            v.row("row", ui.Box { gap: 16.0 }) { mut v =>
+                v.text_box("text", fact.text, .Fill, .Hug, body)
+                v.button_box("remove", "移除", .Hug, .Fixed(34.0), remove, .Remove { id: fact.id.clone() })
+                v.describe_label("移除「${preview(fact.text, 28)}」")
+                if s.busy { v.describe(ui.DISABLED, "") }
+            }
+            v.rect("rule", ui.Box { h: .Fixed(1.0), style: edge })
+        }
+    }
+}
+
+priv fn content(s: State, mut v: ui.View<Msg>, p: Palette, width: f32) {
+    let chat = s.page == "chat"
+    if (chat && s.lines.is_empty() && s.choices.is_empty()) || (!chat && s.facts.is_empty()) {
+        let (headline, hint) = match s.page {
+            "memory" => ("還沒有個人記憶", "在下方輸入想讓 Loki 記住的偏好。")
+            "knowledge" => ("知識庫是空的", "在下方新增一段日後會用到的資料。")
+            _ => ("今天想聊什麼？", "輸入訊息，按 Enter 送出。")
+        }
+        let large = type_style(mut v, 22.0, ui.FACE_SEMIBOLD, p.ink)
+        let small = type_style(mut v, 14.0, ui.FACE_REGULAR, p.muted)
+        v.col("empty", ui.Box { h: .Fill, gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+            v.text("headline", if s.busy { "處理中…" } else { headline }, large)
+            if !s.busy { v.text("hint", hint, small) }
+        }
+        return
+    }
+    let scope = if chat { "chat-${s.active}" } else { s.page.clone() }
+    // Scroll uses the whole pane, even outside the centered reading column.
+    let gutter = std.num.max(0.0, (width - 712.0) / 2.0)
+    v.scroll(scope, ui.Box { h: .Fill }) { mut v =>
+        v.col("body", ui.Box { gap: 20.0, pad: ui.Insets.xy(gutter, 14.0) }) { mut v =>
+            if chat { conversation(s, mut v, p) } else { library(s, mut v, p) }
+        }
+    }
+}
+
+priv fn draft(move text: str) -> Msg {
+    .Draft { text: move text }
+}
+
+priv fn composer(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let (hint, action) = match s.page {
+        "memory" => ("新增個人記憶", "新增")
+        "knowledge" => ("新增知識庫內容", "新增")
+        _ => ("傳訊息給 Loki", "送出")
+    }
+    let ready = !s.busy && !s.draft.trim_view().is_empty()
+    let surface = v.style(ui.Style {
+        bg: .Some(p.raised), border: .Some(p.edge), border_w: 1.0, radius: 16.0
+        pad: ui.Insets.all(8.0), shadow_dy: 3.0, shadow_blur: 12.0, shadow_alpha: 0.18
+        focus_for: v.scope_id().child("composer").child("draft")
+    })
+    let field = v.style(ui.Style {
+        font: ui.Font.sized(16.0, ui.FACE_REGULAR)
+        color: .Some(if s.draft.is_empty() { p.muted } else { p.ink })
+        bg: .Some(p.raised), caret_ink: .Some(p.accent), pad: ui.Insets.xy(8.0, 0.0)
+    })
+    let button = if ready { control(mut v, p.accent, p.canvas) } else { control(mut v, p.hover, p.muted) }
+    v.row("composer", ui.Box { style: surface, gap: 8.0, align: .Center, max_w: 712.0 }) { mut v =>
+        v.field("draft", hint, s.draft, ui.FieldSpec { h: .Fixed(42.0), style: field }, draft)
+        if ready { v.on_key(.Enter, ui.Mods {}, .Send) }
+        v.button_box("send", if s.busy { "處理中" } else { action }, .Fixed(76.0), .Fixed(40.0), button, .Send)
+        if !ready { v.describe(ui.DISABLED, "") }
+    }
+}
+
+priv fn confirmation(s: State, mut v: ui.View<Msg>, p: Palette) {
+    if s.confirm.is_empty() || s.page == "chat" { return }
+    let title = if s.page == "memory" { "確定要移除這則記憶嗎？" } else { "確定要移除這筆知識嗎？" }
+    ui.kit.dialog(mut v, "confirm", true, title, .Dark, .Cancel) { mut v =>
+        let text = type_style(mut v, 15.0, ui.FACE_REGULAR, p.ink)
+        let cancel = control(mut v, p.hover, p.ink)
+        let remove = control(mut v, ui.Color.from_rgb(0xb3262d, 1.0), p.ink)
+        let found = false
+        for fact in s.facts {
+            if fact.id == s.confirm {
+                found = true
+                v.scroll("preview", ui.Box { h: .Fixed(88.0) }) { mut v =>
+                    v.text_box("text", fact.text, .Fill, .Hug, text)
+                }
+                break
+            }
+        }
+        if !found { v.text("missing", "這筆內容已不存在。", text) }
+        v.row("actions", ui.Box { gap: 10.0, justify: .End }) { mut v =>
+            v.button_box("cancel", "取消", .Fixed(76.0), .Fixed(38.0), cancel, .Cancel)
+            if found && !s.busy {
+                v.button_box("remove", "確認移除", .Fixed(96.0), .Fixed(38.0), remove, .Confirm)
+            }
+        }
+    }
+}
+
+pub fn draw(state: State, mut v: ui.View<Msg>) {
+    let p = Palette {}
+    let width = v.width()
+    let compact = width < 640.0
+    let side = if compact { std.num.max(72.0, width - 126.0) } else if width >= 900.0 { 228.0 } else { 174.0 }
+    let inset: f32 = if compact { 10.0 } else { 18.0 }
+    let inner = width - 16.0 - 2.0 * inset - if compact { 0.0 } else { side + 8.0 }
+    let canvas = v.style(ui.Style { bg: .Some(p.canvas) })
+    let sheet = v.style(ui.Style {
+        bg: .Some(p.sheet), radius: 16.0, border_w: 1.0, border: .Some(p.edge)
+        pad: ui.Insets.xy(inset, 14.0)
+    })
+    v.stack("loki", ui.Box { h: .Fill, style: canvas }) { mut v =>
+        if state.confirm.is_empty() {
+            v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .NewChat)
+        }
+        let layout = ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(8.0) }
+        let group = if compact { v.open_col("layout", layout) } else { v.open_row("layout", layout) }
+        sidebar(state, mut v, p, side, compact)
+        v.col("main", ui.Box { h: .Fill, style: sheet, align: .Center, gap: 12.0 }) { mut v =>
+            header(state, mut v, p, inner, compact)
+            content(state, mut v, p, inner)
+            if !state.warning.is_empty() {
+                let warning = type_style(mut v, 14.0, ui.FACE_REGULAR, p.negative)
+                v.scroll("notice", ui.Box { max_w: 712.0, max_h: 52.0 }) { mut v =>
+                    v.text_box("warning", state.warning, .Fill, .Hug, warning)
+                    v.describe_live_polite()
+                }
+            }
+            composer(state, mut v, p)
+        }
+        v.end(move group)
+        confirmation(state, mut v, p)
+    }
+}

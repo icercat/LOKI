@@ -1,0 +1,132 @@
+namespace loki.view
+
+// Record the effects of controls without a window, filesystem or host connection.
+priv fn observe(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Draft { text } => s.draft = move text
+        .Send => s.status = "sent"
+        .NewChat => s.active = ""
+        .Open { id } => s.active = move id
+        .Page { name } => s.page = move name
+        .Remove { id } => s.confirm = move id
+        .Confirm => s.status = "confirmed"
+        .Cancel => s.confirm = ""
+        .Refresh => s.status = "refreshed"
+    }
+    move cmds
+}
+
+test "Chinese input and Enter are scoped to the composer and gated while busy" {
+    let s = State {}
+    let w = ui.Scene.open<Msg>(128, 1000.0, 700.0)
+    let sh = ui.FakeShell {}
+    let composer = ui.key("loki").child("layout").child("main").child("composer")
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: composer.child("send") }, draw, observe)
+    assert s.status.is_empty()
+    w.input_with(mut s, .Focus { id: composer.child("draft") }, draw, observe)
+    w.input_with(mut s, .Commit { text: "你好，Loki", composed: true }, draw, observe)
+    assert s.draft == "你好，Loki"
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Enter }, draw, observe)
+    assert s.status == "sent"
+    s.busy = true
+    s.status = ""
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Enter }, draw, observe)
+    w.input_with(mut s, .Activate { id: composer.child("send") }, draw, observe)
+    assert s.status.is_empty()
+}
+
+test "long replies wrap and scroll independently of the composer and history" {
+    let s = State {
+        active: "a"
+        chats: [Item { id: "a", text: "本週的工作計畫" }, Item { id: "b", text: "另一個對話" }]
+        lines: [
+            Line { user: true, text: "請整理摘要。" }
+            Line { user: false, text: std.text.repeat("這是一段測試資料，包含繁體中文和 English。", 96) }
+        ]
+    }
+    let w = ui.Scene.open<Msg>(128, 1024.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let layout = ui.key("loki").child("layout")
+    let main = layout.child("main")
+    let chat = main.child("chat-a")
+    let .Some(area) = w.rect_of(chat) else { assert false; return }
+    let field = main.child("composer").child("draft")
+    let .Some(before) = w.rect_of(field) else { assert false; return }
+    let .Some(reply) = w.rect_of(chat.child("body").index(1).child("text")) else { assert false; return }
+    assert area.h > 200.0 && reply.h > area.h && reply.w <= 712.0
+    assert before.w > 200.0 && before.y >= area.y + area.h
+    w.input_with(mut s, .Wheel { x: area.x + 40.0, y: area.y + 90.0, dy: 300.0 }, draw, observe)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.scroll_of(chat) > 0.0
+    assert w.rect_of(field) is .Some(after) && after == before
+    let sidebar = layout.child("sidebar")
+    w.input_with(mut s, .Activate { id: sidebar.child("history").child("b") }, draw, observe)
+    assert s.active == "b"
+    w.input_with(mut s, .Activate { id: sidebar.child("new") }, draw, observe)
+    assert s.active.is_empty()
+}
+
+test "the reading column follows the composer and a suggested reply only edits the draft" {
+    for width in [390.0f32, 640.0, 1024.0, 1600.0] {
+        let s = State {
+            active: "a"
+            chats: [Item { id: "a", text: std.text.repeat("很長的測試標題", 5) }]
+            lines: [Line { user: false, text: "需要我整理摘要嗎？" }]
+            choices: ["請整理摘要"]
+            warning: "這是一則測試提示。"
+        }
+        let w = ui.Scene.open<Msg>(128, width, 640.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText { advance: 13.0 }, draw)
+        let main = ui.key("loki").child("layout").child("main")
+        let body = main.child("chat-a").child("body")
+        let .Some(reply) = w.rect_of(body.index(0).child("text")) else { assert false; return }
+        let .Some(composer) = w.rect_of(main.child("composer")) else { assert false; return }
+        assert reply.x == composer.x && reply.w == composer.w
+        assert ui.lint_layout(w, ui.LayoutLintConfig {}).is_empty()
+        let choice = body.child("choices").child("choice-0")
+        w.input_with(mut s, .Activate { id: choice }, draw, observe)
+        assert s.draft == "請整理摘要" && s.status.is_empty()
+    }
+}
+
+test "memory and knowledge use the current page and require confirmation to remove a fact" {
+    let s = State { facts: [Item { id: "k", text: "合成範例" }], draft: "新增內容" }
+    let w = ui.Scene.open<Msg>(128, 390.0, 650.0)
+    let sh = ui.FakeShell {}
+    let root = ui.key("loki")
+    let main = root.child("layout").child("main")
+    let tabs = main.child("tabs")
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    for page in ["memory", "knowledge"] {
+        w.input_with(mut s, .Activate { id: tabs.child(page) }, draw, observe)
+        assert s.page == page
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Activate { id: main.child("composer").child("send") }, draw, observe)
+        assert s.status == "sent"
+        let remove = main.child(page).child("body").child("k").child("row").child("remove")
+        w.input_with(mut s, .Activate { id: remove }, draw, observe)
+        assert s.confirm == "k" && s.status == "sent"
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Activate { id: tabs.child("refresh") }, draw, observe)
+        assert s.status == "sent"
+        w.input_with(mut s, .Key { key: .Escape }, draw, observe)
+        assert s.confirm.is_empty()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Activate { id: remove }, draw, observe)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let actions = root.child("confirm").child("center").child("middle").child("panel").child("actions")
+        w.input_with(mut s, .Activate { id: actions.child("remove") }, draw, observe)
+        assert s.status == "confirmed"
+        s.confirm = ""
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+    w.input_with(mut s, .Activate { id: tabs.child("refresh") }, draw, observe)
+    assert s.status == "refreshed"
+}
