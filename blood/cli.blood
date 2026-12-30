@@ -116,7 +116,7 @@ pub fn notes(path: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
 
 // Never print an untrusted error body, a request, or a file path.
 priv fn ask(mut host: loki.engine.Host, kind: str, data: str, expected: str) -> Result<std.json.Value, str>
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, http.Client } {
     let frame = loki.engine.envelope(.Some(kind.clone()), kind, data)
     let reply = std.json.decode<loki.engine.Request>(host.local(frame)) ?? return .Err(BAD_REPLY)
     if reply.v != 1 || reply.request_id != .Some(kind.clone()) { return .Err(BAD_REPLY) }
@@ -138,14 +138,14 @@ priv fn ask(mut host: loki.engine.Host, kind: str, data: str, expected: str) -> 
 }
 
 priv fn form(mut host: loki.engine.Host, action: str, encoded: str) -> Result<std.json.Value, str>
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, http.Client } {
     let data = "{\"action\":\"$action\",\"value\":$encoded}"
     let response = ask(mut host, "settings.form", data, "settings.form")?
     .Ok(response.get("value") ?? return .Err(BAD_REPLY))
 }
 
 priv fn device(mut host: loki.engine.Host, args: Vec<str>) -> Result<str, str>
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, http.Client } {
     let cmd = args[1]
     if cmd == "list" && args.len() == 2 {
         let result = ask(mut host, "device.list", "", "device.list")?
@@ -192,7 +192,7 @@ priv fn change_context(previous: str, args: Vec<str>) -> Result<str, str> {
 }
 
 priv fn settings(mut host: loki.engine.Host, args: Vec<str>) -> Result<str, str>
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, http.Client } {
     let section = match args[1] {
         "personality" => "personality"
         "context" => "blood_model"
@@ -222,7 +222,7 @@ priv fn settings(mut host: loki.engine.Host, args: Vec<str>) -> Result<str, str>
 }
 
 priv fn look(mut host: loki.engine.Host, path: str) -> Result<str, str>
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, http.Client } {
     // 1,048,000 base64 characters leave room for the v1 envelope.
     let bytes = read_file(path, 786000)?
     let data = bytes.view_of()
@@ -236,7 +236,7 @@ priv fn look(mut host: loki.engine.Host, path: str) -> Result<str, str>
 }
 
 priv fn execute(mut host: loki.engine.Host, args: Vec<str>) -> Result<str, str>
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, http.Client } {
     let n = args.len()
     if n == 0 { return .Ok(HELP) }
     let cmd = args[0]
@@ -259,6 +259,7 @@ priv fn execute(mut host: loki.engine.Host, args: Vec<str>) -> Result<str, str>
     }
     let hello = ask(mut host, "hello", r#"{"token":"","device_name":"Loki CLI"}"#, "welcome")?
     match cmd {
+        "codex" if n == 2 && sub == "status" => .Ok(form(mut host, "codex", "null")?.encode())
         "status" if n == 1 => .Ok(hello.encode())
         "status" if n == 2 && sub == "--versions" => {
             let data = ask(mut host, "status.get", "", "status")?
@@ -289,7 +290,7 @@ priv fn execute(mut host: loki.engine.Host, args: Vec<str>) -> Result<str, str>
 }
 
 pub fn run(mut host: loki.engine.Host, args: Vec<str>) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, http.Client } {
     match execute(mut host, args) {
         .Ok(output) => {
             std.sys.Stdio.write_out("$output\n") ?? return 1

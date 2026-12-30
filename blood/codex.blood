@@ -1,0 +1,159 @@
+namespace loki.codex
+
+// No token, login flow, HTTP endpoint or shell. Only the trusted local host
+// can construct this configuration. Never deserialize it from a settings form,
+// a paired device, a prompt or model output.
+pub struct Config {
+    pub program: str
+    pub cli_home: str
+    pub workspace: str
+    pub model: str = ""
+    pub reasoning_effort: str = "low"
+    pub context_tokens: u64 = 65536
+}
+
+pub struct Provider {
+    priv config: Option<Config> = .None
+}
+
+pub const OUTPUT_TOKENS: u64 = 8192
+priv const DISABLED: str = "尚未由主機擁有者啟用 Codex。"
+priv const OWNER: str = "請從主機管理 Codex。"
+priv const INVALID: str = "請確認 Codex 程式、專用目錄與模型設定。"
+priv const MISSING: str = "找不到指定的 Codex 程式。"
+priv const SIGNED_OUT: str = "Codex 目前未登入。"
+priv const FAILED: str = "Codex 無法完成要求，請確認本機 CLI 版本與權限。"
+priv const TIMEOUT: str = "等待 Codex 回覆逾時。"
+priv const BLOCKED: str = "已拒絕非文字操作，本次回覆未採用。"
+priv const BAD_REPLY: str = "Codex 未傳回完整的文字回覆。"
+priv const TOO_LONG: str = "對話或回覆超出長度上限。"
+
+pub fn Provider.new() -> Provider { Provider {} }
+pub fn Provider.enabled(p: Provider) -> bool { p.config.is_some() }
+
+priv fn model_name(s: str) -> bool {
+    if s.is_empty() || s.len() > 128 || !std.text.is_ascii_alnum(s.byte(0)) { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' { return false }
+    }
+    true
+}
+
+priv fn local_path(path: str) -> bool {
+    if path.len() < 4 || path.len() > 2048 || !std.text.is_ascii_alpha(path.byte(0)) ||
+        path.byte(1) != ':' || path.byte(2) != '/' { return false }
+    let tail = path[3..].clone()
+    for part in tail.split("/") {
+        if part.is_empty() || part.ends_with(".") || part.ends_with(" ") { return false }
+        for c in part.chars() {
+            if c < 32 || c == '"' || c == ':' || c == '<' || c == '>' || c == '|' || c == '*' || c == '?' {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn valid(cfg: Config) -> bool {
+    if !cfg.model.is_empty() && !model_name(cfg.model) { return false }
+    if cfg.context_tokens <= OUTPUT_TOKENS || cfg.context_tokens > 1048576 { return false }
+    match cfg.reasoning_effort {
+        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" => ()
+        _ => return false
+    }
+    let program = std.text.ascii_lower_str(cfg.program.replace("\\", "/"))
+    let home = std.text.ascii_lower_str(cfg.cli_home.replace("\\", "/"))
+    let work = std.text.ascii_lower_str(cfg.workspace.replace("\\", "/"))
+    local_path(program) && program.ends_with("/codex.exe") && local_path(home) && local_path(work) &&
+        home != work && !home.starts_with("$work/") && !work.starts_with("$home/") && !program.starts_with("$work/")
+}
+
+/// This is session-only consent. Pass the verified native CLI and dedicated
+/// directories from a trusted owner UI. An empty model permits status only.
+pub fn Provider.enable(mut p: Provider, owner: bool, move cfg: Config) -> Result<(), str> {
+    if !owner { return .Err(OWNER) }
+    if !valid(cfg) { return .Err(INVALID) }
+    p.config = .Some(move cfg)
+    .Ok(())
+}
+
+pub fn Provider.disable(mut p: Provider, owner: bool) -> bool {
+    if !owner { return false }
+    p.config = .None
+    true
+}
+
+@derive(Copy, Eq)
+priv enum Task { Status, Catalog, Text }
+
+priv fn command(cfg: Config, task: Task) -> std.sys.Command {
+    // No inherited API keys, proxy, CLI overrides, project or PATH search.
+    // Login remains entirely the CLI's responsibility in this explicit home.
+    let env: Vec<str> = [
+        "CODEX_HOME=${cfg.cli_home}", "HOME=${cfg.workspace}", "USERPROFILE=${cfg.workspace}",
+        "TEMP=${cfg.workspace}", "TMP=${cfg.workspace}", "PATH=", "NO_COLOR=1"
+    ]
+    let args: Vec<str> = []
+    if task == .Status {
+        args = ["login", "status"]
+    } else {
+        // CLI feature gates must be recognized. On a CLI rejecting these
+        // arguments there is no retry with weaker flags or a shell wrapper.
+        for name in ["shell_tool", "unified_exec", "shell_snapshot", "js_repl", "multi_agent", "apps"] {
+            args.push("--disable")
+            args.push(name.clone())
+        }
+        for setting in [
+            "model_provider=\"openai\"", "web_search=\"disabled\"", "project_doc_max_bytes=0",
+            "shell_environment_policy.inherit=\"none\"", "features.plugins=false",
+            "features.codex_hooks=false", "features.hooks=false", "features.skills=false",
+            "features.memories=false", "features.image_generation=false", "features.computer_use=false",
+            "features.apply_patch_freeform=false", "mcp_servers={}", "notify=[]",
+            "history.persistence=\"none\"", "analytics.enabled=false", "project_root_markers=[]"
+        ] {
+            args.push("-c")
+            args.push(setting.clone())
+        }
+        if task == .Catalog {
+            args.push("app-server")
+            args.push("--listen")
+            args.push("stdio://")
+        } else {
+            args.push("-c")
+            args.push("model_reasoning_effort=\"${cfg.reasoning_effort}\"")
+            for flag in ["exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules",
+                "--skip-git-repo-check", "--color=never", "--sandbox=read-only", "--model"] {
+                args.push(flag.clone())
+            }
+            args.push(cfg.model.clone())
+            // The final dash is fixed. The entire conversation goes to stdin.
+            args.push("-")
+        }
+    }
+    std.sys.Command {
+        program: cfg.program.clone(), args: move args, cwd: cfg.workspace.clone(), env: .Some(move env)
+        stdout: if task == .Status { .Null } else { .Capture }, stderr: .Null
+        timeout_ns: if task == .Text { 180000000000 } else { 20000000000 }
+    }
+}
+
+priv fn prompt(cfg: Config, messages: [loki.model.Message], limit: u64) -> Result<str, str> {
+    if cfg.model.is_empty() || messages.len == 0 || messages.len > 512 ||
+        limit == 0 || limit > OUTPUT_TOKENS { return .Err(INVALID) }
+    let remaining = cfg.context_tokens - OUTPUT_TOKENS
+    for message in messages {
+        match message.role {
+            "system" | "user" | "assistant" => ()
+            _ => return .Err(BLOCKED)
+        }
+        if message.content.contains("\u{0}") { return .Err(INVALID) }
+        if message.content.len() > remaining { return .Err(TOO_LONG) }
+        remaining -= message.content.len()
+    }
+    let last = messages[messages.len - 1]
+    if last.role != "user" || last.content.trim().is_empty() { return .Err(INVALID) }
+    let text = std.json.encode(messages.to_vec())
+    if text.len() > 1048576 { return .Err(TOO_LONG) }
+    .Ok("You are the text-only chat provider for Loki. Answer only the final user message in the supplied JSON conversation. Respect the system role. Never access files, execute commands, invoke tools, browse or take actions. Return only the final answer. Output budget: $limit tokens.\n$text\n")
+}

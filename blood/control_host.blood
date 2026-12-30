@@ -7,7 +7,7 @@ priv struct ChangeRef { id: str, kind: str, at: u64 }
 priv struct Changes { changes: Vec<ChangeRef> }
 
 priv fn dream_control(mut host: Host, req: Request) -> str
-    needs { std.sys.Clock, std.sys.Fs, http.Client } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, http.Client } {
     let id = req.request_id
     if !manager(host) { return problem(id, "forbidden", "需要主機管理權") }
     let value = req.data.get("value") ?? return invalid(id)

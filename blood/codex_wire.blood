@@ -1,0 +1,145 @@
+namespace loki.codex
+
+priv const MAX_REPLY: u64 = 2097152
+priv const MAX_TEXT: u64 = 131072
+
+// No account methods, auth refresh or credential requests are part of this
+// protocol. Only these two exchanges are sent to the local CLI app-server.
+priv const HELLO: str = r#"{"id":0,"method":"initialize","params":{"clientInfo":{"name":"loki_blood","title":"Loki","version":"1"}}}"#
+priv const ACK: str = r#"{"method":"initialized","params":{}}"#
+priv const MODELS: str = r#"{"id":1,"method":"model/list","params":{"limit":100}}"#
+
+priv fn short(node: std.json.DocNode, name: str) -> str {
+    let .Some(field) = node.get(name) else { return "" }
+    let .Some(raw) = field.as_str_bytes() else { return "" }
+    if raw.len > 128 { return "" }
+    field.as_str() ?? ""
+}
+
+priv fn number(node: std.json.DocNode, name: str) -> Option<u64> {
+    let .Some(field) = node.get(name) else { return .None }
+    field.as_u64()
+}
+
+// A model is offered only when the CLI returns a safe public model slug.
+// Explicitly ignore descriptions, user notices, upgrades and account fields.
+priv fn offered(data: std.json.DocNode) -> Result<Vec<str>, str> {
+    let .Some(items) = data.get("data") else { return .Err(FAILED) }
+    if !items.is_array() || items.len() > 100 { return .Err(FAILED) }
+    let models: Vec<str> = []
+    let it = items.elems()
+    while it.next(items) is .Some(item) {
+        if item.get("hidden") is .Some(hidden) && hidden.as_bool() != .Some(false) { continue }
+        let name = short(item, "model")
+        if name.is_empty() { name = short(item, "id") }
+        if !model_name(name) || models.contains(name) { continue }
+        models.push(move name)
+    }
+    .Ok(move models)
+}
+
+@derive(Copy, Eq)
+priv enum Phase { Init, List, Done }
+
+priv struct Catalog {
+    stage: Phase = .Init
+    models: Vec<str> = []
+}
+
+priv fn rpc(mut state: Catalog, line: str) -> Result<(), str> {
+    if line.len() > MAX_REPLY { return .Err(FAILED) }
+    let doc = std.json.Doc.parse_with(line, std.json.ParseOptions { max_depth: 24, surrogates: .Reject }) ?? return .Err(FAILED)
+    let node = doc.root()
+    if !node.is_object() || node.get("error").is_some() || state.stage == .Done { return .Err(FAILED) }
+    if node.get("method").is_some() {
+        // Notifications receive no reply. Never service a CLI request.
+        if node.get("id").is_some() { return .Err(BLOCKED) }
+        return .Ok(())
+    }
+    let .Some(data) = node.get("result") else { return .Err(FAILED) }
+    if !data.is_object() { return .Err(FAILED) }
+    let id = number(node, "id") ?? return .Err(FAILED)
+    if id == 0 && state.stage == .Init {
+        state.stage = .List
+    } else if id == 1 && state.stage == .List {
+        state.models = offered(data)?
+        state.stage = .Done
+    } else { return .Err(FAILED) }
+    .Ok(())
+}
+
+priv struct Transcript {
+    thread: bool = false
+    started: bool = false
+    done: bool = false
+    text: str = ""
+    usage: Option<loki.model.Usage> = .None
+}
+
+// Only a completed agent_message can provide visible text. Never concatenate
+// progress, reasoning, tool output or strings embedded in errors.
+priv fn event(mut state: Transcript, line: str, limit: u64) -> Result<(), str> {
+    if line.len() > MAX_REPLY || state.done { return .Err(BAD_REPLY) }
+    let doc = std.json.Doc.parse_with(line, std.json.ParseOptions { max_depth: 24, surrogates: .Reject }) ?? return .Err(BAD_REPLY)
+    let root = doc.root()
+    let kind = short(root, "type")
+    match kind {
+        "thread.started" if !state.thread && !state.started => state.thread = true
+        "turn.started" if !state.started => state.started = true
+        "item.started" | "item.updated" | "item.completed" if state.started => {
+            let .Some(item) = root.get("item") else { return .Err(BAD_REPLY) }
+            match short(item, "type") {
+                "reasoning" => ()
+                "agent_message" => {
+                    if kind != "item.completed" { return .Ok(()) }
+                    for forbidden in ["command", "tool_calls", "function_call", "output", "arguments"] {
+                        if item.get(forbidden).is_some() { return .Err(BLOCKED) }
+                    }
+                    let phase = short(item, "phase")
+                    if phase == "commentary" { return .Ok(()) }
+                    if !phase.is_empty() && phase != "final_answer" { return .Err(BAD_REPLY) }
+                    let .Some(field) = item.get("text") else { return .Err(BAD_REPLY) }
+                    let .Some(bytes) = field.as_str_bytes() else { return .Err(BAD_REPLY) }
+                    if bytes.len > MAX_TEXT { return .Err(TOO_LONG) }
+                    let answer = field.as_str() ?? return .Err(BAD_REPLY)
+                    if answer.trim().is_empty() || answer.contains("\u{0}") { return .Err(BAD_REPLY) }
+                    state.text = move answer
+                }
+                _ => return .Err(BLOCKED)
+            }
+        }
+        "turn.completed" if state.started => {
+            if state.text.is_empty() { return .Err(BAD_REPLY) }
+            if root.get("usage") is .Some(usage) && !usage.is_null() {
+                let .Some(input) = number(usage, "input_tokens") else { return .Err(BAD_REPLY) }
+                let .Some(output) = number(usage, "output_tokens") else { return .Err(BAD_REPLY) }
+                if output > limit { return .Err(TOO_LONG) }
+                state.usage = .Some(loki.model.Usage { prompt_tokens: input, output_tokens: output })
+            }
+            state.done = true
+        }
+        "turn.failed" | "error" => return .Err(FAILED)
+        _ => return .Err(BAD_REPLY)
+    }
+    .Ok(())
+}
+
+priv fn finish(move state: Transcript, exit: std.sys.Exit, mut metrics: loki.model.Metrics) -> Result<str, str> {
+    if !(exit is .Code { code: 0 }) { return .Err(FAILED) }
+    if !state.done || state.text.is_empty() { return .Err(BAD_REPLY) }
+    metrics.usage = state.usage
+    metrics.finish = "stop"
+    .Ok(move state.text)
+}
+
+priv fn status_json(result: Result<Vec<str>, str>) -> str {
+    match result {
+        .Ok(models) => "{\"state\":\"ready\",\"models\":${std.json.encode(models)}}"
+        .Err(why) => {
+            if why == MISSING { return r#"{"state":"no_program"}"# }
+            if why == SIGNED_OUT { return r#"{"state":"signed_out"}"# }
+            let detail = if why == OWNER || why == DISABLED || why == INVALID || why == UNSAFE || why == TIMEOUT { why.clone() } else { FAILED }
+            "{\"state\":\"failed\",\"detail\":${std.json.encode(detail)}}"
+        }
+    }
+}

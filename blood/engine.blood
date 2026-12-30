@@ -39,6 +39,9 @@ priv struct Journal {
 }
 
 pub struct Host {
+    priv codex: loki.codex.Provider = loki.codex.Provider.new()
+    priv codex_model: str = ""
+    priv codex_paired: bool = false
     priv token: str
     priv games: loki.notes.GamePacks = loki.notes.GamePacks.empty()
     priv current: Peer = Peer { socket: false }
@@ -107,7 +110,23 @@ pub fn Host.open(token: str) -> Option<Host> needs { std.sys.Fs, std.sys.Env } {
         if std.sys.Env.var("LOKI_BLOOD_PERSONA").is_none() { settings.persona = saved.persona.clone() }
         if !settings.valid() { return .None }
     }
+    let codex = loki.codex.Provider.new()
+    let model = ""
+    let scope = std.sys.Env.var("LOKI_BLOOD_CODEX_CHAT") ?? ""
+    if !scope.is_empty() {
+        if scope != "owner" && scope != "paired" { return .None }
+        model = std.sys.Env.var("LOKI_BLOOD_CODEX_MODEL") ?? return .None
+        if model.is_empty() { return .None }
+        let cfg = loki.codex.Config {
+            program: std.sys.Env.var("LOKI_BLOOD_CODEX_PROGRAM") ?? return .None
+            cli_home: std.sys.Env.var("LOKI_BLOOD_CODEX_HOME") ?? return .None
+            workspace: std.sys.Env.var("LOKI_BLOOD_CODEX_WORKSPACE") ?? return .None
+            model: model.clone(), context_tokens: settings.context_tokens
+        }
+        if codex.enable(true, move cfg).is_err() { return .None }
+    }
     .Some(Host {
+        codex: move codex, codex_model: move model, codex_paired: scope == "paired",
         token: token.clone(), path: move path, journal: move journal, settings: move settings,
         attention: loki.attention.Attention.new()
     })
@@ -169,8 +188,9 @@ pub fn clock_ms() -> u64 needs { std.sys.Clock } {
     if ns <= 0 { 0 } else { ns.to_u64() / 1000000 }
 }
 
-priv fn chat(mut journal: Journal, games: loki.notes.GamePacks, settings: loki.context.Settings, who: Peer, mut calls: Calls, req: Request, now: u64) -> str
-    needs { http.Client, std.sys.Clock } {
+priv fn chat(mut journal: Journal, games: loki.notes.GamePacks, settings: loki.context.Settings, who: Peer, mut calls: Calls, req: Request, now: u64,
+    codex: loki.codex.Provider, codex_model: str) -> str
+    needs { http.Client, std.sys.Clock, std.sys.Process, std.sys.Fs } {
     let device = who.device
     let id = field(req.data, "turn_id")
     let retry = req.kind == "turn.retry"
@@ -205,7 +225,8 @@ priv fn chat(mut journal: Journal, games: loki.notes.GamePacks, settings: loki.c
     let stat = loki.history.Stats {
         id: id.clone(), room: room_id.clone(), included: 0, omitted: room.turns.len(),
         estimate: 0, budget: settings.context_tokens.saturating_sub(settings.max_output),
-        port: settings.port, model: settings.model.clone(), finish: "", called: false
+        port: if codex.enabled() { 0 } else { settings.port },
+        model: if codex.enabled() { codex_model.clone() } else { settings.model.clone() }, finish: "", called: false
     }
     let metrics = loki.model.Metrics {}
     let refs = if journal.memories {
@@ -228,7 +249,7 @@ priv fn chat(mut journal: Journal, games: loki.notes.GamePacks, settings: loki.c
         refs.push("\n")
         refs.push(files)
     }
-    let result: Result<str, str> = if settings.model.is_empty() {
+    let result: Result<str, str> = if settings.model.is_empty() && !codex.enabled() {
         .Err("請在本機啟動相容的模型服務並選擇模型")
     } else if loki.context.build(settings, room, text, refs) is .Some(messages) {
         for msg in messages {
@@ -237,7 +258,9 @@ priv fn chat(mut journal: Journal, games: loki.notes.GamePacks, settings: loki.c
         }
         stat.omitted = room.turns.len().saturating_sub(stat.included)
         stat.called = true
-        if journal.tools_enabled && settings.provider == "openai_compatible" {
+        if codex.enabled() {
+            codex.measured(messages, std.num.min(settings.max_output, loki.codex.OUTPUT_TOKENS), mut metrics)
+        } else if journal.tools_enabled && settings.provider == "openai_compatible" {
             let step = calls.session.start(who.caller, room_id, id, !who.socket, files, settings, messages, now)
             let task = Live {
                 caller: who.caller.clone(), question: .Null, stats: move stat,
@@ -245,8 +268,7 @@ priv fn chat(mut journal: Journal, games: loki.notes.GamePacks, settings: loki.c
                     user_text: text.clone(), created_at: now, finished_at: 0, status: "calling_model", reply_text: "", attempt }
             }
             return complete_step(mut journal, mut calls, move task, step, req)
-        }
-        loki.provider_extra.measured(settings.provider, settings, messages, mut metrics)
+        } else { loki.provider_extra.measured(settings.provider, settings, messages, mut metrics) }
     } else {
         .Err("訊息過長，請縮短內容或增加上下文")
     }
@@ -302,7 +324,7 @@ pub fn Host.commit(mut host: Host, move next: Journal, answer: str, id: Option<s
     answer.clone()
 }
 
-pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sys.Clock, http.Client } {
+pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Process, http.Client } {
     if frame.len() > 4194304 { return invalid(.None) }
     let req = std.json.decode<Request>(frame) ?? return invalid(.None)
     let id = req.request_id.clone()
@@ -313,8 +335,17 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
         return greet(mut host, req)
     }
     let now = clock_ms()
+    if host.codex.enabled() && !owner(host) && !host.codex_paired &&
+        (req.kind == "turn.start" || req.kind == "turn.retry") {
+        return problem(id, "forbidden", "主機僅允許本機使用 Codex")
+    }
     if host.activity_ms == 0 || req.kind == "turn.start" || req.kind == "turn.retry" { host.activity_ms = now }
     match req.kind {
+        "settings.form" if field(req.data, "action") == "codex" => {
+            if !owner(host) { return problem(id, "forbidden", "請在主機檢查 Codex") }
+            let info = host.codex.status(true)
+            envelope(id, "settings.form", "{\"value\":$info}")
+        }
         "settings.form" if field(req.data, "action") == "index_memory" => {
             if !owner(host) { return problem(id, "forbidden", "請在主機建立向量索引") }
             if !host.journal.memories || !host.journal.embeddings.enabled {
@@ -451,9 +482,9 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
             }
         }
         "status.get" => {
-            let model = std.json.encode(host.settings.model)
-            let provider = std.json.encode(host.settings.provider)
-            let status = if host.settings.model.is_empty() { "model_missing" } else { "ready" }
+            let model = std.json.encode(if host.codex.enabled() { host.codex_model.clone() } else { host.settings.model.clone() })
+            let provider = std.json.encode(if host.codex.enabled() { "codex" } else { host.settings.provider.clone() })
+            let status = if host.settings.model.is_empty() && !host.codex.enabled() { "model_missing" } else { "ready" }
             let cap = host.settings.context_tokens
             let speak = owner(host) && host.journal.voice.speak_enabled()
             let hear = host.journal.voice.hear_enabled()
@@ -588,7 +619,7 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
                     }
                     envelope(id, "ok", "")
                 }
-                "turn.start" | "turn.retry" => chat(mut next, host.games, host.settings, host.current, mut host.calls, req, now)
+                "turn.start" | "turn.retry" => chat(mut next, host.games, host.settings, host.current, mut host.calls, req, now, host.codex, host.codex_model)
                 _ => {
                     if req.kind == "settings.form" && !manager(host) {
                         return problem(id, "forbidden", "只有本機可以管理資料")

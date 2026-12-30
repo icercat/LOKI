@@ -167,7 +167,8 @@ ui('prefs', 'open_data_folder pick_folder', 'dialogs:Dialogs.open_data_folder di
 ui('provider', 'list_models', 'model:models', '驗證各供應商的目錄與失敗訊息');
 ui('provider', 'apply_model', 'settings:change provider_extra:measured', '核對端點、金鑰來源與不同模型協定');
 ui('provider', 'probe_model model_capabilities', 'probe:form probe_verify:run', '實際探測工具、看圖、串流和上下文能力');
-ui('provider', 'codex_status codex_sign_in', '', '核對 Codex 登入、取消和失效恢復');
+ui('provider', 'codex_status', 'codex_process:Provider.status', '專用 CLI 狀態，需另驗收真實登入');
+ui('provider', 'codex_sign_in', '', '核對 Codex 登入、取消和失效恢復');
 ui('memory', 'apply_memory set_dreaming', 'settings:persist settings:change', '驗證記憶供應商切換及做夢排程');
 ui('memory', 'pick_notes', 'cli:notes', '核對選取筆記、匯入預覽及來源限制');
 ui('tools', 'examine_reviewer', '', '審核器設定與實際測驗分開驗收');
@@ -232,16 +233,16 @@ priv fn expect_packet(frame: str, kind: str) -> std.json.Value {
 }
 
 priv fn ask(mut h: Host, kind: str, expected: str, data: str = "") -> std.json.Value
-    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, http.Client } {
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process, http.Client } {
     expect_packet(h.local(packet(kind, data)), expected)
 }
 
-priv fn login_fixture(mut h: Host) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, http.Client } {
+priv fn login_fixture(mut h: Host) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process, http.Client } {
     let welcome = ask(mut h, "hello", "welcome", r#"{"device_name":"fixture","token":""}"#)
     assert welcome.get_view("owner") is .Some(flag) && flag.as_bool() == .Some(true)
 }
 
-priv fn open_fixture(mut h: Host) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, http.Client } {
+priv fn open_fixture(mut h: Host) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process, http.Client } {
     let room = ask(mut h, "conversation.create", "conversation.changed")
     assert room.get_view("conversation") is .Some(item) && field(item, "id") == "blood-1"
 }
@@ -432,7 +433,7 @@ const testFile = 'inventory_tests.blood';
 function testSource() {
   return helpers + cases.map(c => `
 test "${prefix}${c.id}" {
-  provide { std.sys.Fs.Empty, std.sys.Random.Fixed, std.sys.Clock.Fixed,
+  provide { std.sys.Process.Test, std.sys.Fs.Empty, std.sys.Random.Fixed, std.sys.Clock.Fixed,
             http.Client.Stub(http.ClientStubConfig.empty()) } {
     let h = fixture()
 ${c.body}

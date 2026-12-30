@@ -1,7 +1,20 @@
 namespace loki.engine
 
+test "Codex is off by default and a remote device cannot trigger account inspection" {
+    provide { std.sys.Process.Test, std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let h = test_host("pair")
+        let _ = h.handle(r#"{"v":1,"type":"hello","data":{"device_name":"peer","token":"pair"}}"#)
+        assert !h.codex.enabled()
+        let probe = r#"{"v":1,"type":"settings.form","data":{"action":"codex","value":null}}"#
+        assert h.handle(probe).contains("forbidden")
+        let local = test_host("")
+        let _ = local.handle(r#"{"v":1,"type":"hello","data":{"device_name":"main","token":""}}"#)
+        assert local.handle(probe).contains("尚未由主機")
+    }
+}
+
 test "vector indexing defaults to disabled and keeps the journal private on failures" {
-    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let h = test_host("")
         let _ = h.handle(r#"{"v":1,"type":"hello","data":{"device_name":"ICE","token":""}}"#)
         let index = r#"{"v":1,"type":"settings.form","data":{"action":"index_memory","value":null}}"#
@@ -24,7 +37,7 @@ test "vector indexing defaults to disabled and keeps the journal private on fail
 }
 
 test "remark text is optional, scoped to its room and withdrawn immediately on deletion" {
-    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let h = test_host("")
         let _ = h.handle(r#"{"v":1,"type":"hello","data":{"device_name":"ICE","token":""}}"#)
         let read = r#"{"v":1,"type":"settings.form","data":{"action":"remark_memory","value":null}}"#
@@ -48,7 +61,7 @@ test "remark text is optional, scoped to its room and withdrawn immediately on d
 }
 
 test "a tool approval belongs to one connection and can be cancelled without saving tool authority" {
-    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let h = test_host("pair")
         h.journal.tools_enabled = true
         let a = Peer.new()
@@ -82,7 +95,7 @@ priv fn test_host(token: str) -> Host {
 }
 
 test "a measured shortage defers background vision, not explicit looks" {
-    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let h = test_host("")
         let _ = h.handle(r#"{"v":1,"type":"hello","data":{"device_name":"ICE","token":""}}"#)
         h.sample = .Some(loki.vram.Sample { card: "mock", total_mb: 4096, used_mb: 4000, free_mb: 96 })
@@ -97,7 +110,7 @@ test "a measured shortage defers background vision, not explicit looks" {
 }
 
 test "retry keeps the position, only the last failure can be retried, and traces disappear on deletion" {
-    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_post("/v1/chat/completions", 200,
             r#"{"choices":[{"message":{"content":""},"finish_reason":"length"}],"usage":{"prompt_tokens":112,"completion_tokens":2048}}"#)
         let h = test_host("")
@@ -122,7 +135,7 @@ test "retry keeps the position, only the last failure can be retried, and traces
 }
 
 test "unauthenticated frames and unknown actions do not call the model" {
-    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let h = test_host("pair")
         let create = r#"{"v":1,"type":"conversation.create"}"#
         assert h.handle(create).contains("unauthorized")
@@ -139,7 +152,7 @@ test "unauthenticated frames and unknown actions do not call the model" {
 }
 
 test "same id never replays the model and cannot silently replace another turn" {
-    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_post("/v1/chat/completions", 200,
             r#"{"choices":[{"message":{"content":"收到🦊"},"finish_reason":"stop"}]}"#)
         let h = test_host("")

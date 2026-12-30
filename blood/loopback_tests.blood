@@ -234,7 +234,7 @@ test "sharing binds exact local literal IPv4 only and excludes Tailscale service
 
 test "empty host bootstrap never authenticates a websocket and stdio ownership survives peer exchange" {
     provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Random.Fixed,
-        http.Client.Stub(http.ClientStubConfig.empty()) } {
+        std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let assert .Some(host) = loki.engine.Host.open("")
         assert !host.registered()
         let peer = loki.engine.Peer.new()

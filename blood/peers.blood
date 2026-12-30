@@ -59,7 +59,7 @@ pub fn Host.registered(host: Host) -> bool {
 // Stdio is the owner transport. Only projected domain events cross over to
 // paired sockets, never the owner's direct response or device credentials.
 pub fn Host.owner_exchange(mut host: Host, frame: str) -> str
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, http.Client } {
     host.events.clear()
     let .Ok(request) = try std.json.decode<Request>(frame) else { return invalid(.None) }
     let duplicate = host.journal.history.turn(field(request.data, "turn_id")).is_some()
@@ -93,7 +93,7 @@ priv fn broadcast(mut host: Host, request: Request, answer: Request) {
 }
 
 pub fn Host.exchange(mut host: Host, mut peer: Peer, frame: str) -> str
-    needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, http.Client } {
     if host.revoked(peer) { return problem(.None, "unauthorized", "裝置已撤銷") }
     host.events.clear()
     std.mem.swap(mut host.current, mut peer)
@@ -148,7 +148,7 @@ priv fn greet(mut host: Host, req: Request) -> str needs { std.sys.Fs, std.sys.C
 
 // The only path that obtains fresh bytes is a recognized device.add from
 // the local owner. Login, revocation and all network traffic need no RNG.
-pub fn Host.local(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+pub fn Host.local(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, http.Client } {
     if owner(host) && frame.len() <= 1048576 {
         if (try std.json.decode<Request>(frame)) is .Ok(q) {
             if q.v == 1 && q.kind == "device.add" {

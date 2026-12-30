@@ -4,7 +4,7 @@ namespace loki.cli
 // operating-system randomness is available, even to the device.add branch.
 test "CLI status returns welcome and versions from the v1 host" {
     provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Clock.Fixed,
-        std.sys.Stdio.Capture, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        std.sys.Stdio.Capture, std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let assert .Some(host) = loki.engine.Host.open("")
         assert run(mut host, ["status"]) == 0
         let raw = std.sys.Stdio.Capture.stdout_text()?
@@ -22,7 +22,7 @@ test "CLI status returns welcome and versions from the v1 host" {
 
 test "CLI previews locally in either argument order and round trips imports through memory.list" {
     provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Clock.Fixed,
-        http.Client.Stub(http.ClientStubConfig.empty()) } {
+        std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         std.sys.write_text("facts.TXT", "\u{feff}　藍色　\r\n秋天\n藍色\n")?
         let assert .Some(host) = loki.engine.Host.open("")
         let assert .Ok(before) = execute(mut host, ["memory", "import", "facts.TXT", "--dry-run"])
@@ -63,7 +63,7 @@ test "CLI reads Markdown paragraphs, bullets, fenced code exclusions and exporte
 
 test "CLI rejects oversized, invalid or missing inputs without repeating private text" {
     provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Clock.Fixed,
-        std.sys.Stdio.Capture, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        std.sys.Stdio.Capture, std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let assert .Some(host) = loki.engine.Host.open("")
         std.sys.write_text("secret.txt", "synthetic-private-text\u{0}")?
         assert run(mut host, ["memory", "import", "secret.txt"]) == 1
@@ -91,7 +91,7 @@ test "CLI rejects oversized, invalid or missing inputs without repeating private
 
 test "CLI device management persists across sessions without printing test credentials" {
     provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Clock.Fixed,
-        std.sys.Stdio.Capture, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        std.sys.Stdio.Capture, std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let assert .Some(host) = loki.engine.Host.open("")
         let paired = execute(mut host, ["device", "add", "測試裝置"]).ok() ?? ""
         let id = std.json.Cursor.new(paired).field("id")?.as_str()?
@@ -117,7 +117,7 @@ test "CLI device management persists across sessions without printing test crede
 
 test "CLI round trips personality and context, preserving the current model and port" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.sys.Clock.Fixed,
-        http.Client.Stub(http.ClientStubConfig.empty()) } {
+        std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         std.sys.Env.Test.set("LOKI_BLOOD_MODEL", "mock-only")
         std.sys.write_text("persona.txt", "用「繁體中文」回答。\n保持簡短。")?
         let assert .Some(p) = loki.engine.Host.open("")
@@ -139,7 +139,7 @@ test "CLI round trips personality and context, preserving the current model and 
 
 test "CLI warns of environment overrides without echoing the saved or overriding text" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.sys.Clock.Fixed,
-        std.sys.Stdio.Capture, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        std.sys.Stdio.Capture, std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         std.sys.Env.Test.set("LOKI_BLOOD_PERSONA", "synthetic-override")
         let assert .Some(host) = loki.engine.Host.open("")
         assert run(mut host, ["settings", "personality", "synthetic-new"]) == 0
@@ -151,7 +151,7 @@ test "CLI warns of environment overrides without echoing the saved or overriding
 
 test "CLI look sends only the chosen JPEG to the mock model" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.sys.Clock.Fixed,
-        http.Client.Stub(http.ClientStubConfig.empty()) } {
+        std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         std.sys.Env.Test.set("LOKI_BLOOD_MODEL", "mock-only")
         std.sys.write_text("bad.jpg", "invalid")?
         let assert .Some(bad) = loki.engine.Host.open("")

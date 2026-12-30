@@ -82,7 +82,7 @@ pub fn main() -> u8 {
                 std.sys.Stdio.write_out("Loki Blood ${loki.engine.VERSION} (base 0.3.24)\n") ?? return 1
                 0
             }
-            "--stdio" | "--stdio-shared" | "--serve" | "import-backup" | "memory" | "device" | "settings" | "status" | "look" | "theme" | "--help" | "-h" | "help" => local(mode, { move args =>
+            "--stdio" | "--stdio-shared" | "--serve" | "import-backup" | "memory" | "device" | "settings" | "status" | "look" | "codex" | "theme" | "--help" | "-h" | "help" => local(mode, { move args =>
                 let (sink, signal) = move args
                 provide { std.sys.SystemStdio } { loki.loopback.read_owner(move sink, move signal) }
             })

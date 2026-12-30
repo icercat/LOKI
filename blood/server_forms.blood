@@ -103,7 +103,7 @@ priv fn server_form(mut host: Host, req: Request) -> str needs { std.sys.Fs } {
 }
 
 test "paired owners use per-section optimistic locking without permission to change local inputs" {
-    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let h = test_host("")
         let _ = h.handle(r#"{"v":1,"type":"hello","data":{"device_name":"ICE","token":""}}"#)
         let read = r#"{"v":1,"type":"settings.form","data":{"action":"read","value":null}}"#

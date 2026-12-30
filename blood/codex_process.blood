@@ -1,0 +1,195 @@
+namespace loki.codex
+
+priv const UNSAFE: str = "請使用專用的 Codex 目錄及獨立空白工作目錄，且不含連結或自訂指令。"
+
+priv fn io_error(kind: std.sys.IoKind) -> str {
+    if kind == .TimedOut { TIMEOUT } else { FAILED }
+}
+
+// Check only the explicitly selected native binary, directory metadata and
+// empty work folder. Do not enumerate the CLI home or read any file contents.
+priv fn check_path(raw: str, binary: bool) -> Result<(), str> needs { std.sys.Fs } {
+    let path = raw.replace("\\", "/")
+    let tail = path[3..].clone()
+    let parts = tail.split("/")
+    let at = path[0..3].clone()
+    for i in 0..parts.len() {
+        if i != 0 { at.push("/") }
+        at.push(parts[i])
+        let meta = std.sys.Fs.lstat(at) catch {
+            std.sys.IoError { kind, .. } => {
+                if binary && kind == .NotFound { return .Err(MISSING) }
+                return .Err(UNSAFE)
+            }
+        }
+        let want_file = binary && i + 1 == parts.len()
+        if want_file && meta.kind != .File { return .Err(UNSAFE) }
+        if !want_file && meta.kind != .Dir { return .Err(UNSAFE) }
+    }
+    .Ok(())
+}
+
+priv fn isolated(cfg: Config) -> Result<(), str> needs { std.sys.Fs } {
+    if !valid(cfg) { return .Err(INVALID) }
+    check_path(cfg.program, true)?
+    check_path(cfg.cli_home, false)?
+    check_path(cfg.workspace, false)?
+    let entries = std.sys.Fs.list(cfg.workspace) ?? return .Err(UNSAFE)
+    if !entries.is_empty() { return .Err(UNSAFE) }
+    // A dedicated CLI home must not supply custom providers, hooks, MCP
+    // servers or instructions to the catalog/status processes either.
+    for name in ["config.toml", "hooks.json", "AGENTS.md", "AGENTS.override.md"] {
+        let path = std.path.join(cfg.cli_home, name)
+        match try std.sys.Fs.lstat(path) {
+            .Ok(_) => return .Err(UNSAFE)
+            .Err(e) => if e.kind != .NotFound { return .Err(UNSAFE) }
+        }
+    }
+    .Ok(())
+}
+
+priv fn login_result(exit: std.sys.Exit) -> Result<(), str> {
+    match exit {
+        .Code { code: 0 } => .Ok(())
+        .Code { code: 1 } => .Err(SIGNED_OUT)
+        _ => .Err(FAILED)
+    }
+}
+
+// Both output streams are NUL. Never inspect the CLI's human-readable
+// login status, which may include fragments of account information.
+priv fn logged_in(cfg: Config) -> Result<(), str> needs { std.sys.Process, std.sys.Fs } {
+    isolated(cfg)?
+    let result = std.sys.Process.run_status(command(cfg, .Status)) catch {
+        std.sys.IoError { kind, .. } => return .Err(io_error(kind))
+    }
+    login_result(result.status)
+}
+
+priv fn spawn(cfg: Config, task: Task) -> Result<std.sys.IoChild, str> needs { std.sys.Process } {
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: false
+    }
+    let child = std.sys.spawn_io(command(cfg, task), opts) catch {
+        std.sys.IoError { kind, .. } => return .Err(io_error(kind))
+    }
+    .Ok(move child)
+}
+
+priv struct Lines {
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    start: u64 = 0
+    scan: u64 = 0
+    count: u64 = 0
+}
+
+priv fn next_line(mut stream: Lines, mut child: std.sys.IoChild) -> Result<Option<str>, str> {
+    loop {
+        let len = stream.bytes.len()
+        if len > MAX_REPLY || stream.count >= 2048 { return .Err(TOO_LONG) }
+        let end = std.bytes.find_byte(stream.bytes.view_of(), stream.scan, len, 10)
+        if end < len {
+            let line = stream.bytes.to_str_range(stream.start, end) ?? return .Err(BAD_REPLY)
+            stream.start = end + 1
+            stream.scan = stream.start
+            stream.count += 1
+            if line.trim().is_empty() { continue }
+            return .Ok(.Some(move line))
+        }
+        stream.scan = len
+        let n = child.read_stdout_some(mut stream.bytes) catch {
+            std.sys.IoError { kind, .. } => return .Err(io_error(kind))
+        }
+        if n == 0 {
+            if stream.start == len { return .Ok(.None) }
+            let tail = stream.bytes.to_str_range(stream.start, len) ?? return .Err(BAD_REPLY)
+            stream.start = len
+            return .Ok(.Some(move tail))
+        }
+    }
+}
+
+priv fn write(mut child: std.sys.IoChild, input: str) -> Result<(), str> {
+    child.write_all(input) catch {
+        std.sys.IoError { kind, .. } => return .Err(io_error(kind))
+    }
+    .Ok(())
+}
+
+priv fn list_models(mut child: std.sys.IoChild) -> Result<Vec<str>, str> {
+    let state = Catalog {}
+    let stream = Lines {}
+    write(mut child, "$HELLO\n")?
+    while state.stage != .Done {
+        let .Some(line) = next_line(mut stream, mut child)? else { return .Err(FAILED) }
+        let before = state.stage
+        rpc(mut state, line)?
+        if before == .Init && state.stage == .List {
+            write(mut child, "$ACK\n$MODELS\n")?
+        }
+    }
+    .Ok(move state.models)
+}
+
+priv fn catalog(cfg: Config) -> Result<Vec<str>, str> needs { std.sys.Process, std.sys.Fs } {
+    logged_in(cfg)?
+    let child = spawn(cfg, .Catalog)?
+    let result = list_models(mut child)
+    child.close_stdin()
+    // Do not leave a long-lived app-server or any pending requests behind.
+    if (try child.wait_within(500000000)) is .Ok(.Some(_)) {
+        let exit = std.sys.IoChild.wait(move child) ?? return .Err(FAILED)
+        if !(exit is .Code { code: 0 }) { return .Err(FAILED) }
+    } else {
+        std.sys.IoChild.abort(move child)
+    }
+    move result
+}
+
+pub fn Provider.status(p: Provider, owner: bool) -> str needs { std.sys.Process, std.sys.Fs } {
+    if !owner { return status_json(.Err(OWNER)) }
+    let .Some(cfg) = p.config else { return status_json(.Err(DISABLED)) }
+    status_json(catalog(cfg))
+}
+
+priv fn collect(mut child: std.sys.IoChild, input: str, limit: u64)
+    -> Result<Transcript, str> needs { std.sys.Process } {
+    write(mut child, input)?
+    child.close_stdin()
+    let stream = Lines {}
+    let state = Transcript {}
+    loop {
+        let .Some(line) = next_line(mut stream, mut child)? else { break }
+        event(mut state, line, limit)?
+    }
+    .Ok(move state)
+}
+
+/// Only pass owner-approved messages. No additional transcript or ambient
+/// files are retrieved. Reject tools and never run a tool-call continuation.
+pub fn Provider.measured(p: Provider, messages: [loki.model.Message], max_output_tokens: u64,
+    mut metrics: loki.model.Metrics) -> Result<str, str> needs { std.sys.Process, std.sys.Fs } {
+    metrics = loki.model.Metrics {}
+    let .Some(cfg) = p.config else { return .Err(DISABLED) }
+    let input = prompt(cfg, messages, max_output_tokens)?
+    logged_in(cfg)?
+    let child = spawn(cfg, .Text)?
+    match move collect(mut child, input, max_output_tokens) {
+        .Err(why) => {
+            std.sys.IoChild.abort(move child)
+            .Err(move why)
+        }
+        .Ok(state) => {
+            let exit = std.sys.IoChild.wait(move child) catch {
+                std.sys.IoError { kind, .. } => return .Err(io_error(kind))
+            }
+            finish(move state, exit, mut metrics)
+        }
+    }
+}
+
+pub fn Provider.complete(p: Provider, messages: [loki.model.Message], max_output_tokens: u64)
+    -> Result<str, str> needs { std.sys.Process, std.sys.Fs } {
+    let metrics = loki.model.Metrics {}
+    p.measured(messages, max_output_tokens, mut metrics)
+}

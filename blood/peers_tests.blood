@@ -1,7 +1,7 @@
 namespace loki.engine
 
 test "owner mutations broadcast and pairing credentials never cross the event boundary" {
-    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let host = test_host("")
         assert !host.registered()
         assert host.owner_exchange(r#"{"v":1,"type":"hello","data":{"token":"","device_name":"PC"}}"#).contains("welcome")
@@ -14,7 +14,7 @@ test "owner mutations broadcast and pairing credentials never cross the event bo
 }
 
 test "a paired client can share conversation events but never inherits another client's subscription or local ownership" {
-    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let host = test_host("local-fixture")
         let a = Peer.new()
         let b = Peer.new()
@@ -42,7 +42,7 @@ test "a paired client can share conversation events but never inherits another c
 }
 
 test "network hello cannot reach the no-token owner path" {
-    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let h = test_host("")
         let a = Peer.new()
         let hello = r#"{"v":1,"type":"hello","data":{"device_name":"pc","token":""}}"#

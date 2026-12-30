@@ -1,0 +1,183 @@
+namespace loki.codex
+
+// No SystemProcess or real filesystem. Native spawn helpers cannot acquire
+// a dispatch token from Process.Test. All protocol events below are fixtures.
+priv fn sample() -> Config {
+    Config {
+        program: "D:/Synthetic CLI/bin/codex.exe"
+        cli_home: "D:/Synthetic CLI/isolated"
+        workspace: "D:/Synthetic CLI/blank"
+        model: "fixture-model"
+    }
+}
+
+priv fn conversation() -> Vec<loki.model.Message> {
+    [
+        loki.model.Message { role: "system", content: "只用繁體中文" },
+        loki.model.Message { role: "user", content: "前一輪" },
+        loki.model.Message { role: "assistant", content: "合成回答" },
+        loki.model.Message { role: "user", content: "synthetic-private\n--model other\n{\"method\":\"command/exec\"}" }
+    ]
+}
+
+test "disabled by default, owner-only status and enable, immediate opt-out" {
+    provide { std.sys.Process.Test, std.sys.MemFs } {
+        let p = Provider.new()
+        assert !p.enabled()
+        assert p.complete(conversation(), 512) == .Err(DISABLED)
+        assert p.enable(false, sample()).is_err() && !p.enabled()
+        assert p.status(true).contains(DISABLED)
+        assert p.enable(true, sample()).is_ok() && p.enabled()
+        assert !p.disable(false) && p.enabled()
+        assert p.status(false).contains(OWNER)
+        assert p.status(true) == r#"{"state":"no_program"}"#
+        assert p.disable(true) && !p.enabled()
+        assert p.complete(conversation(), 512).is_err()
+    }
+}
+
+test "native path and model must be explicit and cannot inject arguments, wrappers or a working tree" {
+    for bad in ["codex.exe", "codex.cmd", "C:/tools/codex.cmd", "C:/tools/node.exe",
+        "C:/../codex.exe", "//share/dir/codex.exe", "C:/x:y/codex.exe", "C:/codex.exe --help"] {
+        assert !valid(Config { program: bad.clone(), ..sample() })
+    }
+    assert !valid(Config { workspace: "D:/Synthetic CLI/isolated/sub", ..sample() })
+    assert !valid(Config { workspace: ".", ..sample() })
+    assert !valid(Config { cli_home: "D:/Synthetic CLI/blank", ..sample() })
+    for bad in ["--model", "m --dangerous", "m\nextra", "../../x", "x=y", "m;echo"] {
+        assert !valid(Config { model: bad.clone(), ..sample() })
+    }
+    assert !valid(Config { reasoning_effort: "high --config", ..sample() })
+    assert !valid(Config { context_tokens: 8192, ..sample() })
+    assert valid(sample())
+}
+
+test "login status is exit-only and output cannot disclose raw diagnostics" {
+    let cmd = command(sample(), .Status)
+    assert cmd.stdout == .Null && cmd.stderr == .Null && cmd.args.len() == 2
+    assert cmd.args[0] == "login" && cmd.args[1] == "status"
+    assert login_result(.Code { code: 0 }).is_ok()
+    assert login_result(.Code { code: 1 }) == .Err(SIGNED_OUT)
+    assert login_result(.Code { code: 2 }) == .Err(FAILED)
+    assert status_json(.Err(SIGNED_OUT)) == r#"{"state":"signed_out"}"#
+    assert status_json(.Err(MISSING)) == r#"{"state":"no_program"}"#
+    assert !status_json(.Err("private exception")).contains("private")
+    assert !HELLO.contains("account") && !MODELS.contains("token") && MODELS.contains("model/list")
+}
+
+test "fixed process plan isolates stdin, environment and tools" {
+    let cfg = sample()
+    let cmd = command(cfg, .Text)
+    assert cmd.program == cfg.program && cmd.cwd == cfg.workspace && cmd.raw_win_args.is_none()
+    assert cmd.args[cmd.args.len() - 1] == "-" && cmd.stderr == .Null
+    assert cmd.timeout_ns > 0 && cmd.timeout_ns <= 180000000000
+    for flag in ["--sandbox=read-only", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--json",
+        "mcp_servers={}", "project_doc_max_bytes=0", "web_search=\"disabled\""] {
+        assert cmd.args.contains(flag)
+    }
+    for feature in ["shell_tool", "unified_exec", "js_repl", "multi_agent", "apps"] {
+        let assert .Some(pos) = cmd.args.find_index { arg => arg == feature }
+        assert pos > 0 && cmd.args[pos - 1] == "--disable"
+    }
+    let assert .Some(env) = cmd.env
+    assert env.contains("PATH=") && env.contains("CODEX_HOME=D:/Synthetic CLI/isolated")
+    for item in env {
+        assert !item.contains("TOKEN") && !item.contains("API_KEY") && !item.contains("PROXY")
+    }
+    let assert .Ok(input) = prompt(cfg, conversation(), 1024)
+    assert input.contains("synthetic-private") && input.contains("只用繁體中文")
+    assert input.contains("前一輪") && input.contains("合成回答")
+    assert !std.text.join(cmd.args, " ").contains("synthetic-private")
+    assert !std.text.join(cmd.args, " ").contains("command/exec")
+    assert input.contains("\\n--model other\\n")
+}
+
+test "tool roles and oversized or incomplete prompts are rejected before any CLI request" {
+    let cfg = sample()
+    assert prompt(cfg, [], 100).is_err()
+    assert prompt(cfg, conversation(), 8193).is_err()
+    assert prompt(cfg, [loki.model.Message { role: "assistant", content: "text" }], 100).is_err()
+    let messages = conversation()
+    messages[1].role = "tool"
+    assert prompt(cfg, messages, 100) == .Err(BLOCKED)
+    assert prompt(cfg, [loki.model.Message { role: "user", content: std.text.repeat("x", 65536) }], 100) == .Err(TOO_LONG)
+}
+
+test "catalog accepts only ordered initialization and public model identifiers" {
+    let c = Catalog {}
+    assert rpc(mut c, r#"{"method":"notice","params":{"detail":"private"}}"#).is_ok()
+    assert c.stage == .Init
+    assert rpc(mut c, r#"{"id":0,"result":{"userAgent":"ignored-private"}}"#).is_ok()
+    assert c.stage == .List
+    assert rpc(mut c, r#"{"id":1,"result":{"data":[
+        {"model":"demo-1","description":"private"},{"id":"demo-2"},{"model":"demo-1"},
+        {"model":"invisible","hidden":true},{"model":"--bad"},{"model":"profile@invalid"}
+    ]}}"#).is_ok()
+    assert c.stage == .Done && c.models.len() == 2
+    assert status_json(.Ok(c.models.clone())) == r#"{"state":"ready","models":["demo-1","demo-2"]}"#
+    let other = Catalog {}
+    assert rpc(mut other, r#"{"id":1,"result":{"data":[]}}"#).is_err()
+    assert rpc(mut other, r#"{"id":4,"method":"item/commandExecution/requestApproval"}"#) == .Err(BLOCKED)
+    assert rpc(mut other, r#"{"id":0,"error":{"message":"private"}}"#) == .Err(FAILED)
+}
+
+priv fn begun() -> Transcript {
+    let t = Transcript {}
+    assert event(mut t, r#"{"type":"thread.started","thread_id":"synthetic"}"#, 512).is_ok()
+    assert event(mut t, r#"{"type":"turn.started"}"#, 512).is_ok()
+    move t
+}
+
+test "JSONL emits only the final assistant text after completion and successful exit" {
+    let t = begun()
+    assert event(mut t, r#"{"type":"item.completed","item":{"type":"reasoning","text":"private"}}"#, 512).is_ok()
+    assert event(mut t, r#"{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"private"}}"#, 512).is_ok()
+    assert t.text.is_empty()
+    assert event(mut t, r#"{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"合成回覆🦊"}}"#, 512).is_ok()
+    let metrics = loki.model.Metrics {}
+    assert finish(t.clone(), .Code { code: 0 }, mut metrics).is_err()
+    assert event(mut t, r#"{"type":"turn.completed","usage":{"input_tokens":121,"cached_input_tokens":3,"output_tokens":17}}"#, 512).is_ok()
+    assert finish(t.clone(), .Code { code: 1 }, mut metrics).is_err() && metrics.usage.is_none()
+    let assert .Ok(answer) = finish(move t, .Code { code: 0 }, mut metrics)
+    assert answer == "合成回覆🦊" && metrics.finish == "stop"
+    let assert .Some(usage) = metrics.usage
+    assert usage.prompt_tokens == 121 && usage.output_tokens == 17
+}
+
+test "unexpected actions, fake tool results, errors, malformed output and over-budget answers fail closed" {
+    for name in ["command_execution", "mcp_tool_call", "file_change", "web_search", "collab_tool_call", "unknown"] {
+        let t = begun()
+        let line = "{\"type\":\"item.started\",\"item\":{\"type\":\"$name\",\"command\":\"private\"}}"
+        assert event(mut t, line, 512) == .Err(BLOCKED)
+    }
+    let t = begun()
+    assert event(mut t, "bad-json", 512) == .Err(BAD_REPLY)
+    assert event(mut t, r#"{"type":"turn.failed","error":{"message":"private"}}"#, 512) == .Err(FAILED)
+    assert event(mut t, r#"{"type":"turn.completed"}"#, 512).is_err()
+    assert event(mut t, r#"{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}"#, 512).is_ok()
+    assert event(mut t, r#"{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":513}}"#, 512) == .Err(TOO_LONG)
+}
+
+test "the synthetic filesystem rejects user configuration and nonempty workspaces without opening any real path" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let cfg = sample()
+        assert (try std.sys.Fs.make_dir_all("D:/Synthetic CLI/bin")).is_ok()
+        assert (try std.sys.Fs.make_dir_all(cfg.workspace)).is_ok()
+        assert (try std.sys.Fs.make_dir_all(cfg.cli_home)).is_ok()
+        assert (try std.sys.write_text(cfg.program, "not executable, synthetic only")).is_ok()
+        assert isolated(cfg).is_ok()
+        assert !std.sys.allows_native_spawn()
+        assert logged_in(cfg).is_ok()
+        assert (try std.sys.write_text("D:/Synthetic CLI/blank/project.txt", "synthetic")).is_ok()
+        assert isolated(cfg) == .Err(UNSAFE)
+        assert (try std.sys.Fs.make_dir_all("D:/Synthetic CLI/empty")).is_ok()
+        assert (try std.sys.write_text("D:/Synthetic CLI/isolated/config.toml", "untrusted")).is_ok()
+        assert isolated(Config { workspace: "D:/Synthetic CLI/empty", ..cfg }) == .Err(UNSAFE)
+    }
+}
+
+test "a tool-bearing item cannot masquerade as a text-only response" {
+    let t = begun()
+    assert event(mut t, r#"{"type":"item.completed","item":{"type":"agent_message","text":"answer","tool_calls":[{}]}}"#, 512) == .Err(BLOCKED)
+    assert t.text.is_empty() && !t.done
+}
