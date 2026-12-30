@@ -8,7 +8,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub use github::{check, download};
+pub use github::{check, download, download_previous_desktop};
 
 const PROJECT: &str = "icercat/LOKI";
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -154,10 +154,37 @@ fn verify_with_key(
     package: Package,
     public_key: &str,
 ) -> Result<Release, String> {
-    let version = line_version(expected_version)?;
-    if version < line_version(CURRENT)? {
+    if line_version(expected_version)? < line_version(CURRENT)? {
         return Err("不允許降級至較舊的版本".into());
     }
+    validate_signature(envelope, expected_version, channel, package, public_key)
+}
+
+/// Recovery has no user-selected version, URL, public key or manifest. Keep
+/// the last audited release pinned separately from the normal update path.
+pub fn previous_desktop() -> Result<Release, String> {
+    let mut previous = line_version(CURRENT)?;
+    if !previous.pre.is_empty() || previous.patch == 0 {
+        return Err("測試版本不支援穩定版復原".into());
+    }
+    previous.patch -= 1;
+    validate_signature(
+        include_bytes!("update/previous-desktop.json"),
+        &previous.to_string(),
+        Channel::Stable,
+        Package::Desktop,
+        include_str!("update-key.pub").trim(),
+    )
+}
+
+fn validate_signature(
+    envelope: &[u8],
+    expected_version: &str,
+    channel: Channel,
+    package: Package,
+    public_key: &str,
+) -> Result<Release, String> {
+    let version = line_version(expected_version)?;
     if envelope.len() > MAX_ENVELOPE {
         return Err("更新清單過大".into());
     }

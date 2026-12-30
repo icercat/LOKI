@@ -214,8 +214,17 @@ pub async fn download(release: &Release) -> Result<Vec<u8>, String> {
     if version <= line_version(CURRENT)? {
         return Err("只能下載比目前更新的版本".into());
     }
+    fetch_package(release, &version).await
+}
+
+pub async fn download_previous_desktop() -> Result<Vec<u8>, String> {
+    let previous = super::previous_desktop()?;
+    fetch_package(&previous, &line_version(&previous.version)?).await
+}
+
+async fn fetch_package(release: &Release, version: &Version) -> Result<Vec<u8>, String> {
     let client = client(Duration::from_secs(300))?;
-    let bytes = fetch(&client, asset_url(&version, &release.name), release.size).await?;
+    let bytes = fetch(&client, asset_url(version, &release.name), release.size).await?;
     verify_bytes(release, &bytes)?;
     Ok(bytes)
 }

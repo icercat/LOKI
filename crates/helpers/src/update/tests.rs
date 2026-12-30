@@ -55,6 +55,26 @@ fn next_version() -> String {
     format!("0.3.{}", line_version(CURRENT).unwrap().patch + 1)
 }
 
+#[tokio::test]
+async fn pinned_recovery_package_is_never_a_normal_update() {
+    let previous = previous_desktop().unwrap();
+    let version = line_version(&previous.version).unwrap();
+    assert_eq!(version.patch + 1, line_version(CURRENT).unwrap().patch);
+    assert_eq!(previous.channel, Channel::Stable);
+    assert_eq!(previous.package, Package::Desktop);
+    assert!(verify_bytes(&previous, b"not the signed package").is_err());
+    assert!(
+        verify_manifest(
+            include_bytes!("previous-desktop.json"),
+            &previous.version,
+            Channel::Stable,
+            Package::Desktop,
+        )
+        .is_err()
+    );
+    assert!(download(&previous).await.is_err());
+}
+
 pub(super) fn stable_release(package: Package) -> Release {
     let version = next_version();
     signed(
