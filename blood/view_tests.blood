@@ -1,5 +1,21 @@
 namespace loki.view
 
+test "quick chat only renders the current reply and composer, and expands for longer Chinese responses" {
+    let s = State { secondary: true, draft: "你好" }
+    let w = ui.Scene.open<Msg>(128, 640.0, 480.0)
+    let sh = ui.FakeShell {}
+    let card = ui.key("quick").child("card")
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let assert .Some(empty) = loki.quick_window.natural_height(w, card)
+    assert w.rect_of(card.child("composer").child("draft")).is_some()
+    assert w.rect_of(ui.key("loki").child("layout")).is_none()
+    s.lines.push(Line { user: false, text: std.text.repeat("這次有一段比較長的回答。", 16) })
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let assert .Some(full) = loki.quick_window.natural_height(w, card)
+    assert full > empty && full <= 560.0
+}
+
 // Record the effects of controls without a window, filesystem or host connection.
 priv fn observe(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move msg {

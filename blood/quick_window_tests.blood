@@ -1,0 +1,100 @@
+namespace loki.quick_window
+
+priv fn event(kind: u32, code: i32 = 0, flags: u32 = 0) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind, mods: flags, a: code, b: 0, t_ns: 1 }
+}
+
+test "an activating popup starts hidden and uses v1 size limits" {
+    let c = Controller.new()
+    assert !c.visible()
+    assert mode() is .FloatingPanel { start_hidden: true, focus: .Activating, .. }
+    assert bounded(-20.0) == 64.0 && bounded(64.01) == 65.0
+    assert bounded(559.01) == 560.0 && bounded(4000.0) == 560.0
+}
+
+test "opening is centred above the work area edge and grows and shrinks upwards" {
+    let area = ui.Rect.new(0.0, 0.0, 1920.0, 1040.0)
+    let assert .Some(a) = placement(area, 1.0, 98.2, .None, .None)
+    assert a.width == 640 && a.height == 99 && a.x == 640.0 && a.y == 845.0
+    let assert .Some(b) = placement(area, 1.0, 650.0, .Some(a), .Some((a.x, a.y)))
+    assert b.height == 560 && b.y == 384.0 && b.bottom == a.bottom
+    let assert .Some(c) = placement(area, 1.0, 98.2, .Some(b), .Some((b.x, b.y)))
+    assert c.x == a.x && c.y == a.y && c.height == a.height
+}
+
+test "dragged position follows its own bottom and rounding never drifts the anchor" {
+    let area = ui.Rect.new(-1280.0, -200.0, 1280.0, 900.0)
+    let assert .Some(a) = placement(area, 1.25, 100.0, .None, .None)
+    assert a.x == -1040.0 && a.y == 479.0 && a.bottom == 604.0
+    let assert .Some(b) = placement(area, 1.25, 200.0, .Some(a), .Some((-920.0,300.0)))
+    assert b.x == -920.0 && b.bottom == 425.0 && b.y == 175.0
+    let assert .Some(c) = placement(area, 1.25, 210.0, .Some(b), .Some((-919.75,174.75)))
+    assert c.x == -920.0 && c.y == 162.5 && c.bottom == b.bottom
+}
+
+test "top edge clamp is reversible and a smaller work area bounds both axes" {
+    let area = ui.Rect.new(50.0, 90.0, 480.0, 310.0)
+    let assert .Some(a) = placement(area, 1.0, 80.0, .None, .None)
+    assert a.x == 50.0 && a.width == 480 && a.bottom == 304.0
+    let assert .Some(b) = placement(area, 1.0, 900.0, .Some(a), .Some((a.x, a.y)))
+    assert b.y == 90.0 && b.height == 310
+    let assert .Some(c) = placement(area, 1.0, 80.0, .Some(b), .Some((b.x, b.y)))
+    assert c.y == a.y
+    assert placement(ui.Rect.zero(), 1.0, 70.0, .None, .None).is_none()
+    assert placement(area, 0.0, 70.0, .None, .None).is_none()
+}
+
+test "Escape is a popup dismissal only on a fresh key down outside IME and dialogs" {
+    let c = Controller.new()
+    let esc = event(ui.engine.EV_KEY, ui.engine.HOST_KEY_ESCAPE)
+    assert route(mut c, esc, false) == .Ignore
+    c.shown = true
+    assert route(mut c, event(ui.engine.EV_KEY_UP, 27), false) == .Forward
+    assert route(mut c, event(ui.engine.EV_KEY, 27, ui.engine.MOD_REPEAT), false) == .Ignore
+    assert route(mut c, event(ui.engine.EV_KEY, 13), false) == .Forward
+    assert route(mut c, event(ui.engine.EV_PREEDIT, 0, 3), false) == .Forward
+    assert route(mut c, esc, false) == .Forward
+    assert route(mut c, event(ui.engine.EV_PREEDIT), false) == .Forward
+    assert route(mut c, esc, true) == .Forward
+    assert route(mut c, esc, false) == .Hide
+    let _ = route(mut c, event(ui.engine.EV_PREEDIT, 0, 4), false)
+    let _ = route(mut c, event(ui.engine.EV_COMMIT), false)
+    assert route(mut c, esc, false) == .Hide
+}
+
+test "window close preserves a popup while app quit still propagates and hidden input is ignored" {
+    let c = Controller.new()
+    c.shown = true
+    assert route(mut c, event(ui.engine.EV_QUIT), false) == .Hide
+    c.shown = false
+    assert route(mut c, event(ui.engine.EV_QUIT, 0, ui.QUIT_APP), false) == .Quit
+    assert route(mut c, event(ui.engine.EV_KEY, 13), false) == .Ignore
+    assert route(mut c, event(ui.engine.EV_COMMIT), false) == .Ignore
+    assert route(mut c, event(ui.engine.EV_DOWN), false) == .Ignore
+    assert route(mut c, event(ui.engine.EV_RESIZE), false) == .Forward
+    assert route(mut c, event(ui.engine.EV_BLUR), false) == .Forward
+}
+
+priv fn sample(height: f32, mut v: ui.View<u8>) {
+    v.scroll("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("card", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.row("reply", ui.Box { w: .Fill, h: .Fixed(height) }) { mut _v => () }
+            v.row("composer", ui.Box { w: .Fill, h: .Fixed(42.0) }) { mut _v => () }
+        }
+    }
+}
+
+test "fake layout measures a growing and shrinking card instead of the viewport" {
+    // Start at the minimum, much smaller than the natural reply.
+    let scene = ui.Scene.open<u8>(64, 640.0, 64.0)
+    let mock = ui.FakeShell {}
+    let _ = scene.step_with(20.0, mut mock, ui.OutlineText {}, sample)
+    assert natural_height(scene, ui.key("missing")).is_none()
+    assert natural_height(scene, ui.key("shell").child("card")) == .Some(114.0)
+    scene.invalidate()
+    let _ = scene.step_with(180.0, mut mock, ui.OutlineText {}, sample)
+    assert natural_height(scene, ui.key("shell").child("card")) == .Some(274.0)
+    scene.invalidate()
+    let _ = scene.step_with(20.0, mut mock, ui.OutlineText {}, sample)
+    assert natural_height(scene, ui.key("shell").child("card")) == .Some(114.0)
+}

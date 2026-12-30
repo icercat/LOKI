@@ -1,0 +1,186 @@
+namespace loki.quick_window
+
+pub const WIDTH: f32 = 640.0
+pub const MIN_HEIGHT: f32 = 64.0
+pub const MAX_HEIGHT: f32 = 560.0
+pub const EDGE: f32 = 24.0
+priv const LIFT: f32 = 96.0
+
+/// Use for the existing quick popup instead of Standard. Its logical client
+/// size and outer size coincide, and set_visible(true) can take key focus.
+pub fn mode() -> ui.SurfaceMode {
+    .FloatingPanel { start_hidden: true, focus: .Activating }
+}
+
+@derive(Copy)
+priv struct Placement {
+    x: f32
+    y: f32
+    width: u32
+    height: u32
+    zoom: f32
+    bottom: f32
+}
+
+/// Lightweight state only. The caller retains ownership of its one native
+/// window, scene, shared chat and draft.
+@derive(Copy)
+pub struct Controller {
+    priv shown: bool = false
+    priv composing: bool = false
+    priv wanted: f32 = MIN_HEIGHT
+    priv last: Option<Placement> = .None
+}
+
+pub fn Controller.new() -> Controller { Controller {} }
+
+pub fn Controller.visible(c: Controller) -> bool { c.shown }
+
+priv fn bounded(height: f32) -> f32 {
+    if !height.is_finite() { return MIN_HEIGHT }
+    height.ceil().clamp(MIN_HEIGHT, MAX_HEIGHT)
+}
+
+/// Use the .Hug card inside a scrolling parent. A root node takes the
+/// viewport height. Two 24-point edges leave room for the v1 card shadow.
+pub fn natural_height<Msg>(scene: ui.Scene<Msg>, card: ui.Id) -> Option<f32> {
+    let .Some(rect) = scene.rect_of(card) else { return .None }
+    if !rect.h.is_finite() || rect.h <= 0.0 { return .None }
+    .Some(bounded(rect.h.ceil() + 2.0 * EDGE))
+}
+
+// Work area and panel origin already use monitor points, including negative
+// origins. Account for the app's own UI zoom once. Never multiply by DPI.
+priv fn placement(area: ui.Rect, zoom: f32, height: f32, last: Option<Placement>,
+    origin: Option<(f32, f32)>) -> Option<Placement> {
+    if !area.x.is_finite() || !area.y.is_finite() || !area.w.is_finite() || !area.h.is_finite()
+        || !area.bottom().is_finite() || !area.right().is_finite() || !zoom.is_finite()
+        || zoom < 0.5 || zoom > 2.0 || area.w < 10.0 * zoom || area.h < 10.0 * zoom { return .None }
+    let w = std.num.min(WIDTH, (area.w / zoom).floor())
+    let h = std.num.min(bounded(height), (area.h / zoom).floor())
+    let x = area.x + (area.w - w * zoom) * 0.5
+    let bottom = area.bottom() - LIFT
+    if last is .Some(prior) {
+        x = prior.x
+        bottom = prior.bottom
+        // Follow a manual move. Retain the unrounded anchor when the
+        // difference is just native pixel rounding or a top-edge clamp.
+        if origin is .Some((ox, oy)) && ox.is_finite() && oy.is_finite() {
+            if (ox - prior.x).abs() > 1.0 { x = ox }
+            if (oy - prior.y).abs() > 1.0 { bottom = oy + prior.height.to_f32() * prior.zoom }
+        }
+    }
+    x = x.clamp(area.x, std.num.max(area.x, area.right() - w * zoom))
+    let minimum = std.num.min(area.bottom(), area.y + MIN_HEIGHT * zoom)
+    bottom = bottom.clamp(minimum, area.bottom())
+    let y = std.num.max(area.y, bottom - h * zoom)
+    .Some(Placement { x, y, width: w.to_u32(), height: h.to_u32(), zoom, bottom })
+}
+
+priv fn apply(mut c: Controller, mut window: ui.Window, opening: bool) needs { ui.WindowHost } {
+    let area = if opening { window.display_at_pointer() } else { window.window_display() }
+    if area.is_none() && opening { area = window.window_display() }
+    let .Some(screen) = area else {
+        window.set_logical_size(WIDTH.to_u32(), c.wanted.to_u32())
+        c.last = .None
+        return
+    }
+    let origin: Option<(f32, f32)> = if opening { .None } else { window.panel_origin() }
+    let .Some(target) = placement(screen.visible_rect(), window.ui_scale(), c.wanted, c.last, origin) else { return }
+    // Move to the target monitor before sizing so a smaller previous
+    // monitor cannot constrain the requested size. Reapply after resizing
+    // because the Win32 host may have clamped the old top-left corner.
+    if opening { let _ = window.set_panel_origin(target.x, target.y) }
+    window.set_logical_size(target.width, target.height)
+    if window.set_panel_origin(target.x, target.y) { c.last = .Some(target) }
+    else { c.last = .None }
+}
+
+/// Reposition on the pointer monitor on each opening. Zero retains the last
+/// content height. This method never creates a window.
+pub fn Controller.show(mut c: Controller, mut window: ui.Window, height: f32 = 0.0)
+    needs { ui.WindowHost } {
+    if !window.is_open() { return }
+    if height != 0.0 { c.wanted = bounded(height) }
+    c.last = .None
+    c.composing = false
+    apply(mut c, mut window, true)
+    window.set_visible(true)
+    c.shown = true
+}
+
+pub fn Controller.hide(mut c: Controller, mut window: ui.Window) needs { ui.WindowHost } {
+    if c.shown { window.set_visible(false) }
+    c.shown = false
+    c.composing = false
+}
+
+/// Supply the entire natural height including padding. Repeated equivalent
+/// measurements must not trigger another native resize and layout pass.
+pub fn Controller.resize(mut c: Controller, mut window: ui.Window, height: f32) needs { ui.WindowHost } {
+    let wanted = bounded(height)
+    if wanted == c.wanted { return }
+    c.wanted = wanted
+    if c.shown && window.is_open() { apply(mut c, mut window, false) }
+}
+
+/// Call after laying out a .Hug card. Missing cards (e.g. during a view
+/// change) keep the previous size instead of collapsing the window.
+pub fn Controller.fit<Msg>(mut c: Controller, mut window: ui.Window, scene: ui.Scene<Msg>, card: ui.Id)
+    needs { ui.WindowHost } {
+    if natural_height(scene, card) is .Some(height) { c.resize(mut window, height) }
+}
+
+@derive(Copy, Eq)
+priv enum Route { Forward, Hide, Ignore, Quit }
+
+// Only the popup's events are inspected. The IME's composing text remains
+// private to the UI library. The preedit event reports its byte length.
+priv fn route(mut c: Controller, ev: ui.engine.HostEvent, modal: bool) -> Route {
+    if ev.kind == ui.engine.EV_QUIT {
+        if (ev.mods & ui.QUIT_APP) != 0 { return .Quit }
+        return if c.shown { .Hide } else { .Ignore }
+    }
+    if ev.kind == ui.engine.EV_BLUR { c.composing = false }
+    if !c.shown {
+        if ev.kind == ui.engine.EV_BLUR || ev.kind == ui.engine.EV_RESIZE { return .Forward }
+        return .Ignore
+    }
+    if ev.kind == ui.engine.EV_PREEDIT { c.composing = ev.mods != 0 }
+    if ev.kind == ui.engine.EV_COMMIT { c.composing = false }
+    if ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE && !modal && !c.composing {
+        if (ev.mods & ui.engine.MOD_REPEAT) != 0 { return .Ignore }
+        return .Hide
+    }
+    .Forward
+}
+
+/// Replacement for poll_inputs_with on the existing quick window. Return
+/// true on hide so the outer desktop loop keeps the popup alive. Pass modal
+/// while a confirmation, approval or preview owns Escape.
+pub fn Controller.poll_with<A, Msg: std.Clone + std.Storable>(
+    mut c: Controller, mut window: ui.Window, wait_ms: u64, mut events: [ui.engine.HostEvent],
+    mut scene: ui.Scene<Msg>, mut app: A,
+    draw: |A, mut ui.View<Msg>| -> () from { draw },
+    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { scene, on },
+    modal: bool = false
+) -> bool needs { ui.WindowHost } {
+    if !window.is_open() { return false }
+    let n = window.poll_window(wait_ms, mut events, mut scene, ui.OutlineText {})
+    for i in 0..n {
+        let ev = events[i]
+        match route(mut c, ev, modal) {
+            .Quit => return false
+            .Hide => c.hide(mut window)
+            .Ignore => {
+                // Consume paired host payloads left in a batch after Escape.
+                // Never let hidden keystrokes reach the shared composer.
+                if ev.kind == ui.engine.EV_PREEDIT || ev.kind == ui.engine.EV_COMMIT {
+                    let _ = window.event_input(ev, 0.0, 0.0)
+                }
+            }
+            .Forward => if !window.route_event_with(ev, mut scene, mut app, draw, on) { return false }
+        }
+    }
+    true
+}

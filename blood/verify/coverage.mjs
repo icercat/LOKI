@@ -184,7 +184,7 @@ ui('desktop', 'privacy_status set_privacy', 'media:Client.voice_event winscreen:
 ui('desktop', 'startup_mode set_startup', 'login:mode login:set', '核對登入模式、停用及其他程式項目保護');
 ui('desktop', 'open_main open_quick', 'companion_host:Runtime.tick desktop:quick_step', '驗證已有視窗的焦點與切換');
 ui('desktop', 'set_shortcut', 'shortcut:Binding.set', '核對快捷鍵衝突與實體按鍵');
-ui('desktop', 'hide_quick size_quick', '', '核對隱藏與調整視窗');
+ui('desktop', 'hide_quick size_quick', 'quick_window:Controller.hide quick_window:Controller.fit', '核對隱藏與調整視窗');
 ui('desktop', 'get_quick_wake wake_listen_setting finish_quick_wake claim_quick_listen', 'wake_live:Controller.tick media:Client.ready_to_wake', '驗證快速對話一次性領取及全新錄音交接');
 ui('avatar', 'avatar_passthrough avatar_walk avatar_halt avatar_drag avatar_menu avatar_bubble', 'pet:Companion.tick pet:Pet.input', '逐一驗證穿透、移動、選單與對話泡泡');
 ui('avatar', 'theme themes theme_avatar use_theme set_avatar', 'pet:Companion.toggle_theme pet_sheet:load_sheet', '核對主題清單、選擇、角色偏好與持久化');

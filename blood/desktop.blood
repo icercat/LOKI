@@ -103,13 +103,27 @@ priv fn pump(mut c: loki.client.Client, send: std.sync.Sink<str>, inbox: std.syn
 priv struct Quick {
     window: ui.Window
     scene: ui.Scene<loki.view.Msg>
+    control: loki.quick_window.Controller = loki.quick_window.Controller.new()
+}
+
+priv fn reopen(mut panel: Quick) needs { ui.WindowHost } {
+    panel.control.show(mut panel.window)
+    panel.scene.invalidate()
 }
 
 priv fn quick_step(mut popup: Quick, mut c: loki.client.Client, dirty: bool) -> bool needs { ui.WindowHost } {
+    if !popup.control.visible() { return true }
+    if c.view.configuring || c.view.machine_open || c.view.host_open || c.view.advanced || c.view.page != "chat" {
+        popup.control.hide(mut popup.window)
+        return true
+    }
     c.view.secondary = true
     defer { c.view.secondary = false }
     if dirty { popup.scene.invalidate() }
     let frame = popup.scene.step_host_with(c, mut popup.window, draw)
+    let modal = c.view.question.is_some() || !c.view.confirm.is_empty()
+    if modal { popup.control.resize(mut popup.window, 460.0) }
+    else { popup.control.fit(mut popup.window, popup.scene, ui.key("quick").child("card")) }
     if !(frame is .Idle) || popup.window.has_pending_submit() {
         let active = popup.scene.wants_frame()
         let _ = popup.window.present(mut popup.scene, frame, active)
@@ -117,7 +131,7 @@ priv fn quick_step(mut popup: Quick, mut c: loki.client.Client, dirty: bool) -> 
     let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let events = std.buf.filled<ui.engine.HostEvent>(16, empty)
     let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 16)
-    popup.window.poll_inputs_with(0, mut into, mut popup.scene, mut c, ui.OutlineText {}, draw, dispatch)
+    popup.control.poll_with(mut popup.window, 0, mut into, mut popup.scene, mut c, draw, dispatch, modal)
 }
 
 priv fn preview(runtime: Runtime, mut s: loki.view.State, mut window: ui.Window, online: bool) -> bool
@@ -152,7 +166,7 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
     let keys = loki.shortcut.Binding.new()
     let requested = ""
     defer { let _ = keys.close() }
-    let width: f32 = if quick { 560.0 } else { 1120.0 }
+    let width: f32 = if quick { loki.quick_window.WIDTH } else { 1120.0 }
     let height: f32 = if quick { 420.0 } else { 760.0 }
     let sh = ui.Window.open(width, height, if quick { "Loki · 快速對話" } else { "Loki · Blood" }, .Dark, .Standard {})
     if !sh.is_open() { return 2 }
@@ -232,16 +246,20 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
                     scene.invalidate()
                 }
             }
-            if !quick && (signal == "quick" || keys.poll() == "quick") {
+            if !quick && (signal == "quick" || keys.poll() == "quick") &&
+                !client.view.configuring && !client.view.advanced && !client.view.machine_open &&
+                !client.view.host_open && client.view.page == "chat" {
                 if popups.is_empty() {
-                    let popup = ui.Window.open(560.0, 420.0, "Loki · 快速對話", .Dark, .Standard {})
+                    let w = loki.quick_window.WIDTH
+                    let popup = ui.Window.open(w, 180.0, "Loki · 快速對話", .Dark, loki.quick_window.mode())
                     if popup.is_open() {
-                        popups.push(Quick { window: move popup, scene: ui.Scene.new<loki.view.Msg>(560.0, 420.0) })
-                        client.view.machine_open = false
-                        client.view.configuring = false
-                        client.view.page = "chat"
+                        let panel = Quick { window: move popup, scene: ui.Scene.new<loki.view.Msg>(w, 180.0) }
+                        panel.control.show(mut panel.window, 180.0)
+                        popups.push(move panel)
                     }
-                } else { popups[0].window.set_visible(true) }
+                } else {
+                    reopen(mut popups[0])
+                }
             }
             if runtime.changed { scene.invalidate() }
         }
@@ -287,7 +305,7 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
         }
         if preview(runtime, mut client.view, mut sh, client.online) { scene.invalidate() }
         let frame = scene.step_host_with(client, mut sh, draw)
-        if client.check_reply && !client.view.configuring && !client.view.advanced &&
+        if !quick && client.check_reply && !client.view.configuring && !client.view.advanced &&
             !client.view.machine_open && client.view.page == "chat" && !client.view.busy {
             loki.view.check_layout(mut client.view, scene)
             client.check_reply = false

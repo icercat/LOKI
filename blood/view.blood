@@ -528,9 +528,40 @@ pub fn check_layout(mut s: State, scene: ui.Scene<Msg>) {
     s.diagnostics.rendered(n, visible, total, buttons, malformed)
 }
 
+priv fn quick(s: State, mut v: ui.View<Msg>, p: Palette, width: f32) {
+    let box = v.style(ui.Style { bg: .Some(p.sheet), radius: 18.0, pad: ui.Insets.all(14.0) })
+    let title = type_style(mut v, 13.0, ui.FACE_SEMIBOLD, p.accent)
+    let detail = type_style(mut v, 14.0, ui.FACE_REGULAR, p.muted)
+    let text = type_style(mut v, 16.0, ui.FACE_REGULAR, p.ink)
+    v.scroll("quick", ui.Box { h: .Fill, pad: ui.Insets.all(loki.quick_window.EDGE) }) { mut v =>
+        v.col("card", ui.Box { h: .Hug, style: box, gap: 10.0 }) { mut v =>
+            v.row("top", ui.Box { gap: 10.0 }) { mut v =>
+                v.text("name", "Loki", title)
+                v.text("status", if s.busy { "回覆中…" } else { "快速對話" }, detail)
+            }
+            if !s.lines.is_empty() {
+                let last = s.lines[s.lines.len()-1]
+                v.scroll("reply", ui.Box { max_h: 310.0 }) { mut v =>
+                    if last.parts.is_empty() { v.text_box("text", last.text, .Fill, .Hug, text) }
+                    else { loki.components.render(mut v, last.parts, text, width - 76.0, !s.busy, component) }
+                }
+            }
+            if !s.warning.is_empty() { v.text_box("warning", s.warning, .Fill, .Hug, detail) }
+            speech_bar(s, mut v, p)
+            composer(s, mut v, p)
+        }
+        confirmation(s, mut v, p)
+        if s.question is .Some(question) { approval(question, mut v, p) }
+    }
+}
+
 pub fn draw(state: State, mut v: ui.View<Msg>) {
     let p = Palette {}
     let width = v.width()
+    if state.secondary {
+        quick(state, mut v, p, width)
+        return
+    }
     let compact = width < 640.0
     let side = if compact { std.num.max(72.0, width - 126.0) } else if width >= 900.0 { 228.0 } else { 174.0 }
     let inset: f32 = if compact { 10.0 } else { 18.0 }
