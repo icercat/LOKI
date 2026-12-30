@@ -1,0 +1,207 @@
+namespace loki.uninstall
+
+// Stable IDs are independent of which optional components exist. Keep the
+// database and legacy fallback together to prevent deleted data reappearing.
+priv const HISTORY: u64 = 1
+priv const THEMES: u64 = 2
+priv const SHOTS: u64 = 3
+priv const UPDATE: u64 = 4
+priv const SCREEN: u64 = 5
+priv const WAKE: u64 = 6
+priv const HELPERS: u64 = 7
+
+priv const ARCHIVE_DIR: str = "screen-archive-v1"
+priv const ARCHIVE_MARK: str = "LOKI Blood screen archive v1\n"
+priv const ARCHIVE_INDEX: str = "shots.json"
+priv const EMPTY_INDEX: str = r#"{"format":"loki-screen-archive-v1","entries":[]}"#
+
+priv struct Group {
+    priv id: u64
+    priv dir: Directory
+    priv files: Vec<File> = []
+    priv marker: Option<File> = .None
+    priv blocked: Option<str> = .None
+}
+
+priv fn label(id: u64) -> (str, str) {
+    match id {
+        HISTORY => ("local", "對話、記憶、知識、裝置配對與主機設定（含舊版紀錄）")
+        THEMES => ("themes", "自訂桌寵主題及主題清單")
+        SHOTS => ("archive", "本機畫面封存與評分，含這份設定檔的所有配對")
+        UPDATE => ("updates", "Blood 更新偏好")
+        SCREEN => ("screen", "本機畫面觀察與回饋偏好")
+        WAKE => ("wake", "本機語音喚醒範本")
+        HELPERS => ("receipts", "內建助手的登記檔，保留所有模型與程式")
+        _ => ("unknown", "未辨識的項目")
+    }
+}
+
+priv fn history_clear(root: Directory) -> bool needs { std.sys.Fs } {
+    if !unchanged(root) { return false }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        if std.sys.Fs.exists("${root.path}/${loki.storage.FILE}$suffix") ?? true { return false }
+    }
+    true
+}
+
+priv fn history(mut g: Group) -> Result<(), str> needs { std.sys.Fs } {
+    if !history_clear(g.dir) { return .Err("資料庫仍有交易或復原檔，請先正常關閉 Blood。") }
+    if read_checked(g.dir, "blood-history-v1.json", 64 * 1024 * 1024)? is .Some((file, bytes)) {
+        defer { bytes.zeroize() }
+        if !loki.storage.uninstall_legacy(bytes) { return .Err(UNKNOWN) }
+        g.files.push(file)
+    }
+    // If interrupted, the fallback is retired before the primary database.
+    if read_checked(g.dir, loki.storage.FILE, 128 * 1024 * 1024)? is .Some((file, bytes)) {
+        defer { bytes.zeroize() }
+        if !loki.storage.uninstall_database(bytes) { return .Err(UNKNOWN) }
+        g.files.push(file)
+    }
+    .Ok(())
+}
+
+priv fn themes(mut g: Group) -> Result<(), str> needs { std.sys.Fs } {
+    let .Some((index, bytes)) = read_checked(g.dir, "blood-themes-v1.json", 1048576)? else { return .Ok(()) }
+    defer { bytes.zeroize() }
+    let items = loki.pet.uninstall_themes(bytes) ?? return .Err(UNKNOWN)
+    for item in items {
+        let name = "blood-theme-${item.id}.png"
+        let .Some((asset, png)) = read_checked(g.dir, name, 12 * 1048576)? else { continue }
+        defer { png.zeroize() }
+        if asset.digest != item.digest || asset.info.dev != item.dev || asset.info.inode != item.inode ||
+            asset.info.inode_hi != item.inode_hi || png.len() < 24 ||
+            !std.bytes.eq(png.view_of()[0..8], b"\x89PNG\r\n\x1a\n") ||
+            std.bytes.load_u32_be(png, 16) != 1536 || std.bytes.load_u32_be(png, 20) != 6560 {
+            return .Err(UNKNOWN)
+        }
+        g.files.push(asset)
+    }
+    g.files.push(index)
+    .Ok(())
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Shot {
+    priv room: str
+    priv turn: str
+    priv digest: str
+    priv bytes: u64
+    priv score: Option<u64>
+    priv threshold: Option<u64>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Index {
+    priv format: str
+    priv entries: Vec<Shot>
+}
+
+priv fn fingerprint(value: str) -> bool { value.len() == 64 && std.enc.is_lower_hex(value) }
+
+priv fn archive(mut g: Group) -> Result<(), str> needs { std.sys.Fs } {
+    let .Some(dir) = child(g.dir, ARCHIVE_DIR)? else { return .Ok(()) }
+    g.dir = dir
+    let .Some((marker, magic)) = read_checked(g.dir, "owner.lock", ARCHIVE_MARK.len())? else { return .Err(UNKNOWN) }
+    if !std.bytes.eq(magic, ARCHIVE_MARK) { return .Err(UNKNOWN) }
+    g.marker = .Some(marker)
+    let .Some((index, data)) = read_checked(g.dir, ARCHIVE_INDEX, 16 * 1048576)? else { return .Err(UNKNOWN) }
+    defer { data.zeroize() }
+    let book = std.json.decode_bytes<Index>(data) ?? return .Err(UNKNOWN)
+    if book.format != "loki-screen-archive-v1" { return .Err(UNKNOWN) }
+    let seen: Set<str> = Set.new()
+    let total: u64 = 0
+    for entry in book.entries {
+        if !fingerprint(entry.room) || !fingerprint(entry.turn) || !fingerprint(entry.digest) ||
+            !seen.insert(entry.turn.clone()) || entry.bytes > 780000 || (entry.score ?? 0) > 10 ||
+            (entry.threshold ?? 0) > 10 { return .Err(UNKNOWN) }
+        if entry.bytes == 0 { continue }
+        total += entry.bytes
+        if total > 1073741824 { return .Err(UNKNOWN) }
+        let key = digest("${entry.room}/${entry.turn}/${entry.digest}")
+        let .Some((image, jpeg)) = read_checked(g.dir, "shot-$key.jpg", entry.bytes)? else { continue }
+        defer { jpeg.zeroize() }
+        let n = jpeg.len()
+        if n != entry.bytes || image.digest != entry.digest || n < 4 || jpeg[0] != 255 || jpeg[1] != 216 ||
+            jpeg[n - 2] != 255 || jpeg[n - 1] != 217 { return .Err(UNKNOWN) }
+        g.files.push(image)
+    }
+    // Keep the ownership lock and reset the catalogue only after all known
+    // images are gone. An interrupted pass can still use the old index.
+    if !book.entries.is_empty() { g.files.push(index) }
+    .Ok(())
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ScreenPreferences {
+    priv every_minutes: u64
+    priv threshold: u64
+    priv game_cooldown: u64
+    priv game_title: str
+    priv commentary: Vec<str>
+    priv rules: loki.screen_feedback.Preferences
+}
+
+priv fn screen_preferences(data: [u8]) -> bool {
+    let p = std.json.decode_bytes<ScreenPreferences>(data) ?? return false
+    let games: Vec<str> = ["", "hsr", "genshin", "mc", "apex", "d2"]
+    let styles: Vec<str> = ["normal", "helpful", "playful", "roast"]
+    p.every_minutes >= 1 && p.every_minutes <= 120 && p.threshold <= 10 &&
+        p.game_cooldown >= 10 && p.game_cooldown <= 120 && games.contains(p.game_title) &&
+        !p.commentary.is_empty() && !p.commentary.any({ style => !styles.contains(style) }) && p.rules.valid()
+}
+
+priv fn single_setting(mut g: Group) -> Result<(), str> needs { std.sys.Fs } {
+    let (name, limit): (str, u64) = match g.id {
+        UPDATE => ("blood-update-preferences.json", 4096)
+        SCREEN => ("screen-preferences.json", 131072)
+        WAKE => {
+            let .Some(dir) = child(g.dir, "wake-local")? else { return .Ok(()) }
+            g.dir = dir
+            ("voice-v1.json", 40000)
+        }
+        _ => return .Err(UNKNOWN)
+    }
+    let .Some((file, data)) = read_checked(g.dir, name, limit)? else { return .Ok(()) }
+    defer { data.zeroize() }
+    let valid = match g.id {
+        UPDATE => {
+            let p = std.json.decode_bytes<loki.update_policy.Policy>(data) ?? return .Err(UNKNOWN)
+            p.channel == loki.update_policy.CHANNEL
+        }
+        SCREEN => screen_preferences(data)
+        WAKE => {
+            let raw = std.text.from_utf8(data) ?? return .Err(UNKNOWN)
+            defer { raw.zeroize() }
+            loki.wake.Training.load(raw).is_some()
+        }
+        _ => false
+    }
+    if !valid { return .Err(UNKNOWN) }
+    g.files.push(file)
+    .Ok(())
+}
+
+priv fn helper_receipts(mut g: Group) -> Result<(), str> needs { std.sys.Fs } {
+    let .Some(dir) = child(g.dir, "helpers")? else { return .Ok(()) }
+    g.dir = dir
+    for (name, expected) in loki.helpers.uninstall_receipts() {
+        let .Some((file, data)) = read_checked(g.dir, name, expected.len())? else { continue }
+        if !std.bytes.eq(data, expected) { return .Err(UNKNOWN) }
+        g.files.push(file)
+    }
+    .Ok(())
+}
+
+priv fn collect(mut group: Group) -> Result<(), str> needs { std.sys.Fs } {
+    match group.id {
+        HISTORY => history(mut group)
+        THEMES => themes(mut group)
+        SHOTS => archive(mut group)
+        UPDATE | SCREEN | WAKE => single_setting(mut group)
+        HELPERS => helper_receipts(mut group)
+        _ => .Err(UNKNOWN)
+    }
+}

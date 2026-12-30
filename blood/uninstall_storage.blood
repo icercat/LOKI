@@ -1,0 +1,37 @@
+namespace loki.storage
+
+// Called only with a bounded snapshot from an already checked ordinary file.
+// Never let SQLite resolve a path, attach a journal or recover a different DB.
+pub fn uninstall_database(bytes: [u8]) -> bool needs { std.sys.Fs } {
+    if bytes.len() < 512 || bytes.len() > MAX_DB { return false }
+    let db = bsqlite.Database.open_memory(bytes, .Reader) ?? return false
+    defer bsqlite.Database.close(move db)
+    if version(mut db) != .Some(1) { return false }
+    let schema = db.query("SELECT name,type FROM sqlite_schema WHERE type IN ('table','view','trigger') ORDER BY name") ?? return false
+    let expected = ["blood_knowledge", "blood_memories", "blood_profile", "blood_rooms", "blood_turns"]
+    if schema.len() != expected.len() { return false }
+    for i in 0..schema.len() {
+        if cell(schema.rows[i], 0) != .Some(expected[i].clone()) || cell(schema.rows[i], 1) != .Some("table") {
+            return false
+        }
+    }
+    // Reuse the storage reader's ownership marker, schema and row checks.
+    let .Some(text) = load(mut db) else { return false }
+    defer { text.zeroize() }
+    split_journal(text).is_some()
+}
+
+pub fn uninstall_legacy(bytes: [u8]) -> bool {
+    if bytes.is_empty() || bytes.len() > LIMIT { return false }
+    let text = std.text.from_utf8_slice(bytes) ?? return false
+    defer { text.zeroize() }
+    let root = std.json.Cursor.new(text)
+    let history = root.field("history") ?? return false
+    let notes = root.field("notes") ?? return false
+    let _ = (history.field("serial") ?? return false).as_u64() ?? return false
+    let _ = (notes.field("serial") ?? return false).as_u64() ?? return false
+    let _ = history.field("rooms") ?? return false
+    let _ = notes.field("memories") ?? return false
+    let _ = notes.field("knowledge") ?? return false
+    split_journal(text).is_some()
+}

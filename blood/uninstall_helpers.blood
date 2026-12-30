@@ -1,0 +1,15 @@
+namespace loki.helpers
+
+// Only the built-in catalogue can name a receipt. Portable files, extracted
+// model folders and archives belong to the user even after unregistering.
+pub fn uninstall_receipts() -> Vec<(str, str)> {
+    let found: Vec<(str, str)> = []
+    for job in ["hearing", "memory", "voice", "vision"] {
+        for cuda in [false, true] {
+            if cuda && (job == "hearing" || job == "memory") { continue }
+            let .Some(spec) = windows(job, cuda) else { continue }
+            found.push((".loki-blood-${spec.folder}.done", mark(spec)))
+        }
+    }
+    found
+}

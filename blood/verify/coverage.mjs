@@ -199,7 +199,7 @@ ui('watch', 'pending_remarks bind_remark remark_picture remark_threads forget_re
 ui('distribution', 'helper_status helper_install helper_pause helper_remove', 'helpers_host:helper_form helpers:Store.command', '核對輔助程式安裝、暫停、移除與狀態');
 ui('distribution', 'update_status update_configure update_check update_postpone update_activity', 'update_runtime:Runtime.control update_runtime:Runtime.tick', '只檢查本機清單，線上更新與安裝未完成');
 ui('distribution', 'update_prepare', 'update_prepare:prepare', '本機清單與安裝檔驗證，線上取得與套用仍缺');
-ui('distribution', 'uninstall_manifest uninstall_apply uninstall_finish', '', '另行核對 Windows 解除安裝保留資料流程');
+ui('distribution', 'uninstall_manifest uninstall_apply uninstall_finish', 'uninstall:uninstall_manifest uninstall:uninstall_apply uninstall:uninstall_finish', '僅提供互動式終端的資料審查，未接上 NSIS 圖形介面');
 
 
 // Keep the proof and the exact tested subset next to each other. The tests

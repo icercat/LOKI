@@ -1,0 +1,277 @@
+namespace loki.uninstall
+
+// Local CLI only, after the caller acquires the existing profile guard and
+// before Host.open. No discovery of other profiles or paths supplied by peers.
+priv const HELP: str = "uninstall manifest\nuninstall apply <清單版本> <編號> [編號...]\nuninstall finish keep|cancel\n預設保留全部資料。只接受本機互動確認，不接受路徑或自動確認。"
+priv const INVALID: str = "請使用清單內可移除的編號，不可重複或留空。"
+priv const TERMINAL: str = "請在本機互動式終端機檢視並確認，不能透過管線清理資料。"
+priv const KEPT: str = "未列出的檔案、外部資料夾、正式版、可攜式模型及程式都會保留。"
+
+@derive(std.Json)
+pub struct Entry {
+    pub id: u64
+    pub kind: str
+    pub label: str
+    pub path: str
+    pub files: u64
+    pub bytes: u64
+    pub blocked: Option<str>
+}
+
+@derive(std.Json)
+pub struct Manifest {
+    pub zh: bool = true
+    pub revision: str = ""
+    pub entries: Vec<Entry> = []
+    pub warnings: Vec<str> = [KEPT]
+}
+
+@derive(std.Json)
+pub struct Outcome {
+    pub cancelled: bool = false
+    pub removed: Vec<u64> = []
+    pub errors: Vec<str> = []
+}
+
+priv struct Review {
+    priv root: Directory
+    priv groups: Vec<Group> = []
+    priv manifest: Manifest = Manifest {}
+}
+
+priv fn bind_directory(mut hash: std.crypto.Sha256, dir: Directory) {
+    hash.update("${dir.path}\u{0}${dir.id.dev}/${dir.id.low}/${dir.id.high}\n")
+}
+
+priv fn bind_file(mut hash: std.crypto.Sha256, f: File) {
+    let m = f.info
+    hash.update("${f.name}\u{0}${m.dev}/${m.inode}/${m.inode_hi}/${m.len}/${m.changed.ns}/${m.modified.ns}/${f.digest}\n")
+}
+
+priv fn discover(root: str) -> Result<Review, str> needs { std.sys.Fs } {
+    let base = profile(root)?
+    let review = Review { root: base.clone() }
+    let recognizable = std.text.ascii_lower_str(base.path).ends_with("/profiles/blood")
+    for id in 1..=HELPERS {
+        let group = Group { id, dir: base.clone() }
+        if collect(mut group) is .Err(reason) {
+            group.blocked = .Some(reason)
+            group.files.clear()
+            group.marker = .None
+        } else {
+            if group.marker.is_some() || (!group.files.is_empty() && id != SCREEN && id != WAKE) {
+                recognizable = true
+            }
+            if group.files.is_empty() { continue }
+        }
+        review.groups.push(group)
+    }
+    if !unchanged(base) { return .Err(CHANGED) }
+    let hash = std.crypto.Sha256.new()
+    hash.update("LOKI Blood uninstall review v1\u{0}")
+    bind_directory(mut hash, base)
+    for group in mut review.groups {
+        // Generic screen/voice filenames alone cannot identify a custom home.
+        if !recognizable && (group.id == SCREEN || group.id == WAKE) {
+            group.blocked = .Some(UNKNOWN)
+            group.files.clear()
+        }
+    }
+    for group in review.groups {
+        let (kind, title) = label(group.id)
+        hash.update("$kind\n")
+        bind_directory(mut hash, group.dir)
+        if group.marker is .Some(marker) { bind_file(mut hash, marker) }
+        let bytes: u64 = 0
+        for file in group.files {
+            bind_file(mut hash, file)
+            bytes += file.info.len
+        }
+        let path = if group.files.len() == 1 { "${group.dir.path}/${group.files[0].name}" }
+            else { group.dir.path.clone() }
+        review.manifest.entries.push(Entry {
+            id: group.id, kind, label: title, path, files: group.files.len(), bytes,
+            blocked: group.blocked.clone()
+        })
+    }
+    hash.update(std.json.encode(review.manifest))
+    review.manifest.revision = std.enc.hex_32(hash.finish())
+    .Ok(move review)
+}
+
+/// Public output contains no user text, image bytes, credentials or saved
+/// grants. The CLI never accepts a serialized manifest as deletion authority.
+pub fn uninstall_manifest(root: str) -> Result<Manifest, str> needs { std.sys.Fs } {
+    let review = discover(root)?
+    .Ok(review.manifest)
+}
+
+priv fn select(review: Review, ids: Vec<u64>) -> Result<(), str> {
+    if ids.is_empty() || ids.len() > HELPERS { return .Err(INVALID) }
+    let seen: Set<u64> = Set.new()
+    for id in ids {
+        if !seen.insert(id) || !review.groups.any({ g => g.id == id && g.blocked.is_none() && !g.files.is_empty() }) {
+            return .Err(INVALID)
+        }
+    }
+    .Ok(())
+}
+
+// Use an existing lock without creating or truncating a file. Do not hold
+// the archive lock while waiting for someone to review the prompt.
+priv fn lock_existing(dir: Directory, marker: File) -> Result<std.os.Fd, str> needs { std.sys.Fs } {
+    verify_file(dir, marker)?
+    let fd = std.sys.Fs.open("${dir.path}/${marker.name}", .ReadWriteNoFollow) ?? return .Err(BUSY)
+    if !matches_fd(fd, marker.info) || (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)).is_err() {
+        std.sys.Fs.close_quiet(move fd)
+        return .Err(BUSY)
+    }
+    let data = std.sys.Fs.read_exact_at(fd, 0, marker.info.len) ?? []
+    if digest(data) != marker.digest || !matches_fd(fd, marker.info) {
+        std.sys.Fs.close_quiet(move fd)
+        return .Err(CHANGED)
+    }
+    .Ok(move fd)
+}
+
+priv fn same_name(dir: Directory, file: File) -> bool needs { std.sys.Fs } {
+    if !unchanged(dir) { return false }
+    let meta = std.sys.Fs.lstat("${dir.path}/${file.name}") ?? return false
+    same(meta, file.info)
+}
+
+priv fn remove_group(group: Group) -> Result<(), str> needs { std.sys.Fs } {
+    for file in group.files {
+        if group.id == HISTORY && !history_clear(group.dir) { return .Err(BUSY) }
+        if group.marker is .Some(marker) {
+            if !same_name(group.dir, marker) { return .Err(CHANGED) }
+        }
+        if group.id == SHOTS && file.name == ARCHIVE_INDEX {
+            verify_file(group.dir, file)?
+            if !same_name(group.dir, file) { return .Err(CHANGED) }
+            std.sys.Fs.write_atomic("${group.dir.path}/$ARCHIVE_INDEX", EMPTY_INDEX) ?? return .Err(IO)
+        } else if group.id == HELPERS {
+            // This receipt is held exclusively and was checked through that
+            // descriptor. Do not read through a second, conflicting handle.
+            if !same_name(group.dir, file) { return .Err(CHANGED) }
+            std.sys.Fs.remove("${group.dir.path}/${file.name}") ?? return .Err(IO)
+        } else {
+            remove_one(group.dir, file)?
+        }
+    }
+    .Ok(())
+}
+
+priv fn commit_review(review: Review, ids: Vec<u64>) -> Result<Outcome, str> needs { std.sys.Fs } {
+    select(review, ids)?
+    let locks = Vec.new_linear<std.os.Fd>()
+    defer { for fd in move locks { std.sys.Fs.close_quiet(move fd) } }
+    // Acquire every independent writer lock before any removal.
+    for group in review.groups {
+        if !ids.contains(group.id) { continue }
+        if group.marker is .Some(marker) { locks.push_linear(lock_existing(group.dir, marker)?) }
+        if group.id == HELPERS {
+            for file in group.files { locks.push_linear(lock_existing(group.dir, file)?) }
+        }
+    }
+    if !unchanged(review.root) { return .Err(CHANGED) }
+    for group in review.groups {
+        if !ids.contains(group.id) { continue }
+        if group.id == HISTORY && !history_clear(group.dir) { return .Err(BUSY) }
+        for file in group.files {
+            if !same_name(group.dir, file) { return .Err(CHANGED) }
+        }
+    }
+    let result = Outcome {}
+    // Retain the primary profile until all other selected groups succeed.
+    for last in [false, true] {
+        for group in review.groups {
+            if (group.id == HISTORY) != last || !ids.contains(group.id) { continue }
+            if !unchanged(review.root) {
+                result.errors.push(CHANGED.clone())
+                return .Ok(result)
+            }
+            if remove_group(group) is .Err(why) {
+                result.errors.push("第 ${group.id} 項未完成。$why")
+                return .Ok(result)
+            }
+            result.removed.push(group.id)
+        }
+    }
+    .Ok(result)
+}
+
+priv fn consent(review: Review, ids: Vec<u64>) -> bool needs { std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { return false }
+    let prompt = "將永久移除下列 Loki Blood 資料，不會移到資源回收筒。\n"
+    let phrase = "DELETE BLOOD"
+    for item in review.manifest.entries {
+        if !ids.contains(item.id) { continue }
+        prompt.push("[${item.id}] ${item.label}（${item.files} 個檔案，${item.bytes} 位元組）\n  ${item.path}\n")
+        phrase.push(" ${item.id}")
+    }
+    prompt.push("$KEPT\n確認移除請輸入「$phrase」，其他輸入或直接按 Enter 都會取消。\n")
+    std.sys.Stdio.write_out(prompt) ?? return false
+    let reader = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 96 })
+    let .Some(line) = reader.next_line() ?? return false else { return false }
+    line == phrase
+}
+
+/// Explicit selection, interactive consent, then a second discovery before
+/// the first write. Confirmation cannot be supplied as an argument or pipe.
+pub fn uninstall_apply(root: str, revision: str, ids: Vec<u64>)
+    -> Result<Outcome, str> needs { std.sys.Fs, std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { return .Err(TERMINAL) }
+    if !fingerprint(revision) { return .Err(INVALID) }
+    let review = discover(root)?
+    if review.manifest.revision != revision { return .Err(CHANGED) }
+    select(review, ids)?
+    if !consent(review, ids) { return .Ok(Outcome { cancelled: true }) }
+    let checked = discover(root)?
+    if checked.manifest.revision != revision { return .Err(CHANGED) }
+    commit_review(checked, ids)
+}
+
+/// Ending the review is always non-destructive. The application installer
+/// remains separate and no outcome here launches or authorizes a process.
+pub fn uninstall_finish(choice: str) -> Result<str, str> {
+    match choice {
+        "keep" => .Ok(r#"{"proceed":true,"cancelled":false,"removed":[]}"#)
+        "cancel" => .Ok(r#"{"proceed":false,"cancelled":true,"removed":[]}"#)
+        _ => .Err(HELP)
+    }
+}
+
+priv fn command(root: str, args: Vec<str>) -> Result<(str, u8), str> needs { std.sys.Fs, std.sys.Stdio } {
+    if args.is_empty() || args[0] != "uninstall" { return .Err(HELP) }
+    let op = args.get_cloned(1) ?? "manifest"
+    if op == "manifest" && args.len() <= 2 { return .Ok((std.json.encode(uninstall_manifest(root)?), 0)) }
+    if op == "finish" && args.len() == 3 {
+        let answer = uninstall_finish(args[2])?
+        return .Ok((answer, if args[2] == "cancel" { 2 } else { 0 }))
+    }
+    if args.len() == 2 && (op == "--help" || op == "help" || op == "-h") { return .Ok((HELP, 0)) }
+    if op != "apply" || args.len() < 4 || args.len() > HELPERS + 3 { return .Err(HELP) }
+    let ids: Vec<u64> = []
+    for i in 3..args.len() {
+        let id = std.num.parse_u64(args[i]) ?? return .Err(INVALID)
+        if id == 0 || id > HELPERS || "$id" != args[i] { return .Err(INVALID) }
+        ids.push(id)
+    }
+    let result = uninstall_apply(root, args[2], ids)?
+    let code: u8 = if result.cancelled { 2 } else if !result.errors.is_empty() { 1 } else { 0 }
+    .Ok((std.json.encode(result), code))
+}
+
+pub fn uninstall_cli(root: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    match command(root, args) {
+        .Ok((answer, code)) => {
+            std.sys.Stdio.write_out("$answer\n") ?? return 1
+            code
+        }
+        .Err(message) => {
+            std.sys.Stdio.eprintln(message)
+            1
+        }
+    }
+}

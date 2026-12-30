@@ -1,0 +1,158 @@
+namespace loki.uninstall
+
+priv const UNSAFE: str = "無法確認這是獨立的 Blood 本機資料夾，已保留所有資料。"
+priv const UNKNOWN: str = "格式、檔案身分或來源無法確認，請保留這一項。"
+priv const CHANGED: str = "資料已變更，請重新執行 uninstall manifest 後再確認。"
+priv const BUSY: str = "資料仍在使用中，請先關閉其他 Blood 視窗與本機主機。"
+priv const IO: str = "無法完成清理，已停止後續移除。請重新檢視清單。"
+
+priv struct Directory {
+    priv path: str
+    priv id: std.sys.FileId
+}
+
+priv struct File {
+    priv name: str
+    priv info: std.sys.Stat
+    priv digest: str
+}
+
+priv fn part_ok(part: str) -> bool {
+    if part.is_empty() || part.len() > 255 || part.ends_with(".") || part.ends_with(" ") { return false }
+    for c in part.chars() {
+        if c < 32 || c >= 127 && c <= 159 || c >= 0x200b && c <= 0x200f ||
+            c >= 0x202a && c <= 0x202e || c >= 0x2066 && c <= 0x2069 || c == 0xfeff ||
+            c == '/' || c == 92 || c == ':' || c == '?' || c == '*' || c == '"' ||
+            c == '<' || c == '>' || c == '|' { return false }
+    }
+    let stem = std.text.ascii_lower_str(part.split(".")[0].trim_end())
+    match stem {
+        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$" => false
+        _ => {
+            if stem.starts_with("com") || stem.starts_with("lpt") {
+                let suffix = stem[3..]
+                if suffix == "¹" || suffix == "²" || suffix == "³" ||
+                    (suffix.len() == 1 && std.text.is_ascii_digit(suffix.byte(0))) { return false }
+            }
+            true
+        }
+    }
+}
+
+priv fn drive(path: str) -> bool {
+    path.len() >= 3 && std.text.is_ascii_alpha(path.byte(0)) && path.byte(1) == ':' && path.byte(2) == '/'
+}
+
+// Check every prefix before accessing its child. Never canonicalize an input
+// through an untrusted junction, network share, device alias, or ADS.
+priv fn directory(path: str) -> Result<Directory, str> needs { std.sys.Fs } {
+    if path.len() > 4096 || !drive(path) || path.len() == 3 { return .Err(UNSAFE) }
+    let prefix = path[0..2].clone()
+    let identity: Option<std.sys.FileId> = .None
+    for part in path[3..].clone().split("/") {
+        if !part_ok(part) { return .Err(UNSAFE) }
+        prefix.push("/$part")
+        let info = std.sys.Fs.lstat(prefix) ?? return .Err(UNSAFE)
+        if info.kind != .Dir || info.file_id().is_none() { return .Err(UNSAFE) }
+        identity = info.file_id()
+    }
+    let full = std.sys.Fs.resolve(path) ?? return .Err(UNSAFE)
+    let normalized = full.replace("\\", "/")
+    let actual = normalized.strip_prefix("//?/") ?? normalized.clone()
+    if !std.text.eq_ignore_ascii_case(path, actual) { return .Err(UNSAFE) }
+    .Ok(Directory { path: path.clone(), id: identity ?? return .Err(UNSAFE) })
+}
+
+priv fn unchanged(dir: Directory) -> bool needs { std.sys.Fs } {
+    let .Ok(now) = directory(dir.path) else { return false }
+    now.id == dir.id
+}
+
+// root comes only from the local owner under the session lock. No CLI option,
+// saved grant, theme path, supplied manifest or environment lookup here.
+priv fn profile(root: str) -> Result<Directory, str> needs { std.sys.Fs } {
+    let path = root.replace("\\", "/")
+    if path.is_empty() || path.starts_with("/") || path.len() > 4096 { return .Err(UNSAFE) }
+    if path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    if !drive(path) {
+        for part in path.split("/") { if !part_ok(part) { return .Err(UNSAFE) } }
+        let cwd = std.sys.Fs.resolve(".") ?? return .Err(UNSAFE)
+        let normalized = cwd.replace("\\", "/")
+        let base = normalized.strip_prefix("//?/") ?? normalized.clone()
+        path = std.path.join(base, path)
+    }
+    let key = std.text.ascii_lower_str("$path/")
+    if key.ends_with("/loki/") || key.contains("/appdata/roaming/loki/") ||
+        key.contains("/appdata/local/loki/") { return .Err(UNSAFE) }
+    let base = directory(path)?
+    for marker in ["loki.db", "loki.lock", "server.lock", "tray.lock", "remark-pictures.sqlite3", "config.toml", "app.json"] {
+        if std.sys.Fs.exists("$path/$marker") ?? true { return .Err(UNSAFE) }
+    }
+    .Ok(base)
+}
+
+priv fn child(root: Directory, name: str) -> Result<Option<Directory>, str> needs { std.sys.Fs } {
+    if !unchanged(root) || !part_ok(name) { return .Err(CHANGED) }
+    let path = "${root.path}/$name"
+    if !(std.sys.Fs.exists(path) ?? return .Err(UNKNOWN)) { return .Ok(.None) }
+    let dir = directory(path)?
+    .Ok(.Some(dir))
+}
+
+priv fn digest(data: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(data)) }
+
+priv fn single(meta: std.sys.Stat) -> bool {
+    meta.kind == .File && meta.nlink == 1 && meta.file_id().is_some()
+}
+
+priv fn same(meta: std.sys.Stat, expected: std.sys.Stat) -> bool {
+    single(meta) && meta.file_id() == expected.file_id() && meta.len == expected.len &&
+        meta.changed == expected.changed && meta.modified == expected.modified
+}
+
+priv fn matches_fd(fd: std.os.Fd, known: std.sys.Stat) -> bool needs { std.sys.Fs } {
+    let info = std.sys.Fs.stat_fd(fd) ?? return false
+    same(info, known)
+}
+
+priv fn read_checked(dir: Directory, name: str, limit: u64)
+    -> Result<Option<(File, Vec<u8>)>, str> needs { std.sys.Fs } {
+    if !part_ok(name) || !unchanged(dir) { return .Err(CHANGED) }
+    let path = "${dir.path}/$name"
+    let info = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound { return .Ok(.None) }
+            return .Err(UNKNOWN)
+        }
+    }
+    if !single(info) || info.len == 0 || info.len > limit { return .Err(UNKNOWN) }
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return .Err(UNKNOWN)
+    defer std.sys.Fs.close_quiet(move fd)
+    if !matches_fd(fd, info) { return .Err(CHANGED) }
+    let data = std.sys.Fs.read_exact_at(fd, 0, info.len) ?? return .Err(CHANGED)
+    if !matches_fd(fd, info) || !unchanged(dir) {
+        data.zeroize()
+        return .Err(CHANGED)
+    }
+    let file = File { name: name.clone(), info, digest: digest(data) }
+    .Ok(.Some((file, move data)))
+}
+
+// Compare both the handle and the name. The private parent must still be the
+// one shown in the review. No directory removal and no wildcard operations.
+priv fn verify_file(dir: Directory, file: File) -> Result<(), str> needs { std.sys.Fs } {
+    let .Some((now, data)) = read_checked(dir, file.name, file.info.len)? else { return .Err(CHANGED) }
+    data.zeroize()
+    if !same(now.info, file.info) || now.digest != file.digest { return .Err(CHANGED) }
+    .Ok(())
+}
+
+priv fn remove_one(dir: Directory, file: File) -> Result<(), str> needs { std.sys.Fs } {
+    verify_file(dir, file)?
+    if !unchanged(dir) { return .Err(CHANGED) }
+    let path = "${dir.path}/${file.name}"
+    let now = std.sys.Fs.lstat(path) ?? return .Err(CHANGED)
+    if !same(now, file.info) { return .Err(CHANGED) }
+    std.sys.Fs.remove(path) ?? return .Err(IO)
+    .Ok(())
+}

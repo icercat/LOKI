@@ -29,6 +29,7 @@ priv fn local(mode: str, read: (move (std.sync.Sink<str>, std.sys.Waker)) -> boo
     }
     defer std.sys.Fs.Lock.release(move guard)
     if mode == "update" { return loki.update_policy.command(dir, std.os.args()) }
+    if mode == "uninstall" { return loki.uninstall.uninstall_cli(dir, std.os.args()) }
     if mode == "pet" { return loki.pet.easel_cli(std.sys.Fs.resolve(dir) ?? dir.clone(), std.os.args()) }
     if mode == "theme" { return loki.pet.theme_cli(std.sys.Fs.resolve(dir) ?? dir.clone(), std.os.args()) }
     if mode == "--stdio" { return stdio() }
@@ -84,7 +85,7 @@ pub fn main() -> u8 {
                 std.sys.Stdio.write_out("Loki Blood ${loki.engine.VERSION} (base 0.3.24)\n") ?? return 1
                 0
             }
-            "--stdio" | "--stdio-shared" | "--serve" | "import-backup" | "memory" | "device" | "settings" | "status" | "look" | "update" | "tools" | "helper" | "codex" | "pet" | "theme" | "--help" | "-h" | "help" => local(mode, { move args =>
+            "--stdio" | "--stdio-shared" | "--serve" | "import-backup" | "memory" | "device" | "settings" | "status" | "look" | "update" | "tools" | "helper" | "codex" | "uninstall" | "pet" | "theme" | "--help" | "-h" | "help" => local(mode, { move args =>
                 let (sink, signal) = move args
                 provide { std.sys.SystemStdio } { loki.loopback.read_owner(move sink, move signal) }
             })

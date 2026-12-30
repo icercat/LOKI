@@ -1,0 +1,27 @@
+namespace loki.pet
+
+// Return only the inventory needed to check the installed PNGs. Theme
+// descriptions, imported paths and prompt text never become deletion targets.
+pub struct ThemeReceipt {
+    pub id: str
+    pub digest: str
+    pub dev: u64
+    pub inode: u64
+    pub inode_hi: u64
+}
+
+pub fn uninstall_themes(bytes: [u8]) -> Option<Vec<ThemeReceipt>> {
+    if bytes.len() > MAX_INDEX { return .None }
+    let text = std.text.from_utf8_slice(bytes) ?? return .None
+    defer { text.zeroize() }
+    let catalog = std.json.decode<Catalog>(text) ?? return .None
+    if !valid_catalog(catalog) || std.json.encode(catalog) != text { return .None }
+    let verified: Vec<ThemeReceipt> = []
+    for item in catalog.items {
+        verified.push(ThemeReceipt {
+            id: item.id.clone(), digest: item.digest.clone(), dev: item.dev,
+            inode: item.inode, inode_hi: item.inode_hi
+        })
+    }
+    .Some(verified)
+}
