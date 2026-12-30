@@ -13,6 +13,9 @@ pub struct Line {
 }
 
 pub struct State {
+    pub can_probe: bool = false
+    pub capabilities: str = ""
+    pub probing: str = ""
     pub viewing: str = ""
     pub source_room: str = ""
     pub displayed: str = ""
@@ -47,6 +50,7 @@ pub struct State {
 }
 
 pub enum Msg {
+    Probe
     Archive { id: str }
     Advanced
     Control { action: loki.controls.Msg }
@@ -162,6 +166,14 @@ priv fn connection(s: State, mut v: ui.View<Msg>, p: Palette, cells: u64) {
     v.text("status", preview(status, cells), detail)
     v.describe_label(status)
     v.describe_live_polite()
+    if s.can_probe && !s.model.is_empty() {
+        if s.probing.is_empty() && !s.busy {
+            let probe_style = control(mut v, p.raised, p.ink)
+            v.button_box("verify", "實測模型能力", .Hug, .Fixed(32.0), probe_style, .Probe)
+            v.describe_label("以合成圖片、短片和無副作用的工具測試主機模型")
+        }
+        if !s.capabilities.is_empty() { v.text_box("capabilities", s.capabilities, .Fill, .Hug, detail) }
+    }
 }
 
 priv fn model_button(s: State, mut v: ui.View<Msg>, p: Palette, cells: u64) {

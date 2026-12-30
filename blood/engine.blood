@@ -538,6 +538,14 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
             let kind = std.json.encode(host.settings.provider)
             envelope(id, "settings.form", "{\"value\":{\"model\":{\"kind\":$kind,\"model\":$model,\"base_url\":\"$endpoint\",\"limits\":{\"context_tokens\":${host.settings.context_tokens},\"max_output_tokens\":${host.settings.max_output}}}}}")
         }
+        "settings.form" if field(req.data, "action") == "probe_model" || field(req.data, "action") == "capabilities" => {
+            if !manager(host) { return problem(id, "forbidden", "需要主機管理權") }
+            let value = req.data.get("value") ?? return invalid(id)
+            match loki.probe.form(field(req.data, "action"), value.encode(), host.settings.port) {
+                .Ok(result) => envelope(id, "settings.form", "{\"value\":$result}")
+                .Err(why) => problem(id, "probe_failed", why)
+            }
+        }
         "settings.form" if field(req.data, "action") == "models" => {
             if !manager(host) { return problem(id, "forbidden", "只有本機可以選擇模型") }
             let names = std.json.encode(loki.model.models(host.settings.port))

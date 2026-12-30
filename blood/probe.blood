@@ -1,0 +1,132 @@
+namespace loki.probe
+
+priv const OLLAMA: str = "http://127.0.0.1:11434/api"
+priv const INVALID: str = "請檢查模型名稱、服務類型與測試格式。"
+priv const LOCAL: str = "只能使用主機已設定的本機模型服務。"
+priv const MALFORMED: str = "無法解析回覆"
+priv const OFFLINE: str = "連線失敗"
+priv const TIMEOUT: str = "逾時"
+priv const LIMIT: u64 = 2097152
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Lookup {
+    kind: str
+    base_url: str
+    api_key: Option<str> = .None
+    names: Vec<str>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Selection {
+    kind: str
+    base_url: str
+    api_key: Option<str> = .None
+    model: str
+    embedding: bool = false
+}
+
+// Do not forward a user-selected URL to the HTTP client. Build every path
+// from the host's configured port and a fixed IPv4 loopback literal.
+priv fn allowed(url: str, port: u64) -> bool {
+    if port == 0 || port > 65535 { return false }
+    let base = url.strip_suffix("/") ?? url.clone()
+    base == "http://127.0.0.1:$port/v1" || base == "http://localhost:$port/v1"
+}
+
+priv fn valid_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 256 { return false }
+    for c in name.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { return false }
+    }
+    true
+}
+
+priv fn remaining(start: u64, budget: u64) -> u64 needs { std.sys.Clock } {
+    let ms = std.sys.Clock.now().saturating_sub(start) / 1000000
+    budget.saturating_sub(ms)
+}
+
+priv fn exchange(move raw: http.ClientRequest, key: str, anthropic: bool, ms: u64, connect: u64)
+    -> Result<http.ClientResponse, str> needs { http.Client } {
+    if ms == 0 { return .Err(TIMEOUT) }
+    let req = raw.with_max_response_bytes(LIMIT).with_timeout(http.ClientTimeout {
+        connect_ms: std.num.min(ms, connect), headers_ms: ms, idle_ms: ms, total_ms: ms
+    })
+    if anthropic {
+        req = req.with_header("anthropic-version", "2023-06-01") ?? return .Err(INVALID)
+    }
+    if !key.is_empty() {
+        if key.len() > 4096 { return .Err(INVALID) }
+        if anthropic { req = req.with_header("x-api-key", key) ?? return .Err(INVALID) }
+        else { req = req.with_bearer(key) ?? return .Err(INVALID) }
+    }
+    let res = http.Client.execute(req) catch {
+        http.ClientError.Request { kind, .. } => {
+            if kind is .Timeout { .. } { return .Err(TIMEOUT) }
+            return .Err(OFFLINE)
+        }
+        http.ClientError.Response { .. } => return .Err(MALFORMED)
+    }
+    if !res.url.is_empty() && res.url != req.url { return .Err(LOCAL) }
+    if res.body.len() > LIMIT { return .Err(MALFORMED) }
+    .Ok(move res)
+}
+
+priv fn document(res: http.ClientResponse) -> Result<std.json.Doc, str> {
+    if !res.is_ok() { return .Err("HTTP ${res.status}") }
+    let doc = std.json.Doc.parse_bytes_with(res.bytes(), std.json.ParseOptions {
+        max_depth: 32, surrogates: .Reject
+    }) ?? return .Err(MALFORMED)
+    if !doc.root().is_object() || doc.root().get("error").is_some() { return .Err(MALFORMED) }
+    .Ok(move doc)
+}
+
+priv fn get_text(node: std.json.DocNode, key: str) -> str {
+    let .Some(field) = node.get(key) else { return "" }
+    field.as_str() ?? ""
+}
+
+priv fn get_number(node: std.json.DocNode, key: str) -> Option<u64> {
+    let .Some(field) = node.get(key) else { return .None }
+    field.as_u64()
+}
+
+priv fn show_request(name: str) -> http.ClientRequest {
+    http.ClientRequest.post("$OLLAMA/show").with_json_body("{\"model\":${std.json.encode(name)}}")
+}
+
+priv fn remote(row: std.json.DocNode) -> bool {
+    for key in ["remote_host", "remote_model"] {
+        if row.get(key) is .Some(v) && !v.is_null() && v.as_str() != .Some("") { return true }
+    }
+    false
+}
+
+/// Accept the settings.form value JSON, returning the inner value JSON.
+/// The host must gate calls on its settings-device permission, serialize
+/// probes and supply a single-hop client without redirects or default auth.
+/// Only an explicit probe_model action can submit synthetic inference.
+pub fn form(action: str, value: str, port: u64) -> Result<str, str> needs { http.Client, std.sys.Clock } {
+    if value.len() > 65536 { return .Err(INVALID) }
+    match action {
+        "capabilities" => {
+            let q = std.json.decode<Lookup>(value) ?? return .Err(INVALID)
+            if q.kind != "openai_compatible" || port != 11434 { return .Ok("{}") }
+            if !allowed(q.base_url, port) { return .Err(LOCAL) }
+            .Ok(metadata(q.names, q.api_key ?? ""))
+        }
+        "probe_model" => {
+            let q = std.json.decode<Selection>(value) ?? return .Err(INVALID)
+            let anthropic = q.kind == "anthropic_compatible"
+            let model = q.model.trim()
+            if (!anthropic && q.kind != "openai_compatible") || (anthropic && q.embedding) || !valid_name(model) {
+                return .Err(INVALID)
+            }
+            if !allowed(q.base_url, port) { return .Err(LOCAL) }
+            run(model, q.api_key ?? "", port, q.embedding, anthropic)
+        }
+        _ => .Err(INVALID)
+    }
+}

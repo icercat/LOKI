@@ -1,0 +1,198 @@
+namespace loki.probe
+
+// All calls are serviced by the in-memory client. No real endpoints,
+// environment variables, credentials, media files or model processes.
+priv const LOOKUP: str = r#"{"kind":"openai_compatible","base_url":"http://127.0.0.1:11434/v1/","api_key":null,"names":["m","m:q3","m:q4","vision-video-by-name","m"]}"#
+priv const SELECT: str = r#"{"kind":"openai_compatible","base_url":"http://127.0.0.1:1234/v1","api_key":null,"model":"vision-video-by-name","embedding":false}"#
+
+priv fn read_info(text: str, key: str) -> Metadata {
+    let assert .Ok(doc) = try std.json.Doc.parse(text)
+    let assert .Some(row) = doc.root().get(key)
+    let assert .Ok(item) = try std.json.decode<Metadata>(row.encode())
+    move item
+}
+
+test "declarations use show and digest while residency uses only the matching live process" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/api/ps", 200, r#"{"models":[
+            {"model":"other/m:latest","context_length":9999},
+            {"model":"m:latest","size_vram":4294967296,"context_length":8192},
+            {"name":"m:q3","context_length":0}
+        ]}"#)
+        http.ClientStubCtrl.on_get("/api/tags", 200, r#"{"models":[{"name":"m","digest":"sha256:abc"}]}"#)
+        http.ClientStubCtrl.on_post("/api/show", 200, r#"{"capabilities":["completion","vision","vision","tools"],"model_info":{"max_context":100000}}"#)
+        let assert .Ok(result) = form("capabilities", LOOKUP, 11434)
+        let item = read_info(result, "m")
+        assert item.vram == .Some(4294967296) && item.loaded_context == .Some(8192)
+        assert item.digest == .Some("sha256:abc") && item.capabilities.len() == 3
+        assert !item.capabilities.contains("video") && !item.capabilities.contains("frames")
+        assert read_info(result, "m:q3").loaded_context.is_none()
+        assert read_info(result, "m:q4").vram.is_none()
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 6 && sent[0].url == "$OLLAMA/ps" && sent[1].url == "$OLLAMA/tags"
+        for i in 2..sent.len() {
+            assert sent[i].url == "$OLLAMA/show" && sent[i].timeout.total_ms == 3000
+            let assert .Json { data } = sent[i].body
+            assert !data.contains("messages") && !data.contains("stream")
+        }
+    }
+}
+
+test "metadata failure never guesses capabilities, loads a model, or echoes a service error" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/api/show", 500, "private reply")
+        let assert .Ok(result) = form("capabilities", LOOKUP, 11434)
+        let item = read_info(result, "vision-video-by-name")
+        assert item.error == .Some(500) && item.capabilities.is_empty() && !result.contains("private")
+        http.ClientStubCtrl.clear_requests()
+        let assert .Ok(other) = form("capabilities", LOOKUP.replace("11434","1234"), 1234)
+        assert other == "{}" && http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "only a deliberate request to the configured loopback port can reach the client" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for url in ["https://example.invalid/v1", "http://127.0.0.1:4444/v1", "http://127.0.0.1:1234/v1?secret=1",
+            "http://user:secret@127.0.0.1:1234/v1", "http://localhost:1234/v1/chat", "http://127.0.0.1:1234/v1#part"] {
+            assert form("probe_model", SELECT.replace("http://127.0.0.1:1234/v1", url), 1234).is_err()
+        }
+        assert form("read", SELECT, 1234).is_err()
+        assert form("probe_model", SELECT.replace("vision-video-by-name"," "), 1234).is_err()
+        assert form("probe_model", SELECT.replace("false", "true").replace("openai_", "anthropic_"), 1234).is_err()
+        assert form("probe_model", SELECT.replace("false", "false,\"text\":\"private\""), 1234).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+        http.ClientStubCtrl.on_post("/api/show", 200, r#"{"remote_host":"remote.invalid","capabilities":["video"]}"#)
+        assert form("probe_model", SELECT.replace("1234", "11434"), 11434).is_err()
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "a service accepting all media proves nothing; the MP4 is independent of four stills" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200, r#"{"choices":[{"message":{"content":"I can see anything"}}]}"#)
+        let assert .Ok(value) = form("probe_model", SELECT, 1234)
+        let assert .Ok(report) = try std.json.decode<ResultView>(value)
+        assert report.verified.is_empty() && report.issues.len() == 5 && report.elapsed_ms == 0
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 5 && sent[0].timeout.total_ms == 40000
+        for req in sent {
+            assert req.url == "http://127.0.0.1:1234/v1/chat/completions" && req.max_response_bytes == LIMIT
+            let assert .Json { data } = req.body
+            assert (try std.json.Doc.parse(data)).is_ok() && !data.contains("private")
+        }
+        let assert .Json { data: vision } = sent[1].body
+        let assert .Json { data: frames } = sent[2].body
+        let assert .Json { data: tools } = sent[3].body
+        let assert .Json { data: video } = sent[4].body
+        assert vision.split("data:image/png;base64,").len() == 2
+        assert frames.split("data:image/png;base64,").len() == 5 && !frames.contains("video_url")
+        assert tools.contains("echo_ticket") && tools.contains(r#""additionalProperties":false"#)
+        assert video.contains("data:video/mp4;base64,") && !video.contains("image_url") && !video.contains(VIDEO_ANSWER)
+        let assert .Ok(bytes) = try std.enc.base64_decode_vec(VIDEO, .Standard)
+        assert std.enc.hex_str(std.crypto.sha256(bytes)) == "a9614c4b4199d3d59e9dc75d1a70568b41bdba54a00d43177972900ab144e4d8"
+    }
+}
+
+test "synthetic PNG contains the actual challenge pixels and not a color hint" {
+    let trial = challenge("m", "vision", 23, false)
+    assert trial.expected == "red blue yellow green" && !trial.body.contains(trial.expected)
+    let assert .Ok(bytes) = try std.enc.base64_decode_vec(png(order(23)), .Standard)
+    assert std.bytes.load_u32_be(bytes, 16) == 576 && std.bytes.load_u32_be(bytes, 20) == 224
+    let size = std.bytes.load_u32_be(bytes, 33).to_u64()
+    let assert .Ok(pixels) = try std.compress.deflate.inflate_zlib(bytes[41..41+size], std.compress.deflate.Options { max_out: 500000 })
+    assert pixels.len() == 1729 * 224 && pixels[0] == 0 && pixels[1] == 255 && pixels[2] == 0
+    assert pixels[433] == 0 && pixels[435] == 255 && pixels[865] == 255 && pixels[866] == 255 && pixels[1298] == 255
+}
+
+test "embedding needs two distinct equal-length numeric vectors and no chat request" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/v1/embeddings", 200, r#"{"data":[{"embedding":[1,2]},{"embedding":[1,3]}]}"#)
+        let assert .Ok(result) = form("probe_model", SELECT.replace("false", "true"), 1234)
+        assert result.contains(r#""verified":["embedding"]"#)
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1 && sent[0].url.ends_with("/v1/embeddings")
+        let assert .Json { data } = sent[0].body
+        assert data.contains("Loki blue") && !data.contains("messages")
+    }
+    for body in [r#"{"data":[{"embedding":[1]},{"embedding":[1.0]}]}"#,
+        r#"{"data":[{"embedding":[1]},{"embedding":[1,2]}]}"#,
+        r#"{"data":[{"embedding":[1]},{"embedding":["2"]}]}"#] {
+        let assert .Ok(doc) = try std.json.Doc.parse(body)
+        assert !vectors(doc.root())
+    }
+}
+
+test "verified media requires the exact ordered answer and keeps frames distinct from video" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for cap in ["completion", "vision", "frames", "video"] {
+            let input = challenge("sample", cap, 23, false)
+            let answer = std.json.encode("<think>private</think>${input.expected}.")
+            let body = "{\"choices\":[{\"message\":{\"reasoning_content\":\"private\",\"content\":$answer}}]}"
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post("/v1/chat/completions", 200, body)
+            let assert .Ok((verified, thought)) = attempt("http://127.0.0.1:1234/v1/chat/completions", "", false, cap, input, 16000)
+            assert verified && thought
+        }
+    }
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200, r#"{"choices":[{"message":{"content":"Blue, yellow, red, green, yellow."}}]}"#)
+        let assert .Ok(result) = form("probe_model", SELECT, 1234)
+        assert result.contains(r#""verified":["video"]"#)
+        assert !result.contains("Blue") && !result.contains("vision-video-by-name")
+    }
+}
+
+test "echo_ticket is verified as data only, rejects prose, parallel calls and extra parameters" {
+    let ok = r#"{"tool_calls":[{"type":"function","function":{"name":"echo_ticket","arguments":{"ticket":"L0000007"}}}]}"#
+    let as_string = r#"{"tool_calls":[{"function":{"name":"echo_ticket","arguments":"{\"ticket\":\"L0000007\"}"}}]}"#
+    let input = challenge("sample", "tools", 7, false)
+    assert input.expected == "L0000007"
+    for reply in [ok.clone(), as_string] {
+        provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+            let body = "{\"choices\":[{\"message\":$reply}]}"
+            http.ClientStubCtrl.on_post("/v1/chat/completions", 200, body)
+            let assert .Ok((verified, thought)) = attempt("http://127.0.0.1:1234/v1/chat/completions", "", false, "tools", input, 16000)
+            assert verified && !thought && http.ClientStubCtrl.request_count() == 1
+        }
+    }
+    for bad in [r#"{"content":"echo_ticket(L0000007)"}"#, ok.replace("echo_ticket", "other"),
+        ok.replace("0000007", "0000008"), ok.replace("function\"", "custom\""),
+        ok.replace("}}}]}", "}}},{}]}"), ok.replace(r#""ticket":"#,r#""extra":false,"ticket":"#)] {
+        let assert .Ok(doc) = try std.json.Doc.parse(bad)
+        assert !tool_matches(doc.root(), input.expected, false)
+    }
+}
+
+test "Anthropic-compatible local messages use content blocks and never claim a video probe" {
+    let request = SELECT.replace("openai_compatible", "anthropic_compatible")
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/v1/messages", 200, r#"{"content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"wrong"}]}"#)
+        let assert .Ok(result) = form("probe_model", request, 1234)
+        assert result.contains(r#""verified":["thinking"]"#) && !result.contains("video") && !result.contains("private")
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 4 && sent[0].headers.get("anthropic-version") == .Some("2023-06-01")
+        let assert .Json { data: media } = sent[1].body
+        let assert .Json { data: tools } = sent[3].body
+        assert media.contains(r#""media_type":"image/png""#) && !media.contains("image_url")
+        assert tools.contains("input_schema") && tools.contains("echo_ticket")
+    }
+    let assert .Ok(doc) = try std.json.Doc.parse(r#"{"content":[{"type":"tool_use","name":"echo_ticket","input":{"ticket":"L100"}}]}"#)
+    assert tool_matches(doc.root(), "L100", true)
+    assert !tool_matches(doc.root(), "L101", true)
+}
+
+test "timeouts, authentication failures and redirects stop cleanly without reflecting payloads" {
+    for code in [401u16, 403, 404, 429, 307] {
+        provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+            http.ClientStubCtrl.on_post("/v1/chat/completions", code, "synthetic-secret")
+            let assert .Ok(result) = form("probe_model", SELECT, 1234)
+            assert result.contains("HTTP $code") && !result.contains("synthetic-secret")
+            assert http.ClientStubCtrl.request_count() == 1 && http.ClientStubCtrl.open_body_count() == 0
+        }
+    }
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_error(.Post, .Any, .Timeout { phase: .Total })
+        let assert .Ok(result) = form("probe_model", SELECT, 1234)
+        assert result.contains("逾時") && http.ClientStubCtrl.request_count() == 1
+    }
+}

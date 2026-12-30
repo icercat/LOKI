@@ -1,5 +1,20 @@
 namespace loki.client
 
+test "only a manager can request a synthetic model probe and only verified capabilities appear" {
+    let c = paired()
+    c.view.model = "alpha"
+    c.event(.Probe)
+    assert c.outbox.is_empty()
+    c.privileged = true
+    c.event(.Probe)
+    assert c.outbox.len() == 1 && c.outbox[0].contains("probe-target")
+    c.receive(r#"{"v":1,"type":"settings.form","request_id":"probe-target","data":{"value":{"model":{"kind":"openai_compatible","model":"alpha","base_url":"http://127.0.0.1:19009/v1"}}}}"#)
+    assert c.outbox.len() == 2 && c.outbox[1].contains("probe_model")
+    c.receive(r#"{"v":1,"type":"settings.form","request_id":"probe-result","data":{"value":{"verified":["vision","tools","unknown"],"issues":{"video":"no"}}}}"#)
+    assert c.view.capabilities == "已驗證 · 看圖、工具"
+    assert c.view.probing.is_empty()
+}
+
 priv fn paired() -> Client {
     let c = Client.new(true, 100)
     c.receive(r#"{"v":1,"type":"welcome","data":{"owner":false,"host_name":"測試主機","device_name":"ICE"}}"#)

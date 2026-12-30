@@ -9,7 +9,7 @@ priv fn exchange(mut child: std.sys.PipeChild, line: str) -> Option<str> needs {
     child.write_all("$line\n") ?? return .None
     let bytes = std.bytes.Bytes.new()
     loop {
-        let n = child.read_within(mut bytes, 70000000000) ?? return .None
+        let n = child.read_within(mut bytes, 100000000000) ?? return .None
         if n == 0 || bytes.len() > 25165824 { return .None }
         let last = bytes.len() - 1
         if bytes.view_of()[last] == 10 {

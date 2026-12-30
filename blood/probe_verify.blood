@@ -1,0 +1,181 @@
+namespace loki.probe
+
+priv fn words(s: str) -> str {
+    let lower = std.text.ascii_lower_str(s)
+    let start = if (try lower.rfind("</think>")) is .Ok(at) { at + 8 } else { 0 }
+    let visible = lower[start..].clone()
+    let result = ""
+    let sep = false
+    for c in visible.chars() {
+        if !std.text.is_alphanumeric(c) {
+            sep = !result.is_empty()
+            continue
+        }
+        if sep {
+            result.push(" ")
+            sep = false
+        }
+        result.push_char(c)
+    }
+    move result
+}
+
+priv fn thinking(message: std.json.DocNode) -> bool {
+    for name in ["reasoning", "reasoning_content"] {
+        if !get_text(message, name).trim().is_empty() { return true }
+    }
+    if message.get("content") is .Some(parts) && parts.is_array() {
+        let it = parts.elems()
+        while it.next(parts) is .Some(part) {
+            if get_text(part, "type") == "thinking" { return true }
+        }
+    }
+    false
+}
+
+priv fn visible(message: std.json.DocNode) -> str {
+    let .Some(content) = message.get("content") else { return "" }
+    if !content.is_array() { return content.as_str() ?? "" }
+    let text = ""
+    let it = content.elems()
+    while it.next(content) is .Some(block) {
+        if get_text(block, "type") == "text" { text.push(get_text(block, "text")) }
+    }
+    move text
+}
+
+priv fn ticket(args: std.json.DocNode, expected: str) -> bool {
+    args.is_object() && args.len() == 1 && get_text(args, "ticket") == expected
+}
+
+priv fn tool_matches(message: std.json.DocNode, expected: str, anthropic: bool) -> bool {
+    if anthropic {
+        let .Some(parts) = message.get("content") else { return false }
+        if !parts.is_array() { return false }
+        let found = false
+        let it = parts.elems()
+        while it.next(parts) is .Some(block) {
+            if get_text(block, "type") != "tool_use" { continue }
+            if found || get_text(block, "name") != "echo_ticket" { return false }
+            let .Some(input) = block.get("input") else { return false }
+            if !ticket(input, expected) { return false }
+            found = true
+        }
+        return found
+    }
+    let .Some(calls) = message.get("tool_calls") else { return false }
+    if !calls.is_array() || calls.len() != 1 { return false }
+    let .Some(call) = calls.at(0) else { return false }
+    if call.get("type") is .Some(kind) && kind.as_str() != .Some("function") { return false }
+    let .Some(f) = call.get("function") else { return false }
+    if get_text(f, "name") != "echo_ticket" { return false }
+    let .Some(args) = f.get("arguments") else { return false }
+    if args.as_str() is .Some(raw) {
+        if raw.len() > 512 { return false }
+        let parsed = std.json.Doc.parse_with(raw, std.json.ParseOptions { max_depth: 2, surrogates: .Reject }) ?? return false
+        return ticket(parsed.root(), expected)
+    }
+    ticket(args, expected)
+}
+
+priv fn vectors(root: std.json.DocNode) -> bool {
+    let .Some(rows) = root.get("data") else { return false }
+    if !rows.is_array() || rows.len() != 2 { return false }
+    let .Some(one) = rows.at(0) else { return false }
+    let .Some(two) = rows.at(1) else { return false }
+    let .Some(a) = one.get("embedding") else { return false }
+    let .Some(b) = two.get("embedding") else { return false }
+    if !a.is_array() || !b.is_array() || a.len() == 0 || a.len() != b.len() { return false }
+    let left = a.elems()
+    let right = b.elems()
+    let different = false
+    while left.next(a) is .Some(x) {
+        let .Some(y) = right.next(b) else { return false }
+        let .Some(u) = x.as_f64() else { return false }
+        let .Some(v) = y.as_f64() else { return false }
+        if !std.f64.is_finite(u) || !std.f64.is_finite(v) { return false }
+        if u != v { different = true }
+    }
+    different
+}
+
+priv fn assess(message: std.json.DocNode, cap: str, expected: str, anthropic: bool) -> Result<(bool, bool), str> {
+    if !message.is_object() { return .Err("缺少有效回覆") }
+    let correct = if cap == "tools" { tool_matches(message, expected, anthropic) }
+        else { words(visible(message)) == std.text.ascii_lower_str(expected) }
+    .Ok((correct, thinking(message)))
+}
+
+priv fn check_one(res: http.ClientResponse, cap: str, expected: str, anthropic: bool) -> Result<(bool, bool), str> {
+    let doc = document(res)?
+    let root = doc.root()
+    if cap == "embedding" { return .Ok((vectors(root), false)) }
+    if anthropic { return assess(root, cap, expected, true) }
+    let .Some(choices) = root.get("choices") else { return .Err("缺少有效回覆") }
+    let .Some(first) = choices.at(0) else { return .Err("缺少有效回覆") }
+    let .Some(message) = first.get("message") else { return .Err("缺少有效回覆") }
+    assess(message, cap, expected, false)
+}
+
+@derive(std.Json)
+priv struct ResultView {
+    verified: Vec<str>
+    issues: std.json.Value
+    elapsed_ms: u64
+}
+
+priv fn attempt(url: str, key: str, anthropic: bool, cap: str, trial: Challenge, ms: u64)
+    -> Result<(bool, bool), str> needs { http.Client } {
+    let request = http.ClientRequest.post(url).with_json_body(trial.body)
+    let reply = exchange(move request, key, anthropic, ms, 4000)?
+    check_one(reply, cap, trial.expected, anthropic)
+}
+
+priv fn run(model: str, key: str, port: u64, embedding: bool, anthropic: bool)
+    -> Result<str, str> needs { http.Client, std.sys.Clock } {
+    let started = std.sys.Clock.now()
+    // An Ollama entry may dispatch to a remote model. Check the selected
+    // installation's own declaration before sending any synthetic input.
+    if port == 11434 {
+        let status = exchange(show_request(model), key, false, 3000, 2000)?
+        let info = document(status)?
+        if remote(info.root()) { return .Err("此模型使用遠端運算，無法進行本機實測。") }
+    }
+    let path = if embedding { "embeddings" } else if anthropic { "messages" } else { "chat/completions" }
+    let url = "http://127.0.0.1:$port/v1/$path"
+    let checks: Vec<str> = if embedding { ["embedding"] } else if anthropic {
+        ["completion", "vision", "frames", "tools"]
+    } else { ["completion", "vision", "frames", "tools", "video"] }
+    let verified: Vec<str> = []
+    let issues = std.json.object()
+    // Non-secret, per-run test inputs. The host clock is injectable in tests.
+    let rng = std.rand.seeded(started)
+    for i in 0..checks.len() {
+        let cap = checks[i]
+        if remaining(started, 78000) == 0 {
+            issues.push(cap, .Str { value: "未測完" })
+            continue
+        }
+        let trial = challenge(model, cap, rng.below(10000000), anthropic)
+        let ms = std.num.min(remaining(started, 78000), if i == 0 { 40000 } else { 16000 })
+        match move attempt(url, key, anthropic, cap, trial, ms) {
+            .Ok(pair) => {
+                let (correct, thought) = pair
+                if thought && !verified.contains("thinking") { verified.push("thinking") }
+                if correct { verified.push(cap.clone()) }
+                else { issues.push(cap, .Str { value: "未通過驗證" }) }
+            }
+            .Err(problem) => {
+                let stop = problem == TIMEOUT || problem == LOCAL || problem == INVALID ||
+                    problem.starts_with("HTTP 3") || (i == 0 && (problem == OFFLINE ||
+                    problem == "HTTP 401" || problem == "HTTP 403" || problem == "HTTP 404" || problem == "HTTP 429"))
+                issues.push(cap, .Str { value: move problem })
+                if stop { break }
+            }
+        }
+    }
+    .Ok(std.json.encode(ResultView {
+        verified: move verified, issues: std.json.ObjectBuilder.finish(move issues)
+        elapsed_ms: std.sys.Clock.now().saturating_sub(started) / 1000000
+    }))
+}

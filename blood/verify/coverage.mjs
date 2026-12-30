@@ -159,14 +159,14 @@ wire('prefs', 'settings.form', 'engine:note settings:preferences settings:prompt
 // Map the actual Blood entry point, not a name guessed from the Rust API.
 ui('networking', 'session use_remote_host use_embedded_host', 'desktop:transport desktop:embedded link:desktop', '驗證使用者切換主機、重連及配對資料隔離');
 ui('networking', 'set_sharing', 'main:local loopback:listen', '檢查桌面分享開關、可達的綁定位址和停止分享');
-ui('networking', 'find_hosts', '', '查核區網探索、逾時與選取主機');
+ui('networking', 'find_hosts', 'discovery_udp:find_hosts discovery_udp:Answering.start', '查核區網探索、逾時與選取主機');
 ui('networking', 'server_command', 'cli:execute', '確認命令白名單、回覆與桌面入口');
 ui('prefs', 'settings', 'prefs_view_ui:draw settings:preferences', '逐欄核對主機與裝置設定的歸屬');
 ui('prefs', 'prompt_profile', 'settings:prompt_form identity:Sync.apply', '核對 prompt_sync、衝突、備份與復原');
 ui('prefs', 'open_data_folder pick_folder', '', '核對桌面選檔及資料夾權限');
 ui('provider', 'list_models', 'model:models', '驗證各供應商的目錄與失敗訊息');
 ui('provider', 'apply_model', 'settings:change provider_extra:measured', '核對端點、金鑰來源與不同模型協定');
-ui('provider', 'probe_model model_capabilities', '', '實際探測工具、看圖、串流和上下文能力');
+ui('provider', 'probe_model model_capabilities', 'probe:form probe_verify:run', '實際探測工具、看圖、串流和上下文能力');
 ui('provider', 'codex_status codex_sign_in', '', '核對 Codex 登入、取消和失效恢復');
 ui('memory', 'apply_memory set_dreaming', 'settings:persist settings:change', '驗證記憶供應商切換及做夢排程');
 ui('memory', 'pick_notes', 'cli:notes', '核對選取筆記、匯入預覽及來源限制');
@@ -181,7 +181,8 @@ ui('stream', 'obs_status obs_set obs_pose obs_prank', 'companion_host:Runtime.ob
 ui('desktop', 'privacy_status set_privacy', 'media:Client.voice_event winscreen:Screen.set_paused', '跨視窗驗證暫停、取消及復原期間資料清除');
 ui('desktop', 'startup_mode set_startup', 'login:mode login:set', '核對登入模式、停用及其他程式項目保護');
 ui('desktop', 'open_main open_quick', 'companion_host:Runtime.tick desktop:quick_step', '驗證已有視窗的焦點與切換');
-ui('desktop', 'set_shortcut hide_quick size_quick', '', '核對全域快捷鍵、隱藏與調整視窗');
+ui('desktop', 'set_shortcut', 'shortcut:Binding.set', '核對快捷鍵衝突與實體按鍵');
+ui('desktop', 'hide_quick size_quick', '', '核對隱藏與調整視窗');
 ui('desktop', 'get_quick_wake wake_listen_setting finish_quick_wake claim_quick_listen', 'wake_live:Controller.tick media:Client.ready_to_wake', '驗證快速對話一次性領取及全新錄音交接');
 ui('avatar', 'avatar_passthrough avatar_walk avatar_halt avatar_drag avatar_menu avatar_bubble', 'pet:Companion.tick pet:Pet.input', '逐一驗證穿透、移動、選單與對話泡泡');
 ui('avatar', 'theme themes theme_avatar use_theme set_avatar', 'pet:Companion.toggle_theme pet_sheet:load_sheet', '核對主題清單、選擇、角色偏好與持久化');
@@ -416,12 +417,11 @@ scenario('attachments', 'file.add conversation.remark', 'picture.get',
     let _ = ask(mut h, "picture.get", "!not_found", r#"{"turn_id":"missing","src":"web:1"}"#)
 `);
 
-// This is a known divergence witness, not a pass for the capabilities API.
-// If the result changes, fail the witness and require a new compatibility test.
-scenario('capability_gap', '', '', '非 OpenAI 模型的 capabilities 在合成請求中回覆 bad_message', String.raw`
+scenario('non_openai', 'settings.form', '', '非 OpenAI 模型的 capabilities 回覆空物件且不發出請求', String.raw`
     login_fixture(mut h)
-    let _ = ask(mut h, "settings.form", "!bad_message",
+    let data = ask(mut h, "settings.form", "settings.form",
         r#"{"action":"capabilities","value":{"kind":"anthropic_compatible","base_url":"http://127.0.0.1:9/v1","names":["fixture"]}}"#)
+    assert data.get("value")?.encode() == "{}"
     assert http.ClientStubCtrl.request_count() == 0
 `);
 
@@ -553,7 +553,7 @@ function inspect(row, mapping, runs) {
 // Keep this priority conditional on all three executable source anchors. New
 // transport work should invalidate the observation rather than inherit a green
 // or red verdict just because the old files still exist.
-function priorities(runs) {
+function priorities() {
   const items = [];
   const shell = `${tauri}/shell.rs`, original = uncomment(text(shell));
   const sharing = original.search(/if self\.prefs\.sharing\s*\{\s*SocketAddr::from\(\(Ipv4Addr::UNSPECIFIED/);
@@ -563,13 +563,6 @@ function priorities(runs) {
     items.push({ area: 'networking', evidence: 'source',
       detail: '雙機分享優先。原版啟用分享時使用 IPv4 UNSPECIFIED。Blood --serve 這條路徑只監聽 LOCALHOST，另一台電腦無法直連。需驗證桌面開關、配對、撤銷與停止分享。',
       sources: [ref(shell, lineAt(original, sharing)), launch, binding] });
-  }
-  const remote = 'crates/server/src/remote.rs', src = uncomment(text(remote));
-  const capabilities = src.search(/if kind != "openai_compatible"\s*\{\s*return Ok\(json!\(\{\}\)\)/);
-  if (capabilities >= 0 && runs.some(r => r.id === 'capability_gap' && r.pass)) {
-    items.push({ area: 'provider', evidence: 'source+probe',
-      detail: 'settings.form 的 capabilities。對 anthropic_compatible，原版分支回傳空物件，Blood 合成請求收到 bad_message。',
-      sources: [ref(remote, lineAt(src, capabilities)), anchor('engine:note'), anchor('notes:Library.dispatch')].filter(Boolean) });
   }
   return items;
 }

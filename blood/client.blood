@@ -191,6 +191,12 @@ pub fn Client.event(mut c: Client, move msg: loki.view.Msg) {
     c.view.warning = ""
     match move msg {
         .Advanced | .Control { .. } => {}
+        .Probe => {
+            if !c.privileged || !c.view.probing.is_empty() || c.view.model.is_empty() { return }
+            c.view.probing = c.view.model.clone()
+            c.view.capabilities = "正在測試主機模型…"
+            form(mut c, "probe-target", "read", "null")
+        }
         .Decide { .. } | .Diagnostic { .. } | .System { .. } => {}
         .Archive { id } => {
             if !c.view.reviewable(id) { return }
@@ -383,6 +389,41 @@ priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, 
         }
         return
     }
+    if tag == "probe-target" || tag == "probe-result" {
+        if c.view.probing.is_empty() { return }
+        let model = std.mem.take(mut c.view.probing)
+        c.view.capabilities = "未取得驗證結果"
+        if model != c.view.model || msg.kind != "settings.form" || !c.privileged { return }
+        let value = msg.data.get("value")?
+        if tag == "probe-target" {
+            let target = value.get("model")?
+            if loki.engine.field(target, "model") != model { return }
+            let kind = loki.engine.field(target, "kind")
+            let provider = std.json.encode(if kind == "ollama" { "openai_compatible" } else { kind.clone() })
+            let base = std.json.encode(loki.engine.field(target, "base_url"))
+            let input = "{\"kind\":$provider,\"base_url\":$base,\"model\":${std.json.encode(model)}}"
+            form(mut c, "probe-result", "probe_model", input)
+            c.view.probing = move model
+            c.view.capabilities = "正在測試主機模型…"
+        } else {
+            let caps = std.json.decode<Vec<str>>(value.get("verified")?.encode())?
+            let names: Vec<str> = []
+            for key in caps {
+                let title = match key {
+                    "completion" => "對話"
+                    "vision" => "看圖"
+                    "frames" => "連拍"
+                    "tools" => "工具"
+                    "thinking" => "思考"
+                    "video" => "影片"
+                    _ => ""
+                }
+                if !title.is_empty() && !names.contains(title) { names.push(move title) }
+            }
+            c.view.capabilities = if names.is_empty() { "尚無通過驗證的能力" } else { "已驗證 · ${std.text.join(names, "、")}" }
+        }
+        return
+    }
     if tag == "vision-service" {
         if msg.kind == "settings.form" {
             let value = msg.data.get("value")?
@@ -406,6 +447,7 @@ priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, 
             c.online = true
             c.privileged = !c.remote || (std.json.Cursor.new(msg.data.encode()).bool_or("can_configure", false) ?? false)
             c.view.panel.remote = .Some(c.remote)
+            c.view.can_probe = c.privileged
             if !c.remote { c.service = "blood:local" }
             else if c.privileged { form(mut c, "vision-service", "read", "null") }
             c.view.status = if c.remote { "已連線 · ${loki.engine.field(msg.data, "host_name")}" } else { "內建主機 · Blood" }
@@ -419,6 +461,7 @@ priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, 
         }
         "status" => {
             let model = loki.engine.field(msg.data.get("status")?, "model")
+            if model != c.view.model { c.view.capabilities = "" }
             if !model.is_empty() { c.view.model = move model }
         }
         "conversation.list" if tag == "chats" => {
@@ -497,7 +540,10 @@ priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, 
             c.view.models = std.json.decode<Vec<str>>(msg.data.get("value")?.encode())?
             if c.view.model.is_empty() { select_next(mut c) }
         }
-        "settings.form" if tag == "select" && !c.remote => c.view.model = loki.engine.field(msg.data, "value")
+        "settings.form" if tag == "select" && !c.remote => {
+            c.view.capabilities = ""
+            c.view.model = loki.engine.field(msg.data, "value")
+        }
         "ok" if tag == "delete" => {
             if c.view.active.starts_with("remarks-") { c.removed.push(c.view.active.clone()) }
             c.view.active = ""

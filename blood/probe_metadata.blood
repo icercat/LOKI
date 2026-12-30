@@ -1,0 +1,135 @@
+namespace loki.probe
+
+@derive(std.Json)
+priv struct Metadata {
+    capabilities: Vec<str> = []
+    vram: Option<u64> = .None
+    loaded_context: Option<u64> = .None
+    digest: Option<str> = .None
+    @std.Json(omit_empty) error: Option<u16> = .None
+}
+
+// Resolve Ollama's default registry, namespace and tag for /api/ps only.
+// No part of a model name is evidence for any capability.
+priv fn canonical(raw: str) -> str {
+    let lower = std.text.ascii_lower_str(raw)
+    let name = lower.strip_suffix(":local") ?? lower.clone()
+    let parts = name.split("/")
+    let n = parts.len()
+    if n == 0 || n > 3 { return "" }
+    for part in parts {
+        if part.is_empty() || part.starts_with(".") || part.starts_with("-") { return "" }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' && b != ':' { return "" }
+        }
+    }
+    let leaf = parts[n - 1]
+    let suffix = if leaf.contains(":") { "" } else { ":latest" }
+    let publisher = if n > 1 { parts[n - 2].clone() } else { "library" }
+    let host = if n > 2 { parts[0].clone() } else { "registry.ollama.ai" }
+    "$host/$publisher/$leaf$suffix"
+}
+
+priv struct Listing { vram: Option<u64>, context: Option<u64>, digest: str }
+
+priv fn matching(list: std.json.Doc, name: str, aliases: bool) -> Option<Listing> {
+    if list.is_empty() { return .None }
+    let .Some(rows) = list.root().get("models") else { return .None }
+    if !rows.is_array() || rows.len() > 4096 { return .None }
+    let wanted = if aliases { canonical(name) } else { "" }
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        for key in ["name", "model"] {
+            let found = get_text(row, key)
+            if !valid_name(found) { continue }
+            if found == name || (!wanted.is_empty() && canonical(found) == wanted) {
+                if aliases && remote(row) { continue }
+                return .Some(Listing {
+                    vram: get_number(row, "size_vram"), context: get_number(row, "context_length")
+                    digest: get_text(row, "digest")
+                })
+            }
+        }
+    }
+    .None
+}
+
+priv fn inventory(path: str, key: str, start: u64) -> std.json.Doc needs { http.Client, std.sys.Clock } {
+    let ms = std.num.min(3000, remaining(start, 12000))
+    let .Ok(res) = exchange(http.ClientRequest.get("$OLLAMA/$path"), key, false, ms, 2000) else {
+        return std.json.Doc.new()
+    }
+    if !res.is_ok() { return std.json.Doc.new() }
+    let doc = std.json.Doc.new()
+    std.json.Doc.parse_bytes_into_with(mut doc, res.bytes(), std.json.ParseOptions {
+        max_depth: 32, surrogates: .Reject
+    }) ?? return std.json.Doc.new()
+    if doc.root().get("error").is_some() { return std.json.Doc.new() }
+    move doc
+}
+
+priv fn safe_label(name: str, max: u64, key: str) -> bool {
+    if name.is_empty() || name.len() > max || (!key.is_empty() && name.contains(key)) { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != ':' && b != '.' { return false }
+    }
+    true
+}
+
+priv fn declared(mut item: Metadata, res: http.ClientResponse, tags: std.json.Doc, name: str, key: str) {
+    if !res.is_ok() {
+        item.error = .Some(res.status)
+        return
+    }
+    let .Ok(doc) = document(res) else { return }
+    let .Some(caps) = doc.root().get("capabilities") else { return }
+    if !caps.is_array() || caps.len() > 64 { return }
+    let it = caps.elems()
+    while it.next(caps) is .Some(entry) {
+        if entry.as_str() is .Some(label) && safe_label(label, 64, key) && !item.capabilities.contains(label) {
+            item.capabilities.push(move label)
+        }
+    }
+    if matching(tags, name, false) is .Some(row) {
+        let digest = row.digest.clone()
+        if safe_label(digest, 128, key) { item.digest = .Some(move digest) }
+    }
+}
+
+// Metadata reads never call /generate, /pull or /v1 inference. Only the
+// current process table supplies measured VRAM in bytes and loaded context.
+priv fn metadata(requested: Vec<str>, key: str) -> str needs { http.Client, std.sys.Clock } {
+    let names: Vec<str> = []
+    for name in requested {
+        if !valid_name(name) || names.contains(name) { continue }
+        names.push(name.clone())
+        if names.len() == 64 { break }
+    }
+    if names.is_empty() { return "{}" }
+    let start = std.sys.Clock.now()
+    let ps = inventory("ps", key, start)
+    let tags = inventory("tags", key, start)
+    let root = std.json.object()
+    let available = true
+    for name in names {
+        let item = Metadata {}
+        if matching(ps, name, true) is .Some(row) {
+            item.vram = row.vram
+            if row.context is .Some(n) && n > 0 && n <= 4294967295 {
+                item.loaded_context = .Some(n)
+            }
+        }
+        let ms = std.num.min(3000, remaining(start, 12000))
+        if available && ms > 0 {
+            match exchange(show_request(name), key, false, ms, 2000) {
+                .Ok(res) => declared(mut item, res, tags, name, key)
+                .Err(_) => available = false
+            }
+        }
+        let obj = std.json.Value.parse(std.json.encode(item)) ?? continue
+        root.push(name, obj)
+    }
+    std.json.ObjectBuilder.finish(move root).encode()
+}
