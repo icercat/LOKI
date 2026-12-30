@@ -10,6 +10,7 @@ const HELP: &str = "Loki desktop CLI
   loki-desktop.exe status
   loki-desktop.exe status --versions
   loki-desktop.exe status --reply-check TITLE_PREFIX
+  loki-desktop.exe status --context-check TITLE_PREFIX
   loki-desktop.exe memory list
   loki-desktop.exe memory import FILE [--dry-run]
 UTF-8 .txt / .md / .json, up to 100 facts of 500 characters each.
@@ -45,7 +46,7 @@ pub fn run() -> Option<i32> {
 enum Command {
     Status,
     Versions,
-    CheckReplies(String),
+    CheckReplies { prefix: String, context: bool },
     List,
     Import(Vec<String>),
 }
@@ -56,9 +57,14 @@ fn dispatch(args: &[&str]) -> Result<String, String> {
         ["--version" | "-V"] => return Ok(format!("Loki {}", env!("CARGO_PKG_VERSION"))),
         ["status"] => Command::Status,
         ["status", "--versions"] => Command::Versions,
-        ["status", "--reply-check", prefix] if !prefix.trim().is_empty() => {
-            Command::CheckReplies(prefix.trim().to_owned())
-        }
+        [
+            "status",
+            check @ ("--reply-check" | "--context-check"),
+            prefix,
+        ] if !prefix.trim().is_empty() => Command::CheckReplies {
+            prefix: prefix.trim().to_owned(),
+            context: *check == "--context-check",
+        },
         ["memory", "list"] => Command::List,
         ["memory", "import", file, "--dry-run"] | ["memory", "import", "--dry-run", file] => {
             let notes = notes::read(file.as_ref())?;
@@ -198,7 +204,35 @@ fn reply_sizes(turn: &Value) -> Option<Value> {
     }))
 }
 
-async fn check_replies(socket: &mut Socket, prefix: &str) -> Result<Value, String> {
+// Use the recorded request, not today's configuration. No prompts, model
+// reasoning, endpoint, error strings or identifiers leave this diagnostic.
+fn trace_limits(trace: &Value) -> Option<Value> {
+    let steps = trace["steps"].as_array()?;
+    let last = |kind: &str| {
+        steps
+            .iter()
+            .rev()
+            .map(|s| &s["detail"])
+            .find(|d| d["kind"] == kind)
+    };
+    let input = last("context_built").unwrap_or(&Value::Null);
+    let call = last("model_called").unwrap_or(&Value::Null);
+    let end = steps.last()?.get("detail")?;
+    Some(json!({
+        "estimated_input": input["estimated_tokens"].as_u64(),
+        "input_budget": input["budget_tokens"].as_u64(),
+        "omitted": input["omitted"].as_u64(),
+        "max_output": call["body"]["max_tokens"].as_u64()
+            .or_else(|| call["body"]["max_output_tokens"].as_u64()),
+        "reasoning_chars": end["reasoning"].as_str().map(|s| s.chars().count()),
+        "length_limit": end["finish"] == "length" ||
+            end["error"]["detail"] == "the reply was empty (finish: length)",
+        "input_too_long": end["error"]["kind"] == "message_too_long",
+        "calls": steps.iter().filter(|s| s["detail"]["kind"] == "model_called").count()
+    }))
+}
+
+async fn check_replies(socket: &mut Socket, prefix: &str, context: bool) -> Result<Value, String> {
     let list = ask(socket, "conversation.list", Value::Null).await?;
     let items = list["items"].as_array().ok_or("無法讀取對話清單")?;
     let mut reports = Vec::new();
@@ -210,20 +244,29 @@ async fn check_replies(socket: &mut Socket, prefix: &str) -> Result<Value, Strin
                 .is_some_and(|t| t.starts_with(prefix))
         })
         .filter_map(|item| item["id"].as_str())
-        .take(2)
+        .take(if context { 1 } else { 2 })
     {
         let snapshot = ask(socket, "conversation.open", json!({"id":id})).await?;
         let turns = snapshot["turns"].as_array().ok_or("無法讀取對話")?;
-        reports.push(
-            turns
-                .iter()
-                .rev()
-                .take(3)
-                .filter_map(reply_sizes)
-                .collect::<Vec<_>>(),
-        );
+        let mut attempts = Vec::new();
+        for turn in turns.iter().rev().take(3) {
+            let Some(mut info) = reply_sizes(turn) else {
+                continue;
+            };
+            if context && let Some(id) = turn["id"].as_str() {
+                let trace = ask(socket, "turn.trace", json!({"turn_id":id})).await?;
+                info["limits"] = json!(trace_limits(&trace));
+            }
+            attempts.push(info);
+        }
+        reports.push(attempts);
     }
-    Ok(json!({"snapshots": reports}))
+    let mut result = json!({"snapshots": reports});
+    if context {
+        let status = ask(socket, "status.get", Value::Null).await?;
+        result["current_context_tokens"] = json!(status["status"]["context_tokens"].as_u64());
+    }
+    Ok(result)
 }
 
 async fn call(url: &str, token: &str, name: &str, command: Command) -> Result<Value, String> {
@@ -239,9 +282,11 @@ async fn call(url: &str, token: &str, name: &str, command: Command) -> Result<Va
         .await?;
         let result = match command {
             Command::Status => hello,
-            Command::CheckReplies(prefix) => check_replies(&mut socket, &prefix)
-                .await
-                .map_err(|_| "對話檢查失敗，請確認主機連線".to_owned())?,
+            Command::CheckReplies { prefix, context } => {
+                check_replies(&mut socket, &prefix, context)
+                    .await
+                    .map_err(|_| "對話檢查失敗，請確認主機連線".to_owned())?
+            }
             Command::Versions => {
                 let status = ask(&mut socket, "status.get", Value::Null).await?;
                 let version = status["status"]["version"]
@@ -279,6 +324,23 @@ async fn call(url: &str, token: &str, name: &str, command: Command) -> Result<Va
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_check_uses_recorded_limits_without_exporting_content() {
+        let trace = json!({"steps":[
+            {"detail":{"kind":"context_built","estimated_tokens":6000,"budget_tokens":28000,"omitted":1}},
+            {"detail":{"kind":"model_called","body":{"messages":["secret"],"max_tokens":2048}}},
+            {"detail":{"kind":"failed","reasoning":"private","error":{"detail":"the reply was empty (finish: length)"}}}
+        ]});
+        assert_eq!(
+            trace_limits(&trace),
+            Some(json!({
+                "estimated_input":6000,"input_budget":28000,"omitted":1,"max_output":2048,
+                "reasoning_chars":7,"length_limit":true,"input_too_long":false,"calls":1
+            }))
+        );
+        assert!(trace_limits(&json!({"steps":[]})).is_none());
+    }
 
     #[test]
     fn reply_check_reports_only_counts_and_completion() {
