@@ -1,8 +1,9 @@
-import { TURN_ERRORS } from "../../lib/explain";
+import { explainTurn } from "../../lib/explain";
 import { useTheme } from "../../lib/theme";
 import type { TurnStatus } from "../../protocol/TurnStatus";
 import type { TurnView } from "../../protocol/TurnView";
 import { isFinished } from "../../state/reduce";
+import { useLoki } from "../../state/store";
 import { Icon } from "../../ui/Icon";
 import { BlockedCommands } from "./CommandCard";
 import { Deeds } from "./Deeds";
@@ -20,6 +21,8 @@ const PROGRESS: Partial<Record<TurnStatus, string>> = {
 /** What came back for a message: words, a question about a tool, or a failure. */
 export function Answer({ turn, isLive }: { turn: TurnView; isLive: boolean }) {
   const name = useTheme((state) => state.theme.name);
+  const steps = useLoki((state) => state.traces[turn.id]);
+  const note = explainTurn(turn, steps);
   return (
     <>
       <Deeds turn={turn} />
@@ -33,16 +36,23 @@ export function Answer({ turn, isLive }: { turn: TurnView; isLive: boolean }) {
       />
       <BlockedCommands turnId={turn.id} />
       {turn.status === "awaiting_approval" && <ToolCard key={turn.pending?.call_id} turn={turn} />}
-      {turn.error && (
+      {note && turn.error && (
         <div className="failure" role="alert">
           <span className="failure-mark">
             <Icon name="alert" />
           </span>
           <div>
-            <p className="failure-title">{TURN_ERRORS[turn.error.kind].title}</p>
-            <p>{TURN_ERRORS[turn.error.kind].fix}</p>
+            <p className="failure-title">{note.title}</p>
+            <p>{note.fix}</p>
+            {note.budget && <p className="data">{note.budget}</p>}
           </div>
         </div>
+      )}
+      {note && !turn.error && (
+        <p className="stopped" role="status">
+          {note.title}。{note.fix}
+          {note.budget && <><br />{note.budget}</>}
+        </p>
       )}
       {turn.status === "cancelled" && <p className="stopped">已停止</p>}
     </>

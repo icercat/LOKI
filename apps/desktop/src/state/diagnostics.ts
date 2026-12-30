@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { Part } from "../genui/types";
+import { emptyFinish, tokenFact } from "../lib/explain";
 import type { LinkState } from "../lib/socket";
 import type { ServerMessage } from "../protocol/ServerMessage";
 import type { TurnView } from "../protocol/TurnView";
@@ -48,9 +49,15 @@ function received(turn: TurnView, source: string) {
       record("接收", `${source} · 第 ${attempt} 次 · 原始回覆 ${total} 字` +
         (turn.usage ? ` · 輸出 ${Number(turn.usage.output_tokens)} tokens` : ""));
       break;
-    case "failed":
-      record("異常", `第 ${attempt} 次回覆失敗 · 收到 ${total} 字`);
+    case "failed": {
+      const finish = emptyFinish(turn.error);
+      const reason = turn.error?.kind === "message_too_long" ? " · 輸入過長" :
+        finish ? ` · 空回覆 (finish: ${finish})` : "";
+      const measured = turn.usage
+        ? ` · 累計輸入 ${Number(turn.usage.prompt_tokens)} · 輸出 ${Number(turn.usage.output_tokens)} tokens` : "";
+      record("異常", `第 ${attempt} 次回覆失敗 · 收到 ${total} 字${reason}${measured}`);
       break;
+    }
     case "cancelled":
       record("接收", `已停止 · 收到 ${total} 字`);
       break;
@@ -71,8 +78,17 @@ export function recordMessage(message: ServerMessage, openId: string | null, los
     }
     case "turn.step": {
       const { step, conversation_id } = message.data;
-      if (conversation_id === openId && step.detail.kind === "completed") {
-        record("主機", `模型回覆 ${size(step.detail.reply)} 字 · 耗時 ${Number(step.elapsed_ms)} ms`);
+      if (conversation_id !== openId) break;
+      const { detail } = step;
+      const fact = tokenFact(detail);
+      if (fact) record("主機", fact);
+      if (detail.kind === "completed" || detail.kind === "failed") {
+        const finish = detail.kind === "completed" ? detail.finish : emptyFinish(detail.error);
+        if (detail.kind === "failed" && !finish) break;
+        const length = detail.kind === "completed" ? size(detail.reply) : 0;
+        const reason = finish === "length" || finish === "stop" ? ` · finish: ${finish}` : "";
+        record(detail.kind === "failed" || finish === "length" ? "異常" : "主機",
+          `模型回覆 ${length} 字 · 思考 ${size(detail.reasoning ?? "")} 字${reason} · 耗時 ${Number(step.elapsed_ms)} ms`);
       }
       break;
     }

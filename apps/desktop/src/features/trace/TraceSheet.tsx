@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useState } from "react";
-import { ANSWERS, explainTool, OUTCOMES, STAGES, TURN_ERRORS, VERDICTS } from "../../lib/explain";
+import { ANSWERS, explainTool, explainTurn, OUTCOMES, requestBudget, STAGES, VERDICTS } from "../../lib/explain";
 import { splitFiles } from "../../lib/files";
 import { number, seconds } from "../../lib/format";
 import { findStep, type Phase, type PhaseKind, phasesOf } from "../../lib/phases";
@@ -93,26 +93,35 @@ function Clockwork({ turn, steps }: { turn: TurnView; steps: readonly TraceStep[
   const elapsed = useElapsed(turn, steps);
   const firstToken = findStep(steps, "first_token");
   const phases = phasesOf(steps);
+  const note = explainTurn(turn, steps);
+  const budget = note?.budget ?? requestBudget(steps);
 
   return (
     <>
       <dl className="figures">
         <Figure name="總時間" value={(elapsed / 1000).toFixed(2)} unit="秒" />
         <Figure
-          name="第一個字"
+          name={firstToken?.detail.reasoning ? "首個思考片段" : "第一個字"}
           value={firstToken ? (firstToken.elapsed_ms / 1000).toFixed(2) : "–"}
           unit={firstToken ? "秒" : ""}
         />
         <Figure name="輸出" value={turn.usage ? number(turn.usage.output_tokens) : "–"} unit="" />
       </dl>
+      {budget && <p className="phase-facts">{budget}</p>}
+      {turn.error && turn.usage && (
+        <p className="phase-facts">服務回報累計輸入 {number(turn.usage.prompt_tokens)} · 輸出 {number(turn.usage.output_tokens)} tokens</p>
+      )}
+      {note && (
+        <p className={turn.error ? "phase-facts is-bad" : "phase-facts"}>
+          <strong>{note.title}</strong><br />{note.fix}
+        </p>
+      )}
       <ol className="phases">
         {phases.map((phase, place) => (
           <PhaseRow key={place} phase={phase} elapsed={elapsed}>
             <PhaseFacts phase={phase} steps={steps} />
             {phase.end === "failed" && phase.kind !== "tool" && turn.error && (
               <p className="phase-facts is-bad">
-                {TURN_ERRORS[turn.error.kind].title}
-                <br />
                 <span className="data">{turn.error.detail}</span>
               </p>
             )}
@@ -187,9 +196,8 @@ function PhaseFacts({ phase, steps }: { phase: Phase; steps: readonly TraceStep[
   if (phase.kind !== "reply") return null;
   const done = findStep(steps, "completed")?.detail;
   const facts = [
-    done?.reasoning && "先思考再回覆",
+    done?.reasoning && done.reply.trim() && "先思考再回覆",
     done?.usage && `輸入 ${number(done.usage.prompt_tokens)} tokens`,
-    done?.finish === "length" && "到達輸出上限，回覆不完整",
   ].filter(Boolean);
   return facts.length > 0 ? <p className="phase-facts">{facts.join(" · ")}</p> : null;
 }
@@ -202,7 +210,6 @@ function Prepared({ steps }: { steps: readonly TraceStep[] }) {
     device && `來自 ${device}`,
     built && `先前 ${built.included} 則`,
     built && built.omitted > 0 && `省略 ${built.omitted} 則`,
-    built && `估計 ${number(built.estimated_tokens)} / ${number(built.budget_tokens)} tokens`,
   ].filter(Boolean);
   return (
     <>

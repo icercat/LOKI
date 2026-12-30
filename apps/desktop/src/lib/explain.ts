@@ -4,14 +4,20 @@ import type { ErrorKind } from "../protocol/ErrorKind";
 import type { ModelState } from "../protocol/ModelState";
 import type { Risk } from "../protocol/Risk";
 import type { Stage } from "../protocol/Stage";
+import type { StepDetail } from "../protocol/StepDetail";
 import type { ToolOutcome } from "../protocol/ToolOutcome";
 import type { ToolRequest } from "../protocol/ToolRequest";
+import type { TraceStep } from "../protocol/TraceStep";
+import type { TurnError } from "../protocol/TurnError";
+import type { TurnView } from "../protocol/TurnView";
 import type { Verdict } from "../protocol/Verdict";
 import type { IconName } from "../ui/Icon";
+import { number } from "./format";
 
 interface Explanation {
   title: string;
   fix: string;
+  budget?: string;
 }
 
 /** Every failure names its cause and what to do next. */
@@ -25,11 +31,67 @@ export const TURN_ERRORS: Record<ErrorKind, Explanation> = {
   rejected: { title: "模型服務拒絕這次請求", fix: "過程的「回應」有服務回傳的原因" },
   invalid_response: { title: "模型沒有傳回可用的內容", fix: "重試，或在設定中更換模型" },
   interrupted: { title: "回覆中途斷線", fix: "已收到的文字保留在上方" },
-  message_too_long: { title: "訊息超過模型的長度上限", fix: "縮短內容，分成幾則送出" },
+  message_too_long: { title: "輸入內容超過長度上限", fix: "請縮短訊息或分段送出，並到「設定 → 模型 → 上下文與輸出」檢查輸入預算" },
   context_failed: { title: "無法整理先前的對話", fix: "重試，或開啟新對話" },
   host_failed: { title: "主機無法儲存這則回覆", fix: "檢查磁碟空間後重試" },
   host_stopped: { title: "Loki 在回覆完成前關閉", fix: "已收到的文字保留在上方" },
 };
+
+/** Older hosts report the finish reason for an empty reply only in this detail. */
+export function emptyFinish(error: TurnError | null) {
+  if (error?.kind !== "invalid_response") return;
+  if (error.detail.startsWith("the reply was empty (finish: length)")) return "length";
+  if (error.detail.startsWith("the reply was empty (finish: stop)")) return "stop";
+}
+
+/** Only numeric request metadata may also go to the debug console. */
+export function tokenFact(detail: StepDetail | undefined) {
+  if (detail?.kind === "context_built") {
+    if (!Number.isSafeInteger(detail.estimated_tokens) || !Number.isSafeInteger(detail.budget_tokens)) return;
+    return `輸入估計 ${number(detail.estimated_tokens)} / 預算 ${number(detail.budget_tokens)} tokens`;
+  }
+  if (detail?.kind !== "model_called") return;
+  const { body } = detail;
+  if (!body || typeof body !== "object" || Array.isArray(body)) return;
+  const limit = body.max_tokens;
+  if (typeof limit === "number" && Number.isSafeInteger(limit) && limit >= 0) {
+    return `請求輸出上限 max_tokens ${number(limit)}`;
+  }
+}
+
+export function requestBudget(steps: readonly TraceStep[]) {
+  // Only arrays are compressed in repeat requests. Read the last scalar as sent.
+  const context = steps.findLast(({ detail }) => detail.kind === "context_built");
+  const request = steps.findLast(({ detail }) => detail.kind === "model_called");
+  return [tokenFact(context?.detail), tokenFact(request?.detail)].filter(Boolean).join(" · ");
+}
+
+export function explainTurn(turn: TurnView, steps: readonly TraceStep[] = []): Explanation | null {
+  const end = steps.at(-1)?.detail;
+  const finish = emptyFinish(turn.error);
+  if (finish === "stop") {
+    return { title: "模型已停止，沒有可見回覆", fix: "請重試。若回覆仍是空白，請檢查模型服務的對話範本或更換模型" };
+  }
+  const truncated = turn.status === "completed" && end?.kind === "completed" && end.finish === "length";
+  if (finish === "length" || truncated) {
+    const request = steps.findLast(({ detail }) => detail.kind === "model_called")?.detail;
+    const adjust = request?.kind === "model_called" && request.slot === "codex"
+      ? "縮短請求或分段提問"
+      : "到「設定 → 模型 → 上下文與輸出」檢查輸出上限";
+    const budget = requestBudget(steps);
+    if (turn.reply_text.trim()) {
+      return { title: "回覆因長度限制中斷", fix: `請模型從中斷處繼續，或${adjust}`, budget };
+    }
+    const thought = ((end?.kind === "failed" || end?.kind === "completed") && !!end.reasoning?.trim()) ||
+      steps.some(({ detail }) => detail.kind === "first_token" && detail.reasoning);
+    return {
+      title: thought ? "只收到思考內容，模型在回覆前因長度限制停止" : "模型因長度限制停止，沒有可見回覆",
+      fix: `思考也可能占用輸出額度。請${adjust}，或降低模型的思考量後重試`,
+      budget,
+    };
+  }
+  return turn.error ? TURN_ERRORS[turn.error.kind] : null;
+}
 
 export const STAGES: Record<Stage, string> = {
   queue: "排隊時",
