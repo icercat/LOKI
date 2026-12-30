@@ -1,0 +1,198 @@
+namespace loki.devices
+
+// A stored row is never a v1 response. Revoked rows reserve their ID and digest.
+@derive(std.Json)
+priv struct Row {
+    priv id: str
+    priv name: str
+    priv token_hash: str
+    priv created_at: u64
+    priv last_seen_at: Option<u64> = .None
+    priv revoked_at: Option<u64> = .None
+}
+
+@derive(std.Json)
+pub struct Registry {
+    priv devices: Vec<Row> = []
+    priv settings_device: str = ""
+}
+
+pub fn Registry.new() -> Registry {
+    Registry {}
+}
+
+@derive(std.Json)
+priv struct Device {
+    priv id: str
+    priv name: str
+    priv created_at: u64
+    priv last_seen_at: Option<u64>
+    priv online: bool
+}
+
+priv fn Row.device(row: Row, online: bool) -> Device {
+    Device {
+        id: row.id.clone()
+        name: row.name.clone()
+        created_at: row.created_at
+        last_seen_at: row.last_seen_at
+        online: online
+    }
+}
+
+@derive(std.Json)
+priv struct Pairing {
+    priv name: str
+}
+
+@derive(std.Json)
+priv struct Target {
+    priv id: str
+}
+
+// Match the socket's Unicode trim, control removal and 40-scalar limit, in order.
+priv fn clean_name(name: str) -> str {
+    let start = name.len()
+    let end = name.len()
+    for (at, c) in name.char_indices() {
+        if std.text.is_whitespace(c) {
+            if end == name.len() && at > start { end = at }
+        } else {
+            if start == name.len() { start = at }
+            end = name.len()
+        }
+    }
+    let result = ""
+    let count: u64 = 0
+    for c in name[start..end].chars() {
+        if c < 32 || (c >= 127 && c <= 159) { continue }
+        std.text.push_char(mut result, c)
+        count += 1
+        if count == 40 { break }
+    }
+    result
+}
+
+priv fn digest(token: str) -> str {
+    std.enc.hex_32(std.crypto.sha256(token))
+}
+
+pub fn Registry.login(r: Registry, token: str) -> Option<str> {
+    if token.len() != 69 || !token.starts_with("loki_") || !std.enc.is_lower_hex(token[5..]) {
+        return .None
+    }
+    let hash = digest(token)
+    for row in r.devices {
+        if row.revoked_at.is_none() && std.crypto.ct_eq(hash, row.token_hash) {
+            return .Some(row.id.clone())
+        }
+    }
+    .None
+}
+
+priv fn Registry.index(r: Registry, id: str) -> Option<u64> {
+    if id.is_empty() { return .None }
+    for i in 0..r.devices.len() {
+        if r.devices[i].id == id && r.devices[i].revoked_at.is_none() { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Registry.active(r: Registry, id: str) -> bool {
+    r.index(id).is_some()
+}
+
+pub fn Registry.admin(r: Registry, id: str) -> bool {
+    r.settings_device == id && r.active(id)
+}
+
+pub fn Registry.name(r: Registry, id: str) -> str {
+    let .Some(i) = r.index(id) else { return "" }
+    r.devices[i].name.clone()
+}
+
+/// Record a successful hello in the caller's journal transaction.
+pub fn Registry.seen(mut r: Registry, id: str, now_ms: u64) -> bool {
+    let .Some(i) = r.index(id) else { return false }
+    r.devices[i].last_seen_at = .Some(now_ms)
+    true
+}
+
+/// The host supplies the currently connected IDs. Presence never survives a restart.
+pub fn Registry.list(r: Registry, online: Vec<str>) -> str {
+    let items: Vec<Device> = []
+    for row in r.devices {
+        if row.revoked_at.is_none() { items.push(row.device(online.contains(row.id))) }
+    }
+    items.sort_by { a, b => std.text.cmp(a.id, b.id) }
+    let encoded = std.json.encode(items)
+    "{\"items\":$encoded}"
+}
+
+pub const PAIRING_BYTES: u64 = 42
+priv const NEED_NAME: str = "請輸入裝置名稱"
+priv const RANDOM_ERROR: str = "無法安全產生配對憑證，請稍後再試"
+priv const MISSING: str = "找不到裝置，或裝置已撤銷"
+
+priv fn pairing_name(data: str) -> Option<str> {
+    let request = std.json.decode<Pairing>(data) ?? return .None
+    let name = clean_name(request.name)
+    if name.is_empty() { .None } else { .Some(move name) }
+}
+
+priv fn Registry.add(mut r: Registry, move name: str, now_ms: u64, raw: [u8]) -> Result<(str, str), str> {
+    // Independent bytes for the 256-bit bearer token and the public UUIDv7.
+    if raw.len() != PAIRING_BYTES { return .Err(RANDOM_ERROR) }
+    let token = "loki_"
+    std.enc.push_hex(mut token, raw, 32)
+    let hash = digest(token)
+    let a = std.bytes.load_u16_be(raw, 32).to_u64() & 0xfff
+    let b = std.bytes.load_u64_be(raw, 34) & std.uuid.LOW_BITS
+    let id = std.Uuid.v7_from(now_ms & 0xffffffffffff, a, b).text()
+    for row in r.devices {
+        if row.id == id || std.crypto.ct_eq(hash, row.token_hash) { return .Err(RANDOM_ERROR) }
+    }
+    let row = Row { id: move id, name: move name, token_hash: move hash, created_at: now_ms }
+    let device = std.json.encode(row.device(false))
+    r.devices.push(move row)
+    .Ok(("device.added", "{\"device\":$device,\"token\":\"$token\"}"))
+}
+
+/// The host authorizes the operation and commits the updated registry before replying.
+pub fn Registry.action(mut r: Registry, kind: str, data: str, now_ms: u64) -> Result<(str, str), str>
+    needs { std.sys.Random } {
+    if kind != "device.add" { return r.action_with_entropy(kind, data, now_ms, []) }
+    let .Some(name) = pairing_name(data) else { return .Err(NEED_NAME) }
+    let bytes = std.sys.Random.bytes(PAIRING_BYTES) ?? return .Err(RANDOM_ERROR)
+    let secret = std.crypto.Secret.new(move bytes)
+    defer secret.wipe()
+    r.add(move name, now_ms, secret.expose_bytes())
+}
+
+/// A host with its own effect boundary supplies 42 fresh OS bytes only for device.add.
+pub fn Registry.action_with_entropy(mut r: Registry, kind: str, data: str, now_ms: u64,
+    entropy: [u8]) -> Result<(str, str), str> {
+    match kind {
+        "device.add" => {
+            let .Some(name) = pairing_name(data) else { return .Err(NEED_NAME) }
+            r.add(move name, now_ms, entropy)
+        }
+        "device.list" => .Ok(("device.list", r.list([])))
+        "device.admin" | "device.revoke" => {
+            let target = std.json.decode<Target>(data) ?? return .Err("請提供裝置 ID")
+            if kind == "device.admin" && target.id.is_empty() {
+                r.settings_device = ""
+                return .Ok(("ok", ""))
+            }
+            let .Some(i) = r.index(target.id) else { return .Err(MISSING) }
+            if kind == "device.admin" {
+                r.settings_device = target.id.clone()
+            } else {
+                r.devices[i].revoked_at = .Some(now_ms)
+                if r.settings_device == target.id { r.settings_device = "" }
+            }
+            .Ok(("ok", ""))
+        }
+        _ => .Err("不支援的裝置操作")
+    }
+}

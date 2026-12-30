@@ -1,0 +1,137 @@
+namespace loki.engine
+
+// Only internal stdio is eligible for ownership. A network session starts
+// anonymous even if a caller accidentally passes an empty bootstrap token.
+pub struct Peer {
+    priv socket: bool = true
+    priv device: str = ""
+    priv id: str = ""
+    priv open: str = ""
+    priv watch: bool = false
+    priv screen: bool = false
+}
+
+pub fn Peer.new() -> Peer { Peer {} }
+
+priv fn owner(host: Host) -> bool {
+    !host.current.socket && host.token.is_empty() && !host.current.device.is_empty()
+}
+
+priv fn manager(host: Host) -> bool {
+    owner(host) || host.journal.devices.admin(host.current.id)
+}
+
+pub fn Host.revoked(host: Host, peer: Peer) -> bool {
+    !peer.id.is_empty() && !host.journal.devices.active(peer.id)
+}
+
+pub fn Host.deliver(host: Host, peer: Peer, event: str) -> bool {
+    if peer.device.is_empty() || host.revoked(peer) { return false }
+    let packet = std.json.decode<Request>(event) ?? return false
+    match packet.kind {
+        "conversation.changed" | "conversation.removed" | "dreamt" | "resync" => true
+        "avatar.play" | "avatar.tool_finished" => peer.watch
+        "turn.status" => {
+            let item = packet.data.get("turn") ?? return false
+            peer.watch || (!peer.open.is_empty() && peer.open == field(item, "conversation_id"))
+        }
+        "turn.delta" | "turn.step" | "trust.changed" => {
+            (peer.watch && packet.kind == "turn.delta") ||
+                (!peer.open.is_empty() && peer.open == field(packet.data, "conversation_id"))
+        }
+        _ => false
+    }
+}
+
+pub fn Host.take_events(mut host: Host) -> Vec<str> {
+    std.mem.take(mut host.events)
+}
+
+// Emit only committed mutations. Never echo the request body, pairing
+// responses, model prompts, settings, or a peer's request_id to anyone.
+priv fn broadcast(mut host: Host, request: Request, answer: Request) {
+    if answer.kind == "error" { return }
+    if answer.kind == "conversation.changed" {
+        host.events.push(envelope(.None, "conversation.changed", answer.data.encode()))
+    } else if request.kind == "conversation.delete" && answer.kind == "ok" {
+        let id = std.json.encode(field(request.data, "id"))
+        host.events.push(envelope(.None, "conversation.removed", "{\"id\":$id}"))
+    } else if answer.kind == "turn.status" {
+        let turn = answer.data.get("turn") ?? return
+        let id = field(turn, "conversation_id")
+        if host.journal.history.room(id) is .Some(room) {
+            let meta = std.json.encode(room.conversation)
+            host.events.push(envelope(.None, "conversation.changed", "{\"conversation\":$meta}"))
+        }
+        host.events.push(envelope(.None, "turn.status", answer.data.encode()))
+    } else if answer.kind == "dreamt" {
+        host.events.push(envelope(.None, "dreamt", answer.data.encode()))
+    }
+}
+
+pub fn Host.exchange(mut host: Host, mut peer: Peer, frame: str) -> str
+    needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    if host.revoked(peer) { return problem(.None, "unauthorized", "裝置已撤銷") }
+    host.events.clear()
+    std.mem.swap(mut host.current, mut peer)
+    let request: Option<Request> = try std.json.decode<Request>(frame)
+    let duplicate = if request is .Some(q) {
+        host.journal.history.turn(field(q.data, "turn_id")).is_some() &&
+            (q.kind == "turn.start" || q.kind == "turn.retry" || q.kind == "conversation.remark")
+    } else { false }
+    let result = host.handle(frame)
+    std.mem.swap(mut host.current, mut peer)
+    if !duplicate && request is .Some(req) {
+        if (try std.json.decode<Request>(result)) is .Ok(answer) {
+            broadcast(mut host, req, answer)
+        }
+    }
+    result
+}
+
+priv fn greet(mut host: Host, req: Request) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let supplied = req.data.get("token") ?? return invalid(req.request_id)
+    let .Some(token) = supplied.as_str() else { return invalid(req.request_id) }
+    let name = field(req.data, "device_name").trim()
+    if name.is_empty() || name.len() > 256 { return invalid(req.request_id) }
+    let local = !host.current.socket && host.token.is_empty()
+    let bootstrap = !host.token.is_empty() && std.crypto.ct_eq(token, host.token)
+    if local && token.is_empty() || bootstrap {
+        host.current.device = name.clone()
+    } else if !local && host.journal.devices.login(token) is .Some(id) {
+        let next = host.journal.clone()
+        if !next.devices.seen(id, clock_ms()) || !save(host.path, next) {
+            return problem(req.request_id, "storage", "無法記錄這次連線")
+        }
+        host.journal = move next
+        host.current.device = host.journal.devices.name(id)
+        host.current.id = id.clone()
+    } else {
+        return problem(req.request_id, "unauthorized", "無法配對這台裝置")
+    }
+    let admin = host.journal.devices.admin(host.current.id)
+    let label = std.json.encode(host.current.device)
+    let extra = if host.current.id.is_empty() { "" } else { ",\"device_id\":${std.json.encode(host.current.id)}" }
+    envelope(req.request_id, "welcome",
+        "{\"host_name\":\"Loki Blood\",\"device_name\":$label,\"owner\":$local,\"can_configure\":$admin$extra}")
+}
+
+// The only path that obtains fresh bytes is a recognized device.add from
+// the local owner. Login, revocation and all network traffic need no RNG.
+pub fn Host.local(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    if owner(host) && frame.len() <= 1048576 {
+        if (try std.json.decode<Request>(frame)) is .Ok(q) {
+            if q.v == 1 && q.kind == "device.add" {
+                let next = host.journal.clone()
+                match next.devices.action(q.kind, q.data.encode(), clock_ms()) {
+                    .Ok(pair) => {
+                        let (kind, data) = pair
+                        return host.commit(move next, envelope(q.request_id, kind, data), q.request_id)
+                    }
+                    .Err(why) => return problem(q.request_id, "device_error", why)
+                }
+            }
+        }
+    }
+    host.handle(frame)
+}

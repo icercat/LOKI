@@ -1,0 +1,40 @@
+namespace loki.engine
+
+test "a paired client can share conversation events but never inherits another client's subscription or local ownership" {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let host = test_host("local-fixture")
+        let a = Peer.new()
+        let b = Peer.new()
+        let hello = r#"{"v":1,"type":"hello","data":{"device_name":"pc","token":"local-fixture"}}"#
+        assert host.exchange(mut a, hello).contains("\"owner\":false")
+        assert !host.deliver(b, r#"{"v":1,"type":"conversation.changed"}"#)
+        assert host.exchange(mut b, hello).contains("welcome")
+        assert host.exchange(mut b, r#"{"v":1,"type":"device.list"}"#).contains("forbidden")
+        assert host.take_events().is_empty()
+        let _ = host.exchange(mut a, r#"{"v":1,"request_id":"create","type":"conversation.create"}"#)
+        let events = host.take_events()
+        assert events.len() == 1 && host.deliver(b, events[0]) && !events[0].contains("request_id")
+        let _ = host.exchange(mut a, r#"{"v":1,"type":"conversation.open","data":{"id":"blood-1"}}"#)
+        let request = r#"{"v":1,"type":"turn.start","data":{"conversation_id":"blood-1","turn_id":"t1","text":"測試"}}"#
+        let _ = host.exchange(mut a, request)
+        let sent = host.take_events()
+        assert sent.len() == 2
+        assert host.deliver(a, sent[1]) && !host.deliver(b, sent[1])
+        assert host.exchange(mut b, r#"{"v":1,"type":"activity.watch","data":{"actions":[]}}"#).contains("\"ok\"")
+        assert host.deliver(b, sent[1])
+        let _ = host.exchange(mut b, request)
+        assert host.take_events().is_empty()
+        assert !host.deliver(b, r#"{"v":1,"type":"device.added","data":{"token":"secret"}}"#)
+    }
+}
+
+test "network hello cannot reach the no-token owner path" {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let h = test_host("")
+        let a = Peer.new()
+        let hello = r#"{"v":1,"type":"hello","data":{"device_name":"pc","token":""}}"#
+        assert h.exchange(mut a, hello).contains("unauthorized")
+        assert h.handle(hello).contains("\"owner\":true")
+        assert h.exchange(mut a, r#"{"v":1,"type":"device.list"}"#).contains("unauthorized")
+    }
+}

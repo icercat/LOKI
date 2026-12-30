@@ -1,0 +1,123 @@
+namespace loki.devices
+
+priv const PAIR: str = r#"{"name":"　筆\u0000電\n一\u007f\u0080號　"}"#
+priv const ZERO_ID: str = "00000000-000a-7000-8000-000000000000"
+priv const ZERO_TOKEN: str = "loki_0000000000000000000000000000000000000000000000000000000000000000"
+
+test "pairing exposes a single bearer token and persists the v0.3.24 SHA-256 digest only" {
+    let r = Registry.new()
+    let bytes: Vec<u8> = Vec.filled(42, 0)
+    let (kind, data) = r.action_with_entropy("device.add", PAIR, 10, bytes).ok() ?? ("", "")
+    assert kind == "device.added"
+    let expected = r#"{"id":"00000000-000a-7000-8000-000000000000","name":"筆電一號","created_at":10,"last_seen_at":null,"online":false}"#
+    assert data == "{\"device\":$expected,\"token\":\"$ZERO_TOKEN\"}"
+    let stored = std.json.encode(r)
+    assert stored.contains("d32de8bfb74d5b51e9285169921f624ba0eca4f2e728339a73304bc0578c6f11")
+    assert !stored.contains("loki_") && !stored.contains("online")
+    let saved = std.json.decode<Registry>(stored)?
+    assert saved.login(ZERO_TOKEN) == .Some(ZERO_ID)
+    assert saved.login("loki_1000000000000000000000000000000000000000000000000000000000000000").is_none()
+    assert saved.login("").is_none() && saved.login(ZERO_ID).is_none()
+    assert saved.active(ZERO_ID) && !saved.admin(ZERO_ID)
+    assert saved.name(ZERO_ID) == "筆電一號"
+    assert saved.list([]) == "{\"items\":[$expected]}"
+}
+
+test "mocked service signs in by assigned name and updates last seen independently of online state" {
+    provide { std.sys.Random.Fixed } {
+        let r = Registry.new()
+        let (kind, data) = r.action("device.add", PAIR, 421).ok() ?? ("", "")
+        assert kind == "device.added"
+        let root = std.json.Cursor.new(data)
+        let id = root.field("device")?.field("id")?.as_str()?
+        let token = root.field("token")?.as_str()?
+        assert std.Uuid.parse(id)?.version() == 7
+        assert r.login(token) == .Some(id.clone())
+        assert r.seen(id, 555)
+        assert !r.seen("missing", 890)
+        let present = r.list([id.clone()])
+        let item = std.json.Cursor.new(present).field("items")?.index(0)?
+        assert item.field("online")?.as_bool()?
+        assert item.field("last_seen_at")?.as_u64()? == 555
+        let saved = std.json.decode<Registry>(std.json.encode(r))?
+        let (reply, body) = saved.action("device.list", "null", 777).ok() ?? ("", "")
+        assert reply == "device.list"
+        assert body == present.replace("true", "false")
+        assert !body.contains("token") && !body.contains(token)
+    }
+}
+
+test "only one active settings admin, explicit clearing, revocation and no token reuse" {
+    provide { std.sys.Random.Fixed } {
+        let r = Registry.new()
+        let zeros: Vec<u8> = Vec.filled(42, 0)
+        assert r.action_with_entropy("device.add", PAIR, 10, zeros).is_ok()
+        assert r.action("device.add", PAIR, 3).is_ok()
+        let first = r.devices[1].id.clone()
+        let target = std.json.encode(Target { id: first.clone() })
+        let zero = std.json.encode(Target { id: ZERO_ID })
+        let listed = r.list([])
+        let items = std.json.Cursor.new(listed).field("items")?
+        assert items.index(0)?.field("id")?.as_str()? == first
+        assert items.index(1)?.field("id")?.as_str()? == ZERO_ID
+        assert r.action("device.admin", target, 11).is_ok()
+        assert r.admin(first) && !r.admin(ZERO_ID)
+        assert r.action("device.admin", zero, 12).is_ok()
+        assert !r.admin(first) && r.admin(ZERO_ID)
+        let saved = std.json.decode<Registry>(std.json.encode(r))?
+        assert saved.admin(ZERO_ID)
+        for invalid in ["{}", "null", r#"{"id":"unknown"}"#, r#"{"id":null}"#] {
+            assert saved.action("device.admin", invalid, 13).is_err()
+            assert saved.admin(ZERO_ID)
+        }
+        assert saved.action("device.admin", r#"{"id":""}"#, 14).is_ok()
+        assert !saved.admin(ZERO_ID) && !saved.admin("")
+        assert saved.action("device.admin", zero, 15).is_ok()
+        let (reply, body) = saved.action("device.revoke", zero, 16).ok() ?? ("", "bad")
+        assert reply == "ok" && body.is_empty()
+        let after = std.json.decode<Registry>(std.json.encode(saved))?
+        assert !after.active(ZERO_ID) && !after.admin(ZERO_ID)
+        assert after.name(ZERO_ID).is_empty() && after.login(ZERO_TOKEN).is_none()
+        assert after.active(first) && !after.seen(ZERO_ID, 17)
+        assert !after.list([ZERO_ID]).contains(ZERO_ID)
+        assert after.action("device.revoke", zero, 18).is_err()
+        assert after.action("device.admin", zero, 18).is_err()
+        assert after.action_with_entropy("device.add", PAIR, 19, zeros).is_err()
+    }
+}
+
+priv layer Unavailable: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: std.os.EIO }
+    }
+}
+
+test "invalid requests and entropy failures are atomic, other device operations need no draws" {
+    provide { Unavailable } {
+        let r = Registry.new()
+        let empty = std.json.encode(r)
+        let bytes: Vec<u8> = Vec.filled(42, 0)
+        for invalid in ["not JSON", "null", "{}", r#"{"name":5}"#, r#"{"name":" 　\t "}"#, r#"{"name":"\u0000\u009f"}"#] {
+            assert r.action_with_entropy("device.add", invalid, 9, bytes).is_err()
+            assert r.action("device.add", invalid, 9).err() == .Some(NEED_NAME)
+        }
+        assert r.action("device.add", PAIR, 9).err() == .Some(RANDOM_ERROR)
+        assert r.action_with_entropy("device.add", PAIR, 9, bytes[0..41]).is_err()
+        assert r.action("device.other", "{}", 9).is_err()
+        assert r.action("device.revoke", r#"{"id":""}"#, 9).is_err()
+        assert std.json.encode(r) == empty
+        assert r.action_with_entropy("device.add", PAIR, 10, bytes).is_ok()
+        let id = std.json.encode(Target { id: ZERO_ID })
+        assert r.action("device.admin", id, 11).is_ok()
+        assert r.action("device.list", "", 11).is_ok()
+        assert r.action("device.revoke", id, 12).is_ok()
+        assert r.list([]) == r#"{"items":[]}"#
+    }
+}
+
+test "names retain internal whitespace and truncate after forty Unicode scalars" {
+    let block = "一二三四五六七八九十"
+    let long = "$block$block$block$block"
+    assert clean_name("　$long 超過　") == long
+    assert clean_name("　遊戲  電腦　") == "遊戲  電腦"
+}

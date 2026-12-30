@@ -16,11 +16,13 @@ priv struct Journal {
     schema: u64
     history: loki.history.History
     notes: loki.notes.Library
+    devices: loki.devices.Registry = loki.devices.Registry.new()
 }
 
 pub struct Host {
     priv token: str
-    priv device: str = ""
+    priv current: Peer = Peer { socket: false }
+    priv events: Vec<str> = []
     priv path: str
     priv journal: Journal
     priv settings: loki.context.Settings
@@ -78,7 +80,7 @@ pub fn Host.model(host: Host) -> str { host.settings.model.clone() }
 // The desktop may select an advertised model. A paired peer never changes
 // the provider, model, permissions or the location of the host's journal.
 pub fn Host.select(mut host: Host, name: str) -> bool {
-    if !host.token.is_empty() || name.trim().is_empty() || name.len() > 256 { return false }
+    if !owner(host) || name.trim().is_empty() || name.len() > 256 { return false }
     host.settings.model = name.clone()
     true
 }
@@ -201,7 +203,7 @@ priv fn note(mut journal: Journal, req: Request, now: u64) -> str {
     envelope(req.request_id, "memory.list", data)
 }
 
-priv fn Host.commit(mut host: Host, move next: Journal, answer: str, id: Option<str>) -> str
+pub fn Host.commit(mut host: Host, move next: Journal, answer: str, id: Option<str>) -> str
     needs { std.sys.Fs } {
     if !save(host.path, next) {
         return problem(id, "storage", "無法儲存資料。請檢查磁碟權限與 16 MiB 測試限制。")
@@ -210,29 +212,41 @@ priv fn Host.commit(mut host: Host, move next: Journal, answer: str, id: Option<
     answer.clone()
 }
 
-priv fn Host.greet(mut host: Host, req: Request) -> str {
-    let supplied = req.data.get("token") ?? return invalid(req.request_id)
-    let device = field(req.data, "device_name").trim()
-    if supplied.as_str() != .Some(host.token.clone()) || device.is_empty() || device.len() > 256 {
-        return problem(req.request_id, "unauthorized", "無法配對這台裝置")
-    }
-    host.device = move device
-    let owner = host.token.is_empty()
-    envelope(req.request_id, "welcome",
-        "{\"host_name\":\"Loki Blood\",\"device_name\":${std.json.encode(host.device)},\"owner\":$owner,\"can_configure\":$owner}")
-}
-
 pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sys.Clock, http.Client } {
     if frame.len() > 1048576 { return invalid(.None) }
     let req = std.json.decode<Request>(frame) ?? return invalid(.None)
     let id = req.request_id.clone()
     if req.v != 1 { return problem(id, "version", "僅支援 Loki v1 協定") }
-    if host.device.is_empty() {
+    if host.revoked(host.current) { return problem(id, "unauthorized", "裝置已撤銷") }
+    if host.current.device.is_empty() {
         if req.kind != "hello" { return problem(id, "unauthorized", "請先配對") }
-        return host.greet(req)
+        return greet(mut host, req)
     }
     let now = clock_ms()
     match req.kind {
+        "activity.watch" => {
+            let actions = req.data.get("actions") ?? return invalid(id)
+            if !actions.is_array() { return invalid(id) }
+            host.current.watch = true
+            envelope(id, "ok", "")
+        }
+        "screen.offer" => {
+            host.current.screen = true
+            envelope(id, "ok", "")
+        }
+        "device.add" | "device.list" | "device.revoke" | "device.admin" => {
+            if !owner(host) { return problem(id, "forbidden", "只有主機可以管理裝置") }
+            let next = host.journal.clone()
+            match next.devices.action_with_entropy(req.kind, req.data.encode(), now, []) {
+                .Err(why) => problem(id, "device_error", why)
+                .Ok(pair) => {
+                    let (kind, data) = pair
+                    let result = envelope(id, kind, data)
+                    if req.kind == "device.list" { return result }
+                    host.commit(move next, result, id)
+                }
+            }
+        }
         "status.get" => {
             let model = std.json.encode(host.settings.model)
             let status = if host.settings.model.is_empty() { "model_missing" } else { "ready" }
@@ -246,9 +260,9 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
             envelope(id, "turn.trace", trace)
         }
         "conversation.remark" => {
-            if !host.token.is_empty() { return problem(id, "forbidden", "只有管理裝置可記錄搭話") }
+            if !manager(host) { return problem(id, "forbidden", "只有管理裝置可記錄搭話") }
             let next = host.journal.clone()
-            let .Some(t) = next.history.remark(field(req.data, "turn_id"), field(req.data, "text").trim(), host.device, now) else {
+            let .Some(t) = next.history.remark(field(req.data, "turn_id"), field(req.data, "text").trim(), host.current.device, now) else {
                 return invalid(id)
             }
             host.commit(move next, turn_reply(id, t), id)
@@ -261,10 +275,11 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
             let .Some(room) = host.journal.history.room(field(req.data, "id")) else {
                 return problem(id, "not_found", "找不到對話")
             }
+            host.current.open = room.conversation.id.clone()
             envelope(id, "conversation.snapshot", std.json.encode(room))
         }
         "settings.form" if field(req.data, "action") == "look" => {
-            if !host.token.is_empty() { return problem(id, "forbidden", "這張圖片需要本機授權") }
+            if !manager(host) { return problem(id, "forbidden", "這張圖片需要本機授權") }
             let value = req.data.get("value") ?? return invalid(id)
             match loki.vision.look(mut host.attention, host.settings, value.encode()) {
                 .Ok(report) => envelope(id, "settings.form", "{\"value\":$report}")
@@ -272,7 +287,7 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
             }
         }
         "settings.form" if field(req.data, "action") == "models" => {
-            if !host.token.is_empty() { return problem(id, "forbidden", "只有本機可以選擇模型") }
+            if !manager(host) { return problem(id, "forbidden", "只有本機可以選擇模型") }
             let names = std.json.encode(loki.model.models(host.settings.port))
             envelope(id, "settings.form", "{\"value\":$names}")
         }
@@ -296,9 +311,9 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
                     }
                     envelope(id, "ok", "")
                 }
-                "turn.start" | "turn.retry" => chat(mut next, host.settings, host.device, req, now)
+                "turn.start" | "turn.retry" => chat(mut next, host.settings, host.current.device, req, now)
                 _ => {
-                    if req.kind == "settings.form" && !host.token.is_empty() {
+                    if req.kind == "settings.form" && !manager(host) {
                         return problem(id, "forbidden", "只有本機可以管理資料")
                     }
                     note(mut next, req, now)
