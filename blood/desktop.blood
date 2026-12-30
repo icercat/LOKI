@@ -91,7 +91,11 @@ priv fn pump(mut c: loki.client.Client, send: std.sync.Sink<str>, inbox: std.syn
 }
 
 pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sink<str>, str, str)) -> bool) -> u8 needs { ui.WindowHost, std.sys.Threads, std.sys.Clock, std.sys.Env } {
-    let sh = ui.Window.open(1120.0, 760.0, "Loki · Blood", .Dark, .Standard {})
+    let mode = std.sys.Env.arg(0) ?? ""
+    let quick = mode == "--quick" || mode == "--quick-smoke"
+    let width: f32 = if quick { 560.0 } else { 1120.0 }
+    let height: f32 = if quick { 420.0 } else { 760.0 }
+    let sh = ui.Window.open(width, height, if quick { "Loki · 快速對話" } else { "Loki · Blood" }, .Dark, .Standard {})
     if !sh.is_open() { return 2 }
     defer sh.close()
     let url = std.sys.Env.var("LOKI_BLOOD_URL") ?? ""
@@ -112,7 +116,7 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
             return 3
         }
     }
-    let scene = ui.Scene.new<loki.view.Msg>(1120.0, 760.0)
+    let scene = ui.Scene.new<loki.view.Msg>(width, height)
     let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let events = std.buf.filled<ui.engine.HostEvent>(32, empty)
     let started = std.sys.Clock.now()

@@ -1,0 +1,99 @@
+namespace loki.pet
+
+// Both v0.3.24 built-ins use a 4 × 16 grid of RGBA8 frames.
+// Limit the decoder to that exact, non-interlaced PNG format.
+priv const FRAME_W: u64 = 384
+priv const FRAME_H: u64 = 410
+priv const SHEET_W: u64 = 4 * FRAME_W
+priv const SHEET_H: u64 = 16 * FRAME_H
+priv const ROW_BYTES: u64 = SHEET_W * 4
+priv const SCAN: u64 = ROW_BYTES + 1
+
+priv fn paeth(left: u8, up: u8, diagonal: u8) -> u8 {
+    let a = up.to_i32() - diagonal.to_i32()
+    let b = left.to_i32() - diagonal.to_i32()
+    let c = (a + b).abs()
+    if a.abs() <= b.abs() && a.abs() <= c { left }
+    else if b.abs() <= c { up }
+    else { diagonal }
+}
+
+// Keep the filter byte at the beginning of each line to avoid a second
+// full-size allocation. Only the current frame is copied to the GPU.
+priv fn unfilter(mut raw: Vec<u8>, stride: u64) -> bool {
+    for y in 0..(raw.len() / stride) {
+        let start = y * stride
+        let filter = raw[start]
+        if filter > 4 { return false }
+        if filter == 0 { continue }
+        for i in (start + 1)..(start + stride) {
+            let left: u8 = if i > start + 4 { raw[i - 4] } else { 0 }
+            let up: u8 = if y > 0 { raw[i - stride] } else { 0 }
+            let predictor = match filter {
+                1 => left
+                2 => up
+                3 => ((left.to_u16() + up.to_u16()) / 2).to_u8()
+                _ => paeth(left, up, if y > 0 && i > start + 4 { raw[i - stride - 4] } else { 0 })
+            }
+            raw[i] = raw[i].wrapping_add(predictor)
+        }
+    }
+    true
+}
+
+priv fn decode_sheet(png: [u8]) -> Option<Vec<u8>> {
+    if png.len < 45 || png.len > 16777216 ||
+        std.bytes.load_u32_be(png, 0) != 0x89504e47 || std.bytes.load_u32_be(png, 4) != 0x0d0a1a0a ||
+        std.bytes.load_u32_be(png, 8) != 13 || std.bytes.load_u32_be(png, 12) != 0x49484452 ||
+        std.bytes.load_u32_be(png, 16).to_u64() != SHEET_W || std.bytes.load_u32_be(png, 20).to_u64() != SHEET_H ||
+        std.bytes.load_u32_be(png, 24) != 0x08060000 || png[28] != 0 { return .None }
+    let stream: Vec<u8> = []
+    let pos: u64 = 8
+    while pos + 12 <= png.len {
+        let len = std.bytes.load_u32_be(png, pos).to_u64()
+        let end = pos + 8 + len
+        if end + 4 > png.len || std.hash.crc32(png[(pos + 4)..end]) != std.bytes.load_u32_be(png, end) {
+            return .None
+        }
+        let kind = std.bytes.load_u32_be(png, pos + 4)
+        if kind == 0x49444154 {
+            stream.push_bytes(png[(pos + 8)..end])
+        } else if kind == 0x49454e44 {
+            if len != 0 || end + 4 != png.len || stream.is_empty() { return .None }
+            let size = SHEET_H * SCAN
+            let raw = std.compress.deflate.inflate_zlib(stream, std.compress.deflate.Options {
+                max_out: size, size_hint: size
+            }) ?? return .None
+            if raw.len() != size || !unfilter(mut raw, SCAN) { return .None }
+            return .Some(move raw)
+        } else if pos != 8 && (png[pos + 4] & 32) == 0 && kind != 0x504c5445 {
+            return .None
+        }
+        pos = end + 4
+    }
+    .None
+}
+
+priv fn load_sheet(root: str, classic: bool) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let theme = if classic { "classic" } else { "loki" }
+    let path = std.path.join(root, "themes/$theme/sheet-complete.png")
+    let stat = std.sys.Fs.lstat(path) ?? return .None
+    if stat.len <= 0 || stat.len > 16777216 { return .None }
+    let png = std.sys.Fs.read(path) ?? return .None
+    decode_sheet(png)
+}
+
+priv fn copy_frame(raw: [u8], tile: u64, flip: bool, mut out: Vec<u8>) {
+    let first = tile / 4 * FRAME_H * SCAN + 1 + tile % 4 * FRAME_W * 4
+    for y in 0..FRAME_H {
+        let src = first + y * SCAN
+        let dst = y * FRAME_W * 4
+        if flip {
+            for x in 0..FRAME_W {
+                out.copy_from_slice(dst + x * 4, raw, src + (FRAME_W - x - 1) * 4, 4)
+            }
+        } else {
+            out.copy_from_slice(dst, raw, src, FRAME_W * 4)
+        }
+    }
+}

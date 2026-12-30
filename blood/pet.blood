@@ -1,0 +1,609 @@
+namespace loki.pet
+
+// Identical action table in themes/loki and themes/classic. Keep the half-fps
+// rates (confused, tired) exact using frames per two seconds.
+priv fn action(name: str) -> u64 {
+    match name {
+        "thinking" | "queued" | "building_context" | "calling_model" | "reviewing" | "tool_finished" => 1
+        "talking" | "speaking" | "streaming" => 2
+        "working" => 3
+        "asking" | "approval" | "awaiting_approval" => 4
+        "happy" => 5
+        "sad" | "failed" => 6
+        "walk" => 7
+        "tool" | "running_tool" => 8
+        "listening" => 9
+        "mischievous" => 10
+        "amused" => 11
+        "annoyed" => 12
+        "confused" => 13
+        "worried" => 14
+        "tired" => 15
+        _ => 0
+    }
+}
+
+priv fn frame(row: u64, ms: u64) -> u64 {
+    let rates: [u64; 16] = [4, 6, 14, 10, 8, 12, 8, 16, 12, 6, 8, 10, 8, 7, 8, 5]
+    let column = ms * rates[row] / 2000
+    let once = row == 5 || row == 6 || row >= 10
+    row * 4 + if once { std.num.min(column, 3) } else { column % 4 }
+}
+
+@derive(Copy)
+priv struct Pet {
+    area: ui.Rect
+    width: f32 = 140.0
+    height: f32 = 150.0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    classic: bool = false
+    paused: bool = false
+    reduced: bool = false
+    roams: bool = true
+    activity: u64 = 0
+    preview: u64 = 0
+    preview_ms: u64 = 0
+    row: u64 = 0
+    age: u64 = 0
+    rest: u64 = 4000
+    from: f32 = 0.0
+    to: f32 = 0.0
+    duration: u64 = 0
+    elapsed: u64 = 0
+    falling: bool = false
+    hover: bool = false
+    held: bool = false
+    dragged: bool = false
+    grab_x: f32 = 0.0
+    grab_y: f32 = 0.0
+    last_up: u64 = 0
+    last_x: f32 = 0.0
+    last_y: f32 = 0.0
+    menu: bool = false
+    highlight: u64 = 6
+}
+
+priv fn Pet.right(p: Pet) -> f32 { std.num.max(p.area.x, p.area.right() - p.width) }
+priv fn Pet.floor_y(p: Pet) -> f32 { std.num.max(p.area.y, p.area.bottom() - p.height) }
+
+priv fn Pet.place(mut p: Pet, x: f32, y: f32) {
+    p.x = x.clamp(p.area.x, p.right())
+    p.y = y.clamp(p.area.y, p.floor_y())
+}
+
+priv fn Pet.stop(mut p: Pet) {
+    p.duration = 0
+    p.rest = 4000
+}
+
+// The desktop version falls to the work-area floor first, then takes short
+// walks at 0.55 body heights/s, easing in and out over the first/last 15%.
+priv fn Pet.start(mut p: Pet, share: f32) {
+    p.elapsed = 0
+    p.falling = p.y < p.floor_y()
+    if p.falling {
+        p.from = p.y
+        p.to = p.floor_y()
+        p.duration = std.num.max(1, (((p.to - p.from) / 1300.0).sqrt() * 1000.0).to_u64())
+    } else {
+        let room = if share < 0.0 { p.x - p.area.x } else { p.right() - p.x }
+        let dx = room * share
+        if dx.abs() < 40.0 { p.rest = 4000
+            return }
+        p.from = p.x
+        p.to = p.x + dx
+        p.duration = (dx.abs() * 1000.0 / (p.height * 0.55 * 0.85)).to_u64()
+    }
+}
+
+priv fn travel(t: f32, falling: bool) -> f32 {
+    if falling { t * t }
+    else if t < 0.15 { t * t / 0.255 }
+    else if t > 0.85 { 1.0 - (1.0 - t) * (1.0 - t) / 0.255 }
+    else { (t - 0.075) / 0.85 }
+}
+
+priv fn Pet.tick(mut p: Pet, ms: u64, mut rng: std.rand.Rng) {
+    if p.paused || p.menu { return }
+    p.preview_ms = p.preview_ms.saturating_sub(ms)
+    let row = if p.preview_ms > 0 { p.preview } else { p.activity }
+    if p.held || p.hover || row != 0 || p.reduced || !p.roams {
+        p.stop()
+    } else if p.duration == 0 {
+        p.rest = p.rest.saturating_sub(ms)
+        if p.rest == 0 {
+            let share = rng.range_f32(0.15, 0.80)
+            p.start(if rng.below(2) == 0 { -share } else { share })
+        }
+    } else {
+        p.elapsed = std.num.min(p.duration, p.elapsed + ms)
+        let t = p.elapsed.to_f32() / p.duration.to_f32()
+        let next = std.f32.lerp(p.from, p.to, travel(t, p.falling))
+        if p.falling { p.place(p.x, next) } else { p.place(next, p.y) }
+        if p.elapsed == p.duration {
+            p.duration = 0
+            p.rest = if p.falling { 4000 } else { rng.range_u64(7000, 24001) }
+        }
+    }
+    if p.duration != 0 && !p.falling { row = 7 }
+    p.age = if p.reduced || p.row != row { 0 } else { p.age + ms }
+    p.row = row
+}
+
+@derive(Eq, Copy, Show)
+priv enum Command { None, Quick, Theme, Leave }
+
+priv fn Pet.item(p: Pet, x: f32, y: f32) -> u64 {
+    if x < 0.0 || y < 0.0 || x >= p.width || y >= p.height { return 6 }
+    (6.0 * y / p.height).to_u64()
+}
+
+priv fn Pet.select(mut p: Pet, index: u64) -> Command {
+    p.menu = false
+    match index {
+        0 => return .Quick
+        1 => p.paused = !p.paused
+        2 => p.reduced = !p.reduced
+        3 => p.roams = !p.roams
+        4 => return .Theme
+        5 => return .Leave
+        _ => ()
+    }
+    .None
+}
+
+// Coordinates in the whole poll batch are relative to the same original
+// window origin. Apply the resulting position once after the batch.
+priv fn Pet.input(mut p: Pet, ev: ui.engine.HostEvent, origin_x: f32, origin_y: f32) -> Command {
+    let x = ev.a.to_f32() / 16.0
+    let y = ev.b.to_f32() / 16.0
+    let button = ui.engine.button_from_mods(ev.mods)
+    if ev.kind == ui.engine.EV_QUIT { return .Leave }
+    if ev.kind == ui.engine.EV_BLUR {
+        p.held = false
+        p.hover = false
+        p.menu = false
+        p.last_up = 0
+    }
+    if ev.kind == ui.engine.EV_MOVE {
+        p.highlight = p.item(x, y)
+        p.hover = p.highlight < 6
+        if !p.hover && !p.held { p.menu = false }
+    }
+    if ev.kind == ui.engine.EV_DOWN {
+        p.stop()
+        if button is .Right {
+            p.held = false
+            p.last_up = 0
+            p.menu = !p.menu
+            p.highlight = p.item(x, y)
+        } else if button is .Middle {
+            p.paused = !p.paused
+        } else if p.menu {
+            p.last_up = 0
+            return p.select(p.item(x, y))
+        } else {
+            p.held = true
+            p.dragged = false
+            p.grab_x = x
+            p.grab_y = y
+        }
+    }
+    let release = ev.kind == ui.engine.EV_UP && button is .Left
+    if p.held && (ev.kind == ui.engine.EV_MOVE || release) {
+        let dx = x - p.grab_x
+        let dy = y - p.grab_y
+        if p.dragged || dx * dx + dy * dy >= 16.0 {
+            p.dragged = true
+            p.last_up = 0
+            p.place(origin_x + dx, origin_y + dy)
+        }
+        if release {
+            p.held = false
+            if !p.dragged {
+                let near = (p.last_x - x).abs() <= 5.0 && (p.last_y - y).abs() <= 5.0
+                if near && p.last_up != 0 && ev.t_ns >= p.last_up && ev.t_ns - p.last_up <= 500000000 {
+                    p.last_up = 0
+                    return .Quick
+                }
+                p.last_up = ev.t_ns
+                p.last_x = x
+                p.last_y = y
+                p.preview = 5
+                p.preview_ms = 900
+            }
+        }
+    }
+    .None
+}
+
+priv fn Pet.signal(mut p: Pet, name: str) {
+    let id = action(name)
+    if id == 5 || id == 6 || id >= 10 {
+        if name == "failed" { p.activity = 0 }
+        p.preview = id
+        p.preview_ms = 1800
+        p.age = 0
+    } else {
+        p.activity = id
+        p.preview_ms = 0
+    }
+}
+
+priv fn Pet.option(mut p: Pet, arg: str) {
+    match arg {
+        "--pet-classic" => p.classic = true
+        "--pet-paused" => p.paused = true
+        "--pet-reduced-motion" => p.reduced = true
+        "--pet-no-roam" => p.roams = false
+        _ => {
+            if arg.starts_with("--pet-action=") { p.signal(arg[13..arg.len()]) }
+        }
+    }
+}
+
+priv fn Pet.label(p: Pet, i: u64) -> str {
+    match i {
+        0 => "快速聊天"
+        1 => if p.paused { "繼續動畫" } else { "暫停動畫" }
+        2 => if p.reduced { "恢復動態" } else { "減少動態" }
+        3 => if p.roams { "留在原地" } else { "自由散步" }
+        4 => if p.classic { "換成小狐狸" } else { "換成經典造型" }
+        _ => "關閉桌寵"
+    }
+}
+
+priv struct Picture {
+    pet: Pet
+    image: ui.ImageId
+}
+
+priv fn draw(pic: Picture, mut v: ui.View<u8>) {
+    if !pic.pet.menu {
+        v.image("loki", ui.Size { w: pic.pet.width, h: pic.pet.height }, pic.image)
+        v.describe_image("Loki 桌寵，按兩下快速聊天，右鍵開啟選單")
+        return
+    }
+    let base = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x10171f, 0.98)), radius: 12.0 })
+    let hot = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x284458, 1.0)), radius: 9.0 })
+    let plain = v.style(ui.Style {})
+    let ink = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(ui.Color.from_rgb(0xf3f4f6, 1.0))
+    })
+    let gold = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(ui.Color.from_rgb(0xffd84d, 1.0))
+    })
+    v.col("options", ui.Box { w: .Fill, h: .Fill, style: base }) { mut v =>
+        for i in 0..6 {
+            let style = if i == pic.pet.highlight { hot } else { plain }
+            v.row_ix(i, ui.Box {
+                h: .Fixed(pic.pet.height / 6.0), w: .Fill, align: .Center, justify: .Center, style, pad: ui.Insets.xy(12.0, 0.0)
+            }) { mut v =>
+                v.text("option", pic.pet.label(i), if i == 0 { gold } else { ink })
+            }
+        }
+    }
+}
+
+// Always launch this executable directly. Neither a shell nor text from
+// activity events is part of the command.
+priv fn quick(exe: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.Command { args: ["--quick"], ..std.sys.command(exe) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: false, detached: true
+    }) ?? return false
+    let result = std.sys.IoChild.detach(move child)
+    match move result {
+        .Ok(_) => true
+        .Err(e) => {
+            let std.sys.IoDetachError { child: live, error: _ } = move e
+            std.sys.IoChild.abort(move live)
+            false
+        }
+    }
+}
+
+priv fn pixels_changed(sh: ui.Window, mut pixels: Vec<u8>) -> Option<u32> needs { ui.WindowHost } {
+    let size = pixels.len()
+    let dst = pixels.slice_mut(0, size)
+    if sh.read_pixels(mut dst) != size { return .None }
+    .Some(std.hash.crc32(dst))
+}
+
+// Smoke exercises native texture upload, layout, rendering and readback.
+// A headless surface never opens an OS window, polls input or launches chat.
+priv fn check_render(mut sh: ui.Window, sheet: [u8], mut pic: Picture) -> bool needs { ui.WindowHost } {
+    let scene = ui.Scene.new<u8>(pic.pet.width, pic.pet.height)
+    let frame_bytes = Vec.filled<u8>(FRAME_W * FRAME_H * 4, 0)
+    let pixels = Vec.filled<u8>(pic.pet.width.to_u64() * pic.pet.height.to_u64() * 4, 0)
+    let first: u32 = 0
+    for tile in [0u64, 29u64, 32u64] {
+        copy_frame(sheet, tile, tile == 29, mut frame_bytes)
+        pic.image = sh.replace_image(pic.image, frame_bytes, FRAME_W, FRAME_H)
+        if pic.image.is_none() { return false }
+        scene.invalidate()
+        let kind = scene.step_host_with(pic, mut sh, draw)
+        let _ = sh.present_offscreen(mut scene, kind, false)
+        let .Some(sum) = pixels_changed(sh, mut pixels) else { return false }
+        if tile == 0 { first = sum }
+        else if first == sum { return false }
+    }
+    pic.pet.menu = true
+    scene.invalidate()
+    let kind = scene.step_host_with(pic, mut sh, draw)
+    let _ = sh.present_offscreen(mut scene, kind, false)
+    let .Some(menu) = pixels_changed(sh, mut pixels) else { return false }
+    menu != first
+}
+
+pub fn run(smoke: bool) -> u8
+    needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    let inbox = std.sync.Channel.new<str>(16)
+    defer std.sync.Channel.release(move inbox)
+    run_with_activity(smoke, inbox)
+}
+
+/// Optional in-process activity bridge. Send the v0.3.24 action name or
+/// turn status (e.g. running_tool, streaming, idle) to its channel sink.
+pub fn run_with_activity(smoke: bool, inbox: std.sync.Channel<str>) -> u8
+    needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    let exe = std.sys.Process.self_path() ?? return 2
+    let root = std.path.parent(exe) ?? return 2
+    let p = Pet { area: ui.Rect.zero() }
+    for arg in std.os.args() { p.option(arg) }
+    let .Some(sheet) = load_sheet(root, p.classic) else {
+        std.sys.Stdio.eprintln("無法載入桌寵，請檢查程式旁 themes 內的 sheet-complete.png。")
+        return 3
+    }
+    let mode: ui.SurfaceMode = if smoke { .Headless { scale: .Scale1x } } else { .OverlayHud { start_hidden: true } }
+    let sh = ui.Window.open(p.width, p.height, "Loki 桌寵", .Dark, mode)
+    if !sh.is_open() { return 4 }
+    defer sh.close()
+    let pic = Picture { pet: p, image: ui.ImageId.none() }
+    if smoke {
+        if !check_render(mut sh, sheet, mut pic) { return 5 }
+        let .Some(other) = load_sheet(root, !p.classic) else { return 3 }
+        pic.pet.menu = false
+        if !check_render(mut sh, other, mut pic) { return 5 }
+        return 0
+    }
+    let .Some(display) = sh.window_display() else { return 6 }
+    p.area = display.visible_rect()
+    p.place(p.right() - 28.0, p.floor_y())
+    if !sh.set_panel_origin(p.x, p.y) { return 6 }
+    let rng = std.rand.seeded(std.sys.Clock.now())
+    let scene = ui.Scene.new<u8>(p.width, p.height)
+    let bytes = Vec.filled<u8>(FRAME_W * FRAME_H * 4, 0)
+    let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events = std.buf.filled<ui.engine.HostEvent>(32, empty)
+    let last_tile: u64 = 64
+    let flipped = false
+    let visible = false
+    let time = std.sys.Clock.now() / 1000000
+    let display_at = time
+    let x = p.x
+    let y = p.y
+    loop {
+        let now = std.sys.Clock.now() / 1000000
+        if now.saturating_sub(display_at) >= 1000 {
+            display_at = now
+            if sh.window_display() is .Some(current) && current.visible_rect() != p.area {
+                p.area = current.visible_rect()
+                p.stop()
+                p.place(p.x, p.y)
+            }
+        }
+        for _ in 0..32 {
+            let .Ok(name) = inbox.try_recv() else { break }
+            p.signal(name)
+        }
+        p.tick(std.num.min(250, now.saturating_sub(time)), mut rng)
+        time = now
+        if p.x != x || p.y != y {
+            if !sh.set_panel_origin(p.x, p.y) { return 6 }
+            x = p.x
+            y = p.y
+        }
+        let tile = frame(p.row, p.age)
+        let flip = p.row == 7 && p.to < p.from
+        if tile != last_tile || flipped != flip {
+            copy_frame(sheet, tile, flip, mut bytes)
+            pic.image = sh.replace_image(pic.image, bytes, FRAME_W, FRAME_H)
+            if pic.image.is_none() { return 5 }
+            flipped = flip
+            last_tile = tile
+            scene.invalidate()
+        }
+        if pic.pet.menu != p.menu || (p.menu && pic.pet.highlight != p.highlight) { scene.invalidate() }
+        pic.pet = p
+        let kind = scene.step_host_with(pic, mut sh, draw)
+        if !(kind is .Idle) || sh.has_pending_submit() { let _ = sh.present(mut scene, kind, false) }
+        if !visible {
+            sh.set_visible(true)
+            visible = true
+        }
+        let wait: u64 = if p.duration > 0 { 16 } else if p.reduced || p.paused || p.menu { 200 } else { 50 }
+        let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
+        let n = sh.poll(wait, mut into)
+        for i in 0..n {
+            match p.input(into[i], x, y) {
+                .None => ()
+                .Leave => return 0
+                .Quick => {
+                    if !quick(exe) {
+                        p.signal("sad")
+                        std.sys.Stdio.eprintln("無法開啟快速聊天。")
+                    }
+                }
+                .Theme => {
+                    if load_sheet(root, !p.classic) is .Some(next) {
+                        sheet = move next
+                        p.classic = !p.classic
+                        last_tile = 64
+                    } else {
+                        p.signal("sad")
+                        std.sys.Stdio.eprintln("找不到這個造型的圖檔。")
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Exercise the exact private methods used by the native window.
+priv fn pointer(kind: u32, x: i32, y: i32, ms: u64) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind, a: x * 16, b: y * 16, mods: 0, t_ns: ms * 1000000 }
+}
+
+priv fn click(mut p: Pet, x: i32, y: i32, ms: u64) -> Command {
+    let _ = Pet.input(mut p, pointer(ui.engine.EV_DOWN, x, y, ms), 0.0, 0.0)
+    Pet.input(mut p, pointer(ui.engine.EV_UP, x, y, ms + 10), 0.0, 0.0)
+}
+
+test "the complete fox and classic action table uses the original fps and loop flags" {
+    let names = ["idle", "thinking", "talking", "working", "asking", "happy", "sad", "walk",
+        "tool", "listening", "mischievous", "amused", "annoyed", "confused", "worried", "tired"]
+    for i in 0..16 {
+        assert action(names[i]) == i
+        assert frame(i, 0) == 4 * i
+        assert frame(i, 8000) == i * 4 + if i == 5 || i == 6 || i >= 10 { 3 } else { 0 }
+    }
+    assert frame(0, 499) == 0 && frame(0, 500) == 1
+    assert frame(7, 125) == 29 && frame(7, 500) == 28
+    assert frame(13, 285) == 52 && frame(13, 286) == 53
+    assert frame(15, 399) == 60 && frame(15, 400) == 61
+}
+
+test "turn status drives gestures and tool use without movement while busy" {
+    let p = Pet { area: ui.Rect.new(0.0, 0.0, 800.0, 600.0) }
+    let rng = std.rand.seeded(57)
+    Pet.option(mut p, "--pet-classic")
+    Pet.option(mut p, "--pet-action=running_tool")
+    Pet.tick(mut p, 6000, mut rng)
+    assert p.row == 8 && p.classic && p.duration == 0 && p.y == 0.0
+    Pet.signal(mut p, "tool_finished")
+    Pet.tick(mut p, 1, mut rng)
+    assert p.row == 1
+    Pet.signal(mut p, "streaming")
+    Pet.tick(mut p, 1, mut rng)
+    assert p.row == 2
+    Pet.signal(mut p, "amused")
+    Pet.tick(mut p, 100, mut rng)
+    assert p.row == 11
+    Pet.tick(mut p, 1800, mut rng)
+    assert p.row == 2
+    Pet.signal(mut p, "awaiting_approval")
+    Pet.tick(mut p, 1, mut rng)
+    assert p.row == 4
+    Pet.signal(mut p, "failed")
+    Pet.tick(mut p, 1, mut rng)
+    assert p.row == 6
+    Pet.tick(mut p, 1800, mut rng)
+    assert p.row == 0
+}
+
+test "walk and landing are bounded on a monitor with a negative origin" {
+    let p = Pet { area: ui.Rect.new(-1280.0, -60.0, 1280.0, 720.0) }
+    let rng = std.rand.seeded(29)
+    Pet.place(mut p, -2200.0, -200.0)
+    assert p.x == -1280.0 && p.y == -60.0
+    Pet.tick(mut p, 4000, mut rng)
+    assert p.falling && p.duration > 0
+    Pet.tick(mut p, p.duration / 2, mut rng)
+    assert p.y > -60.0 && p.y < 225.0
+    Pet.tick(mut p, 1000, mut rng)
+    assert p.y == 510.0
+    Pet.start(mut p, 0.5)
+    Pet.tick(mut p, p.duration / 2, mut rng)
+    assert p.row == 7 && p.x > -1010.0 && p.x < -980.0
+    Pet.tick(mut p, p.duration, mut rng)
+    assert p.x == -710.0 && p.row == 0
+    Pet.place(mut p, 800.0, 600.0)
+    assert p.x == -140.0 && p.y == 510.0
+    p.area = ui.Rect.new(10.0, 20.0, 60.0, 50.0)
+    Pet.place(mut p, 800.0, 600.0)
+    assert p.x == 10.0 && p.y == 20.0
+}
+
+test "pause freezes the current frame and reduced motion still shows the activity" {
+    let p = Pet { area: ui.Rect.new(0.0, 0.0, 900.0, 800.0) }
+    let rng = std.rand.seeded(77)
+    Pet.tick(mut p, 600, mut rng)
+    Pet.option(mut p, "--pet-paused")
+    Pet.tick(mut p, 8000, mut rng)
+    assert p.age == 600 && p.row == 0 && p.duration == 0
+    assert Pet.select(mut p, 1) is .None
+    Pet.option(mut p, "--pet-reduced-motion")
+    Pet.signal(mut p, "calling_model")
+    Pet.tick(mut p, 100, mut rng)
+    Pet.tick(mut p, 5000, mut rng)
+    assert p.row == 1 && p.age == 0 && p.duration == 0
+    Pet.signal(mut p, "idle")
+    Pet.tick(mut p, 5000, mut rng)
+    assert p.duration == 0
+    assert Pet.select(mut p, 2) is .None
+    Pet.start(mut p, 0.5)
+    let _ = Pet.input(mut p, pointer(ui.engine.EV_MOVE, 20, 30, 1), 0.0, 0.0)
+    Pet.tick(mut p, 100, mut rng)
+    assert p.duration == 0 && p.hover
+    let _ = Pet.input(mut p, pointer(ui.engine.EV_MOVE, -1, -1, 2), 0.0, 0.0)
+    assert !p.hover
+}
+
+test "double click opens quick chat once and drag never counts as a click" {
+    let p = Pet { area: ui.Rect.new(0.0, 0.0, 800.0, 600.0) }
+    assert click(mut p, 10, 20, 100) is .None
+    assert click(mut p, 11, 19, 300) is .Quick
+    assert click(mut p, 12, 18, 450) is .None
+    assert click(mut p, 12, 18, 1100) is .None
+    assert click(mut p, 30, 50, 1200) is .None
+    let _ = Pet.input(mut p, pointer(ui.engine.EV_DOWN, 30, 50, 1250), 0.0, 0.0)
+    let _ = Pet.input(mut p, pointer(ui.engine.EV_MOVE, 50, 80, 1260), 0.0, 0.0)
+    assert p.x == 20.0 && p.y == 30.0 && p.dragged
+    let _ = Pet.input(mut p, pointer(ui.engine.EV_MOVE, 35, 56, 1270), 20.0, 30.0)
+    assert p.x == 25.0 && p.y == 36.0
+    assert Pet.input(mut p, pointer(ui.engine.EV_UP, 1100, 1000, 1300), 25.0, 36.0) is .None
+    assert !p.held && p.x == 660.0 && p.y == 450.0
+    assert click(mut p, 30, 50, 1400) is .None
+}
+
+test "right-click menu targets the displayed labels and closes on leave" {
+    let p = Pet { area: ui.Rect.zero() }
+    let right = pointer(ui.engine.EV_DOWN, 10, 70, 10)
+    right.mods = 1u32 << ui.engine.BUTTON_SHIFT
+    let _ = Pet.input(mut p, right, 0.0, 0.0)
+    assert p.menu && p.highlight == 2
+    let pic = Picture { pet: p, image: ui.ImageId { raw: 1 } }
+    let scene = ui.Scene.open<u8>(64, p.width, p.height)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(pic, mut sh, ui.OutlineText {}, draw)
+    assert ui.lint_layout(scene, ui.LayoutLintConfig {}).is_empty()
+    let _ = Pet.input(mut p, pointer(ui.engine.EV_DOWN, 10, 70, 11), 0.0, 0.0)
+    assert p.reduced && !p.menu
+    let _ = Pet.input(mut p, right, 0.0, 0.0)
+    let _ = Pet.input(mut p, pointer(ui.engine.EV_MOVE, -1, -1, 15), 0.0, 0.0)
+    assert !p.menu
+    assert Pet.select(mut p, Pet.item(p, 20.0, 8.0)) is .Quick
+    assert Pet.select(mut p, Pet.item(p, 20.0, 106.0)) is .Theme
+    assert Pet.select(mut p, Pet.item(p, 20.0, 146.0)) is .Leave
+}
+
+test "RGBA filters reconstruct raw rows and malformed sheets are rejected" {
+    let raw: Vec<u8> = [
+        0, 255, 0, 90, 20, 4, 2, 5, 10,
+        1, 255, 0, 90, 20, 5, 2, 171, 246,
+        2, 0, 0, 0, 0, 0, 0, 0, 0,
+        3, 128, 0, 45, 10, 131, 1, 214, 251,
+        4, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+    assert unfilter(mut raw, 9)
+    for row in 1..5 {
+        for i in 1..9 { assert raw[9 * row + i] == raw[i] }
+    }
+    let bad: Vec<u8> = [5, 0, 0, 0, 0]
+    assert !unfilter(mut bad, 5)
+    assert decode_sheet(bad).is_none()
+    let fake = Vec.filled<u8>(80, 0)
+    assert decode_sheet(fake).is_none()
+}

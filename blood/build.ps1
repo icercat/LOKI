@@ -37,6 +37,18 @@ try {
     if ($LASTEXITCODE) { throw 'Blood tests failed' }
     blood --frozen build loki.main --release -o $app
     if ($LASTEXITCODE) { throw 'Desktop build failed' }
+    foreach ($theme in 'loki','classic') {
+        $from = Join-Path $PSScriptRoot "..\apps\desktop\src-tauri\themes\$theme"
+        $to = Join-Path $PSScriptRoot "out\themes\$theme"
+        [void][System.IO.Directory]::CreateDirectory($to)
+        foreach ($file in 'sheet-complete.png','theme.json') {
+            $source = Join-Path $from $file
+            Copy-Item -LiteralPath $source -Destination $to
+            if ((Get-FileHash -LiteralPath $source).Hash -ne (Get-FileHash -LiteralPath (Join-Path $to $file)).Hash) {
+                throw "Theme mismatch for $theme"
+            }
+        }
+    }
     & $app --version
     if ($LASTEXITCODE) { throw 'Version check failed' }
     Get-FileHash -Algorithm SHA256 -LiteralPath $app | Format-List

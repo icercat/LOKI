@@ -9,6 +9,10 @@ param(
     [int]$Port = 11434,
     [Parameter(Mandatory,ParameterSetName='Paired')]
     [string]$Server,
+    [ValidateSet('Main','Quick','Pet')]
+    [string]$Window = 'Main',
+    [switch]$Classic,
+    [switch]$Still,
     [switch]$Smoke
 )
 $ErrorActionPreference = 'Stop'
@@ -33,8 +37,16 @@ if ($PSCmdlet.ParameterSetName -eq 'Paired') {
     $vars['LOKI_BLOOD_PORT'] = [string]$Port
     if ($Model) { $vars['LOKI_BLOOD_MODEL'] = $Model }
 }
-if ($Smoke) {
+if ($Window -eq 'Pet') {
+    $start.ArgumentList.Add($(if ($Smoke) { '--pet-smoke' } else { '--pet' }))
+    if ($Classic) { $start.ArgumentList.Add('--pet-classic') }
+    if ($Still) { $start.ArgumentList.Add('--pet-reduced-motion') }
+} elseif ($Window -eq 'Quick') {
+    $start.ArgumentList.Add($(if ($Smoke) { '--quick-smoke' } else { '--quick' }))
+} elseif ($Smoke) {
     $start.ArgumentList.Add('--smoke')
+}
+if ($Smoke) {
     $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
     if ($PSCmdlet.ParameterSetName -eq 'Local') {
         $vars['LOKI_BLOOD_HOME'] = Join-Path $PSScriptRoot 'profiles\smoke'

@@ -42,8 +42,11 @@ pub fn main() -> u8 {
         http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let mode = std.sys.Env.arg(0) ?? ""
         match mode {
-            "" | "--smoke" => provide { ui.WindowHost } {
-                loki.desktop.run(mode == "--smoke", { move args =>
+            "--pet" | "--pet-smoke" => provide { ui.WindowHost } {
+                loki.pet.run(mode == "--pet-smoke")
+            }
+            "" | "--smoke" | "--quick" | "--quick-smoke" => provide { ui.WindowHost } {
+                loki.desktop.run(mode == "--smoke" || mode == "--quick-smoke", { move args =>
                     provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
                         std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemStdio } {
                         loki.desktop.transport(move args)
@@ -57,7 +60,7 @@ pub fn main() -> u8 {
             }
             "--stdio" | "--serve" => local(mode)
             _ => {
-                std.sys.Stdio.eprintln("Loki Blood   --stdio | --serve PORT | --link | --version")
+                std.sys.Stdio.eprintln("Loki Blood   --pet | --quick | --stdio | --serve PORT | --link | --version")
                 2
             }
         }
