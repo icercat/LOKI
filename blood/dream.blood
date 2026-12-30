@@ -197,7 +197,7 @@ priv fn dream_part(mut lib: Library, messages: Vec<str>, start: u64, config: lok
         loki.model.Message { role: "system", content: DREAM_RULES },
         loki.model.Message { role: "user", content: question }
     ]
-    let answer = loki.model.complete(config.port, config.model, prompt, config.max_output)?
+    let answer = loki.provider_extra.complete(config.provider, config, prompt)?
     save_part(mut lib, day, known, answer, now_ms, mut report)?
     .Ok(end)
 }

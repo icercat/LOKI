@@ -31,7 +31,7 @@ priv fn values(host: Host) -> loki.preferences.Values {
     let m = host.settings
     let j = host.journal
     loki.preferences.Values {
-        port: "${m.port}", model: m.model.clone(), persona: m.persona.clone(),
+        provider: m.provider.clone(), port: "${m.port}", model: m.model.clone(), persona: m.persona.clone(),
         max_output: "${m.max_output}", context_tokens: "${m.context_tokens}",
         memory: j.memories, dream: j.dreams, idle_minutes: "${j.idle_minutes}",
         microphone: j.microphone, output: j.voice.speak_enabled(), language: j.voice.language.clone(),
@@ -43,7 +43,7 @@ priv fn values(host: Host) -> loki.preferences.Values {
 priv fn section(s: loki.preferences.Values, name: str) -> Option<str> {
     match name {
         "personality" => .Some(s.persona.clone())
-        "model" => .Some("kind = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:${s.port}/v1\"\nmodel = ${std.json.encode(s.model)}\ncontext_tokens = ${s.context_tokens}\nmax_output_tokens = ${s.max_output}\n")
+        "model" => .Some("kind = ${std.json.encode(s.provider)}\nbase_url = \"http://127.0.0.1:${s.port}/v1\"\nmodel = ${std.json.encode(s.model)}\ncontext_tokens = ${s.context_tokens}\nmax_output_tokens = ${s.max_output}\n")
         "blood_model" => .Some(std.json.encode(ModelOptions {
             model: s.model.clone(), port: std.num.parse_u64(s.port) ?? 0,
             context_tokens: std.num.parse_u64(s.context_tokens) ?? 0, max_output: std.num.parse_u64(s.max_output) ?? 0
@@ -75,7 +75,8 @@ priv fn change(mut s: loki.preferences.Values, name: str, text: str) -> bool {
             let m = std.json.decode<ModelTable>(raw) ?? return false
             let base = "http://127.0.0.1:"
             let url = m.base_url
-            if m.kind != "openai_compatible" || !url.starts_with(base) || !url.ends_with("/v1") || url.len() <= base.len() + 3 { return false }
+            if !url.starts_with(base) || !url.ends_with("/v1") || url.len() <= base.len() + 3 { return false }
+            s.provider = m.kind.clone()
             s.port = url[base.len()..(url.len() - 3)].clone()
             s.model = m.model.clone()
             s.context_tokens = "${m.context_tokens}"
@@ -99,7 +100,7 @@ priv fn change(mut s: loki.preferences.Values, name: str, text: str) -> bool {
 priv fn persist(mut host: Host, s: loki.preferences.Values, req: Request, reply: str) -> str needs { std.sys.Fs } {
     if !s.valid() { return problem(req.request_id, "invalid_settings", loki.preferences.problem(s)) }
     let config = loki.context.Settings {
-        model: s.model.clone(), persona: s.persona.clone(), port: std.num.parse_u64(s.port) ?? 0,
+        provider: s.provider.clone(), model: s.model.clone(), persona: s.persona.clone(), port: std.num.parse_u64(s.port) ?? 0,
         max_output: std.num.parse_u64(s.max_output) ?? 0, context_tokens: std.num.parse_u64(s.context_tokens) ?? 0
     }
     if !config.valid() { return invalid(req.request_id) }

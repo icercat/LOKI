@@ -139,7 +139,19 @@ priv fn persona<PMsg>(mut v: ui.View<PMsg>, values: Values, style: Look, wrap: f
 
 priv fn model<PMsg>(mut v: ui.View<PMsg>, values: Values, style: Look, wrap: fn(move Msg) -> PMsg) {
     let group = section(mut v, "model", "主機上的本機模型", style)
-    copy_line(mut v, "hint", "雙機使用時，請填主機電腦上的模型服務資料。", style.hint)
+    copy_line(mut v, "hint", "設定適用於本機。配對時，聊天模型由遠端主機決定。", style.hint)
+    let next = match values.provider {
+        "openai_compatible" => "ollama"
+        "ollama" => "anthropic_compatible"
+        _ => "openai_compatible"
+    }
+    let label = match values.provider {
+        "openai_compatible" => "OpenAI 相容"
+        "ollama" => "Ollama"
+        _ => "Anthropic 相容"
+    }
+    v.button_box("provider", "服務格式 · $label　↻", .Fill, .Fixed(38.0), style.hint,
+        wrap(.Edit { key: "provider", text: next }))
     let service = pair(mut v, "service", style)
     editor(mut v, values, "model", "模型名稱", values.model, style, wrap)
     editor(mut v, values, "port", "模型連接埠", values.port, style, wrap)

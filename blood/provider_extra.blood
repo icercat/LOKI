@@ -1,0 +1,196 @@
+namespace loki.provider_extra
+
+// Use the host's single-hop http.Client (no redirects or proxies). No part of
+// the authority, route or headers is derived from a model name or chat text.
+priv const MAX_BYTES: u64 = 1048576
+priv const BAD: str = "本機模型回覆格式無效"
+priv const LOST: str = "本機模型回覆中斷，請稍後再試"
+priv const TOOLS: str = "此聊天模式不支援工具呼叫，請改用純文字回答"
+
+@derive(std.Json)
+priv struct TextBlock {
+    @std.Json(rename: "type")
+    priv kind: str = "text"
+    priv text: str
+}
+
+@derive(std.Json)
+priv struct Turn {
+    priv role: str
+    priv content: Vec<TextBlock> = []
+}
+
+@derive(std.Json)
+priv struct Messages {
+    priv model: str
+    priv max_tokens: u64
+    priv stream: bool = true
+    @std.Json(omit_empty)
+    priv system: str = ""
+    priv messages: Vec<Turn> = []
+}
+
+@derive(Copy, std.Json)
+priv struct Options {
+    priv num_predict: u64
+    priv num_ctx: u64
+}
+
+@derive(std.Json)
+priv struct Chat {
+    priv model: str
+    priv messages: Vec<loki.model.Message>
+    priv options: Options
+    priv stream: bool = true
+    priv think: bool = false
+}
+
+priv fn meaningful(text: str) -> bool {
+    for c in text.chars() {
+        if !std.text.is_whitespace(c) { return true }
+    }
+    false
+}
+
+priv fn anthropic(cfg: loki.context.Settings, messages: [loki.model.Message]) -> Result<http.ClientRequest, str> {
+    let payload = Messages { model: cfg.model.clone(), max_tokens: cfg.max_output }
+    let system: Vec<str> = []
+    for msg in messages {
+        if !meaningful(msg.content) { continue }
+        if msg.role == "system" {
+            system.push(msg.content.clone())
+            continue
+        }
+        let count = payload.messages.len()
+        if count == 0 || payload.messages[count - 1].role != msg.role {
+            payload.messages.push(Turn { role: msg.role.clone() })
+        }
+        let last = payload.messages.len() - 1
+        payload.messages[last].content.push(TextBlock { text: msg.content.clone() })
+    }
+    payload.system = std.text.join(system, "\n\n")
+    let request = http.ClientRequest.post("http://127.0.0.1:${cfg.port}/v1/messages").with_json(payload)
+    let versioned = request.with_header("anthropic-version", "2023-06-01") ?? return .Err(BAD)
+    let ready = versioned.with_header("accept", "text/event-stream") ?? return .Err(BAD)
+    .Ok(ready)
+}
+
+// Like the local residency adapter, insist on Ollama's explicit local source.
+// Never retry without it and never issue pull, load or unload requests here.
+priv fn local_model(name: str) -> Option<str> {
+    let lower = std.text.ascii_lower_str(name)
+    let base = lower.strip_suffix(":local") ?? lower.clone()
+    if base.is_empty() || base.len() > 250 { return .None }
+    let parts = base.split("/")
+    if parts.is_empty() || parts.len() > 3 { return .None }
+    for i in 0..parts.len() {
+        let fields = parts[i].split(":")
+        if fields.len() > 2 { return .None }
+        if fields.len() == 2 && i + 1 < parts.len() {
+            if i != 0 || parts.len() != 3 { return .None }
+            let port = std.num.parse_u64(fields[1]) ?? return .None
+            if port == 0 || port > 65535 { return .None }
+        }
+        if fields.len() == 2 && fields[1] == "local" { return .None }
+        for field in fields {
+            if field.is_empty() || field.starts_with(".") || field.starts_with("-") ||
+                field == "cloud" || field.ends_with("-cloud") { return .None }
+            for j in 0..field.len() {
+                let b = field.byte(j)
+                if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' && b != '.' { return .None }
+            }
+        }
+    }
+    .Some("${name[0..base.len()]}:local")
+}
+
+priv fn ollama(cfg: loki.context.Settings, messages: [loki.model.Message]) -> Result<http.ClientRequest, str> {
+    let model = local_model(cfg.model) ?? return .Err("請指定本機 Ollama 模型，不支援雲端或路徑名稱")
+    let request = http.ClientRequest.post("http://127.0.0.1:${cfg.port}/api/chat").with_json(Chat {
+        model
+        messages: messages.to_vec()
+        options: Options { num_predict: cfg.max_output, num_ctx: cfg.context_tokens }
+    })
+    let ready = request.with_header("accept", "application/x-ndjson") ?? return .Err(BAD)
+    .Ok(ready)
+}
+
+priv fn receive(move request: http.ClientRequest, is_anthropic: bool, mut metrics: loki.model.Metrics)
+    -> Result<str, str> needs { http.Client } {
+    let bounded = request.with_timeout(http.ClientTimeout {
+        connect_ms: 2000, headers_ms: 60000, idle_ms: 60000, total_ms: 60000
+    }).with_max_response_bytes(MAX_BYTES)
+    let opened = http.Client.open(bounded) ?? return .Err("無法連線至本機模型，請檢查服務與連接埠")
+    let (status, _, body) = http.OpenedResponse.into_parts(move opened)
+    defer http.Client.close_body_quiet(move body)
+    if status != 200 { return .Err("本機模型請求失敗（HTTP $status）") }
+    let result = Stream {}
+    let parser = http.SseParser.new()
+    let framer = std.json.Framer.with_options(std.json.FramerOptions {
+        max_depth: 64, max_value_bytes: .Some(MAX_BYTES)
+    })
+    let bytes: u64 = 0
+    let detected = !is_anthropic
+    let sse = false
+    while !result.done {
+        let chunk = http.Client.read_body(mut body, 8192) ?? return .Err(LOST)
+        if chunk.data.len() > MAX_BYTES - bytes { return .Err("本機模型回覆過大") }
+        bytes += chunk.data.len()
+        let data = chunk.data.view_of()
+        if !detected {
+            // Some compatible services ignore stream=true and reply with
+            // one complete Messages JSON object, even without a MIME type.
+            let first = std.bytes.trim_ascii_start(data)
+            if !first.is_empty() {
+                sse = first[0] != '{'
+                detected = true
+            }
+        }
+        if sse {
+            feed_sse(mut result, mut parser, data)?
+        } else if detected {
+            feed_json(mut result, mut framer, data, is_anthropic)?
+        }
+        if chunk.done {
+            if sse && !result.done {
+                feed_sse(mut result, mut parser, "\n\n")?
+                // The Rust dialect also accepts a clean EOF after stop_reason.
+                if !result.finish.is_empty() { result.done = true }
+            }
+            break
+        }
+        if chunk.data.is_empty() { return .Err(LOST) }
+    }
+    finish(result, mut metrics)
+}
+
+/// Select the wire format locally. The caller can add provider to Settings
+/// independently; all other settings and metrics are shared with OpenAI.
+pub fn measured(provider: str, cfg: loki.context.Settings, messages: [loki.model.Message],
+                mut metrics: loki.model.Metrics) -> Result<str, str> needs { http.Client } {
+    metrics = loki.model.Metrics {}
+    if !cfg.valid() || !meaningful(cfg.model) || cfg.model.contains("://") {
+        return .Err("請檢查本機模型名稱、連接埠與輸出上限")
+    }
+    for c in cfg.model.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { return .Err("本機模型名稱無效") }
+    }
+    let user = false
+    for msg in messages {
+        if msg.role != "system" && msg.role != "assistant" && msg.role != "user" { return .Err(TOOLS) }
+        if msg.role == "user" && meaningful(msg.content) { user = true }
+    }
+    if !user { return .Err("請先輸入訊息") }
+    match provider {
+        "anthropic_compatible" | "anthropic" => receive(anthropic(cfg, messages)?, true, mut metrics)
+        "ollama" => receive(ollama(cfg, messages)?, false, mut metrics)
+        "openai_compatible" | "openai" => loki.model.measured(cfg.port, cfg.model, messages, cfg.max_output, mut metrics)
+        _ => .Err("不支援此本機模型格式")
+    }
+}
+
+pub fn complete(provider: str, cfg: loki.context.Settings, messages: [loki.model.Message])
+    -> Result<str, str> needs { http.Client } {
+    let metrics = loki.model.Metrics {}
+    measured(provider, cfg, messages, mut metrics)
+}

@@ -182,7 +182,7 @@ priv fn translate(text: str, cfg: loki.context.Settings) -> Result<str, str> nee
         loki.model.Message { role: "system", content: directive },
         loki.model.Message { role: "user", content: std.json.encode(Line { text: line }) }
     ]
-    let answer = loki.model.complete(cfg.port, cfg.model, messages, cfg.max_output)?
+    let answer = loki.provider_extra.complete(cfg.provider, cfg, messages)?
     if !narration(answer) { return .Err("日文朗讀翻譯無效，請重試或切回中文") }
     .Ok(std.json.encode(Line { text: answer }))
 }

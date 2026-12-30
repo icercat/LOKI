@@ -5,6 +5,7 @@ namespace loki.preferences
 @derive(std.Json, std.Eq)
 @std.Json(deny_unknown_fields)
 pub struct Values {
+    pub provider: str = "openai_compatible"
     pub port: str = "11434"
     pub model: str = ""
     pub context_tokens: str = "32768"
@@ -58,6 +59,7 @@ priv fn port_ok(s: str) -> bool {
 
 priv fn issue(v: Values, key: str) -> str {
     match key {
+        "provider" if v.provider != "openai_compatible" && v.provider != "ollama" && v.provider != "anthropic_compatible" => "請選擇支援的本機服務格式。"
         "port" if !port_ok(v.port) => "模型連接埠請填 1 到 65535 的整數。"
         "model" if !clean(v.model, false) || v.model.len() > 256 =>
             "模型名稱限單行，最多 256 個 UTF-8 位元組。"
@@ -91,7 +93,7 @@ priv fn issue(v: Values, key: str) -> str {
 /// The first invalid setting, in reading order. An empty string means all
 /// fields can be converted to the host's settings types.
 pub fn problem(values: Values) -> str {
-    for key in ["model", "port", "context_tokens", "max_output", "persona", "idle_minutes",
+    for key in ["provider", "model", "port", "context_tokens", "max_output", "persona", "idle_minutes",
         "language", "tts_model", "tts_voice", "tts_port"] {
         let message = issue(values, key)
         if !message.is_empty() { return move message }
@@ -132,6 +134,7 @@ pub fn update(mut values: Values, move msg: Msg) -> Action {
         .Edit { key, text } => {
             if text.contains("\u{0}") { return .Invalid }
             match key {
+                "provider" => values.provider = move text
                 "model" => values.model = move text
                 "port" => values.port = move text
                 "context_tokens" => values.context_tokens = move text

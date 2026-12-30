@@ -1,0 +1,284 @@
+namespace loki.provider_extra
+
+@derive(Copy, std.Json)
+priv struct Counts {
+    priv input_tokens: Option<u64> = .None
+    priv cache_read_input_tokens: Option<u64> = .None
+    priv cache_creation_input_tokens: Option<u64> = .None
+    priv output_tokens: Option<u64> = .None
+}
+
+// message_delta counters are cumulative. Replace each supplied value without
+// counting the initial message_start twice.
+priv fn Counts.update(mut counts: Counts, other: Option<Counts>) {
+    let .Some(c) = other else { return }
+    if c.input_tokens.is_some() { counts.input_tokens = c.input_tokens }
+    if c.cache_read_input_tokens.is_some() { counts.cache_read_input_tokens = c.cache_read_input_tokens }
+    if c.cache_creation_input_tokens.is_some() { counts.cache_creation_input_tokens = c.cache_creation_input_tokens }
+    if c.output_tokens.is_some() { counts.output_tokens = c.output_tokens }
+}
+
+priv fn Counts.usage(c: Counts) -> Option<loki.model.Usage> {
+    let .Some(output) = c.output_tokens else { return .None }
+    let input = (c.input_tokens ?? 0).saturating_add(c.cache_read_input_tokens ?? 0)
+        .saturating_add(c.cache_creation_input_tokens ?? 0)
+    .Some(loki.model.Usage {
+        prompt_tokens: std.num.min(input, 4294967295)
+        output_tokens: std.num.min(output, 4294967295)
+    })
+}
+
+// Only text fields are retained. Thinking, redacted thinking, signatures,
+// reasoning and tool input have no representation in the aggregate.
+@derive(std.Json)
+priv struct Block {
+    @std.Json(rename: "type")
+    priv kind: str = ""
+    priv text: Option<str> = .None
+    priv stop_reason: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct Reply {
+    priv role: str = "assistant"
+    priv content: Vec<Block> = []
+    priv usage: Option<Counts> = .None
+    priv stop_reason: Option<str> = .None
+    priv error: Option<std.json.Value> = .None
+}
+
+@derive(std.Json)
+priv struct Event {
+    @std.Json(rename: "type")
+    priv kind: str
+    priv message: Option<Reply> = .None
+    priv index: Option<u64> = .None
+    priv content_block: Option<Block> = .None
+    priv delta: Option<Block> = .None
+    priv usage: Option<Counts> = .None
+    priv error: Option<std.json.Value> = .None
+}
+
+@derive(std.Json)
+priv struct ChatMessage {
+    priv role: str = "assistant"
+    priv content: str = ""
+    priv tool_calls: Option<Vec<std.json.Value>> = .None
+}
+
+@derive(std.Json)
+priv struct Frame {
+    priv message: Option<ChatMessage> = .None
+    priv done: Option<bool> = .None
+    priv done_reason: Option<str> = .None
+    priv prompt_eval_count: Option<u64> = .None
+    priv eval_count: Option<u64> = .None
+    priv error: Option<std.json.Value> = .None
+    priv remote_host: Option<str> = .None
+    priv remote_model: Option<str> = .None
+}
+
+priv struct Stream {
+    priv text: str = ""
+    priv counts: Counts = Counts {}
+    priv blocks: Map<u64, str> = Map.new()
+    priv started: bool = false
+    priv finish: str = ""
+    priv done: bool = false
+}
+
+priv fn stop_reason(reason: str) -> str {
+    match reason {
+        "end_turn" | "stop_sequence" | "stop" => "stop"
+        "max_tokens" | "length" | "model_context_window_exceeded" => "length"
+        "tool_use" | "tool_calls" | "function_call" => "tool_calls"
+        "refusal" | "content_filter" => "refusal"
+        _ => "other"
+    }
+}
+
+priv fn Stream.block(mut s: Stream, block: Block) -> Result<(), str> {
+    match block.kind {
+        "text" => s.text.push(block.text ?? "")
+        "tool_use" | "server_tool_use" => return .Err(TOOLS)
+        "" => return .Err(BAD)
+        _ => {}
+    }
+    .Ok(())
+}
+
+priv fn Stream.event(mut s: Stream, event: Event) -> Result<(), str> {
+    if event.error.is_some() { return .Err(LOST) }
+    match event.kind {
+        "message_start" => {
+            if s.started || s.blocks.len() != 0 || !s.finish.is_empty() { return .Err(BAD) }
+            let .Some(msg) = event.message else { return .Err(BAD) }
+            if msg.role != "assistant" || msg.error.is_some() { return .Err(BAD) }
+            s.started = true
+            s.counts.update(msg.usage)
+            for i in 0..msg.content.len() {
+                s.block(msg.content[i])?
+                s.blocks.insert(i, msg.content[i].kind.clone())
+            }
+        }
+        "content_block_start" => {
+            let .Some(i) = event.index else { return .Err(BAD) }
+            let .Some(block) = event.content_block else { return .Err(BAD) }
+            if s.blocks.contains(i) || !s.finish.is_empty() { return .Err(BAD) }
+            s.block(block)?
+            s.blocks.insert(i, block.kind.clone())
+        }
+        "content_block_delta" => {
+            let .Some(i) = event.index else { return .Err(BAD) }
+            let kind = s.blocks.lookup(i) ?? return .Err(BAD)
+            let .Some(delta) = event.delta else { return .Err(BAD) }
+            if kind.is_empty() || !s.finish.is_empty() || delta.kind.is_empty() { return .Err(BAD) }
+            if delta.kind == "text_delta" && kind == "text" {
+                let .Some(text) = delta.text else { return .Err(BAD) }
+                s.text.push(text)
+            }
+        }
+        "content_block_stop" => {
+            let .Some(i) = event.index else { return .Err(BAD) }
+            if (s.blocks.lookup(i) ?? "").is_empty() { return .Err(BAD) }
+            s.blocks.insert(i, "")
+        }
+        "message_delta" => {
+            let .Some(delta) = event.delta else { return .Err(BAD) }
+            s.counts.update(event.usage)
+            if delta.stop_reason is .Some(reason) {
+                if !s.finish.is_empty() { return .Err(BAD) }
+                s.finish = stop_reason(reason)
+            }
+        }
+        "message_stop" => s.done = true
+        "error" => return .Err(LOST)
+        _ => {}
+    }
+    .Ok(())
+}
+
+priv fn feed_sse(mut s: Stream, mut parser: http.SseParser, data: [u8]) -> Result<(), str> {
+    let at: u64 = 0
+    while !s.done && at < data.len() {
+        let next = parser.step(data, mut at) ?? return .Err(BAD)
+        let .Some(event) = next else { break }
+        if event.event == "error" { return .Err(LOST) }
+        if event.data.trim() == "[DONE]" {
+            s.done = true
+            break
+        }
+        let parsed = std.json.decode<Event>(event.data) ?? return .Err(BAD)
+        if event.event != "message" && parsed.kind != event.event { return .Err(BAD) }
+        s.event(parsed)?
+    }
+    .Ok(())
+}
+
+priv fn Stream.ollama_frame(mut s: Stream, frame: Frame) -> Result<(), str> {
+    if frame.error.is_some() { return .Err(LOST) }
+    if !(frame.remote_host ?? "").is_empty() || !(frame.remote_model ?? "").is_empty() {
+        return .Err("僅接受本機 Ollama 模型回覆")
+    }
+    let .Some(done) = frame.done else { return .Err(BAD) }
+    if frame.message is .Some(msg) {
+        if msg.role != "assistant" { return .Err(BAD) }
+        if msg.tool_calls is .Some(calls) {
+            if !calls.is_empty() { return .Err(TOOLS) }
+        }
+        s.text.push(msg.content)
+    } else if !done { return .Err(BAD) }
+    if frame.prompt_eval_count.is_some() { s.counts.input_tokens = frame.prompt_eval_count }
+    if frame.eval_count.is_some() { s.counts.output_tokens = frame.eval_count }
+    if done {
+        s.finish = stop_reason(frame.done_reason ?? "stop")
+        s.done = true
+    } else if frame.done_reason.is_some() { return .Err(BAD) }
+    .Ok(())
+}
+
+priv fn Stream.whole(mut s: Stream, reply: Reply) -> Result<(), str> {
+    if reply.role != "assistant" || reply.error.is_some() { return .Err(BAD) }
+    for block in reply.content { s.block(block)? }
+    s.counts.update(reply.usage)
+    if reply.stop_reason is .Some(reason) { s.finish = stop_reason(reason) }
+    s.done = true
+    .Ok(())
+}
+
+// Incremental JSON framing preserves split UTF-8 scalars, escaped newlines,
+// and multiple Ollama records coalesced into one network chunk.
+priv fn feed_json(mut s: Stream, mut framer: std.json.Framer, data: [u8], is_anthropic: bool) -> Result<(), str> {
+    let at: u64 = 0
+    while at < data.len() && !s.done {
+        let chunk = data[at..data.len()]
+        match framer.feed(chunk) {
+            .Value { span, consumed } => {
+                if consumed == 0 { return .Err(BAD) }
+                let raw = framer.value(chunk, span)
+                if is_anthropic {
+                    let msg = std.json.decode_bytes<Reply>(raw) ?? return .Err(BAD)
+                    s.whole(msg)?
+                } else {
+                    let frame = std.json.decode_bytes<Frame>(raw) ?? return .Err(BAD)
+                    s.ollama_frame(frame)?
+                }
+                at += consumed
+            }
+            .NeedMore => break
+            _ => return .Err(BAD)
+        }
+    }
+    .Ok(())
+}
+
+// Templates sometimes put reasoning inline, including tags split between
+// records. Filter only once, after concatenation, before releasing any text.
+priv fn visible(raw: str) -> str {
+    let lower = std.text.ascii_lower_str(raw)
+    if lower.contains("<|channel|>") || lower.contains("<|im_start|>") { return "" }
+    let out = ""
+    let depth: u64 = 0
+    let start: u64 = 0
+    let scan: u64 = 0
+    while scan < raw.len() {
+        let .Ok(at) = try lower.find_from("<", scan) else { break }
+        scan = at + 1
+        for name in ["think", "thinking", "analysis", "reasoning", "thought", "redacted_thinking"] {
+            let open = "<$name>"
+            let close = "</$name>"
+            if lower[at..].starts_with(open) {
+                if depth == 0 { out.push(raw[start..at]) }
+                depth += 1
+                scan = at + open.len()
+                start = scan
+                break
+            }
+            if lower[at..].starts_with(close) {
+                if depth == 0 { out = "" } else { depth -= 1 }
+                scan = at + close.len()
+                start = scan
+                break
+            }
+        }
+    }
+    if depth != 0 { return "" }
+    out.push(raw[start..])
+    out.trim()
+}
+
+priv fn finish(s: Stream, mut metrics: loki.model.Metrics) -> Result<str, str> {
+    if !s.done || s.finish.is_empty() { return .Err(LOST) }
+    metrics.finish = s.finish.clone()
+    metrics.usage = s.counts.usage()
+    match s.finish {
+        "length" => return .Err("模型已達輸出長度上限，請提高上限或縮短輸入")
+        "tool_calls" => return .Err(TOOLS)
+        "refusal" => return .Err("模型無法回答這個要求")
+        "stop" => {}
+        _ => return .Err("本機模型未正常結束回覆")
+    }
+    let answer = visible(s.text)
+    if !meaningful(answer) { return .Err("本機模型沒有回傳可顯示的內容") }
+    .Ok(answer)
+}
