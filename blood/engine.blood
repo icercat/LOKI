@@ -17,12 +17,18 @@ priv struct Journal {
     history: loki.history.History
     notes: loki.notes.Library
     devices: loki.devices.Registry = loki.devices.Registry.new()
+    memories: bool = true
+    dreams: bool = false
+    idle_minutes: u64 = 30
+    last_dream: u64 = 0
 }
 
 pub struct Host {
     priv token: str
     priv current: Peer = Peer { socket: false }
     priv events: Vec<str> = []
+    priv activity_ms: u64 = 0
+    priv retry_after: u64 = 0
     priv path: str
     priv journal: Journal
     priv settings: loki.context.Settings
@@ -152,7 +158,7 @@ priv fn chat(mut journal: Journal, settings: loki.context.Settings, device: str,
         port: settings.port, model: settings.model.clone(), finish: "", called: false
     }
     let metrics = loki.model.Metrics {}
-    let refs = journal.notes.recall(text)
+    let refs = if journal.memories { journal.notes.recall(text) } else { journal.notes.recall_knowledge(text) }
     let result: Result<str, str> = if settings.model.is_empty() {
         .Err("請在本機啟動相容的模型服務並選擇模型")
     } else if loki.context.build(settings, room, text, refs) is .Some(messages) {
@@ -195,6 +201,11 @@ priv fn note(mut journal: Journal, req: Request, now: u64) -> str {
     } else {
         req.data.encode()
     }
+    if action == "memory.list" {
+        let enabled = journal.memories && journal.dreams
+        let .Some(content) = journal.notes.memory_list(value, enabled) else { return invalid(req.request_id) }
+        return envelope(req.request_id, "memory.list", content)
+    }
     let .Some(data) = journal.notes.apply(action, value, now) else {
         return invalid(req.request_id)
     }
@@ -223,7 +234,44 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
         return greet(mut host, req)
     }
     let now = clock_ms()
+    if host.activity_ms == 0 || req.kind == "turn.start" || req.kind == "turn.retry" { host.activity_ms = now }
     match req.kind {
+        "dream.start" | "dream.undo" | "dream.tick" => {
+            if !owner(host) { return problem(id, "forbidden", "只有主機可以整理或復原記憶") }
+            let manual = req.kind == "dream.start"
+            if req.kind == "dream.undo" {
+                let next = host.journal.clone()
+                match next.notes.undo(field(req.data, "change_id")) {
+                    .Err(why) => return problem(id, "invalid_change", why)
+                    .Ok(_) => return host.commit(move next, envelope(id, "ok", ""), id)
+                }
+            }
+            if !host.journal.memories || !host.journal.dreams || host.settings.model.is_empty() {
+                if !manual { return envelope(id, "ok", "") }
+                return problem(id, "no_dreams", "請先啟用記憶整理並選擇模型")
+            }
+            if !manual && (now < host.retry_after ||
+                now.saturating_sub(host.activity_ms) < std.num.min(host.journal.idle_minutes, 1440) * 60000 ||
+                now.saturating_sub(host.journal.last_dream) < 72000000) {
+                return envelope(id, "ok", "")
+            }
+            let heard = std.num.min(host.journal.notes.heard_until(), now)
+            let start = if heard == 0 { now.saturating_sub(86400000) } else { heard }
+            let messages = host.journal.history.said_since(start, now)
+            if messages.is_empty() && !manual { return envelope(id, "ok", "") }
+            let next = host.journal.clone()
+            match next.notes.dream(messages, host.settings, now) {
+                .Err(why) => {
+                    host.retry_after = now.saturating_add(3600000)
+                    problem(id, "dream_failed", why)
+                }
+                .Ok(report) => {
+                    if next.notes.heard_until() == now { next.last_dream = now }
+                    let payload = "{\"report\":$report}"
+                    host.commit(move next, envelope(id, "dreamt", payload), id)
+                }
+            }
+        }
         "activity.watch" => {
             let actions = req.data.get("actions") ?? return invalid(id)
             if !actions.is_array() { return invalid(id) }

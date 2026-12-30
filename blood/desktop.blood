@@ -129,6 +129,11 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
             client.outbox.push(r#"{"v":1,"request_id":"status","type":"status.get"}"#)
             status_at = now
         }
+        if !client.remote && client.online && !client.view.busy && client.view.draft.is_empty() &&
+            now.saturating_sub(status_at) >= 60000000000 {
+            client.outbox.push(r#"{"v":1,"request_id":"maintenance","type":"dream.tick"}"#)
+            status_at = now
+        }
         if pump(mut client, send, inbox) { scene.invalidate() }
         let frame = scene.step_host_with(client, mut sh, draw)
         if !(frame is .Idle) || sh.has_pending_submit() {

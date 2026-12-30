@@ -77,6 +77,27 @@ pub fn History.diagnostic(h: History, id: str) -> Option<view Stats> {
 
 pub fn History.new() -> History { History {} }
 
+@derive(std.Json)
+priv struct Heard { at: u64, text: str }
+
+// Only deliberate user messages are evidence for consolidation. In
+// particular no duplicated retries, game captions, files, or trace text.
+pub fn History.said_since(books: History, since: u64, until: u64) -> Vec<str> {
+    let rows: Vec<Heard> = []
+    for room in books.rooms {
+        if room.conversation.id.starts_with("remarks-") { continue }
+        for t in room.turns {
+            if t.attempt != 1 || t.created_at <= since || t.created_at > until { continue }
+            if t.user_text.is_empty() || t.user_text.starts_with("@") || t.user_text.contains("\n@") { continue }
+            rows.push(Heard { at: t.created_at, text: t.user_text.clone() })
+        }
+    }
+    rows.sort_by_key { r => r.at }
+    let lines: Vec<str> = []
+    for row in rows { lines.push(row.text.clone()) }
+    lines
+}
+
 pub fn History.create(mut books: History, now: u64) -> Conversation {
     books.serial += 1
     let item = Conversation {

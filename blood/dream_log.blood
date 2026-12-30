@@ -1,0 +1,120 @@
+namespace loki.notes
+
+// Store the exact rows a merge replaced, including IDs and creation times.
+// Older changes become visible again when their successor is undone.
+@derive(std.Json)
+priv struct DreamChange {
+    priv id: str
+    priv kind: str
+    priv at: u64
+    priv memory: Entry
+    priv others: Vec<Entry> = []
+    priv because: str = ""
+}
+
+@derive(Copy, std.Json)
+priv struct DreamReport {
+    priv added: u64 = 0
+    priv merged: u64 = 0
+    priv conflicts: u64 = 0
+}
+
+pub fn Library.heard_until(lib: Library) -> u64 { lib.heard }
+
+priv fn Library.visible(lib: Library, change: DreamChange) -> bool {
+    if !lib.memories.any({ row => row.id == change.memory.id }) { return false }
+    change.kind != "conflict" || (change.others.len() == 1 &&
+        lib.memories.any({ row => row.id == change.others[0].id }))
+}
+
+/// The engine supplies the actual host capability, independent of prior dreams.
+pub fn Library.memory_list(lib: Library, value: str, can_dream: bool) -> Option<str> {
+    let _ = std.json.decode<Option<Empty>>(value) ?? return .None
+    let shown: Vec<DreamChange> = []
+    for conflicts in [true, false] {
+        let i = lib.changes.len()
+        while i > 0 && shown.len() < 300 {
+            i -= 1
+            let change = lib.changes[i]
+            if (change.kind == "conflict") == conflicts && lib.visible(change) {
+                shown.push(change.clone())
+            }
+        }
+    }
+    let items = std.json.encode(lib.memories)
+    let changes = std.json.encode(shown)
+    .Some("{\"items\":$items,\"exchanges\":0,\"source\":\"lexical\",\"changes\":$changes,\"can_dream\":$can_dream}")
+}
+
+// The journal is append-only except for undo/deletion. Walking backwards
+// reaches every hidden predecessor, even after several rounds of merges.
+priv fn Library.ancestors(lib: Library, ids: Vec<str>) -> Set<str> {
+    let found: Set<str> = Set.new()
+    for id in ids { let _ = found.insert(id.clone()) }
+    let i = lib.changes.len()
+    while i > 0 {
+        i -= 1
+        let change = lib.changes[i]
+        if change.kind == "merged" && found.contains(change.memory.id) {
+            for row in change.others { let _ = found.insert(row.id.clone()) }
+        }
+    }
+    found
+}
+
+priv fn separated(lib: Library, ids: Vec<str>) -> bool {
+    let found = lib.ancestors(ids)
+    for group in lib.apart {
+        let seen = false
+        for id in group {
+            if found.contains(id) {
+                if seen { return true }
+                seen = true
+            }
+        }
+    }
+    for change in lib.changes {
+        if change.kind == "conflict" && found.contains(change.memory.id) &&
+            change.others.any({ row => found.contains(row.id) }) { return true }
+    }
+    false
+}
+
+// Forgetting or moving a merged fact must also discard its hidden originals.
+// Undo calls this only after detaching the merge record.
+priv fn forget_fact(mut lib: Library, id: str) {
+    if !lib.memories.any({ row => row.id == id }) { return }
+    let gone = lib.ancestors([id.clone()])
+    lib.memories.retain { row => row.id != id }
+    lib.changes.retain { change =>
+        !gone.contains(change.memory.id) && !change.others.any({ row => gone.contains(row.id) })
+    }
+    for group in mut lib.apart {
+        group.retain { item => !gone.contains(item) }
+    }
+    lib.apart.retain { group => group.len() > 1 }
+}
+
+/// Only a still-visible change may be undone. Dismissed conflicts and the
+/// restored originals of a merge must never be proposed together again.
+pub fn Library.undo(mut lib: Library, change_id: str) -> Result<str, str> {
+    if !valid_id(change_id) { return .Err("整理記錄編號無效") }
+    let .Some(i) = lib.changes.find_index { item => item.id == change_id } else {
+        return .Err("找不到這筆整理記錄")
+    }
+    if !lib.visible(lib.changes[i]) { return .Err("請先復原後來的合併") }
+    let change = lib.changes.remove(i) ?? return .Err("找不到這筆整理記錄")
+    let apart: Vec<str> = []
+    if change.kind == "conflict" {
+        apart.push(change.memory.id.clone())
+    } else {
+        forget_fact(mut lib, change.memory.id)
+    }
+    for original in change.others {
+        apart.push(original.id.clone())
+        if change.kind == "merged" { lib.memories.push(original.clone()) }
+    }
+    if change.kind == "merged" { lib.memories.sort_by { a, b => chronological(b, a) } }
+    if apart.len() > 1 { lib.apart.push(apart) }
+    .Ok("{}")
+}

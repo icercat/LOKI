@@ -15,6 +15,12 @@ pub struct Library {
     priv memories: Vec<Entry> = []
     priv knowledge: Vec<Entry> = []
     priv serial: u64 = 0
+    // Absent in early v1 snapshots. Only personal memories have a dream log.
+    priv changes: Vec<DreamChange> = []
+    priv apart: Vec<Vec<str>> = []
+    priv heard: u64 = 0
+    priv read_count: u64 = 0
+    priv read_hash: u64 = 0
 }
 
 pub fn Library.new() -> Library {
@@ -121,21 +127,17 @@ priv fn Library.transfer(mut lib: Library, id: str) -> Option<str> {
         })
         lib.knowledge.sort_by(chronological)
     }
-    lib.memories.retain { row => row.id != id }
+    forget_fact(mut lib, id)
     .Some(r#"{"moved":true}"#)
 }
 
 priv fn Library.dispatch(mut lib: Library, action: str, value: str, now_ms: u64) -> Option<str> fails { std.json.Bad } {
     match action {
-        "memory.list" => {
-            let _ = std.json.decode<Option<Empty>>(value)?
-            let items = std.json.encode(lib.memories)
-            .Some("{\"items\":$items,\"exchanges\":0,\"source\":\"lexical\",\"changes\":[],\"can_dream\":false}")
-        }
+        "memory.list" => lib.memory_list(value, false)
         "memory.remove" => {
             let request = std.json.decode<Removal>(value)?
             if !valid_id(request.id) { return .None }
-            lib.memories.retain { row => row.id != request.id }
+            forget_fact(mut lib, request.id)
             .Some("{}")
         }
         "memory_import" => import_rows(mut lib.memories, mut lib.serial, "", value, now_ms)?
@@ -371,6 +373,14 @@ priv fn quotes(rows: Vec<Entry>, hits: Vec<Hit>, tag: str) -> str {
 }
 
 /// Chat only. The caller supplies its own instructions outside these data blocks.
+pub fn Library.recall_knowledge(lib: Library, query: str) -> str {
+    let text = trimmed(query)
+    if text.is_empty() { return "" }
+    let n = std.num.min(text.len(), 1500)
+    let subject = text[0..text.floor_char_boundary(n)].clone()
+    quotes(lib.knowledge, ranked(lib.knowledge, subject), "knowledge")
+}
+
 pub fn Library.recall(lib: Library, query: str) -> str {
     let text = trimmed(query)
     if text.is_empty() { return "" }
