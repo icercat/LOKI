@@ -123,6 +123,31 @@ it("allows an ordinary client to open local diagnostics without server administr
   }
 });
 
+it("saves custom model limits on the authorized remote host only and requests a restart", async () => {
+  const limits = { context_tokens: 32768, max_output_tokens: 2048 };
+  const model = { kind: "openai_compatible", model: "test", base_url: "http://127.0.0.1:11434/v1",
+    key_url: null, limits, token_defaults: { openai_compatible: limits } };
+  const next = { ...limits, max_output_tokens: 4096 };
+  request.mockImplementation(async ({ data }) => {
+    const value = data.action === "models" ? ["test"] : data.action === "capabilities" ? {}
+      : { model: data.action === "save" ? { ...model, limits: next } : model };
+    return { type: "settings.form", data: { value } };
+  });
+  render(<Settings />);
+  const output = await screen.findByLabelText<HTMLInputElement>(/輸出上限/);
+  fireEvent.change(output, { target: { value: "4096" } });
+  const submit = screen.getByRole<HTMLButtonElement>("button", { name: "套用" });
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  fireEvent.click(submit);
+  await screen.findByText("重新啟動套用");
+  expect(request).toHaveBeenCalledWith({ type: "settings.form", data: {
+    action: "save", value: { section: "model", previous: model, change: {
+      kind: model.kind, base_url: model.base_url, model: model.model, api_key: null, limits: next,
+    } },
+  } }, expect.anything());
+  expect(output.value).toBe("4096");
+});
+
 it("shows the same host forms to an authorized remote desktop", async () => {
   const forms = {
     model: { kind: "scripted", model: "", base_url: "", key_url: null },

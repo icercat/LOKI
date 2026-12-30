@@ -39,12 +39,20 @@ export interface Settings {
 /** What a service for chat models speaks. */
 export type Dialect = "openai_compatible" | "anthropic_compatible";
 
+export interface TokenLimits {
+  context_tokens: number;
+  max_output_tokens: number;
+}
+
 export interface ModelSettings {
   kind: "scripted" | "codex" | Dialect;
   base_url: string;
   model: string;
   /** The only address the stored key is for. */
   key_url: string | null;
+  /** Hosts before 0.3.23 omit both fields. */
+  limits?: TokenLimits | null;
+  token_defaults?: Partial<Record<Dialect | "codex", TokenLimits>>;
 }
 
 export interface DreamSettings {
@@ -182,6 +190,7 @@ export interface ModelChange {
   model: string;
   /** `null` uses the stored key, if it was entered for this address. */
   api_key: string | null;
+  limits?: TokenLimits;
 }
 
 const WEB_KEY = "loki.web-endpoint";

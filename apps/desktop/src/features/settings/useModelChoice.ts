@@ -1,6 +1,6 @@
 import { useHostForms } from "./HostForms";
 import { useState } from "react";
-import { type Dialect, type ModelSettings, type Session } from "../../lib/platform";
+import { type Dialect, type ModelSettings, type Session, type TokenLimits } from "../../lib/platform";
 import { useApply } from "./useApply";
 import { type CodexLink, useCodex } from "./useCodex";
 import { type Lookup, OLLAMA_URL, useModels } from "./useModels";
@@ -13,6 +13,8 @@ export const sourceOf = ({ kind, base_url }: ModelSettings): Source => {
 };
 
 export interface ModelChoice {
+  kind: ModelSettings["kind"];
+  baseUrl: string;
   source: Source;
   choose(next: Source): void;
   /** What the other service speaks. */
@@ -36,7 +38,7 @@ export interface ModelChoice {
   isSaved: boolean;
   isApplying: boolean;
   problem: string | null;
-  apply(): Promise<boolean>;
+  apply(limits?: TokenLimits): Promise<boolean>;
 }
 
 export const offeredBy = (source: Source, codex: CodexLink, lookup: Lookup): readonly string[] => {
@@ -70,6 +72,8 @@ export function useModelChoice(
   const name = source === "scripted" ? "" : model.trim();
 
   return {
+    kind,
+    baseUrl,
     source,
     choose: (next) => {
       setSource(next);
@@ -108,8 +112,8 @@ export function useModelChoice(
       (source === "scripted" || (name === saved.model && baseUrl === saved.base_url)),
     isApplying,
     problem,
-    apply: async () => {
-      const change = { kind, base_url: baseUrl, model: name, api_key: apiKey };
+    apply: async (limits) => {
+      const change = { kind, base_url: baseUrl, model: name, api_key: apiKey, ...(limits && { limits }) };
       const isDone = await apply(() => applyModel(change));
       if (isDone) setApiKey(null);
       return isDone;

@@ -1,6 +1,7 @@
 import type { ModelSettings, Session } from "../../lib/platform";
 import { Segments } from "../../ui/Segments";
 import { ModelFields } from "./ModelFields";
+import { TokenFields, useTokenLimits } from "./TokenFields";
 import { type Source, useModelChoice } from "./useModelChoice";
 
 const SOURCES: readonly { value: Source; label: string }[] = [
@@ -18,6 +19,8 @@ interface Props {
 export function ModelSection({ saved, onApplied }: Props) {
   const choice = useModelChoice(saved, onApplied);
   const { source, isReady, isApplying, problem, lookup } = choice;
+  const budget = useTokenLimits(saved, choice);
+  const disabled = !isReady || isApplying || lookup.state === "looking" || !!budget?.problem;
 
   return (
     <section className="settings-section" aria-labelledby="model-heading">
@@ -35,15 +38,16 @@ export function ModelSection({ saved, onApplied }: Props) {
         className="settings-form"
         onSubmit={(event) => {
           event.preventDefault();
-          void choice.apply();
+          if (!disabled) void choice.apply(budget?.change);
         }}
       >
         <ModelFields choice={choice} />
+        {source !== "scripted" && <TokenFields budget={budget} choice={choice} />}
         <div className="settings-actions">
           <button
             type="submit"
             className="button button-key"
-            disabled={!isReady || isApplying || lookup.state === "looking"}
+            disabled={disabled}
           >
             {isApplying ? "套用中…" : "套用"}
           </button>

@@ -1,0 +1,43 @@
+.token-budget {
+  border: 0;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+  padding: 14px 0 0;
+  display: grid;
+  gap: 10px;
+}
+
+.token-budget legend {
+  padding-right: 10px;
+}
+
+.token-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 12px;
+}
+
+.token-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.token-budget strong {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.token-split {
+  display: flex;
+  height: 5px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--mark);
+}
+
+.token-split span {
+  background: var(--accent);
+}
