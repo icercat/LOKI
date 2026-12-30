@@ -4,11 +4,11 @@ Loki 是會在桌面上走動的 AI 夥伴。點兩下角色就能聊天，開�
 
 [開發路線圖](LOKI_ROADMAP.md)整理了最初的雙機設計、v0.3.21 已發布功能，以及 3.0 角色互動與 4.0 雙語對話、選幀研究的驗收進度。
 
-**[下載 Windows x64 桌面版](https://github.com/icercat/LOKI/releases/download/v0.3.22/Loki_0.3.22_x64-setup.exe)** · [v0.3.22 更新說明與 SHA-256](https://github.com/icercat/LOKI/releases/tag/v0.3.22) · [更新設定](docs/updates.md) · [最新版本](https://github.com/icercat/LOKI/releases/latest)
+**[下載 Windows x64 桌面版](https://github.com/icercat/LOKI/releases/download/v0.3.23/Loki_0.3.23_x64-setup.exe)** · [v0.3.23 更新說明與 SHA-256](https://github.com/icercat/LOKI/releases/tag/v0.3.23) · [更新設定](docs/updates.md) · [最新版本](https://github.com/icercat/LOKI/releases/latest)
 
 ![Loki 狐狸和經典角色並排示範走路、操作筆電、聆聽及六種表情](docs/assets/loki-actions.gif)
 
-[第一次使用](#第一次使用) · [從舊版更新](#從舊版更新) · [除錯主控台](#除錯主控台) · [顯存壓力測試](#vram-壓力測試) · [知識庫](#獨立知識庫) · [中日文朗讀](#語音) · [遊戲吐槽](#看螢幕) · [直播與 OBS](#obs-漫步角色) · [工具與記憶](#工具與記憶) · [配對主機](#連線) · [常見問題](#常見問題) · [從原始碼建置](#從原始碼建置)
+[第一次使用](#第一次使用) · [從舊版更新](#從舊版更新) · [上下文與輸出](#上下文與輸出) · [除錯主控台](#除錯主控台) · [顯存壓力測試](#vram-壓力測試) · [知識庫](#獨立知識庫) · [中日文朗讀](#語音) · [遊戲吐槽](#看螢幕) · [直播與 OBS](#obs-漫步角色) · [工具與記憶](#工具與記憶) · [配對主機](#連線) · [常見問題](#常見問題) · [從原始碼建置](#從原始碼建置)
 
 ## 安裝與更新
 
@@ -22,7 +22,7 @@ Loki 是會在桌面上走動的 AI 夥伴。點兩下角色就能聊天，開�
 
 ### 第一次使用
 
-1. 執行 `Loki_0.3.22_x64-setup.exe`。想在登入 Windows 時看見角色，可以在安裝完成頁勾選「登入 Windows 時啟動 Loki」和「登入時只顯示桌面角色」。
+1. 執行 `Loki_0.3.23_x64-setup.exe`。想在登入 Windows 時看見角色，可以在安裝完成頁勾選「登入 Windows 時啟動 Loki」和「登入時只顯示桌面角色」。
 2. 跟著引導選聊天模型。想先看看介面，可以選「模擬」試用預設回答。要自由對話，請在「設定 → 模型」選擇下表中的服務，設定好後按「套用」。
 3. 到「設定 → 主題」挑選角色。按 `Ctrl+Alt+L` 或點兩下角色，問問 Loki「現在幾點？」如果模型呼叫時間工具，就會看到角色拿出筆電打字。
 4. 想聽 Loki 說話，再到「設定 → 語音」[安裝朗讀或選擇系統語音](#語音)。只用文字聊天可以跳過。
@@ -48,6 +48,18 @@ Loki 是會在桌面上走動的 AI 夥伴。點兩下角色就能聊天，開�
 - **OBS** 已載入舊腳本時，開啟更新後的 Loki，再到 OBS「工具 → 腳本」選取 `loki.lua`，按「重新載入腳本」。原本的來源和場景可以保留。
 
 ## 功能設定
+
+### 上下文與輸出
+
+從「設定 → 模型 → 上下文與輸出」調整聊天模型的 token 額度。單機可直接套用。使用雙機時，請把桌面版主機與 Client 都更新至 0.3.23 以上，再從管理 Client 儲存並按「重新啟動套用」。這會影響該主機的所有裝置。
+
+- **上下文長度**決定 Loki 整理輸入時採用的總額度。扣掉輸出和工具說明後，才是「過程」顯示的輸入預算。系統提示、相關記憶和對話歷史都會占用空間。
+- **輸出上限**是一次模型請求的生成額度，可能同時包含思考和正文。Ollama 與其他 OpenAI 相容服務預設為 2,048，Anthropic 相容服務預設為 8,192。ChatGPT 固定預留 8,192，實際輸出由服務控制。
+- **Ollama 已載入的上下文長度**來自主機的 [Ollama 執行中模型清單](https://docs.ollama.com/api/ps)。模型未載入或服務沒提供讀數時，Loki 不會猜測。調高 Loki 的額度不會變更 Ollama 的容量。需要時再到主機修改 [Ollama 上下文設定](https://docs.ollama.com/context-length)，並留意顯存用量。
+
+「過程」顯示 `finish: length` 時，先檢查輸入估計和請求輸出上限。若輸入還有空間、只有思考而沒有正文，可試著把輸出上限從 2,048 調到 4,096，再重試。若輸入已過長，請分段提問或減少附件。已經出現部分正文時，可請模型繼續回答。多次工具呼叫的累計用量可能高於單次上限。
+
+舊版管理 Client 可在「進階設定 → 聊天模型」編輯 `[model]`。保留現有連線欄位，修改或新增 `context_tokens` 和 `max_output_tokens` 後，儲存並重啟主機。ChatGPT 只支援前者。「對話上下文」區段設定的是歷史整理方式與估算器。
 
 ### 除錯主控台
 
@@ -230,12 +242,15 @@ $loki = "$env:LOCALAPPDATA\Loki\loki-desktop.exe"
 & $loki --version | Out-Host
 & $loki status --versions | Out-Host
 & $loki status --reply-check "對話標題開頭" | Out-Host
+& $loki status --context-check "對話標題開頭" | Out-Host
 & $loki status | Out-Host
 & $loki memory list | Out-Host
 & $loki memory import ".\個人偏好.md" --dry-run | Out-Host
 ```
 
 `--reply-check` 會從主機讀取標題開頭吻合的前兩段對話，各檢查最後三次回答。輸出只含嘗試次數、完成狀態、回覆總字數（含格式）、輸出 token 數與標準 `ui` 區塊內的選項數，不印出原文。請使用不敏感的標題開頭，避免把私人內容留在指令歷史中。
+
+`--context-check` 會讀取第一段吻合對話最後三次回答的追蹤資料，列出當次輸入估計、輸入預算、請求輸出上限、思考字元數和實際回報用量等統計。`current_context_tokens` 是主機目前設定，可能與當時不同。沒有用量紀錄的欄位會顯示 `null`。
 
 `--dry-run` 只在本機解析並預覽。確認要匯入全部內容後，移除 `--dry-run` 再執行。回傳的 JSON 會列出 `added` 和 `skipped`，失敗時結束碼為 1。
 
