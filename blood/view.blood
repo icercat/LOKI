@@ -22,7 +22,7 @@ pub struct State {
     pub models: Vec<str> = []
     pub busy: bool = false
     pub warning: str = ""
-    /// ID of the fact awaiting removal on the current page.
+    /// ID of the conversation or fact awaiting removal on this page.
     pub confirm: str = ""
     /// Optional suggested replies. Picking one fills the draft for review.
     pub choices: Vec<str> = []
@@ -164,7 +164,15 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, p: Palette, width: f32, compact: 
     }) { mut v =>
         v.text("name", "Loki", brand)
         v.button_box("new", "＋ 新對話", .Fill, .Fixed(40.0), create, .NewChat)
-        v.text("caption", "對話紀錄", caption)
+        v.row("caption", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            v.text("history-label", "對話紀錄", caption)
+            if !s.active.is_empty() && s.page == "chat" && !s.busy {
+                v.space()
+                let drop = control(mut v, p.canvas, p.muted)
+                v.button_box("delete", "刪除", .Hug, .Fixed(32.0), drop, .Remove { id: s.active.clone() })
+                v.describe_label("刪除目前對話")
+            }
+        }
         history(s, mut v, p, cells)
         v.rect("divider", ui.Box { h: .Fixed(1.0), style: divider })
         v.col("connection", ui.Box { gap: 5.0 }) { mut v =>
@@ -332,13 +340,18 @@ priv fn composer(s: State, mut v: ui.View<Msg>, p: Palette) {
 }
 
 priv fn confirmation(s: State, mut v: ui.View<Msg>, p: Palette) {
-    if s.confirm.is_empty() || s.page == "chat" { return }
-    let title = if s.page == "memory" { "確定要移除這則記憶嗎？" } else { "確定要移除這筆知識嗎？" }
+    if s.confirm.is_empty() { return }
+    let title = match s.page {
+        "memory" => "確定要移除這則記憶嗎？"
+        "knowledge" => "確定要移除這筆知識嗎？"
+        _ => "確定刪除這段對話嗎？主機上的紀錄也會移除，無法復原。"
+    }
     ui.kit.dialog(mut v, "confirm", true, title, .Dark, .Cancel) { mut v =>
         let text = type_style(mut v, 15.0, ui.FACE_REGULAR, p.ink)
         let cancel = control(mut v, p.hover, p.ink)
         let remove = control(mut v, ui.Color.from_rgb(0xb3262d, 1.0), p.ink)
-        let found = false
+        let found = s.page == "chat" && s.confirm == s.active
+        if found { v.text_box("title", heading(s), .Fill, .Hug, text) }
         for fact in s.facts {
             if fact.id == s.confirm {
                 found = true
@@ -373,6 +386,9 @@ pub fn draw(state: State, mut v: ui.View<Msg>) {
     v.stack("loki", ui.Box { h: .Fill, style: canvas }) { mut v =>
         if state.confirm.is_empty() {
             v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .NewChat)
+            if state.page == "chat" && !state.active.is_empty() && !state.busy {
+                v.key(.Char { ch: 'd' }, ui.Mods { cmd: true }, .Remove { id: state.active.clone() })
+            }
         }
         let layout = ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(8.0) }
         let group = if compact { v.open_col("layout", layout) } else { v.open_row("layout", layout) }

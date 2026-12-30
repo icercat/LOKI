@@ -54,6 +54,20 @@ test "cross-page drafts, stale knowledge responses and explicit confirmation" {
     assert c.view.draft == "未送出"
 }
 
+test "deletion requires confirmation for the same open chat" {
+    let c = paired()
+    c.view.active = "current"
+    c.event(.Remove { id: "other" })
+    c.event(.Confirm)
+    assert c.outbox.is_empty()
+    c.event(.Remove { id: "current" })
+    assert c.outbox.is_empty()
+    c.event(.Confirm)
+    assert c.outbox.len() == 1 && c.outbox[0].contains("conversation.delete")
+    c.receive(r#"{"v":1,"type":"ok","request_id":"delete"}"#)
+    assert !c.view.busy && c.view.active.is_empty()
+}
+
 test "receiving choices does not send a new request" {
     let c = paired()
     c.event(.Open { id: "x" })

@@ -145,6 +145,11 @@ pub fn Client.event(mut c: Client, move msg: loki.view.Msg) {
                 queue(mut c, "remove", "memory.remove", "{\"id\":$id}")
             } else if c.view.page == "knowledge" {
                 form(mut c, "remove", "knowledge_remove", id)
+            } else if c.view.confirm == c.view.active {
+                queue(mut c, "delete", "conversation.delete", "{\"id\":$id}")
+            } else {
+                c.view.confirm = ""
+                return
             }
             c.view.confirm = ""
             c.view.busy = true
@@ -319,6 +324,13 @@ priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, 
             if c.view.model.is_empty() { select_next(mut c) }
         }
         "settings.form" if tag == "select" && !c.remote => c.view.model = loki.engine.field(msg.data, "value")
+        "ok" if tag == "delete" => {
+            c.view.active = ""
+            c.view.lines.clear()
+            c.view.choices.clear()
+            c.view.busy = false
+            listing(mut c)
+        }
         "settings.form" | "ok" if tag == "add" || tag == "remove" => {
             c.submitted = ""
             c.view.busy = false
