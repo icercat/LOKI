@@ -1,0 +1,161 @@
+namespace loki.wake
+
+test "every built-in spelling requires a greeting, and weak prefixes only permit known errors" {
+    for name in names() {
+        assert !is_wake(name)
+        assert is_wake("喂！$name")
+    }
+    for phrase in mishearings() {
+        assert is_wake(phrase)
+        assert !is_wake("${phrase}打開檔案")
+        assert !is_wake("我剛剛說$phrase")
+    }
+    for phrase in [
+        "喂，洛基！", "嘿 Loki", "Hey, Loki!", "喂!Loki!", "嘿！洛奇～", "嘿，洛奇。",
+        "喂！Ｌｏｋｉ！", "　ＨＥＹ， ＬＯＫＩ。　", "餵！ 洛奇！", "嗨洛奇", "黑，洛奇！",
+        "哈囉，洛棋", "哈啰洛琪", "哈喽罗奇", "Hi Lo Ki", "HEY, low key!", "嘿洛Key", "嗨 洛 KEY",
+        "快樂Key", "快樂 Key", "快乐Ｋｅｙ", "Hello Key", "HelloKey", "Hello Loki!", "Hey, low-key.",
+        "“嘿”Loki。", "「嘿」Loki", "hey loki..."
+    ] {
+        assert is_wake(phrase)
+        assert wake_match(phrase, [], true) == .None
+    }
+    for phrase in ["快樂琪", "快乐鸡", "喂 Locky", "哈囉 key", "Hey lowki", "Wait, Loki", "Well Loki"] {
+        assert wake_match(phrase, [], false) == .Maybe
+        assert wake_match(phrase, [], true) == .None
+    }
+}
+
+test "concatenated calls must cover every character, including the end of a long clip" {
+    for text in ["快樂Key，快樂Key快樂Key快樂Key快樂Key快樂Key快樂KeyHello KeyHello Key快樂Key",
+        "Hey Loki. Hey Loki.", "快樂 keyHELLO key", "嘿洛奇！喂洛基", "喂小奇嘿小奇", "快樂琪 快樂琪"] {
+        assert wake_match(text, ["小奇"], true) == .Sure
+        assert wake_match("請$text", ["小奇"], false) == .None
+        assert wake_match("${text}開燈", ["小奇"], false) == .None
+    }
+    for phrase in [
+        "", "Loki", "你剛剛說喂洛基嗎", "hey look", "嘿", "Hey Loki, stop", "黑落基山脈", "魏洛基你好",
+        "你說嘿！洛奇～", "「喂!Loki!」", "喂！洛奇！打開音樂", "嘿洛奇幫我開燈", "喂！洛奇～你在嗎",
+        "嘿！洛。奇", "喂!Lo!ki!", "喂！洛 奇", "黑洛克", "魏洛磯", "黑 Low Key", "Hey, low key great",
+        "喂<em>洛奇</em>", "喂**洛奇**", "嘿[洛奇]", "喂LoKi", "嘿！Ｌｏｋｉ！ stop", "快樂", "Hello Kitty",
+        "Hey Lucky!", "Hey Lucky Hey Lucky", "快樂Key，打開檔案，Hello Key", "Hello Keyboard", "Hello", "Key",
+        "你好快樂Key", "快樂Key\nHello Key", std.text.repeat("快樂Key", 100), "喂${std.text.repeat(" ", 500)}洛奇"
+    ] { assert wake_match(phrase, [], false) == .None }
+}
+
+test "invisible separators and hidden marks are rejected before normalization" {
+    for mark in ["\u{0}", "\n", "\r", "\t", "\u{a0}", "\u{200b}", "\u{200c}", "\u{200d}",
+        "\u{2028}", "\u{202e}", "\u{2060}", "\u{feff}", "\u{fe0f}"] {
+        assert !is_wake("${mark}喂洛奇") && !is_wake("喂！${mark}洛奇")
+        assert !is_wake("嘿洛${mark}奇") && !is_wake("嘿洛奇$mark")
+    }
+}
+
+test "names validate atomically, preserve first spelling and cannot grant command prefixes" {
+    let assert .Ok(custom) = parse_aliases("　小奇 ， Nova\r\n小奇, nova,\n 阿奇 ")
+    assert custom == ["小奇", "Nova", "阿奇"]
+    for text in ["嘿！小奇～", "喂小奇", "Hi, NOVA!", "餵 nova"] {
+        assert wake_match(text, custom, false) == .Sure && !is_wake(text)
+    }
+    for text in ["小奇", "Nova", "黑小奇", "拍小奇", "魏 Nova", "喂小奇開燈", "hey Nova, stop", "嘿喂小奇"] {
+        assert wake_match(text, custom, false) == .None
+    }
+    let assert .Ok(empty) = parse_aliases("  ,，\n")
+    assert empty.is_empty()
+    assert parse_aliases("一二三四五六七八,abcdefghijklmnop").is_ok()
+    assert parse_aliases("小甲,小乙,小丙,小丁,小戊,小己,小庚,小辛,小壬,小癸,小子,小丑,小寅").is_err()
+    for bad in ["奇", "A", "一二三四五六七八九", "abcdefghijklmnopq", "洛Key", "小 奇", "Az2", "小奇！",
+        ".*", "(小奇|Nova)", "喂小奇", "嘿洛奇", "黑洛奇", "HeyNova", "hi nova", "幫我開燈", "小奇關機",
+        "打开音乐", "停止", "STOP", "shutdown", "<b>Nova</b>", "小\u{200d}奇", "Nova\t", "\u{feff}小奇", "小奇\rNova"] {
+        assert parse_aliases("阿奇,$bad").is_err()
+        assert wake_match("喂阿奇", ["阿奇", bad.clone()], false) == .None
+    }
+    assert wake_match("嘿打開音樂", ["打開音樂"], false) == .None
+    assert wake_match("hey stop", ["stop"], false) == .None
+}
+
+test "RMS gate holds three pre-roll blocks, needs two voiced and waits for five quiet" {
+    let g = VoiceGate.new()
+    let quiet = Vec.filled<f32>(1600, 0.0)
+    let voice = Vec.filled<f32>(1600, 0.2)
+    for _ in 0..200 { assert g.take(quiet, 0.03).is_none() }
+    for _ in 0..2 { assert g.take(voice, 0.03).is_none() }
+    for _ in 0..4 { assert g.take(quiet, 0.03).is_none() }
+    let assert .Some(clip) = g.take(quiet, 0.03)
+    assert clip.samples.len() == 16000 && !clip.require_repeat
+    assert clip.samples[4799] == 0.0 && clip.samples[4800] == 0.2 && clip.samples[8000] == 0.0
+    assert g.take(voice, 0.03).is_none()
+    for _ in 0..6 { assert g.take(quiet, 0.03).is_none() }
+    assert g.take([std.f32.NAN], DEFAULT_THRESHOLD).is_none()
+    assert g.take([], DEFAULT_THRESHOLD).is_none()
+    assert g.take(voice, 0.0).is_none()
+    assert g.take(voice, 0.121).is_none()
+    assert g.take(Vec.filled<f32>(2049, 0.5), 0.02).is_none()
+    let assert .Some(samples) = pcm16_le([0, 128, 0, 0, 0, 64])
+    assert samples == [-1.0f32, 0.0, 0.5]
+    assert pcm16_le([1]).is_none()
+}
+
+priv fn call(mut s: Session, at: u64) -> Option<Clip> {
+    for i in 0..7 {
+        let level: f32 = if i < 2 { 0.08 } else { 0.0 }
+        if s.take([level], DEFAULT_THRESHOLD, at + i * 100) is .Some(clip) { return .Some(move clip) }
+    }
+    .None
+}
+
+test "long speech gets just one repeat-only check and never promotes its tail" {
+    let s = Session.new()
+    for i in 0..45 { assert s.take([1.0], 0.03, i * 100).is_none() }
+    let assert .Some(clip) = s.take([1.0], 0.03, 4500)
+    assert clip.require_repeat && clip.samples.len() == 46
+    assert s.finish(clip.id, "Hey Loki", [], 4510) == .Ignored
+    for i in 0..7 { assert s.take([1.0], 0.03, 4600 + i * 100).is_none() }
+    for i in 0..5 { assert s.take([0.0], 0.03, 5300 + i * 100).is_none() }
+    let assert .Some(again) = call(mut s, 6000)
+    assert !again.require_repeat
+    assert s.finish(again.id, "Hello Key", [], 6600) == .Wake
+    assert call(mut s, 6800).is_none()
+    let assert .Some(last) = call(mut s, 9600)
+    assert s.finish(last.id, "嘿洛奇", [], 10200) == .Wake
+}
+
+test "uncertain calls need a second phrase inside four seconds and a missed call clears the retry" {
+    let s = Session.new()
+    let assert .Some(a) = call(mut s, 0)
+    assert s.finish(a.id, "快樂琪", [], 600) == .Repeat
+    assert s.status(601).contains("4 秒")
+    let assert .Some(b) = call(mut s, 4000)
+    assert s.finish(b.id, "快樂琪", [], 4600) == .Repeat
+    let assert .Some(c) = call(mut s, 4700)
+    assert s.finish(c.id, "Hello Kitty", [], 5300) == .Ignored
+    let assert .Some(d) = call(mut s, 5400)
+    assert s.finish(d.id, "wait loki", [], 6000) == .Repeat
+    let assert .Some(e) = call(mut s, 6100)
+    assert s.finish(e.id, "快樂琪", [], 6700) == .Wake
+    assert s.finish(e.id, "Hey Loki", [], 6701) == .Ignored
+}
+
+test "pause, local errors, quick mic and echo suppression invalidate pending results" {
+    let s = Session.new()
+    let assert .Some(before) = call(mut s, 0)
+    s.pause()
+    assert call(mut s, 700).is_none()
+    s.rearm()
+    let assert .Some(after) = call(mut s, 1400)
+    assert s.finish(before.id, "喂洛基", [], 2000) == .Ignored
+    s.failed(after.id, 2001)
+    assert call(mut s, 2100).is_none()
+    let assert .Some(next) = call(mut s, 3001)
+    s.quick_mic(true, 3700)
+    assert s.finish(next.id, "嘿 Loki", [], 3750) == .Ignored
+    assert call(mut s, 4200).is_none()
+    s.quick_mic(false, 5000)
+    assert call(mut s, 5100).is_none()
+    let assert .Some(check) = call(mut s, 5800)
+    s.suppress(6400)
+    assert s.finish(check.id, "Hello Key", [], 6500) == .Ignored
+    assert call(mut s, 6500).is_none()
+    let assert .Some(current) = call(mut s, 7200)
+    assert s.finish(current.id, "Hi Nova", ["Nova"], 7800) == .Wake
+}

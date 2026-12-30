@@ -1,0 +1,191 @@
+namespace loki.wake
+
+// Pure client-side logic. Mono PCM at 16 kHz, with monotonic milliseconds.
+// No host request, STT service, device, logging, or storage capability.
+pub const RATE: u64 = 16000
+pub const DEFAULT_THRESHOLD: f32 = 0.025
+pub const SHOUT_DB: f64 = -20.0
+
+/// Convert at most one WinMM block, without accepting WAV headers or filenames.
+pub fn pcm16_le(data: [u8]) -> Option<Vec<f32>> {
+    if data.is_empty() || data.len() % 2 != 0 || data.len() > 4096 { return .None }
+    let samples: Vec<f32> = Vec.with_capacity(data.len() / 2)
+    for i in 0..(data.len() / 2) {
+        samples.push(std.bytes.load_i16_le(data, i * 2).to_f32() / 32768.0)
+    }
+    .Some(move samples)
+}
+
+// Deliberately not serializable. Drop the transient samples as soon as the
+// on-device matcher has consumed them. Never route them to normal dictation.
+pub struct Clip {
+    pub id: u64 = 0
+    pub samples: Vec<f32>
+    pub require_repeat: bool
+}
+
+pub struct VoiceGate {
+    priv pieces: Vec<Vec<f32>> = []
+    priv quiet: u64 = 0
+    priv voiced: u64 = 0
+    priv discarding: bool = false
+}
+
+pub fn VoiceGate.new() -> VoiceGate { VoiceGate {} }
+pub fn VoiceGate.needs_repeat(g: VoiceGate) -> bool { g.discarding }
+pub fn VoiceGate.reset(mut g: VoiceGate) { g = VoiceGate {} }
+
+priv fn finish_clip(mut g: VoiceGate, repeat: bool) -> Option<Clip> {
+    let len: u64 = 0
+    for block in g.pieces { len += block.len() }
+    let samples: Vec<f32> = Vec.with_capacity(len)
+    for block in g.pieces {
+        for value in block { samples.push(value) }
+    }
+    g.reset()
+    g.discarding = repeat
+    .Some(Clip { samples: move samples, require_repeat: repeat })
+}
+
+/// One call per ~100 ms (normally 1600 samples, at most 2048). Keep three
+/// quiet pre-roll blocks and require at least two loud blocks, then five quiet.
+pub fn VoiceGate.take(mut g: VoiceGate, samples: [f32], threshold: f32) -> Option<Clip> {
+    if samples.len() == 0 || samples.len() > 2048 || !threshold.is_finite() ||
+        threshold < 0.005 || threshold > 0.12 {
+        if !g.discarding { g.reset() }
+        return .None
+    }
+    let sum = 0.0
+    for sample in samples {
+        if !sample.is_finite() {
+            if !g.discarding { g.reset() }
+            return .None
+        }
+        let x = sample.to_f64()
+        sum += x * x
+    }
+    let loud = (sum / samples.len().to_f64()).sqrt() >= threshold.to_f64()
+    if g.discarding {
+        g.quiet = if loud { 0 } else { g.quiet + 1 }
+        if g.quiet >= 5 { g.reset() }
+        return .None
+    }
+    g.pieces.push(samples.to_vec())
+    if !loud && g.voiced == 0 {
+        if g.pieces.len() > 3 { let _ = g.pieces.remove(0) ?? return .None }
+        return .None
+    }
+    if loud { g.voiced += 1 }
+    g.quiet = if loud { 0 } else { g.quiet + 1 }
+    // A long conversation gets one bounded check for repeated calls. Its
+    // trailing words may not become a fresh call until a full silence.
+    if g.pieces.len() > 45 { return finish_clip(mut g, true) }
+    if g.quiet < 5 { return .None }
+    if g.voiced >= 2 { return finish_clip(mut g, false) }
+    g.reset()
+    .None
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Outcome { Ignored, Repeat, Wake }
+
+@derive(Copy)
+priv struct Pending {
+    id: u64
+    captured: u64
+    repeat: bool
+}
+
+pub struct Session {
+    priv gate: VoiceGate = VoiceGate {}
+    priv serial: u64 = 0
+    priv pending: Option<Pending> = .None
+    priv paused: bool = false
+    priv until: u64 = 0
+    priv quick_until: u64 = 0
+    priv retry_until: u64 = 0
+}
+
+pub fn Session.new() -> Session { Session {} }
+
+priv fn interrupt(mut s: Session) {
+    s.pending = .None
+    s.gate.reset()
+    s.retry_until = 0
+}
+
+/// On privacy pause or input loss discard pre-roll and invalidate even a
+/// recognizer result that is already on its way back.
+pub fn Session.pause(mut s: Session) {
+    interrupt(mut s)
+    s.paused = true
+}
+
+/// Start a fresh listener after an explicit resume, device change or training.
+pub fn Session.rearm(mut s: Session) {
+    interrupt(mut s)
+    s.paused = false
+    s.until = 0
+    s.quick_until = 0
+}
+
+/// Call during speech synthesis or foreground dictation to drain speaker echo.
+pub fn Session.suppress(mut s: Session, now: u64) {
+    interrupt(mut s)
+    s.until = std.num.max(s.until, now.saturating_add(800))
+}
+
+pub fn Session.quick_mic(mut s: Session, busy: bool, now: u64) {
+    interrupt(mut s)
+    s.quick_until = now.saturating_add(if busy { 3000 } else { 800 })
+}
+
+pub fn Session.status(s: Session, now: u64) -> str {
+    if s.paused { return "語音喚醒已暫停" }
+    if now < s.quick_until || now < s.until { return "稍候再聆聽" }
+    if s.pending.is_some() { return "正在本機辨識喚醒詞" }
+    if now < s.retry_until { return "聽起來像在叫我，請在 4 秒內再喊一次 Hey Loki。" }
+    "正在本機聆聽「喂 Loki」"
+}
+
+pub fn Session.take(mut s: Session, samples: [f32], threshold: f32, now: u64) -> Option<Clip> {
+    if s.paused || s.pending.is_some() || now < s.until || now < s.quick_until { return .None }
+    let .Some(clip) = s.gate.take(samples, threshold) else { return .None }
+    if s.serial == std.u64.MAX { s.pause(); return .None }
+    s.serial += 1
+    clip.id = s.serial
+    s.pending = .Some(Pending { id: clip.id, captured: now, repeat: clip.require_repeat })
+    .Some(move clip)
+}
+
+priv fn resolve(mut s: Session, pending: Pending, result: Match, now: u64) -> Outcome {
+    s.pending = .None
+    if result == .None || now < pending.captured {
+        s.retry_until = 0
+        return .Ignored
+    }
+    if result == .Maybe && pending.captured >= s.retry_until {
+        s.retry_until = now.saturating_add(4000)
+        return .Repeat
+    }
+    s.retry_until = 0
+    s.until = now.saturating_add(3000)
+    .Wake
+}
+
+/// Only feed the transcript of this clip from the device-local recognizer.
+/// Wake signals a quick conversation, never a command or a message to send.
+pub fn Session.finish(mut s: Session, id: u64, transcript: str, aliases: [str], now: u64) -> Outcome {
+    let .Some(pending) = s.pending else { return .Ignored }
+    if pending.id != id { return .Ignored }
+    resolve(mut s, pending, wake_match(transcript, aliases, pending.repeat), now)
+}
+
+/// A transient local recognition failure drops the clip without a fallback.
+pub fn Session.failed(mut s: Session, id: u64, now: u64) {
+    if s.pending is .Some(p) && p.id == id {
+        s.pending = .None
+        s.retry_until = 0
+        s.until = now.saturating_add(1000)
+    }
+}

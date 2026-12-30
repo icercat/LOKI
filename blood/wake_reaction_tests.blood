@@ -1,0 +1,68 @@
+namespace loki.wake
+
+// Generated PCM only, never played or sent to a device.
+priv fn periodic_block(db: f64) -> Vec<f32> {
+    let samples: Vec<f32> = []
+    let scale = 2.0f64.sqrt() * 10.0f64.pow(db / 20.0)
+    for i in 0..320 {
+        let phase = 2.0 * std.f64.PI * 200.0 * i.to_f64() / 16000.0
+        samples.push((scale * phase.sin()).to_f32())
+    }
+    move samples
+}
+
+priv fn reactions(parts: [(u64, f64)]) -> Vec<u64> {
+    let g = ReactionGate.new()
+    let index: u64 = 0
+    let hits: Vec<u64> = []
+    for (count, db) in parts {
+        let samples = periodic_block(db)
+        for _ in 0..count {
+            if g.take(samples, index * 20, SHOUT_DB) { hits.push(index) }
+            index += 1
+        }
+    }
+    move hits
+}
+
+test "room noise, normal speech, isolated loud clicks and broadband noise never signal a cue" {
+    assert reactions([(100, -48.0), (25, -26.0), (2, -7.0), (10, -30.0), (2, -8.0), (50, -27.0)]).is_empty()
+    let g = ReactionGate.new()
+    let room = periodic_block(-48.0)
+    let noise: Vec<f32> = []
+    let seed: u64 = 2
+    for _ in 0..320 {
+        seed = seed * 16807 % 2147483647
+        noise.push((seed.to_f64() / 2147483647.0 - 0.5).to_f32())
+    }
+    for i in 0..100 { assert !g.take(room, i * 20, SHOUT_DB) }
+    for i in 100..140 { assert !g.take(noise, i * 20, SHOUT_DB) }
+}
+
+test "five votes signal a voiced exclamation, and louder rooms require a relative rise" {
+    assert reactions([(100, -44.0), (7, -12.0)]) == [104]
+    assert reactions([(150, -25.0), (20, -18.0), (24, -26.0), (10, -9.0)]) == [198]
+    assert reactions([(100, -47.0), (300, -10.0), (30, -45.0), (15, -9.0)]) == [104, 434]
+}
+
+test "invalid samples, stale game cues and speaker echoes are ignored, resume requires recalibration" {
+    let g = ReactionGate.new()
+    let room = periodic_block(-47.0)
+    let voice = periodic_block(-12.0)
+    assert !g.take([1.0], 0, SHOUT_DB)
+    assert !g.take(Vec.filled<f32>(320, std.f32.NAN), 0, SHOUT_DB)
+    for i in 0..100 { assert !g.take(room, i * 20, SHOUT_DB) }
+    for i in 0..5 { assert !g.take(voice, 2000 + i * 20, -10.0) }
+    for i in 0..4 { assert !g.take(voice, 2100 + i * 20, SHOUT_DB) }
+    assert g.take(voice, 2180, SHOUT_DB)
+    assert g.current(2180, 2780) && !g.current(2180, 2781)
+    g.pause()
+    assert !g.current(2180, 2300) && !g.take(voice, 5000, SHOUT_DB)
+    g.rearm()
+    for i in 0..8 { assert !g.take(voice, 5100 + i * 20, SHOUT_DB) }
+    for i in 0..100 { assert !g.take(room, 5300 + i * 20, SHOUT_DB) }
+    g.suppress(7300)
+    for i in 0..50 { assert !g.take(voice, 7300 + i * 20, SHOUT_DB) }
+    for i in 0..4 { assert !g.take(voice, 8300 + i * 20, SHOUT_DB) }
+    assert g.take(voice, 8380, SHOUT_DB)
+}

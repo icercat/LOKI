@@ -1,0 +1,205 @@
+namespace loki.wake
+
+// Optional on-device whole-call matching. These features are private and
+// unsuitable for identity checks. Neither PCM nor text is retained.
+priv fn difference(a: [u8], b: [u8]) -> f64 {
+    let total = 0.0
+    for i in 0..20 { total += std.f64.abs(a[i].to_f64() - b[i].to_f64()) }
+    total / 20.0
+}
+
+priv fn spectrum(frame: [f32], filters: [f32]) -> Vec<u8> {
+    let powers = Vec.filled<f64>(20, 0.0)
+    for i in 0..60 {
+        let coefficient = filters[i].to_f64()
+        let a = 0.0
+        let b = 0.0
+        for sample in frame {
+            let next = sample.to_f64() + coefficient * a - b
+            b = a
+            a = next
+        }
+        powers[i / 3] += a * a + b * b - coefficient * a * b
+    }
+    let peak = 1.0e-9
+    for power in powers { peak = std.num.max(peak, power) }
+    let result: Vec<u8> = []
+    for power in powers {
+        let scaled = std.num.clamp(power / peak, 0.0, 1.0)
+        result.push((4.0 * (1.0 + 1000.0 * scaled).ln()).round().to_u8())
+    }
+    move result
+}
+
+priv fn voice_print(samples: [f32]) -> Option<Vec<Vec<u8>>> {
+    if samples.len() < 400 || samples.len() > RATE * 4 { return .None }
+    let energy: Vec<f64> = []
+    let peak = 0.0
+    for index in 0..(1 + (samples.len() - 400) / 240) {
+        let start = index * 240
+        let sum = 0.0
+        for j in start..(start + 400) {
+            let x = samples[j].to_f64()
+            if !x.is_finite() || std.f64.abs(x) > 1.0 { return .None }
+            sum += x * x
+        }
+        energy.push(sum / 400.0)
+        peak = std.num.max(peak, sum / 400.0)
+    }
+    if peak < 0.005 * 0.005 { return .None }
+    let active = peak * 0.006
+    let start: u64 = 0
+    let end = energy.len()
+    while start < end && energy[start] < active { start += 1 }
+    while end > start && energy[end - 1] < active { end -= 1 }
+    if end - start < 20 || end - start > 140 { return .None }
+
+    // 25 ms Hann windows, 15 ms steps, three Goertzel bins per band.
+    let hann: Vec<f32> = []
+    let filters: Vec<f32> = []
+    for i in 0..400 {
+        hann.push((0.5 - 0.5 * (2.0 * std.f64.PI * i.to_f64() / 399.0).cos()).to_f32())
+    }
+    for i in 0..60 {
+        let hz = 800.0 * 8.0f64.pow(i.to_f64() / 59.0) - 700.0
+        filters.push((2.0 * (2.0 * std.f64.PI * hz / 16000.0).cos()).to_f32())
+    }
+    let frames: Vec<Vec<u8>> = []
+    let block = Vec.filled<f32>(400, 0.0)
+    let voiced: u64 = 0
+    let change = 0.0
+    for i in start..end {
+        if energy[i] < active {
+            frames.push(Vec.filled(20, 0))
+            continue
+        }
+        for j in 0..400 {
+            let at = i * 240 + j
+            let before = if at == 0 { 0.0 } else { samples[at - 1].to_f64() }
+            block[j] = ((samples[at].to_f64() - 0.96 * before) * hann[j].to_f64()).to_f32()
+        }
+        let row = spectrum(block, filters)
+        let nonzero = for n in row { if n > 0 { break true } } else { false }
+        if nonzero {
+            if !frames.is_empty() { change += difference(row, frames[0]) }
+            voiced += 1
+        }
+        frames.push(move row)
+    }
+    if voiced < 16 || change <= 3.0 * voiced.to_f64() { return .None }
+    .Some(move frames)
+}
+
+// Constrained dynamic time warping. Both ends must align, so a fragment of
+// a longer sentence cannot match just because it contains a familiar sound.
+priv fn distance(a: Vec<Vec<u8>>, b: Vec<Vec<u8>>) -> f64 {
+    let n = a.len()
+    let m = b.len()
+    if std.num.min(n, m) * 5 < std.num.max(n, m) * 3 { return std.f64.INFINITY }
+    let previous = Vec.filled<f64>(m + 1, std.f64.INFINITY)
+    let next = previous.clone()
+    previous[0] = 0.0
+    let span = (m * 22 + 99) / 100
+    for i in 1..=n {
+        for x in mut next { x = std.f64.INFINITY }
+        let center = (i * m + n / 2) / n
+        let first = std.num.max(1, center.saturating_sub(span))
+        let last = std.num.min(m, center + span)
+        for j in first..=last {
+            let cost = difference(a[i - 1], b[j - 1])
+            let diagonal = previous[j - 1] + 2.0 * cost
+            next[j] = std.num.min(diagonal, std.num.min(previous[j], next[j - 1]) + cost + 0.6)
+        }
+        std.mem.swap(mut previous, mut next)
+    }
+    previous[m] / (n + m).to_f64()
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum TrainingResult { Inactive, Retry, Accepted, Complete, Expired }
+
+pub struct Training {
+    priv saved: Vec<Vec<Vec<u8>>> = []
+    priv pending: Vec<Vec<Vec<u8>>> = []
+    priv started: Option<u64> = .None
+}
+
+pub fn Training.new() -> Training { Training {} }
+pub fn Training.enrolled(t: Training) -> bool { t.saved.len() == 3 }
+pub fn Training.count(t: Training) -> u64 { t.pending.len() }
+pub fn Training.active(t: Training) -> bool { t.started.is_some() }
+
+/// Pause the regular session first. Pass only locally gated enrollment clips
+/// to train(), never to any recognizer. Cancel enrollment on privacy changes.
+pub fn Training.begin(mut t: Training, now: u64) {
+    t.pending.clear()
+    t.started = .Some(now)
+}
+
+pub fn Training.cancel(mut t: Training) {
+    t.started = .None
+    t.pending.clear()
+}
+
+pub fn Training.erase(mut t: Training) { t = Training {} }
+
+pub fn Training.expire(mut t: Training, now: u64) -> bool {
+    if t.started is .Some(start) && (now < start || now - start >= 45000) {
+        t.cancel()
+        return true
+    }
+    false
+}
+
+pub fn Training.train(mut t: Training, samples: [f32], now: u64) -> TrainingResult {
+    if !t.active() { return .Inactive }
+    if t.expire(now) { return .Expired }
+    let .Some(print) = voice_print(samples) else { return .Retry }
+    for example in t.pending {
+        if distance(example, print) > 3.3 { return .Retry }
+    }
+    t.pending.push(move print)
+    if t.pending.len() < 3 { return .Accepted }
+    t.saved = std.mem.take(mut t.pending)
+    t.started = .None
+    .Complete
+}
+
+pub fn Training.matches(t: Training, samples: [f32]) -> bool {
+    if t.active() || !t.enrolled() { return false }
+    let .Some(print) = voice_print(samples) else { return false }
+    let close = false
+    let agree: u64 = 0
+    for example in t.saved {
+        let d = distance(example, print)
+        if d <= 1.85 { close = true }
+        if d <= 2.35 { agree += 1 }
+    }
+    close && agree >= 2
+}
+
+/// For an explicitly enrolled device only. Features use the original local
+/// array format; unfinished attempts never replace the three saved templates.
+pub fn Training.features(t: Training) -> str { std.json.encode(t.saved) }
+
+pub fn Training.load(data: str) -> Option<Training> {
+    if data.len() > 40000 { return .None }
+    let saved = std.json.decode<Vec<Vec<Vec<u8>>>>(data) ?? return .None
+    if saved.len() != 3 { return .None }
+    for print in saved {
+        if print.len() < 20 || print.len() > 140 { return .None }
+        for row in print {
+            if row.len() != 20 { return .None }
+            for n in row { if n > 28 { return .None } }
+        }
+    }
+    .Some(Training { saved: move saved })
+}
+
+/// True consumes this matched ticket and enters the same cooldown as Wake.
+/// False leaves an unmatched ticket available for the local recognizer.
+pub fn Session.trained(mut s: Session, clip: Clip, training: Training, now: u64) -> bool {
+    let .Some(pending) = s.pending else { return false }
+    if pending.id != clip.id || pending.repeat || !training.matches(clip.samples) { return false }
+    resolve(mut s, pending, .Sure, now) == .Wake
+}

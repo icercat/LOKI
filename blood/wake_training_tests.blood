@@ -1,0 +1,64 @@
+namespace loki.wake
+
+// A changing synthetic spectrum with no recorded voice, output, or files.
+priv fn sweep(reverse: bool, gain: f64) -> Vec<f32> {
+    let samples = Vec.filled<f32>(16000, 0.0)
+    for i in 2400..13700 {
+        let index = if reverse { 16000 - i } else { i }
+        let x = i.to_f64()
+        samples[index] = (gain * 0.1 * (x * (0.07 + x * 0.00002)).sin()).to_f32()
+    }
+    move samples
+}
+
+test "training excludes silence, stationary signals, malformed data and inconsistent examples" {
+    let t = Training.new()
+    assert Training.load("[[1]]").is_none() && Training.load("[]").is_none()
+    assert Training.load("???").is_none() && Training.load(std.text.repeat("x", 40001)).is_none()
+    let invalid = Vec.filled<Vec<Vec<u8>>>(3, Vec.filled<Vec<u8>>(20, Vec.filled<u8>(20, 29)))
+    assert Training.load(std.json.encode(invalid)).is_none()
+    assert t.train(sweep(false, 1.0), 0) == .Inactive
+    t.begin(0)
+    for level in [0.0f32, 0.4, std.f32.NAN] {
+        assert t.train(Vec.filled<f32>(16000, level), 100) == .Retry
+    }
+    assert t.train(sweep(false, 1.0), 1000) == .Accepted
+    assert t.train(sweep(true, 1.0), 2000) == .Retry && t.count() == 1
+    assert t.features() == "[]"
+    t.cancel()
+    assert !t.enrolled() && !t.active() && t.count() == 0
+}
+
+test "three consistent samples enable whole-clip matching, expiry and erase preserve privacy" {
+    let t = Training.new()
+    t.begin(0)
+    assert t.train(sweep(false, 0.75), 1000) == .Accepted
+    assert t.train(sweep(false, 1.0), 2000) == .Accepted
+    assert t.train(sweep(false, 0.5), 3000) == .Complete
+    assert t.enrolled() && !t.active()
+    let assert .Some(loaded) = Training.load(t.features())
+    assert loaded.matches(sweep(false, 0.35))
+    assert !loaded.matches(sweep(true, 1.0))
+    let old = t.features()
+    t.begin(4000)
+    assert !t.matches(sweep(false, 1.0))
+    assert t.train(sweep(true, 1.0), 5000) == .Accepted
+    assert !t.expire(48999)
+    assert t.train(sweep(true, 0.8), 49000) == .Expired
+    assert t.features() == old && t.enrolled() && !t.active()
+
+    let s = Session.new()
+    let pcm = sweep(false, 0.9)
+    for i in 0..10 {
+        let start = i * 1600
+        assert s.take(pcm[start..start + 1600], DEFAULT_THRESHOLD, 50000 + i * 100).is_none()
+    }
+    let silence = Vec.filled<f32>(1600, 0.0)
+    for i in 0..3 { assert s.take(silence, DEFAULT_THRESHOLD, 51000 + i * 100).is_none() }
+    let assert .Some(clip) = s.take(silence, DEFAULT_THRESHOLD, 51300)
+    assert s.trained(clip, t, 51300)
+    assert s.finish(clip.id, "Hello Key", [], 51301) == .Ignored
+    assert !s.trained(clip, t, 51301)
+    t.erase()
+    assert !t.enrolled() && t.features() == "[]"
+}

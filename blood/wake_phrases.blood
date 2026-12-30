@@ -1,0 +1,232 @@
+namespace loki.wake
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Match { Sure, Maybe, None }
+
+/// Original spellings for the alias settings screen. Names require a greeting.
+pub fn names() -> Vec<str> {
+    [
+        "Loki", "Lo Ki", "Lo Key", "Low Key", "Lowkey", "Low-key", "洛Key", "洛 Key", "洛Ki", "洛 Ki",
+        "洛基", "洛奇", "洛琪", "洛吉", "洛姬", "洛克", "洛磯", "洛矶", "洛機", "洛机",
+        "洛琦", "洛棋", "洛祺", "洛綺", "洛绮", "洛崎", "洛齊", "洛齐",
+        "落基", "落奇", "落琪", "落吉", "落磯", "落矶",
+        "羅基", "罗基", "羅奇", "罗奇", "羅琪", "罗琪", "羅吉", "罗吉"
+    ]
+}
+
+/// These are whole recognition errors. For example, 魏 is not a greeting.
+pub fn mishearings() -> Vec<str> {
+    [
+        "黑洛基", "黑落基", "黑洛奇", "黑落奇", "黑洛琪", "黑loki", "黑lo ki",
+        "魏洛基", "魏落基", "魏洛奇", "魏loki",
+        "威洛基", "威洛奇", "唯洛基", "唯洛奇", "嗐洛基", "嗐洛奇",
+        "魏洛琪", "魏洛吉", "拍落基", "黑裸旗", "黑羅奇", "黑罗奇",
+        "黑邏輯", "黑逻辑", "黑落吉", "黑洛吉", "為loki", "为loki",
+        "喂邏輯", "喂逻辑", "喂陸基", "喂陆基", "維錄吉", "维录吉"
+    ]
+}
+
+priv const INVALID_ALIAS: str = "每個別名請用 2 到 8 個中文字或 2 到 16 個英文字母，以逗號或換行分隔。"
+priv const NAME_ONLY: str = "請只填名字，不要加喚醒詞或指令。"
+
+priv fn han(c: u32) -> bool {
+    // Unified ideographs, including supplementary planes and the twelve
+    // unified characters in the compatibility block. Exclude radicals and marks.
+    (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) ||
+        c == 0xfa0e || c == 0xfa0f || c == 0xfa11 || c == 0xfa13 || c == 0xfa14 ||
+        c == 0xfa1f || c == 0xfa21 || c == 0xfa23 || c == 0xfa24 || (c >= 0xfa27 && c <= 0xfa29) ||
+        (c >= 0x20000 && c <= 0x2a6df) || (c >= 0x2a700 && c <= 0x2b739) ||
+        (c >= 0x2b740 && c <= 0x2b81d) || (c >= 0x2b820 && c <= 0x2cea1) ||
+        (c >= 0x2ceb0 && c <= 0x2ebe0) || (c >= 0x2ebf0 && c <= 0x2ee5d) ||
+        (c >= 0x30000 && c <= 0x3134a) || (c >= 0x31350 && c <= 0x323af)
+}
+
+priv fn latin(c: u32) -> bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+priv fn prefix(s: str) -> (str, bool) {
+    for p in ["喂", "餵", "嘿", "嗨", "哈囉", "哈啰", "哈嘍", "哈喽", "hey", "hi", "hello"] {
+        if s.starts_with(p) { return (p.clone(), true) }
+    }
+    for p in ["黑", "魏", "威", "唯", "嗐", "拍", "為", "为", "維", "维"] {
+        if s.starts_with(p) { return (p.clone(), false) }
+    }
+    ("", false)
+}
+
+priv fn command(s: str) -> bool {
+    let (p, _) = prefix(s)
+    if !p.is_empty() { return true }
+    for start in ["請", "请", "快", "去", "不要", "幫", "帮", "開", "开", "關", "关", "說", "说", "查",
+        "stop", "start", "open", "close", "run", "delete", "shutdown", "restart", "play", "pause",
+        "cancel", "exit", "quit", "help", "wake", "listen", "record", "execute", "please", "ignore",
+        "speak", "mute", "unmute"] {
+        if s.starts_with(start) { return true }
+    }
+    for word in ["幫我", "帮我", "給我", "给我", "打開", "打开", "停止", "暫停", "暂停", "開始", "开始",
+        "啟動", "启动", "執行", "执行", "刪除", "删除", "搜尋", "搜索", "播放", "錄音", "录音", "重啟",
+        "重启", "退出", "取消", "閉嘴", "闭嘴", "醒醒", "念出", "唸出"] {
+        if s.contains(word) { return true }
+    }
+    for switch in ["開", "开", "關", "关"] {
+        for thing in ["燈", "灯", "機", "机"] {
+            if s.contains("$switch$thing") { return true }
+        }
+    }
+    false
+}
+
+priv fn checked(parts: [str]) -> Result<Vec<str>, str> {
+    let result: Vec<str> = []
+    let keys: Vec<str> = []
+    for raw in parts {
+        for c in raw.chars() {
+            if !latin(c) && !han(c) && c != 32 && c != 12288 { return .Err(INVALID_ALIAS) }
+        }
+        let name = raw.replace("　", " ").trim()
+        if name.is_empty() { continue }
+        let key = std.text.ascii_lower_str(name)
+        if command(key) { return .Err(NAME_ONLY) }
+        let chinese: u64 = 0
+        let english: u64 = 0
+        for c in key.chars() {
+            if han(c) { chinese += 1 }
+            else if latin(c) { english += 1 }
+            else { return .Err(INVALID_ALIAS) }
+        }
+        if !(english == 0 && chinese >= 2 && chinese <= 8 || chinese == 0 && english >= 2 && english <= 16) {
+            return .Err(INVALID_ALIAS)
+        }
+        if !keys.contains(key) {
+            if keys.len() == 12 { return .Err("最多可以設定 12 個不同的喚醒別名。") }
+            keys.push(move key)
+            result.push(move name)
+        }
+    }
+    .Ok(move result)
+}
+
+/// Validate the entire list before replacing the user's aliases.
+pub fn parse_aliases(input: str) -> Result<Vec<str>, str> {
+    checked(input.replace("\r\n", "\n").replace("，", ",").replace("\n", ",").split(","))
+}
+
+priv fn punctuation(c: u32) -> bool {
+    c == 44 || c == 0xff0c || c == 0x3001 || c == 46 || c == 33 || c == 63 ||
+        c == 0x3002 || c == 0xff01 || c == 0xff1f || c == 126 || c == 0xff5e
+}
+
+// Check the original scalars before trimming. NFKC would also accept symbols
+// such as the Kelvin sign; fold only the full-width Latin alphabet.
+priv fn normalized(text: str) -> str {
+    if text.len() > 576 { return "" }
+    let line = ""
+    let units: u64 = 0
+    let space = false
+    let last = 0u64
+    for c in text.chars() {
+        units += if c > 65535 { 2 } else { 1 }
+        if units > 192 { return "" }
+        if c == 32 || c == 12288 {
+            space = !line.is_empty()
+            continue
+        }
+        if space { line.push(" "); space = false }
+        last = line.len()
+        if c >= 0xff21 && c <= 0xff3a || c >= 0xff41 && c <= 0xff5a {
+            let index = if c <= 0xff3a { c.to_u64() - 0xff21 } else { c.to_u64() - 0xff41 }
+            line.push("abcdefghijklmnopqrstuvwxyz"[index..index + 1])
+        } else if latin(c) || han(c) || punctuation(c) || c == 45 || c == 0x201c || c == 0x201d ||
+            c == 0x300c || c == 0x300d {
+            line.push_char(std.text.lower_char(c))
+        } else { return "" }
+    }
+    if line.ends_with("...") { return line[0..line.len() - 3].trim_end() }
+    if !line.is_empty() && punctuation(std.text.decode_char(line, last).c) {
+        return line[0..last].trim_end()
+    }
+    move line
+}
+
+priv fn uncertain(s: str) -> bool {
+    match s {
+        "快樂奇" | "快樂琪" | "快樂基" | "快樂雞" | "快樂鸡" |
+        "快乐奇" | "快乐琪" | "快乐基" | "快乐雞" | "快乐鸡" |
+        "wellloki" | "well loki" | "well,loki" | "well, loki" |
+        "waitloki" | "wait loki" | "wait,loki" | "wait, loki" => return true
+        _ => {}
+    }
+    for p in ["黑", "嘿", "喂", "嗨", "hey"] {
+        if s.starts_with(p) {
+            let name = s[p.len()..].trim_start_view()
+            return name == "locky" || name == "lowki"
+        }
+    }
+    for p in ["哈囉", "哈啰", "哈喽", "哈嘍"] {
+        if s.starts_with(p) { return s[p.len()..].trim_start_view() == "key" }
+    }
+    false
+}
+
+// Consume at most one punctuation mark between complete calls or after a
+// greeting. Return a byte boundary even for supplementary ideographs.
+priv fn skip(s: str, start: u64) -> u64 {
+    let i = start
+    if i < s.len() && s.byte(i) == ' ' { i += 1 }
+    if i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if punctuation(d.c) { i += d.len }
+    }
+    if i < s.len() && s.byte(i) == ' ' { i += 1 }
+    i
+}
+
+priv fn single(line: str, known: Vec<str>, errors: Vec<str>) -> Match {
+    match line {
+        "快樂key" | "快樂 key" | "快樂ki" | "快樂 ki" |
+        "快乐key" | "快乐 key" | "快乐ki" | "快乐 ki" |
+        "hellokey" | "hello key" | "helloki" | "hello ki" | "“嘿”loki" | "「嘿」loki" => return .Sure
+        _ => {}
+    }
+    if uncertain(line) { return .Maybe }
+    let (p, strong) = prefix(line)
+    if p.is_empty() { return .None }
+    let name = line[skip(line, p.len())..]
+    if strong && known.contains(name) || errors.contains("$p$name") { return .Sure }
+    .None
+}
+
+/// Only the whole utterance may wake Loki. A long clip requires two complete
+/// calls, including calls joined by a local recognizer without punctuation.
+pub fn wake_match(text: str, aliases: [str], require_repeat: bool) -> Match {
+    let line = normalized(text)
+    if line.is_empty() { return .None }
+    let known: Vec<str> = []
+    for name in names() { known.push(std.text.ascii_lower_str(name)) }
+    if checked(aliases) is .Ok(valid) {
+        for name in valid { known.push(std.text.ascii_lower_str(name)) }
+    }
+    let errors = mishearings()
+    let whole = single(line, known, errors)
+    if whole != .None { return if require_repeat { .None } else { whole } }
+    let reachable = Vec.filled<bool>(line.len() + 1, false)
+    reachable[0] = true
+    for (start, _) in line.char_indices() {
+        if !reachable[start] { continue }
+        let units: u64 = 0
+        let end = start
+        for c in line[start..].chars() {
+            units += if c > 65535 { 2 } else { 1 }
+            if units > 26 { break }
+            end += std.text.decode_char(line, end).len
+            if units < 3 || single(line[start..end], known, errors) == .None { continue }
+            if end == line.len() && start > 0 { return .Sure }
+            let next = skip(line, end)
+            if next < line.len() { reachable[next] = true }
+        }
+    }
+    .None
+}
+
+pub fn is_wake(text: str) -> bool { wake_match(text, [], false) == .Sure }

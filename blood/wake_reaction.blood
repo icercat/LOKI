@@ -1,0 +1,84 @@
+namespace loki.wake
+
+/// Local game cue detector. Keep only signal levels and seven votes. No audio
+/// buffer or recognition is required; feed one 20 ms block (320 samples).
+pub struct ReactionGate {
+    priv baseline: Vec<f64> = []
+    priv votes: Vec<u8> = []
+    priv armed: bool = true
+    priv quiet: u64 = 0
+    priv until: u64 = 0
+    priv muted_until: u64 = 0
+    priv paused: bool = false
+}
+
+pub fn ReactionGate.new() -> ReactionGate { ReactionGate {} }
+pub fn ReactionGate.pause(mut g: ReactionGate) { g = ReactionGate { paused: true } }
+pub fn ReactionGate.rearm(mut g: ReactionGate) { g = ReactionGate {} }
+
+/// Suppress playback, foreground recording and one second of speaker tail.
+pub fn ReactionGate.suppress(mut g: ReactionGate, now: u64) {
+    g.muted_until = std.num.max(g.muted_until, now.saturating_add(1000))
+    g.votes.clear()
+    g.quiet = 0
+}
+
+priv fn periodic(samples: [f32], mean: f64, energy: f64) -> bool {
+    for lag in 25..188 {
+        let sum = 0.0
+        for i in lag..320 {
+            sum += (samples[i].to_f64() - mean) * (samples[i - lag].to_f64() - mean)
+        }
+        if sum > 0.24 * energy { return true }
+    }
+    false
+}
+
+pub fn ReactionGate.take(mut g: ReactionGate, samples: [f32], now: u64, threshold_db: f64) -> bool {
+    if g.paused || now < g.until || now < g.muted_until || samples.len() != 320 ||
+        !threshold_db.is_finite() { return false }
+    let sum = 0.0
+    for x in samples {
+        if !x.is_finite() { return false }
+        sum += x.to_f64()
+    }
+    let mean = sum / 320.0
+    let energy = 0.0
+    for x in samples {
+        let centered = x.to_f64() - mean
+        energy += centered * centered
+    }
+    let db = 10.0 * std.num.max(1.0e-10, energy / 320.0).log10()
+    let sorted = g.baseline.clone()
+    sorted.sort()
+    let floor = if sorted.is_empty() { -90.0 } else { sorted[sorted.len() * 4 / 5] }
+    let gate = std.num.max(threshold_db, std.num.min(-5.0, floor + 10.0))
+    if g.baseline.len() < 75 || db < gate {
+        g.baseline.push(db)
+        if g.baseline.len() > 250 { let _ = g.baseline.remove(0) ?? return false }
+        if g.baseline.len() < 75 { return false }
+    }
+    g.quiet = if db < gate - 4.0 { std.num.min(20, g.quiet + 1) } else { 0 }
+    if g.quiet == 20 { g.armed = true }
+    if !g.armed { return false }
+    let vote: u8 = if db < gate { 0 } else if periodic(samples, mean, energy) { 2 } else { 1 }
+    g.votes.push(vote)
+    if g.votes.len() > 7 { let _ = g.votes.remove(0) ?? return false }
+    let loud: u64 = 0
+    let voiced: u64 = 0
+    for item in g.votes {
+        if item > 0 { loud += 1 }
+        if item == 2 { voiced += 1 }
+    }
+    if loud < 5 || voiced < 3 { return false }
+    g.armed = false
+    g.until = now.saturating_add(3000)
+    g.votes.clear()
+    true
+}
+
+/// Discard delayed game cues when input has been paused or suppressed.
+pub fn ReactionGate.current(g: ReactionGate, at: u64, now: u64) -> bool {
+    !g.paused && at >= g.muted_until && now >= at && now - at <= 600 &&
+        !g.armed && g.until == at.saturating_add(3000)
+}
