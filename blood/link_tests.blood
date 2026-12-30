@@ -1,5 +1,14 @@
 namespace loki.link
 
+test "idle CLI waits until the deadline and coalesced input never sleeps" {
+    let remaining: u64 = 55_000_000_000
+    assert wait_ns(remaining, 0, false) == remaining
+    assert wait_ns(remaining, 2, false) == 0
+    assert wait_ns(remaining, 1, true) == 0
+    assert wait_ns(remaining, 0, true) == POLL_NS
+    assert wait_ns(300, 0, true) == 300
+}
+
 test "link accepts only local, private and tailnet addresses on the exact v1 route" {
     let assert .Some(local) = destination("ws://localhost:24816/v1/ws")
     assert local == std.sys.SocketAddr.localhost(24816)

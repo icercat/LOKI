@@ -5,6 +5,7 @@ priv const MAX_BYTES: u64 = 3 * 1024 * 1024
 priv const HANDSHAKE_MS: u64 = 5_000
 priv const SILENCE_MS: u64 = 55_000
 priv const POLL_NS: u64 = 20_000_000
+priv const STDIN_TAG: u64 = 2
 
 priv fn allowed(ip: std.sys.IpAddr) -> bool {
     match ip {
@@ -103,8 +104,12 @@ priv fn valid(line: str, direction: Direction, token: str) -> bool {
     true
 }
 
-priv fn read_input(move sink: std.sync.Sink<str>) needs { std.sys.Stdio } {
-    defer std.sync.Sink.release(move sink)
+priv fn read_input(move sink: std.sync.Sink<str>, move wake: std.sys.Waker) needs { std.sys.Stdio } {
+    defer {
+        std.sync.Sink.release(move sink)
+        wake.wake()
+        std.sys.Waker.release(move wake)
+    }
     let reader = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: MAX_BYTES })
     loop {
         let next: Option<Option<str>> = try reader.next_line()
@@ -115,6 +120,7 @@ priv fn read_input(move sink: std.sync.Sink<str>) needs { std.sys.Stdio } {
         }
         let .Some(s) = line else { return }
         if sink.send(move s).is_err() { return }
+        wake.wake()
     }
 }
 
@@ -162,15 +168,21 @@ priv fn flush(fd: std.os.Fd, mut poll: std.sys.Poller, mut ws: http.WsClient)
     }
 }
 
-priv fn relay(addr: std.sys.SocketAddr, token: str, input: std.sync.Channel<str>,
+// Wakes coalesce. Drain queued lines one per iteration while checking for
+// socket traffic between them. Only the external GUI sender needs polling.
+priv fn wait_ns(remaining: u64, queued: u64, periodic: bool) -> u64 {
+    if queued > 0 { return 0 }
+    if periodic { return std.num.min(POLL_NS, remaining) }
+    remaining
+}
+
+priv fn relay(mut poll: std.sys.Poller, addr: std.sys.SocketAddr, token: str, input: std.sync.Channel<str>,
               output: Option<view std.sync.Sink<str>>)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { std.sys.IoError, std.os.Errno, http.WsError, Fault } {
     let fd = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
     defer { let _ = try std.sys.Net.close(move fd) }
     std.sys.Net.set_nonblocking(fd, true)?
-    let poll = std.sys.Poll.open()?
-    defer { let _ = try std.sys.Poll.close(mut poll) }
     std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
     let ws = begin(addr.text())?
     flush(fd, mut poll, mut ws)?
@@ -196,7 +208,16 @@ priv fn relay(addr: std.sys.SocketAddr, token: str, input: std.sync.Channel<str>
                 }
             }
         }
-        if std.sys.Poll.wait(mut poll, mut ready, .Some(POLL_NS))? == 0 { continue }
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail Fault.Timeout }
+        let wait = if welcomed {
+            // Preserve the final short response window when EOF follows a line.
+            wait_ns(deadline - now, input.len(), output.is_some() || input.is_closed())
+        } else {
+            deadline - now
+        }
+        if std.sys.Poll.wait(mut poll, mut ready, .Some(wait))? == 0 { continue }
+        if ready.len() == 1 && ready[0].token.raw == STDIN_TAG { continue }
         incoming.clear()
         let n = std.sys.Net.recv_upto(fd, mut incoming, 65_536) catch {
             std.sys.IoError { kind: .WouldBlock, .. } => continue
@@ -245,7 +266,9 @@ pub fn desktop(url: str, token: str, input: std.sync.Channel<str>, output: std.s
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let .Some(addr) = destination(url) else { return false }
     if !valid_token(token) { return false }
-    let result: Option<()> = try relay(addr, token, input, .Some(output))
+    let .Ok(poll) = try std.sys.Poll.open() else { return false }
+    defer { let _ = try std.sys.Poll.close(mut poll) }
+    let result: Option<()> = try relay(mut poll, addr, token, input, .Some(output))
     result.is_some()
 }
 
@@ -261,21 +284,33 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("link: invalid LOKI_BLOOD_TOKEN")
             return 2
         }
+        let .Ok(poll) = try std.sys.Poll.open() else {
+            std.sys.Stdio.eprintln("link: poll unavailable")
+            return 1
+        }
+        defer { let _ = try std.sys.Poll.close(mut poll) }
+        let .Ok(wake) = try poll.waker(std.sys.Token { raw: STDIN_TAG }) else {
+            std.sys.Stdio.eprintln("link: wake unavailable")
+            return 1
+        }
         let input = std.sync.Channel.new<str>(4)
         defer std.sync.Channel.release(move input)
-        let worker = std.sys.Thread.spawn(input.sink(), { move sink =>
-            provide { std.sys.SystemStdio } { read_input(move sink) }
+        let worker = std.sys.Thread.spawn((input.sink(), move wake), { move args =>
+            let (sink, signal) = move args
+            provide { std.sys.SystemStdio } { read_input(move sink, move signal) }
         })
         let reader = match move worker {
             .Ok(t) => move t
             .Err(e) => {
-                std.sync.Sink.release(move e.arg)
+                let (sink, signal) = move e.arg
+                std.sync.Sink.release(move sink)
+                std.sys.Waker.release(move signal)
                 std.sys.Stdio.eprintln("link: stdin unavailable")
                 return 1
             }
         }
         let code: u8 = try {
-            relay(addr, token, input, .None)?
+            relay(mut poll, addr, token, input, .None)?
             0
         } catch {
             Fault.Timeout => { std.sys.Stdio.eprintln("link: connection timed out"); 1 }
