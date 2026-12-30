@@ -1,0 +1,64 @@
+namespace loki.verify
+
+priv fn code(s: loki.attention.Style) -> u64 {
+    match s {
+        .Normal => 1
+        .Playful => 2
+        .Helpful => 3
+        .Roast => 4
+    }
+}
+
+priv fn corpus(steps: u64, trace: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let state = loki.attention.Attention.new()
+    let styles: Vec<loki.attention.Style> = [.Normal, .Playful, .Helpful, .Roast]
+    let allowed: Vec<loki.attention.Style> = []
+    let sum: u64 = 0
+    let now: u64 = 0
+    let output: str = ""
+    for i in 0..steps {
+        now += if i % 31 == 0 { 300000 } else if i % 37 == 0 { 299000 } else { 1000 }
+        for _ in 0..(i % 4) {
+            state.unchanged()
+        }
+        allowed.clear()
+        for j in 0..4 {
+            let pos = (j + i / 16) % 4
+            if ((i >> pos) & 1) != 0 {
+                allowed.push(styles[pos])
+            }
+        }
+        let ordered = state.choose(allowed, i % 3 != 1, now)
+        let row: u64 = 0
+        for style in ordered {
+            row = row * 10 + code(style)
+        }
+        if i % 5 != 2 {
+            state.reacted(now)
+        }
+        sum += row
+        if trace {
+            if row != 0 {
+                std.text.push_u64(mut output, row)
+            }
+            output.push("\n")
+        }
+    }
+    if trace {
+        std.sys.Stdio.write_out(output)?
+    } else {
+        std.sys.Stdio.write_out("$sum\n")?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let mode = args.get(0) ?? "trace"
+    match mode {
+        "trace" => corpus(4096, true)?
+        "bench" => corpus(1000000, false)?
+        "empty" => {}
+        _ => return 2
+    }
+    0
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "loki"
+    version: "0.3.25-blood.1"
+    entry: "loki.verify.main"
+}

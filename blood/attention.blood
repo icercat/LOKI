@@ -1,0 +1,89 @@
+namespace loki.attention
+
+// The desktop owns one state per screen. No pixels or text are retained.
+@derive(Copy, Eq, Show)
+pub enum Style { Normal, Playful, Helpful, Roast }
+
+@derive(Copy)
+pub struct Attention {
+    priv energy: u64 = 0
+    priv curiosity: u64 = 0
+    priv quiet: u64 = 0
+    priv recent: Option<u64> = .None
+    priv last: Option<Style> = .None
+    priv proposed: Option<Style> = .None
+}
+
+pub fn Attention.new() -> Attention {
+    Attention {}
+}
+
+pub fn Attention.unchanged(mut state: Attention) {
+    state.quiet = std.num.min(state.quiet + 1, 6)
+    state.energy = state.energy.saturating_sub(1)
+    state.curiosity = std.num.min(state.curiosity + 1, 4)
+}
+
+priv fn rank(state: Attention, style: Style, game: bool) -> u64 {
+    let appeal: u64 = match style {
+        .Roast if game && state.energy >= 2 => 5
+        .Helpful if state.curiosity >= 2 => 6
+        .Playful if state.energy >= 3 => 4
+        .Normal if state.quiet > 0 => 3
+        _ => 1
+    }
+    // Higher priority sorts first, with the last spoken style always last.
+    let penalty: u64 = if state.last == .Some(style) { 8 } else { 0 }
+    penalty + 6 - appeal
+}
+
+// Monotonic milliseconds. Tied styles retain the caller's order.
+pub fn Attention.choose(mut state: Attention, allowed: [Style], game: bool, now_ms: u64) -> Vec<Style> {
+    let expired = match state.recent {
+        .Some(t) => now_ms.saturating_sub(t) >= 300000
+        .None => true
+    }
+    if expired {
+        state.energy = 0
+        state.last = .None
+    }
+    let increase: u64 = if game { 2 } else { 1 }
+    state.energy = std.num.min(state.energy + increase, 5)
+    let order = allowed.to_vec()
+    order.sort_by_key { style => rank(state, style, game) }
+    state.proposed = order.get_cloned(0)
+    order
+}
+
+pub fn Attention.reacted(mut state: Attention, now_ms: u64) {
+    state.last = state.proposed
+    state.proposed = .None
+    state.recent = .Some(now_ms)
+    state.curiosity = 0
+    state.energy = state.energy.saturating_sub(1)
+    state.quiet = 0
+}
+
+test "the selected subset survives repeats, quiet periods, and expiry" {
+    let state = Attention.new()
+    let allowed: Vec<Style> = [.Helpful, .Roast]
+    assert state.choose(allowed, true, 0)[0] == .Roast
+    state.reacted(0)
+    assert state.choose(allowed, true, 299999)[0] == .Helpful
+    assert state.choose(allowed, true, 300000)[0] == .Roast
+    for _ in 0..2500 {
+        state.unchanged()
+    }
+    assert state.choose(allowed, false, 300001) == allowed
+    state.reacted(300001)
+    let none: Vec<Style> = []
+    assert state.choose(none, true, 300001).is_empty()
+}
+
+test "ties preserve input order and a clock regression cannot expire a reaction" {
+    let state = Attention.new()
+    let allowed: Vec<Style> = [.Playful, .Normal, .Helpful]
+    assert state.choose(allowed, false, 900000) == allowed
+    state.reacted(900000)
+    assert state.choose(allowed, false, 5)[0] == .Normal
+}
