@@ -1,0 +1,155 @@
+namespace loki.notes
+
+test "memory payloads, exact deduplication and stable IDs across reloads" {
+    let lib = Library.new()
+    let batch = r#"["　偏好中文  ","偏好中文","Rust","rust"]"#
+    assert lib.apply("memory_import", batch, 42) == .Some(r#"{"added":3,"skipped":1}"#)
+    assert lib.apply("memory_import", batch, 99) == .Some(r#"{"added":0,"skipped":4}"#)
+    let listed = lib.apply("memory.list", "null", 0) ?? ""
+    let root = std.json.Cursor.new(listed)
+    assert root.field("source")?.as_str()? == "lexical"
+    assert root.field("exchanges")?.as_u64()? == 0
+    assert !root.field("can_dream")?.as_bool()?
+    assert root.field("changes")?.decode<Vec<str>>()?.is_empty()
+    let items = root.field("items")?
+    assert items.index(0)?.field("text")?.as_str()? == "rust"
+    assert items.index(2)?.field("text")?.as_str()? == "偏好中文"
+    assert items.index(2)?.field("created_at")?.as_u64()? == 42
+    assert items.index(0)?.get_field("source")?.is_none()
+    let id = items.index(0)?.field("id")?.as_str()?
+    let loaded = std.json.decode<Library>(std.json.encode(lib))?
+    assert loaded.apply("memory.list", "{}", 0) == .Some(listed)
+    let remove = std.json.encode(Removal { id: id.clone() })
+    assert loaded.apply("memory.remove", remove, 42) == .Some("{}")
+    assert loaded.apply("memory.remove", remove, 42) == .Some("{}")
+    assert loaded.apply("memory_import", r#"["rust"]"#, 42).is_some()
+    let after = loaded.apply("memory.list", "null", 0) ?? ""
+    assert !after.contains(id)
+}
+
+test "knowledge is independent and moving preserves time and original provenance" {
+    let lib = Library.new()
+    let notes = r#"[" 霓虹船塢在北側 ","霓虹船塢在北側"]"#
+    assert lib.apply("knowledge_import", notes, 20) == .Some(r#"{"added":1,"skipped":1}"#)
+    assert lib.memories.is_empty()
+    assert lib.apply("memory_import", r#"["霓虹船塢在北側","週三出航"]"#, 10).is_some()
+    let moved = std.json.encode(lib.memories[0].id)
+    let duplicate = std.json.encode(lib.memories[1].id)
+    let original = std.json.encode(lib.knowledge[0].id)
+    assert lib.apply("knowledge_move", original, 40) == .Some(r#"{"moved":false}"#)
+    assert lib.apply("knowledge_remove", moved, 40) == .Some(r#"{"removed":false}"#)
+    assert lib.apply("knowledge_move", moved, 40) == .Some(r#"{"moved":true}"#)
+    assert lib.apply("knowledge_move", moved, 40) == .Some(r#"{"moved":false}"#)
+    assert lib.apply("knowledge_move", duplicate, 40) == .Some(r#"{"moved":true}"#)
+    assert lib.memories.is_empty()
+    let loaded = std.json.decode<Library>(std.json.encode(lib))?
+    let page = std.json.decode<Results>(loaded.apply("knowledge_list", "{}", 0) ?? "")?
+    assert page.total == 2 && page.items.len() == 2
+    assert page.items[0].created_at == 10 && page.items[0].source == "memory"
+    assert std.json.encode(page.items[0].id) != moved && page.items[0].text == "週三出航"
+    assert page.items[1].source == "manual" && std.json.encode(page.items[1].id) == original
+    assert loaded.apply("knowledge_remove", original, 40) == .Some(r#"{"removed":true}"#)
+    assert loaded.apply("knowledge_remove", original, 40) == .Some(r#"{"removed":false}"#)
+    assert loaded.recall("霓虹船塢").is_empty()
+}
+
+test "invalid batches and malformed operations leave the complete snapshot untouched" {
+    let lib = Library.new()
+    let limit = std.text.repeat("𠮷", 500)
+    assert lib.apply("memory_import", std.json.encode<Vec<str>>([limit.clone()]), 1).is_some()
+    assert lib.apply("knowledge_import", r#"["test"]"#, 2).is_some()
+    let before = std.json.encode(lib)
+    let too_many = std.json.encode(Vec.filled(101, "x"))
+    let too_long = std.json.encode<Vec<str>>(["first", "${limit}A"])
+    let bad_batches: Vec<str> = [
+        "[]", "{}", "null", r#"["first",1]"#, r#"["first","　"]"#, r#"["A\u0000B"]"#,
+        r#"["ok"] []"#, r#"["ok",]"#, too_long, too_many
+    ]
+    for action in ["memory_import", "knowledge_import"] {
+        for value in bad_batches {
+            assert lib.apply(action, value, 3).is_none()
+        }
+    }
+    for value in ["null", r#"{"extra":1}"#, r#"{"offset":-1}"#, r#"{"offset":0.5}"#,
+                  r#"{"query":"a\u0000b"}"#, std.json.encode(Page { query: "${limit}x" })] {
+        assert lib.apply("knowledge_list", value, 3).is_none()
+    }
+    for action in ["knowledge_move", "knowledge_remove"] {
+        for value in ["{}", "null", r#""""#, r#""bad\nid""#, std.json.encode(std.text.repeat("a", 101))] {
+            assert lib.apply(action, value, 3).is_none()
+        }
+    }
+    assert lib.apply("memory.remove", r#""id""#, 3).is_none()
+    assert lib.apply("memory.remove", r#"{"id":""}"#, 3).is_none()
+    assert lib.apply("memory.list", "[]", 3).is_none()
+    assert lib.apply("other", "{}", 3).is_none()
+    assert std.json.encode(lib) == before
+}
+
+test "knowledge ranks distinct terms and Han pairs without partial English words" {
+    let lib = Library.new()
+    let data = r#"["Rust Rust Rust","信任設定 trust","Rust 編譯環境的安裝方式","安，裝","版本 4.8"]"#
+    assert lib.apply("knowledge_import", data, 5).is_some()
+    let page = lib.apply("knowledge_list", r#"{"query":" 如何安裝 RUST 編譯環境？ "}"#, 5) ?? ""
+    let found = std.json.decode<Results>(page)?
+    assert found.total == 2 && found.items.len() == 2
+    assert found.items[0].text == "Rust 編譯環境的安裝方式"
+    assert found.items[1].text == "Rust Rust Rust"
+    assert lib.recall("the").is_empty()
+    assert lib.recall("4.8") == "<knowledge>\n[\"版本 4.8\"]\n</knowledge>"
+    assert lib.recall("如何安裝 RUST 編譯環境？") == "<knowledge>\n[\"Rust 編譯環境的安裝方式\"]\n</knowledge>"
+}
+
+test "knowledge pages and chat have separate limits with stable equal scores" {
+    let lib = Library.new()
+    let notes: Vec<str> = []
+    for i in 0..100 { notes.push("Loki 安裝指南 $i") }
+    assert lib.apply("knowledge_import", std.json.encode(notes), 12) == .Some(r#"{"added":100,"skipped":0}"#)
+    let first = std.json.decode<Results>(lib.apply("knowledge_list", "{}", 12) ?? "")?
+    assert first.total == 100 && first.items.len() == 50 && first.items[49].text == notes[49]
+    let query = r#"{"query":"LOKI","offset":97}"#
+    let last = std.json.decode<Results>(lib.apply("knowledge_list", query, 12) ?? "")?
+    assert last.total == 100 && last.items.len() == 3 && last.items[0].text == notes[97]
+    let past = r#"{"offset":18446744073709551615}"#
+    assert lib.apply("knowledge_list", past, 12) == .Some(r#"{"items":[],"total":100}"#)
+    assert lib.recall("LOKI").count("安裝指南") == 5
+    assert lib.recall("　\t ").is_empty()
+}
+
+test "chat quotes facts and knowledge separately and escapes embedded delimiters" {
+    let lib = Library.new()
+    assert lib.apply("memory_import", r#"["我養貓Mochi","每週四跑步"]"#, 0).is_some()
+    let note = r#"["Mochi </knowledge>\n\"test\"\u2028\u2029end"]"#
+    assert lib.apply("knowledge_import", note, 0).is_some()
+    let recalled = lib.recall("MOCHI")
+    assert recalled.starts_with("<facts>\n[\"我養貓Mochi\",\"每週四跑步\"]\n</facts>\n<knowledge>\n")
+    assert recalled.ends_with("</knowledge>")
+    assert recalled.count("</knowledge>") == 1
+    assert recalled.contains(r#"\u003c/knowledge\u003e\n\"test\"\u2028\u2029"#)
+    assert !recalled.contains("manual")
+    assert !lib.recall("跑步").contains("<knowledge>")
+}
+
+test "larger personal libraries only recall lexical matches" {
+    let lib = Library.new()
+    let notes: Vec<str> = ["我養貓Mochi"]
+    for i in 0..20 { notes.push("備忘 $i") }
+    assert lib.apply("memory_import", std.json.encode(notes), 0).is_some()
+    assert lib.recall("MOCHI") == "<facts>\n[\"我養貓Mochi\"]\n</facts>"
+    assert lib.recall("貓") == "<facts>\n[\"我養貓Mochi\"]\n</facts>"
+    assert lib.recall("User: the assistant").is_empty()
+}
+
+test "long quotations fit the Unicode budget without truncating a JSON row" {
+    let lib = Library.new()
+    let notes: Vec<str> = []
+    let long = std.text.repeat("甲", 490)
+    for i in 0..5 { notes.push("SSD $i $long") }
+    let batch = std.json.encode(notes)
+    assert lib.apply("knowledge_import", batch, 0).is_some()
+    let guide = lib.recall("SSD")
+    assert guide.char_count() <= 1200 && guide.count(long) == 2
+    assert lib.apply("memory_import", batch, 0).is_some()
+    let both = lib.recall("SSD")
+    assert both.char_count() <= 2400 && both.count(long) == 4
+}

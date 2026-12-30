@@ -1,0 +1,388 @@
+namespace loki.notes
+
+// Personal facts have no source field on the wire. Only knowledge carries provenance.
+@derive(std.Json)
+priv struct Entry {
+    priv id: str
+    priv text: str
+    @std.Json(omit_empty)
+    priv source: str = ""
+    priv created_at: u64
+}
+
+@derive(std.Json)
+pub struct Library {
+    priv memories: Vec<Entry> = []
+    priv knowledge: Vec<Entry> = []
+    priv serial: u64 = 0
+}
+
+pub fn Library.new() -> Library {
+    Library {}
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Page {
+    priv query: str = ""
+    priv offset: u64 = 0
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Removal {
+    priv id: str
+}
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Empty {}
+
+@derive(std.Json)
+priv struct Results {
+    priv items: Vec<Entry>
+    priv total: u64
+}
+
+// std.text.trim only trims ASCII. Imported notes and searches use Unicode White_Space.
+priv fn trimmed(s: str) -> str {
+    let start = s.len()
+    let end = s.len()
+    for (at, c) in s.char_indices() {
+        if std.text.is_whitespace(c) {
+            if end == s.len() && start < at { end = at }
+        } else {
+            if start == s.len() { start = at }
+            end = s.len()
+        }
+    }
+    s[start..end].clone()
+}
+
+priv fn valid_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 100 { return false }
+    for c in id.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { return false }
+    }
+    true
+}
+
+priv fn chronological(a: Entry, b: Entry) -> Ordering {
+    a.created_at.cmp(b.created_at).then(std.text.cmp(a.id, b.id))
+}
+
+// Persist the counter so a clock regression or deletion cannot reuse an ID.
+// Fixed width preserves insertion order when several rows have the same time.
+priv fn new_id(mut serial: u64) -> str {
+    serial += 1
+    "n${std.text.fmt_hex_u64(serial, 16)}"
+}
+
+priv fn import_rows(mut rows: Vec<Entry>, mut serial: u64, source: str, value: str, at: u64) -> Option<str> fails { std.json.Bad } {
+    let input = std.json.Cursor.new(value)
+    let batch: Vec<str> = []
+    while input.next_elem()? is .Some(item) {
+        if batch.len() == 100 { return .None }
+        let text = trimmed(item.as_str()?)
+        if text.is_empty() || text.contains("\u{0}") || text.char_count() > 500 { return .None }
+        batch.push(text)
+    }
+    if !input.at_end() || batch.is_empty() || batch.len() > std.u64.MAX - serial { return .None }
+
+    let added: u64 = 0
+    for text in batch {
+        if rows.any({ row => row.text == text }) { continue }
+        rows.push(Entry { id: new_id(mut serial), text: text.clone(), source: source.clone(), created_at: at })
+        added += 1
+    }
+    if added > 0 {
+        if source.is_empty() {
+            rows.sort_by { a, b => chronological(b, a) }
+        } else {
+            rows.sort_by(chronological)
+        }
+    }
+    .Some("{\"added\":$added,\"skipped\":${batch.len() - added}}")
+}
+
+priv fn Library.transfer(mut lib: Library, id: str) -> Option<str> {
+    let .Some(i) = lib.memories.find_index { row => row.id == id } else {
+        return .Some(r#"{"moved":false}"#)
+    }
+    // Preserve an existing knowledge row, even if its source differs.
+    let fact = lib.memories[i]
+    if !lib.knowledge.any({ row => row.text == fact.text }) {
+        if lib.serial == std.u64.MAX { return .None }
+        lib.knowledge.push(Entry {
+            id: new_id(mut lib.serial)
+            text: fact.text.clone()
+            source: "memory"
+            created_at: fact.created_at
+        })
+        lib.knowledge.sort_by(chronological)
+    }
+    lib.memories.retain { row => row.id != id }
+    .Some(r#"{"moved":true}"#)
+}
+
+priv fn Library.dispatch(mut lib: Library, action: str, value: str, now_ms: u64) -> Option<str> fails { std.json.Bad } {
+    match action {
+        "memory.list" => {
+            let _ = std.json.decode<Option<Empty>>(value)?
+            let items = std.json.encode(lib.memories)
+            .Some("{\"items\":$items,\"exchanges\":0,\"source\":\"lexical\",\"changes\":[],\"can_dream\":false}")
+        }
+        "memory.remove" => {
+            let request = std.json.decode<Removal>(value)?
+            if !valid_id(request.id) { return .None }
+            lib.memories.retain { row => row.id != request.id }
+            .Some("{}")
+        }
+        "memory_import" => import_rows(mut lib.memories, mut lib.serial, "", value, now_ms)?
+        "knowledge_import" => import_rows(mut lib.knowledge, mut lib.serial, "manual", value, now_ms)?
+        "knowledge_list" => {
+            let page = std.json.decode<Page>(value)?
+            if page.query.char_count() > 500 || page.query.contains("\u{0}") { return .None }
+            .Some(browse(lib.knowledge, trimmed(page.query), page.offset))
+        }
+        "knowledge_remove" | "knowledge_move" => {
+            let id = std.json.decode<str>(value)?
+            if !valid_id(id) { return .None }
+            if action == "knowledge_move" { return lib.transfer(id) }
+            let count = lib.knowledge.len()
+            lib.knowledge.retain { row => row.id != id }
+            .Some("{\"removed\":${lib.knowledge.len() < count}}")
+        }
+        _ => .None
+    }
+}
+
+/// Accepts a protocol data payload or the inner settings.form value. The host
+/// owns access checks, feature switches, persistence and response envelopes.
+pub fn Library.apply(mut lib: Library, action: str, value: str, now_ms: u64) -> Option<str> {
+    lib.dispatch(action, value, now_ms) ?? .None
+}
+
+priv fn han(c: u32) -> bool {
+    (c >= 0x3400 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0x20000 && c <= 0x323af)
+}
+
+priv fn common(term: str) -> bool {
+    match term {
+        "the" | "to" | "of" | "and" | "or" | "in" | "is" | "it" | "on" | "at" | "as"
+        | "are" | "an" | "for" | "do" | "does" | "my" | "me" | "you" | "can" | "this"
+        | "that" | "what" | "which" | "where" | "who" | "how" | "why" | "tell" | "about"
+        | "please" | "with" | "from" | "your" | "was" | "will" | "some" | "when" | "would"
+        | "請問" | "可以" | "幫我" | "告訴" | "訴我" | "怎麼" | "如何" | "什麼" | "一下"
+        | "這個" | "那個" | "這是" | "是誰" | "哪些" | "有什" | "有沒" | "沒有" | "知道"
+        | "今天" | "現在" | "這裡" | "我們" | "他們" | "一個" | "想問" | "有關" | "相關"
+        | "關於" | "介紹" | "資料" | "遊戲" | "問題" | "角色" | "自己" | "裡面" | "可能" => true
+        _ => false
+    }
+}
+
+priv const COMMON_CHARS: str = "好的了是我你他她它們在有和就不都一個上也很到說要去會著沒看好這那嗎呢吧啊什麼怎可以下為與或及把被讓給從對用者使幫請想能誰哪幾多少大小中之其而但還再只最每"
+
+// English words stay whole. Knowledge keeps dotted versions and adjacent Han
+// pairs. Personal recall also gives less weight to individual characters.
+priv fn terms(text: str, personal: bool) -> Vec<str> {
+    let result: Vec<str> = []
+    let i: u64 = 0
+    let previous: Option<u64> = .None
+    while i < text.len() {
+        let start = i
+        if text.byte(i) < 128 {
+            previous = .None
+            while i < text.len() && (std.text.is_ascii_alnum(text.byte(i)) || (!personal && text.byte(i) == '.')) {
+                i += 1
+            }
+            if start == i {
+                i += 1
+                continue
+            }
+            let word = std.text.trim_matches(text[start..i].clone(), ".")
+            if personal || (word.len() >= 2 && !word.trim_matches("0123456789").is_empty()) {
+                result.push(word)
+            }
+            continue
+        }
+        let d = std.text.decode_char(text, i)
+        i += d.len
+        if (personal && std.text.is_alphanumeric(d.c)) || (!personal && han(d.c)) {
+            if previous is .Some(at) { result.push(text[at..i].clone()) }
+            if personal && !COMMON_CHARS.contains(text[start..i]) {
+                result.push(text[start..i].clone())
+            }
+            previous = .Some(start)
+        } else {
+            previous = .None
+        }
+    }
+    result
+}
+
+@derive(Copy)
+priv struct Hit {
+    priv index: u64
+    priv score: f32
+}
+
+priv fn strongest(a: Hit, b: Hit) -> Ordering {
+    b.score.cmp(a.score)
+}
+
+priv fn ranked(rows: Vec<Entry>, query: str) -> Vec<Hit> {
+    let lower = std.text.ascii_lower_str(query)
+    let wanted: Set<str> = Set.new()
+    for term in terms(lower, false) {
+        if !common(term) { let _ = wanted.insert(term.clone()) }
+    }
+    let literal = lower.char_count() >= 2 && !common(lower)
+    for c in lower.chars() {
+        if !han(c) {
+            literal = false
+            break
+        }
+    }
+    let hits: Vec<Hit> = []
+    for i in 0..rows.len() {
+        let text = std.text.ascii_lower_str(rows[i].text)
+        let seen: Set<str> = Set.new()
+        let score: f32 = 0.0
+        for term in terms(text, false) {
+            if wanted.contains(term) && seen.insert(term.clone()) {
+                score += if term.byte(0) < 128 { 8.0 } else { 4.0 }
+            }
+        }
+        if (literal || score > 0.0) && text.contains(lower) { score += 40.0 }
+        if score > 0.0 { hits.push(Hit { index: i, score: score }) }
+    }
+    hits.sort_by(strongest)
+    hits
+}
+
+priv fn browse(rows: Vec<Entry>, query: str, offset: u64) -> str {
+    if query.is_empty() {
+        let start = std.num.min(offset, rows.len())
+        let page = rows.slice(start, std.num.min(start + 50, rows.len()))
+        return std.json.encode(Results { items: page, total: rows.len() })
+    }
+    let hits = ranked(rows, query)
+    let start = std.num.min(offset, hits.len())
+    let items: Vec<Entry> = []
+    for i in start..std.num.min(start + 50, hits.len()) {
+        items.push(rows[hits[i].index].clone())
+    }
+    std.json.encode(Results { items: items, total: hits.len() })
+}
+
+priv fn skip_fact_term(term: str) -> bool {
+    match term {
+        "user" | "assistant" | "a" | "an" | "the" | "and" | "is" | "are" | "was" | "to" | "of"
+        | "in" | "it" | "i" | "you" | "me" | "my" | "do" | "what" | "when" | "how"
+        | "什麼" | "怎麼" | "可以" | "一下" | "這個" | "那個" | "使用" | "用者" => true
+        _ => false
+    }
+}
+
+// Same signed 1024-bucket lexical vector as the host. Only store nonempty
+// buckets while scoring a message. Nothing derived is persisted.
+priv fn dot(a: Map<u64, f32>, b: Map<u64, f32>) -> f32 {
+    let sum: f32 = 0.0
+    for key in a.keys_view() {
+        sum += (a.lookup(key) ?? 0.0) * (b.lookup(key) ?? 0.0)
+    }
+    sum
+}
+
+priv fn vector(text: str) -> Map<u64, f32> {
+    let counts: Map<str, f32> = Map.new()
+    for term in terms(std.text.lower(text), true) {
+        if skip_fact_term(term) { continue }
+        let n: f32 = counts.lookup(term) ?? 0.0
+        counts.insert(term.clone(), n + 1.0)
+    }
+    let weights: Map<u64, f32> = Map.new()
+    for term in counts.keys_view() {
+        let hash = std.hash.fnv1a(term)
+        let sign: f32 = if hash >> 63 == 0 { 1.0 } else { -1.0 }
+        let weight: f32 = if term.char_count() == 1 { 0.6 } else { 1.0 }
+        let frequency = counts.lookup(term) ?? 1.0
+        let old = weights.lookup(hash % 1024) ?? 0.0
+        weights.insert(hash % 1024, old + sign * weight * (1.0 + std.f32.ln(frequency)))
+    }
+    let norm = std.f32.sqrt(dot(weights, weights))
+    if norm > 0.0 {
+        weights.for_each_mut { _, mut weight => weight /= norm }
+    }
+    weights
+}
+
+priv fn personal_hits(rows: Vec<Entry>, query: str) -> Vec<Hit> {
+    let target = vector(query)
+    let hits: Vec<Hit> = []
+    for i in 0..rows.len() {
+        let score = dot(vector(rows[i].text), target)
+        if score >= 0.1 { hits.push(Hit { index: i, score: score }) }
+    }
+    hits.sort_by(strongest)
+    let selected: Vec<Hit> = []
+    let kept: Vec<Map<u64, f32>> = []
+    for hit in hits {
+        let v = vector(rows[hit.index].text)
+        if kept.any({ other => dot(v, other) > 0.98 }) { continue }
+        selected.push(hit)
+        kept.push(v)
+        if selected.len() == 6 { break }
+    }
+    // The host brings up a small collection of explicit facts even on a
+    // lexical miss. Keep matches first, then the other facts newest first.
+    if rows.len() <= 20 {
+        for i in 0..rows.len() {
+            if !selected.any({ hit => hit.index == i }) {
+                selected.push(Hit { index: i, score: 0.0 })
+            }
+        }
+    }
+    selected
+}
+
+// A quote is always a complete JSON string. Never expose IDs, timestamps,
+// raw line breaks, or user-supplied closing tags to the prompt formatter.
+priv fn quotes(rows: Vec<Entry>, hits: Vec<Hit>, tag: str) -> str {
+    if hits.is_empty() { return "" }
+    let open = "<$tag>\n["
+    let close = "]\n</$tag>"
+    let room: u64 = 1200 - open.len() - close.len()
+    let parts: Vec<str> = []
+    for i in 0..hits.len() {
+        if tag == "knowledge" && (i == 5 || hits[i].score * 3.0 <= hits[0].score) { break }
+        let text = rows[hits[i].index].text
+        let quoted = std.json.encode(text).replace("<", "\\u003c").replace(">", "\\u003e")
+            .replace("\u{2028}", "\\u2028").replace("\u{2029}", "\\u2029")
+        let size = quoted.char_count() + 1
+        if size <= room {
+            room -= size
+            parts.push(quoted)
+        }
+    }
+    if parts.is_empty() { return "" }
+    "$open${std.text.join(parts, ",")}$close"
+}
+
+/// Chat only. The caller supplies its own instructions outside these data blocks.
+pub fn Library.recall(lib: Library, query: str) -> str {
+    let text = trimmed(query)
+    if text.is_empty() { return "" }
+    let end: u64 = 0
+    for _ in 0..500 {
+        if end == text.len() { break }
+        end += std.text.decode_char(text, end).len
+    }
+    let subject = text[0..end].clone()
+    let facts = quotes(lib.memories, personal_hits(lib.memories, subject), "facts")
+    let knowledge = quotes(lib.knowledge, ranked(lib.knowledge, subject), "knowledge")
+    if facts.is_empty() { return knowledge }
+    if knowledge.is_empty() { return facts }
+    "$facts\n$knowledge"
+}
