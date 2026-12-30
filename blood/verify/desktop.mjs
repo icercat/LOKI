@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -48,6 +48,8 @@ async function windowTest(label, fields, expected) {
     const [code, signal] = await t.closed;
     assert.equal(signal, null, label + " timed out");
     assert.equal(code, expected, label + " " + t.log());
+    assert.equal((await readdir(root)).some(file => /\.csv$/i.test(file)), false,
+      "a graphics counter wrote a CSV into the working directory");
     console.log(label + " OK");
   } finally {
     clearTimeout(timer);

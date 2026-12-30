@@ -163,8 +163,10 @@ pub fn measure() -> Option<Sample> needs { std.sys.Process } {
             if nvidia(csv) is .Some(s) { return .Some(s) }
         }
     }
+    // typeperf already emits CSV on stdout. Setting -f CSV or -o STDOUT
+    // creates a file in the working directory on localized Windows builds.
     let counters = capture(std.sys.argv_command([
-        r"C:\Windows\System32\typeperf.exe", r"\GPU Adapter Memory(*)\Dedicated Usage", "-sc", "1", "-f", "CSV"
+        r"C:\Windows\System32\typeperf.exe", r"\GPU Adapter Memory(*)\Dedicated Usage", "-sc", "1"
     ]), mut left) ?? return .None
     let ids = directx("AdapterLuid", mut left) ?? return .None
     let sizes = directx("DedicatedVideoMemory", mut left) ?? return .None
