@@ -1,0 +1,73 @@
+# From the Blood checkout, use the unified desktop EXE as both host and relay:
+#   .\blood\verify\compat.ps1 -HostExe ..\.build\blood-lab\LokiBlood.exe
+# For separate development builds add: -LinkExe ..\.build\blood-lab\link\link.exe
+# The same --link command drives each host. No Blood build or installation here.
+[CmdletBinding()]
+param(
+    [string] $HostExe,
+    [string] $LinkExe
+)
+
+$ErrorActionPreference = 'Stop'
+$repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$build = (Resolve-Path -LiteralPath (Join-Path $repo '..\.build')).Path
+$lab = Join-Path $build 'blood-lab'
+if (!$HostExe) { $HostExe = Join-Path $lab 'LokiBlood.exe' }
+if (!$LinkExe) { $LinkExe = $HostExe }
+$HostExe = (Resolve-Path -LiteralPath $HostExe).Path
+$LinkExe = (Resolve-Path -LiteralPath $LinkExe).Path
+
+# Extract only the Rust workspace and the desktop files needed for Cargo resolution.
+$base = git -C $repo rev-parse --verify 'v0.3.24^{commit}'
+if ($LASTEXITCODE -ne 0 -or $base -ne '1e2da56f429993330efc51193f86c08d36a26dab') {
+    throw 'The local Rust reference must be the original v0.3.24 tag.'
+}
+$root = [IO.Directory]::CreateDirectory((Join-Path $lab 'compat')).FullName
+$scratch = Join-Path $root ('run-' + [Guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $scratch
+try {
+    $archive = Join-Path $scratch 'base.tar'
+    $paths = @('Cargo.toml', 'Cargo.lock', 'crates', 'apps/desktop/src-tauri/Cargo.toml',
+               'apps/desktop/src-tauri/build.rs', 'apps/desktop/src-tauri/src/main.rs')
+    git -C $repo archive --format=tar -o $archive $base -- @paths
+    if ($LASTEXITCODE -ne 0) { throw 'Could not archive v0.3.24.' }
+    tar.exe -xf $archive -C $scratch
+    if ($LASTEXITCODE -ne 0) { throw 'Could not extract v0.3.24.' }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'compat.rs') -Destination (Join-Path $scratch 'crates\server\tests\compat.rs')
+
+    # Give Cargo and the embedded host only the Windows build environment. Keep
+    # the target cache between runs, with disposable profiles and data per run.
+    $cargoHome = Join-Path $build 'cargo'
+    $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $cargoHome 'bin\cargo.exe'))
+    $start.UseShellExecute = $false
+    $start.WorkingDirectory = $scratch
+    $start.Arguments = 'test --locked --offline -p loki-server --test compat --config profile.dev.package.\"*\".opt-level=0 -- --nocapture'
+    $vars = $start.EnvironmentVariables
+    $vars.Clear()
+    foreach ($name in 'SystemRoot','WINDIR','COMSPEC','PATHEXT','ProgramData','ProgramFiles','ProgramFiles(x86)','ProgramW6432','PROCESSOR_ARCHITECTURE') {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if ($value) { $vars[$name] = $value }
+    }
+    foreach ($name in 'TEMP','TMP','USERPROFILE','APPDATA','LOCALAPPDATA') { $vars[$name] = $scratch }
+    $vars['PATH'] = "$cargoHome\bin;$env:PATH"
+    $vars['CARGO_HOME'] = $cargoHome
+    $vars['RUSTUP_HOME'] = Join-Path $build 'rustup'
+    $vars['CARGO_TARGET_DIR'] = Join-Path $root 'target'
+    $vars['CARGO_BUILD_JOBS'] = '6'
+    $vars['CARGO_PROFILE_DEV_DEBUG'] = '0'
+    $vars['CARGO_INCREMENTAL'] = '0'
+    $vars['LOKI_COMPAT_HOST'] = $HostExe
+    $vars['LOKI_COMPAT_LINK'] = $LinkExe
+    $cargo = [Diagnostics.Process]::Start($start)
+    try {
+        $cargo.WaitForExit()
+        if ($cargo.ExitCode -ne 0) { throw "compat failed with Cargo exit code $($cargo.ExitCode)" }
+    } finally {
+        $cargo.Dispose()
+    }
+} finally {
+    $dir = Get-Item -LiteralPath $scratch
+    if ($dir.Parent.FullName -eq $root -and $dir.Name -match '^run-[0-9a-f]{32}$' -and !$dir.LinkType) {
+        Remove-Item -LiteralPath $dir.FullName -Recurse -Force
+    }
+}
