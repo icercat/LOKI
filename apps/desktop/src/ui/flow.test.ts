@@ -10,7 +10,7 @@ describe("showing text at an even pace", () => {
     const steps: number[] = [];
     // Twelve characters every fifth of a second.
     for (let frame = 0; frame < 240; frame += 1) {
-      const next = advance(flow, 12 * (Math.floor(frame / 12) + 1), FRAME, false);
+      const next = advance(flow, 12 * (Math.floor(frame / 12) + 1), FRAME);
       steps.push(next.shown - flow.shown);
       flow = next;
     }
@@ -21,12 +21,9 @@ describe("showing text at an even pace", () => {
 
   it("catches up soon, and at once when the window was out of sight", () => {
     let flow = REST;
-    for (let frame = 0; frame < 120; frame += 1) flow = advance(flow, 5_000, FRAME, false);
+    for (let frame = 0; frame < 120; frame += 1) flow = advance(flow, 5_000, FRAME);
     expect(5_000 - flow.shown).toBeLessThan(60);
-    expect(advance(REST, 5_000, 30, false).shown).toBe(5_000);
-    let last = REST;
-    for (let frame = 0; frame < 45; frame += 1) last = advance(last, 400, FRAME, true);
-    expect(last.shown).toBe(400);
+    expect(advance(REST, 5_000, 30).shown).toBe(5_000);
   });
 
   it("never cuts a character in two", () => {

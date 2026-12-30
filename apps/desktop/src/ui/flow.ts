@@ -10,17 +10,15 @@ export interface Flow {
 
 /** What is waiting is gone after about this long. */
 const CATCH_UP_S = 0.32;
-/** Nothing more will come, so nothing needs to be kept back. */
-const FINISH_S = 0.12;
 const SLOWEST = 24;
 /** How long the pace takes to follow a change of the pace it should have. */
 const SETTLE_S = 0.14;
 
-export function advance({ shown, speed }: Flow, total: number, seconds: number, isDone: boolean): Flow {
+export function advance({ shown, speed }: Flow, total: number, seconds: number): Flow {
   const waiting = total - shown;
   if (waiting <= 0) return { shown: total, speed: 0 };
-  const wanted = Math.max(SLOWEST, waiting / (isDone ? FINISH_S : CATCH_UP_S));
-  const next = isDone ? wanted : speed + (wanted - speed) * Math.min(1, seconds / SETTLE_S);
+  const wanted = Math.max(SLOWEST, waiting / CATCH_UP_S);
+  const next = speed + (wanted - speed) * Math.min(1, seconds / SETTLE_S);
   return { shown: Math.min(total, shown + next * seconds), speed: next };
 }
 

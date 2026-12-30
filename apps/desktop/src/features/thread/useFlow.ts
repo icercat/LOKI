@@ -5,8 +5,6 @@ import { advance, cutAt, type Flow } from "../../ui/flow";
 
 /** Twice a frame would only mean reading the same Markdown twice as often. */
 const REST_MS = 30;
-/** The last words are still coming into view when all of them are out. */
-const FADE_MS = 280;
 
 const lengthOf = (parts: readonly Part[]) =>
   parts.reduce((sum, part) => sum + (part.kind === "text" ? part.text.length : 0), 0);
@@ -36,24 +34,19 @@ export function useFlow(text: string, isDone: boolean): { parts: Part[]; isFlowi
   const total = lengthOf(parts);
   const flow = useRef<Flow>({ shown: total, speed: 0 });
   const [shown, setShown] = useState(total);
-  const [isFlowing, setFlowing] = useState(false);
-  const target = useRef({ total, isDone });
-  target.current = { total, isDone };
-  const isBehind = shown < total;
+  const target = useRef(total);
+  target.current = total;
+  // WebView can suspend frames in the background. Commit final content and
+  // controls in the render that receives them, independent of animation.
+  const animate = !isDone && !prefersStill();
+  const isBehind = animate && shown < total;
 
   useEffect(() => {
     if (!isBehind) return;
-    if (prefersStill()) {
-      flow.current = { shown: target.current.total, speed: 0 };
-      setShown(target.current.total);
-      return;
-    }
-    setFlowing(true);
     let last = performance.now();
     let frame = requestAnimationFrame(function step(now) {
       if (now - last >= REST_MS) {
-        const { total: end, isDone: isLast } = target.current;
-        flow.current = advance(flow.current, end, (now - last) / 1000, isLast);
+        flow.current = advance(flow.current, target.current, (now - last) / 1000);
         last = now;
         setShown(flow.current.shown);
       }
@@ -62,14 +55,6 @@ export function useFlow(text: string, isDone: boolean): { parts: Part[]; isFlowi
     return () => cancelAnimationFrame(frame);
   }, [isBehind]);
 
-  const isOver = isDone && !isBehind;
-  useEffect(() => {
-    if (!isOver) return;
-    const timer = setTimeout(() => setFlowing(false), FADE_MS);
-    return () => clearTimeout(timer);
-  }, [isOver]);
-
-  // Shorter than before means it is another text, which starts whole.
-  if (flow.current.shown > total) flow.current = { shown: total, speed: 0 };
-  return { parts: isBehind ? reveal(parts, shown) : parts, isFlowing };
+  if (!animate || flow.current.shown > total) flow.current = { shown: total, speed: 0 };
+  return { parts: isBehind ? reveal(parts, shown) : parts, isFlowing: isBehind };
 }

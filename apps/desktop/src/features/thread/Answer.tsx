@@ -24,6 +24,7 @@ export function Answer({ turn, isLive }: { turn: TurnView; isLive: boolean }) {
     <>
       <Deeds turn={turn} />
       <Reply
+        key={turn.id}
         turnId={turn.id}
         text={turn.reply_text}
         name={name}
