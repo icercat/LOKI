@@ -91,7 +91,27 @@ priv fn pump(mut c: loki.client.Client, send: std.sync.Sink<str>, inbox: std.syn
     dirty
 }
 
-pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sink<str>, str, str)) -> bool) -> u8 needs { ui.WindowHost, std.sys.Threads, std.sys.Clock, std.sys.Env, lokiaudio.Device } {
+priv struct Quick {
+    window: ui.Window
+    scene: ui.Scene<loki.view.Msg>
+}
+
+priv fn quick_step(mut popup: Quick, mut c: loki.client.Client, dirty: bool) -> bool needs { ui.WindowHost } {
+    if dirty { popup.scene.invalidate() }
+    let frame = popup.scene.step_host_with(c, mut popup.window, draw)
+    if !(frame is .Idle) || popup.window.has_pending_submit() {
+        let active = popup.scene.wants_frame()
+        let _ = popup.window.present(mut popup.scene, frame, active)
+    }
+    let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events = std.buf.filled<ui.engine.HostEvent>(16, empty)
+    let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 16)
+    popup.window.poll_inputs_with(0, mut into, mut popup.scene, mut c, ui.OutlineText {}, draw, dispatch)
+}
+
+pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sink<str>, str, str)) -> bool) -> u8
+    needs { ui.WindowHost, std.sys.Threads, std.sys.Clock, std.sys.Env, lokiaudio.Device, std.sys.Process,
+        std.sys.Fs, std.sys.Random, lokitray.Device, lokiicon.Device, lokicapture.Device, lokilogin.Device, lokiwake.Input } {
     let audio = loki.winaudio.Audio.new()
     defer audio.set_paused(true)
     let mode = std.sys.Env.arg(0) ?? ""
@@ -103,6 +123,9 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
     defer sh.close()
     let url = std.sys.Env.var("LOKI_BLOOD_URL") ?? ""
     let token = std.sys.Env.var("LOKI_BLOOD_TOKEN") ?? ""
+    let runtime = start(sh.host_handle(), url, token, !smoke && !quick)
+    defer dispose(mut runtime)
+    let popups: Vec<Quick> = []
     let client = loki.client.Client.new(!url.is_empty(), std.sys.Clock.wall().ns.to_u64())
     let input = std.sync.Channel.new<str>(16)
     let send = input.sink()
@@ -148,6 +171,23 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
     // this also delivers the initial greeting before the first input event.
     loop {
         let now = std.sys.Clock.now()
+        if !smoke {
+            let signal = service(mut runtime, mut client, loki.engine.clock_ms(), now / 1000000)
+            if signal == "exit" { break }
+            if signal == "main" { sh.set_visible(true) }
+            if signal == "quick" && !quick {
+                if popups.is_empty() {
+                    let popup = ui.Window.open(560.0, 420.0, "Loki · 快速對話", .Dark, .Standard {})
+                    if popup.is_open() {
+                        popups.push(Quick { window: move popup, scene: ui.Scene.new<loki.view.Msg>(560.0, 420.0) })
+                        client.view.machine_open = false
+                        client.view.configuring = false
+                        client.view.page = "chat"
+                    }
+                } else { popups[0].window.set_visible(true) }
+            }
+            if runtime.changed { scene.invalidate() }
+        }
         if client.view.diagnostics.tick(now / 1000000) { scene.invalidate() }
         if client.remote && client.online && now.saturating_sub(status_at) >= 20000000000 {
             client.outbox.push(r#"{"v":1,"request_id":"status","type":"status.get"}"#)
@@ -158,7 +198,8 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
             client.outbox.push(r#"{"v":1,"request_id":"maintenance","type":"dream.tick"}"#)
             status_at = now
         }
-        if pump(mut client, send, inbox) { scene.invalidate() }
+        let received = pump(mut client, send, inbox)
+        if received { scene.invalidate() }
         if client.remote {
             for _ in 0..8 {
                 let .Ok(frame) = local_inbox.try_recv() else { break }
@@ -182,6 +223,11 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
             }
         }
         if client.media_tick(mut audio) { scene.invalidate() }
+        if !popups.is_empty() && !quick_step(mut popups[0], mut client, received || runtime.changed) {
+            popups[0].window.close()
+            popups.clear()
+            scene.invalidate()
+        }
         let frame = scene.step_host_with(client, mut sh, draw)
         if !(frame is .Idle) || sh.has_pending_submit() {
             let active = scene.wants_frame()
@@ -192,6 +238,7 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
         if !sh.poll_inputs_with(wait, mut into, mut scene, mut client, ui.OutlineText {}, draw, dispatch) { break }
     }
+    if !popups.is_empty() { popups[0].window.close() }
     send.close()
     inbox.close()
     local_send.close()

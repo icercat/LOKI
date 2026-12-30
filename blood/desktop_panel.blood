@@ -1,0 +1,211 @@
+namespace loki.machine
+
+// Local projection only. The host owns permission, session identity and all effects.
+pub struct Panel {
+    pub active: bool = false
+    pub paused: bool = false
+    pub pending: bool = false
+    pub reviewing: bool = false
+    pub summary: str = ""
+    pub login: str = ""
+    pub obs: str = ""
+    pub pet: bool = false
+    pub consent: bool = false
+    pub minutes: u64 = 5
+    pub threshold: u64 = 4
+    pub cooldown: u64 = 20
+    pub wake: loki.wake_live.Status = loki.wake_live.Status {}
+    pub guard: loki.wake_live.Guard = loki.wake_live.Guard {}
+    // None until the connection is known. Reset consent whenever the destination changes.
+    pub remote: Option<bool> = .None
+}
+
+pub enum Msg {
+    Action { name: str }
+    Wake { action: loki.wake_live.Action }
+}
+
+@derive(Copy)
+priv struct Palette {
+    title: ui.StyleId
+    heading: ui.StyleId
+    body: ui.StyleId
+    hint: ui.StyleId
+    alert: ui.StyleId
+    paper: ui.StyleId
+    basic: ui.StyleId
+    primary: ui.StyleId
+    selected: ui.StyleId
+    stop: ui.StyleId
+    width: f32
+}
+
+priv fn styles<M>(mut v: ui.View<M>, width: f32) -> Palette {
+    let text = ui.Color.from_rgb(0xf3f4f6, 1.0)
+    let gold = ui.Color.from_rgb(0xffd84d, 1.0)
+    let coral = ui.Color.from_rgb(0xffb7b8, 1.0)
+    let base = ui.Style {
+        font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center), radius: 8.0,
+        color: .Some(text), bg: .Some(ui.Color.from_rgb(0x353942, 1.0)),
+        border_w: 1.0, border: .Some(ui.Color.from_rgb(0xffffff, 0.15)),
+        hover_bg: .Some(ui.Color.from_rgb(0x464c57, 1.0)), pressed_border: .Some(gold)
+    }
+    Palette {
+        title: v.style(ui.Style { color: .Some(text), font: ui.Font.sized(19.0, ui.FACE_SEMIBOLD) })
+        heading: v.style(ui.Style { color: .Some(gold), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) })
+        body: v.style(ui.Style { color: .Some(text), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) })
+        hint: v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xbac1cd, 1.0)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+        alert: v.style(ui.Style { color: .Some(coral), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) })
+        paper: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x24272d, 1.0)), radius: 12.0, pad: ui.Insets.all(14.0) })
+        basic: v.style(base)
+        primary: v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x15171b, 1.0)), bg: .Some(gold),
+            hover_bg: .Some(ui.Color.from_rgb(0xffe680, 1.0)), ..base })
+        selected: v.style(ui.Style { color: .Some(gold), bg: .Some(ui.Color.from_rgb(0x49422a, 1.0)), border: .Some(gold), ..base })
+        stop: v.style(ui.Style { color: .Some(coral), bg: .Some(ui.Color.from_rgb(0x452d35, 1.0)),
+            hover_bg: .Some(ui.Color.from_rgb(0x583740, 1.0)), ..base })
+        width
+    }
+}
+
+priv fn section<M>(mut v: ui.View<M>, key: str, title: str, p: Palette) -> ui.Group {
+    let group = v.open_col(key, ui.Box { style: p.paper, gap: 10.0 })
+    v.text_box("heading", title, .Fill, .Hug, p.heading)
+    v.describe_heading()
+    move group
+}
+
+priv fn line<M>(mut v: ui.View<M>, key: str, wide: bool) -> ui.Group {
+    if wide { v.open_row(key, ui.Box { gap: 8.0 }) }
+    else { v.open_col(key, ui.Box { gap: 8.0 }) }
+}
+
+priv fn button<M>(mut v: ui.View<M>, name: str, label: str, style: ui.StyleId, wrap: fn(move Msg) -> M) {
+    v.button_box(name, label, .Fill, .Fixed(40.0), style, wrap(.Action { name: name.clone() }))
+}
+
+priv fn header<M>(mut v: ui.View<M>, s: Panel, p: Palette, wrap: fn(move Msg) -> M) {
+    let top = v.open_row("header", ui.Box { gap: 8.0, align: .Center, max_w: 712.0 })
+    v.text_box("title", "本機控制", .Fill, .Hug, p.title)
+    v.describe_heading()
+    v.button_box("privacy", if s.paused { "解除暫停" } else { "隱私暫停" },
+        .Fixed(98.0), .Fixed(40.0), if s.paused { p.selected } else { p.basic }, wrap(.Action { name: "privacy" }))
+    v.describe_switch(s.paused)
+    v.button_box("close", "關閉", .Fixed(64.0), .Fixed(40.0), p.basic, wrap(.Action { name: "close" }))
+    v.end(move top)
+    if s.active || s.pending {
+        let controls = v.open_row("live", ui.Box { gap: 8.0, align: .Center, max_w: 712.0 })
+        v.text_box("state", if s.pending { "正在處理畫面" } else { "畫面觀察中" }, .Fill, .Hug, p.alert)
+        v.describe_live_polite()
+        v.button_box("stop", "停止觀察", .Fixed(98.0), .Fixed(40.0), p.stop, wrap(.Action { name: "stop" }))
+        v.end(move controls)
+    }
+}
+
+priv fn capture<M>(mut v: ui.View<M>, s: Panel, p: Palette, wrap: fn(move Msg) -> M) {
+    let group = section(mut v, "capture", "畫面觀察", p)
+    if !s.summary.is_empty() && !s.paused {
+        v.text_box("summary", s.summary, .Fill, .Hug, p.body)
+        v.describe_live_polite()
+    }
+    if s.paused {
+        v.text_box("paused", "隱私暫停中。解除暫停後，請手動開始觀察或聆聽。", .Fill, .Hug, p.alert)
+    } else if s.remote is .Some(remote) {
+        let destination = if remote { "處理位置　已配對的主機" } else { "處理位置　這台電腦" }
+        v.text_box("destination", destination, .Fill, .Hug, p.body)
+        let detail = if remote {
+            "畫面會傳到已配對的主機，主機可能交給設定的模型服務分析。請先關閉含有私人訊息或密碼的視窗。"
+        } else {
+            "擷取的畫面會交給這台電腦設定的模型服務分析，可能包含通知或私人訊息。請先隱藏敏感內容。"
+        }
+        v.text_box("notice", detail, .Fill, .Hug, p.hint)
+        if !s.consent && !s.pending && !s.active {
+            v.text_box("explain", "允許後仍需選擇查看方式，才會擷取畫面。", .Fill, .Hug, p.body)
+            button(mut v, "consent", if remote { "允許擷取並傳至主機" } else { "允許擷取並在本機分析" }, p.primary, wrap)
+        } else if s.consent && !s.pending && !s.reviewing && !s.active {
+            let choices = line(mut v, "observe", p.width >= 440.0)
+            button(mut v, "manual", "只看一次", p.primary, wrap)
+            button(mut v, "start", "定時看桌面", p.basic, wrap)
+            button(mut v, "game", "觀察遊戲", p.basic, wrap)
+            v.end(move choices)
+            v.text_box("game-note", "選擇觀察遊戲後，請在 4 秒內切回遊戲視窗。", .Fill, .Hug, p.hint)
+        }
+    } else {
+        v.text_box("unavailable", "確認畫面處理位置後，才能允許擷取。", .Fill, .Hug, p.hint)
+    }
+    if s.reviewing && !s.paused {
+        let feedback = line(mut v, "feedback", p.width >= 330.0)
+        button(mut v, "less", "少聊這個話題", p.basic, wrap)
+        button(mut v, "wrong", "看錯了", p.basic, wrap)
+        v.end(move feedback)
+    }
+    v.text_box("adjust", "點選數值即可調整。搭話門檻越高，Loki 越少主動開口。", .Fill, .Hug, p.hint)
+    let options = line(mut v, "timing", p.width >= 500.0)
+    button(mut v, "interval", "每 ${s.minutes} 分鐘", p.basic, wrap)
+    button(mut v, "threshold", "搭話門檻 ${s.threshold}/10", p.basic, wrap)
+    button(mut v, "cooldown", "遊戲冷卻 ${s.cooldown} 秒", p.basic, wrap)
+    v.end(move options)
+    v.end(move group)
+}
+
+priv fn desktop<M>(mut v: ui.View<M>, s: Panel, p: Palette, wrap: fn(move Msg) -> M) {
+    let pet = section(mut v, "companion", "桌面角色", p)
+    let choices = line(mut v, "choices", p.width >= 330.0)
+    button(mut v, "pet", if s.pet { "隱藏角色" } else { "顯示角色" }, if s.pet { p.selected } else { p.basic }, wrap)
+    v.describe_switch(s.pet)
+    button(mut v, "theme", "切換造型", p.basic, wrap)
+    v.end(move choices)
+    v.end(move pet)
+
+    let obs = section(mut v, "obs", "OBS 角色來源", p)
+    if !s.obs.is_empty() {
+        v.text_box("status", s.obs, .Fill, .Hug, p.body)
+        v.describe_live_polite()
+    }
+    v.text_box("note", "啟用後會在本機輸出角色檔案，供 OBS 讀取。", .Fill, .Hug, p.hint)
+    let output = line(mut v, "output", p.width >= 320.0)
+    button(mut v, "obs_enable", "啟用來源", p.basic, wrap)
+    button(mut v, "obs_disable", "停用來源", p.basic, wrap)
+    v.end(move output)
+    let play = line(mut v, "play", p.width >= 320.0)
+    button(mut v, "obs_play", "試播動畫", p.basic, wrap)
+    button(mut v, "pranks", "觀眾惡作劇開關", p.basic, wrap)
+    v.end(move play)
+    v.end(move obs)
+
+    let login = section(mut v, "login", "登入 Windows 時", p)
+    let value = match s.login {
+        "off" => "不啟動"
+        "main" => "開啟主視窗"
+        "pet" => "只顯示桌寵"
+        "classic" => "只顯示經典桌寵"
+        "" => "尚未查詢"
+        _ => s.login.clone()
+    }
+    v.text_box("mode", "目前設定　$value", .Fill, .Hug, p.body)
+    let modes = line(mut v, "modes", p.width >= 440.0)
+    button(mut v, "login_off", "不啟動", if s.login == "off" { p.selected } else { p.basic }, wrap)
+    button(mut v, "login_main", "開啟主視窗", if s.login == "main" { p.selected } else { p.basic }, wrap)
+    button(mut v, "login_pet", "只顯示桌寵", if s.login == "pet" || s.login == "classic" { p.selected } else { p.basic }, wrap)
+    v.end(move modes)
+    v.end(move login)
+}
+
+priv fn wake(move action: loki.wake_live.Action) -> Msg { .Wake { action: move action } }
+
+pub fn draw<M>(mut v: ui.View<M>, panel: Panel, width: f32, wrap: fn(move Msg) -> M) {
+    let p = styles(mut v, std.num.min(width, 712.0))
+    let root = v.open_col("machine", ui.Box { h: .Fill, gap: 10.0, align: .Center })
+    header(mut v, panel, p, wrap)
+    let scroll = v.open_scroll("scroll", ui.Box { h: .Fill })
+    let gutter = std.num.max(0.0, (width - p.width) / 2.0)
+    let content = v.open_col("content", ui.Box { pad: ui.Insets.xy(gutter, 4.0), gap: 14.0 })
+    capture(mut v, panel, p, wrap)
+    let guard = loki.wake_live.Guard { paused: panel.paused || panel.guard.paused, ..panel.guard }
+    v.scope("voice", |move event: Msg| -> M { wrap(move event) }) { mut child =>
+        loki.wake_live.draw(mut child, panel.wake, guard, p.width, wake)
+    }
+    desktop(mut v, panel, p, wrap)
+    v.end(move content)
+    v.end(move scroll)
+    v.end(move root)
+}

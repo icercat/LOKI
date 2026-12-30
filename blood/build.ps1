@@ -50,6 +50,9 @@ try {
         }
     }
     $games = Join-Path $PSScriptRoot 'out\assets\games'
+    $obs = Join-Path $PSScriptRoot 'out\tools\obs'
+    [void][IO.Directory]::CreateDirectory($obs)
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\tools\obs\loki.lua') -Destination $obs
     [void][IO.Directory]::CreateDirectory($games)
     foreach ($file in 'star-rail.md','star-rail-portraits.md','genshin-impact.md') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "..\crates\core\src\games\$file") -Destination $games

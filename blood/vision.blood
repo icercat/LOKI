@@ -21,6 +21,7 @@ priv struct Score {
 
 @derive(std.Json)
 priv struct Receipt {
+    picture_id: str
     model: str
     jpeg_bytes: u64
     model_ms: u64
@@ -55,7 +56,7 @@ pub fn look(mut state: loki.attention.Attention, cfg: loki.context.Settings, val
     -> Result<str, str> needs { http.Client, std.sys.Clock } {
     let req = std.json.decode<Look>(value) ?? return .Err("截圖資料格式不符")
     let manual = req.service.is_none()
-    if !manual && req.service != .Some("http://127.0.0.1:${cfg.port}/v1") {
+    if !manual && req.service != .Some("blood:local") && req.service != .Some("http://127.0.0.1:${cfg.port}/v1") {
         return .Err("看圖服務已變更，請先重新確認")
     }
     if req.picture.len() > 1048000 { return .Err("圖片過大") }
@@ -89,8 +90,9 @@ pub fn look(mut state: loki.attention.Attention, cfg: loki.context.Settings, val
     }
     let raw = loki.model.describe(cfg.port, name, prompt, req.picture)?
     let elapsed = (std.sys.Clock.now() / 1000000).saturating_sub(now)
+    let digest = std.enc.hex_32(std.crypto.sha256(data))
     let report = Report {
-        receipt: Receipt { model: name.clone(), jpeg_bytes: n, model_ms: elapsed }
+        receipt: Receipt { model: name.clone(), jpeg_bytes: n, model_ms: elapsed, picture_id: digest[0..16].clone() }
         decision: "answered"
     }
     if manual {

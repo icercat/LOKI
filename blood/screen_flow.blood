@@ -78,6 +78,12 @@ pub fn Flow.active(s: Flow) -> bool {
     !s.screen.paused() && (s.mode != .Off || s.once || s.pending.is_some())
 }
 
+pub fn Flow.in_game(s: Flow) -> bool { s.mode == .Game }
+
+pub fn Flow.cue(mut s: Flow, now_ms: u64) {
+    if s.in_game() && !s.screen.paused() && !s.waiting() && !s.reviewing() { s.due = now_ms }
+}
+
 pub fn Flow.summary(s: Flow) -> str {
     if s.draining && s.active() { return "正在等上一個已取消的看圖請求結束" }
     s.message.clone()

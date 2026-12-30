@@ -7,6 +7,12 @@ pub struct Media {
     priv pause: bool = false
 }
 
+pub fn Client.foreground_voice(c: Client) -> bool {
+    c.view.recording || c.media.input.contains("press") || c.media.pending.starts_with("dictation-")
+}
+
+pub fn Client.ready_to_wake(c: Client) -> bool { c.media.pending.is_empty() && !c.view.busy && !c.view.recording }
+
 priv fn request_audio(mut c: Client, text: str) {
     c.serial += 1
     c.media.pending = "voice-${c.serial}"
@@ -67,7 +73,9 @@ pub fn Client.voice_event(mut c: Client, action: str) {
 
 priv fn pending_media(packet: str) -> bool {
     let msg = std.json.decode<loki.engine.Request>(packet) ?? return false
-    msg.kind == "transcript.get" || msg.kind == "speech.get" || msg.kind == "speech.translate"
+    let tag = msg.request_id ?? ""
+    tag.starts_with("screen-") || tag == "archive-remark" ||
+        msg.kind == "transcript.get" || msg.kind == "speech.get" || msg.kind == "speech.translate"
 }
 
 pub fn Client.media_response(mut c: Client, msg: loki.engine.Request, local: bool) -> bool {

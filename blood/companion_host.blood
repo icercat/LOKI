@@ -1,0 +1,194 @@
+namespace loki.companion_host
+
+// Owned by the main UI thread, outside the declarative view model. Never
+// serialize or clone a live runtime: its native resources have one owner.
+pub struct Runtime {
+    priv live: bool = false
+    priv tray: loki.tray.Tray = loki.tray.Tray.new()
+    priv pet: loki.pet.Companion = loki.pet.Companion.new()
+    priv bridge: loki.obs.Bridge = loki.obs.Bridge.new()
+    priv folder: str = ""
+    priv classic: bool = false
+    priv window_icon: bool = false
+    priv refresh_window: bool = false
+    priv dismissed: bool = false
+    priv action: str = "idle"
+    priv suspended: bool = false
+}
+
+pub fn Runtime.new() -> Runtime { Runtime {} }
+
+pub fn Runtime.toggle_theme(mut r: Runtime) needs { ui.WindowHost } {
+    r.pet.toggle_theme()
+}
+
+// Only an absolute profile on the executable's drive can supply a target.
+// Never normalize away traversal. Bridge.enable independently checks all
+// ancestors, rejects junctions and verifies the assets and directory contents.
+priv fn output(root: str, exe: str) -> str {
+    if root.len() < 4 || root.len() > 2043 || exe.len() < 4 { return "" }
+    let path = root.replace("\\", "/")
+    let binary = exe.replace("\\", "/")
+    if !std.text.is_ascii_alpha(path.byte(0)) || path.byte(1) != 58 || path.byte(2) != 47 ||
+        !std.text.is_ascii_alpha(binary.byte(0)) ||
+        std.text.ascii_lower(path.byte(0)) != std.text.ascii_lower(binary.byte(0)) ||
+        binary.byte(1) != 58 || binary.byte(2) != 47 { return "" }
+    if path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    if path.len() < 4 { return "" }
+    for part in path[3..path.len()].clone().split("/") {
+        if part.is_empty() || part.ends_with(".") || part.ends_with(" ") || part.contains(":") ||
+            part.contains("?") || part.contains("*") || part.contains("<") || part.contains(">") ||
+            part.contains("|") || part.contains("\"") { return "" }
+        for c in part.chars() { if c < 32 { return "" } }
+    }
+    "$path/obs"
+}
+
+priv fn window_image(mut r: Runtime) needs { std.sys.Fs, std.sys.Process, lokiicon.Device } {
+    if loki.pet.portrait(r.classic, 64) is .Some(pixels) {
+        if lokiicon.set(64, pixels) { r.window_icon = true }
+    }
+    r.refresh_window = false
+}
+
+priv fn tray_image(r: Runtime) needs { std.sys.Fs, std.sys.Process, lokitray.Device } {
+    if r.tray.active() && loki.pet.icon(r.classic) is .Some(pixels) {
+        let _ = r.tray.set_icon(64, pixels)
+    }
+}
+
+/// Call once after opening the main window. Smoke mode is completely inert.
+pub fn Runtime.start(mut r: Runtime, window: u64, root: str, live: bool)
+    needs { std.sys.Fs, std.sys.Process, lokitray.Device, lokiicon.Device } {
+    if !live || r.live || window == 0 { return }
+    r.live = true
+    r.classic = r.pet.classic()
+    r.folder = output(root, std.sys.Process.self_path() ?? "")
+    // Window icon discovery requires an unambiguous single Blood window.
+    window_image(mut r)
+    if r.tray.open(window, false, false) { tray_image(r) }
+}
+
+// Keep only predefined animation names. Never retain free text, pass chat
+// contents to the bridge, or interpret an action as an OBS instruction.
+priv fn animation(pose: str) -> str {
+    match pose {
+        "thinking" | "queued" | "building_context" | "calling_model" | "reviewing" | "tool_finished" => "thinking"
+        "talking" | "speaking" | "streaming" => "talking"
+        "asking" | "approval" | "awaiting_approval" => "asking"
+        "running_tool" | "tool" => "tool"
+        "working" | "happy" | "sad" | "failed" | "walk" | "listening" | "mischievous" |
+            "amused" | "annoyed" | "confused" | "worried" | "tired" => pose.clone()
+        _ => "idle"
+    }
+}
+
+priv fn enable(mut r: Runtime) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    if r.folder.is_empty() { return false }
+    let ok = r.bridge.enable(r.folder, if r.classic { "classic" } else { "loki" })
+    r.suspended = !ok
+    ok
+}
+
+priv fn event(item: loki.tray.Event) -> str {
+    match item {
+        .OpenMain => "main"
+        .OpenQuick => "quick"
+        .TogglePet => "toggle_pet"
+        .TogglePrivacy => "toggle_privacy"
+        .Exit => "exit"
+    }
+}
+
+/// Apply authoritative UI state, then return at most one intent. The tray
+/// keeps subsequent requests queued, including when the pet has an event.
+pub fn Runtime.tick(mut r: Runtime, show: bool, pose: str, paused: bool) -> str
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random,
+        lokitray.Device, lokiicon.Device } {
+    if !r.live { return "" }
+    if paused { r.action = "idle" }
+    else if !pose.is_empty() { r.action = animation(pose) }
+    if !show { r.dismissed = false }
+    let request = r.pet.tick(show, r.action)
+    if request == "failed" || request == "close" { r.dismissed = true }
+    let visible = show && !r.dismissed
+    if r.tray.active() { let _ = r.tray.sync(visible, paused) }
+    if r.classic != r.pet.classic() {
+        r.classic = r.pet.classic()
+        tray_image(r)
+        r.refresh_window = true
+        if r.bridge.enabled() && !r.suspended { let _ = enable(mut r) }
+    }
+    // Never guess an HWND while the pet is a second window on this thread.
+    if r.refresh_window && !visible { window_image(mut r) }
+    if r.bridge.enabled() && !r.suspended {
+        if !r.bridge.pose(r.action) { r.suspended = true }
+    }
+    if !request.is_empty() { return request }
+    if r.tray.poll() is .Some(item) { return event(item) }
+    ""
+}
+
+priv fn status(r: Runtime) -> str needs { std.sys.Clock } {
+    if r.suspended { return "OBS 角色更新已暫停。${r.bridge.problem()}" }
+    let .Some(script) = r.bridge.path() else { return "OBS 角色來源已關閉。" }
+    let info = r.bridge.status()
+    let note = if !info.enabled { "觀眾惡作劇已關閉。" }
+        else if info.active is .Some(name) {
+            match name {
+                "flip" => "正在播放翻轉。"
+                "teleport" => "正在播放瞬移。"
+                _ => "正在播放分身。"
+            }
+        } else if info.ready_in_ms > 0 { "惡作劇冷卻中，還有 ${(info.ready_in_ms + 999) / 1000} 秒。" }
+        else { "觀眾惡作劇已開啟。" }
+    "OBS 角色來源已開啟。$note\n請在 OBS 的「工具 → 腳本」載入 $script"
+}
+
+/// Local GUI commands only. This never launches OBS or enables the optional
+/// viewer/caption export. The result is for local display, not chat.
+pub fn Runtime.obs(mut r: Runtime, action: str) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if !r.live { return "請在主視窗操作 OBS 角色來源。" }
+    if action == "status" { return status(r) }
+    if action == "disable" {
+        if !r.bridge.disable() {
+            r.suspended = r.bridge.enabled()
+            return r.bridge.problem()
+        }
+        r.suspended = false
+        return status(r)
+    }
+    if action == "enable" {
+        if r.folder.is_empty() { return "請使用與 Loki 程式位於同一磁碟的本機資料夾。" }
+        if !enable(mut r) { return r.bridge.problem() }
+        if !r.bridge.pose(r.action) {
+            r.suspended = true
+            return r.bridge.problem()
+        }
+        return status(r)
+    }
+    if r.suspended { return status(r) }
+    let command: loki.obs.Prank = match action {
+        "prank_enable" => .Enable
+        "prank_disable" => .Disable
+        "prank_stop" => .Stop
+        "prank_play" | "prank_trio" => .Play { effect: .Trio }
+        "prank_flip" => .Play { effect: .Flip }
+        "prank_teleport" => .Play { effect: .Teleport }
+        _ => return "不支援這項 OBS 操作。"
+    }
+    if !r.bridge.prank(command) { return r.bridge.problem() }
+    status(r)
+}
+
+/// Defer before destroying the main window. The registered Lua file stays.
+pub fn Runtime.close(mut r: Runtime)
+    needs { ui.WindowHost, std.sys.Fs, lokitray.Device, lokiicon.Device } {
+    if !r.live { return }
+    r.pet.close()
+    r.tray.close()
+    if r.window_icon { lokiicon.clear() }
+    if r.bridge.enabled() { let _ = r.bridge.disable() }
+    r = Runtime.new()
+}

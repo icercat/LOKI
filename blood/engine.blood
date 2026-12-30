@@ -490,6 +490,9 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
         }
         "settings.form" if field(req.data, "action") == "look" => {
             if !manager(host) { return problem(id, "forbidden", "這張圖片需要本機授權") }
+            if !owner(host) && field(req.data.get("value") ?? return invalid(id), "service") == "blood:local" {
+                return problem(id, "forbidden", "遠端畫面需要明確指定已同意的看圖服務")
+            }
             let value = req.data.get("value") ?? return invalid(id)
             if value.get_view("service") is .Some(service) && !service.is_null() {
                 if host.journal.server_budget.reason(true, host.sample) is .Some(why) { return problem(id, "busy", why) }
@@ -503,6 +506,13 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
                 .Ok(report) => envelope(id, "settings.form", "{\"value\":$report}")
                 .Err(reason) => problem(id, "settings_failed", reason)
             }
+        }
+        "settings.form" if field(req.data, "action") == "read" => {
+            if !manager(host) { return problem(id, "forbidden", "請由管理裝置讀取設定") }
+            let endpoint = "http://127.0.0.1:${host.settings.port}/v1"
+            let model = std.json.encode(host.settings.model)
+            let kind = std.json.encode(host.settings.provider)
+            envelope(id, "settings.form", "{\"value\":{\"model\":{\"kind\":$kind,\"model\":$model,\"base_url\":\"$endpoint\",\"limits\":{\"context_tokens\":${host.settings.context_tokens},\"max_output_tokens\":${host.settings.max_output}}}}}")
         }
         "settings.form" if field(req.data, "action") == "models" => {
             if !manager(host) { return problem(id, "forbidden", "只有本機可以選擇模型") }

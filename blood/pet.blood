@@ -368,6 +368,11 @@ pub fn Companion.new() -> Companion { Companion {} }
 
 pub fn Companion.classic(c: Companion) -> bool { c.pet.classic }
 
+pub fn Companion.toggle_theme(mut c: Companion) needs { ui.WindowHost } {
+    c.close()
+    c.pet.classic = !c.pet.classic
+}
+
 pub fn Companion.close(mut c: Companion) needs { ui.WindowHost } {
     if !c.surface.is_empty() {
         c.surface[0].sh.close()

@@ -12,6 +12,8 @@ pub struct Line {
 }
 
 pub struct State {
+    pub panel: loki.machine.Panel = loki.machine.Panel {}
+    pub machine_open: bool = false
     pub diagnostics: loki.diagnostics.State = loki.diagnostics.State.new()
     pub question: Option<loki.tools.Question> = .None
     pub paused: bool = false
@@ -37,6 +39,7 @@ pub struct State {
 }
 
 pub enum Msg {
+    System { child: loki.machine.Msg }
     Diagnostic { child: loki.diagnostics.Msg }
     Decide { call: str, allow: bool }
     Voice { action: str }
@@ -426,6 +429,7 @@ priv fn confirmation(s: State, mut v: ui.View<Msg>, p: Palette) {
 }
 
 priv fn preference(move edit: loki.preferences.Msg) -> Msg { .Preference { edit: move edit } }
+priv fn machine_action(move child: loki.machine.Msg) -> Msg { .System { child: move child } }
 
 priv fn diagnostic(move child: loki.diagnostics.Msg) -> Msg { .Diagnostic { child: move child } }
 
@@ -454,8 +458,17 @@ pub fn draw(state: State, mut v: ui.View<Msg>) {
     let inset: f32 = if compact { 10.0 } else { 18.0 }
     let inner = width - 16.0 - 2.0 * inset - if compact { 0.0 } else { side + 8.0 }
     let canvas = v.style(ui.Style { bg: .Some(p.canvas) })
+    if state.machine_open {
+        v.col("hardware", ui.Box { h: .Fill, style: canvas, gap: 8.0, pad: ui.Insets.all(14.0) }) { mut v =>
+            loki.machine.draw(mut v, state.panel, width - 28.0, machine_action)
+        }
+        return
+    }
     if state.configuring {
         v.col("settings", ui.Box { h: .Fill, style: canvas, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            let device = control(mut v, p.raised, p.ink)
+            v.button_box("device", "桌面角色、看螢幕、喚醒與 OBS", .Fill, .Fixed(38.0), device,
+                .System { child: .Action { name: "open" } })
             if !state.warning.is_empty() {
                 let ink = type_style(mut v, 14.0, ui.FACE_REGULAR, p.negative)
                 v.text_box("error", state.warning, .Fill, .Hug, ink)
@@ -469,7 +482,7 @@ pub fn draw(state: State, mut v: ui.View<Msg>) {
         pad: ui.Insets.xy(inset, 14.0)
     })
     v.stack("loki", ui.Box { h: .Fill, style: canvas }) { mut v =>
-        if state.confirm.is_empty() {
+        if state.confirm.is_empty() && state.question.is_none() {
             v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .NewChat)
             if state.page == "chat" && !state.active.is_empty() && !state.busy {
                 v.key(.Char { ch: 'd' }, ui.Mods { cmd: true }, .Remove { id: state.active.clone() })
@@ -481,6 +494,17 @@ pub fn draw(state: State, mut v: ui.View<Msg>) {
         v.col("main", ui.Box { h: .Fill, style: sheet, align: .Center, gap: 12.0 }) { mut v =>
             header(state, mut v, p, inner, compact)
             content(state, mut v, p, inner)
+            if state.panel.reviewing && !state.paused {
+                let note = type_style(mut v, 14.0, ui.FACE_MEDIUM, p.ink)
+                let action = control(mut v, p.raised, p.ink)
+                v.col("glance", ui.Box { gap: 5.0, max_w: 712.0 }) { mut v =>
+                    v.text_box("summary", state.panel.summary, .Fill, .Hug, note)
+                    v.row("feedback", ui.Box { gap: 8.0 }) { mut v =>
+                        v.button("less", "少聊這個", .System { child: .Action { name: "less" } })
+                        v.button_box("wrong", "這張看錯了", .Hug, .Fixed(34.0), action, .System { child: .Action { name: "wrong" } })
+                    }
+                }
+            }
             if state.page == "chat" {
                 v.scroll("debug", ui.Box { max_h: std.num.min(300.0, v.height() * 0.32), max_w: 712.0 }) { mut v =>
                     loki.diagnostics.draw(mut v, state.diagnostics, state.active, inner, state.busy, diagnostic)

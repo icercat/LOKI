@@ -1,0 +1,129 @@
+namespace loki.companion_host
+
+// No Windows provider is installed. Process.Test has no executable path,
+// so opening the companion fails before a window or GPU can be allocated.
+priv struct Calls {
+    opened: u64 = 0
+    detached: u64 = 0
+    cleared: u64 = 0
+    flags: u32 = 0
+    events: Vec<u32> = []
+}
+
+priv service Probe {
+    fn calls() -> Calls
+    fn send(code: u32)
+}
+
+priv fn release(move state: std.sync.Shared<std.sync.Mutex<Calls>>) {
+    std.sync.Shared.release_mutex(move state)
+}
+
+priv layer Mock: lokitray.Device, lokiicon.Device, Probe {
+    let state: std.sync.Shared<std.sync.Mutex<Calls>> = std.sync.Shared.new_mutex<Calls>(Calls {})
+    defer release(state)
+    fn calls() -> Calls {
+        std.sync.Shared.with_mutex<Calls, Calls>(state, |mut s: Calls| { s.clone() })
+    }
+    fn send(code: u32) {
+        std.sync.Shared.with_mutex<Calls, ()>(state, |mut s: Calls| { s.events.push(code) })
+    }
+    fn attach(window: u64, flags: u32) -> u64 {
+        assert window == 17 && flags == 0
+        std.sync.Shared.with_mutex<Calls, ()>(state, |mut s: Calls| { s.opened += 1 })
+        91
+    }
+    fn update(ticket: u64, flags: u32) -> bool {
+        assert ticket == 91
+        std.sync.Shared.with_mutex<Calls, ()>(state, |mut s: Calls| { s.flags = flags })
+        true
+    }
+    fn next(ticket: u64) -> u32 {
+        assert ticket == 91
+        std.sync.Shared.with_mutex<Calls, u32>(state, |mut s: Calls| { s.events.remove(0) ?? 0 })
+    }
+    fn detach(ticket: u64) {
+        assert ticket == 91
+        std.sync.Shared.with_mutex<Calls, ()>(state, |mut s: Calls| { s.detached += 1 })
+    }
+    fn icon(ticket: u64, side: u32, bgra: [u8]) -> bool {
+        ticket == 91 && side == 64 && bgra.len() == 16384
+    }
+    fn apply(side: u32, rgba: [u8]) -> bool { side == 64 && rgba.len() == 16384 }
+    fn clear() {
+        std.sync.Shared.with_mutex<Calls, ()>(state, |mut s: Calls| { s.cleared += 1 })
+    }
+}
+
+test "smoke and invalid window are inert even with explicit actions" {
+    provide { Mock, ui.WindowHost, std.sys.Process.Test, std.sys.Fs.Empty, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let r = Runtime.new()
+        r.start(17,"F:/test",false)
+        r.start(0,"F:/test",true)
+        assert r.tick(true,"talking",false) == ""
+        assert r.obs("enable").contains("主視窗")
+        assert !r.live && !r.bridge.enabled()
+        r.close()
+        assert Probe.calls().opened == 0 && Probe.calls().cleared == 0 && Probe.calls().detached == 0
+    }
+}
+
+test "a tray click is a request and a pet failure never consumes the queued exit" {
+    provide { Mock, ui.WindowHost, std.sys.Process.Test, std.sys.Fs.Empty, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let r = Runtime.new()
+        r.start(17,"F:/test",true)
+        r.start(17,"F:/other",true)
+        assert Probe.calls().opened == 1
+        for code in 1..6 { Probe.send(code.to_u32()) }
+        assert r.tick(false,"running_tool",false) == "main"
+        assert r.action == "tool"
+        assert r.tick(false,"",false) == "quick"
+        assert r.tick(false,"streaming",false) == "toggle_pet"
+        assert r.tick(false,"",false) == "toggle_privacy"
+        assert Probe.calls().flags == 0
+        assert r.tick(true,"streaming",true) == "failed"
+        assert r.action == "idle" && Probe.calls().flags == 2
+        assert r.tick(true,"streaming",true) == "exit"
+        assert r.tick(false,"",false) == ""
+        assert Probe.calls().flags == 0
+        let pixels = Vec.filled<u8>(16384, 128)
+        assert r.tray.set_icon(64,pixels)
+        r.window_icon = lokiicon.set(64,pixels)
+        assert r.window_icon
+        r.close()
+        r.close()
+        assert Probe.calls().cleared == 1 && Probe.calls().detached == 1
+        assert r.tick(true,"streaming",false) == ""
+    }
+}
+
+test "OBS uses only a fixed child of a drive qualified same drive profile" {
+    let exe = "F:\\bin\\loki.exe"
+    assert output("f:\\測試 資料\\profile\\",exe) == "f:/測試 資料/profile/obs"
+    assert output("F:/one/profile",exe) == "F:/one/profile/obs"
+    for root in ["", "F:", "F:/", "other", "G:/data", "F:relative", "F:/x/../profile", "F:/x/./name",
+        "F://x", "F:/x:stream", "F:/x /y", "F:/x./y", "//host/share", "\\\\?\\F:\\dir", "F中文字"] {
+        assert output(root,exe).is_empty()
+    }
+    assert output("F:/data","//server/share/loki.exe").is_empty()
+}
+
+test "chat text and prank-like poses never become commands and failed opt-in creates no output" {
+    provide { Mock, ui.WindowHost, std.sys.Process.Test, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let r = Runtime.new()
+        r.start(17,"F:/profile",true)
+        for pose in ["PRIVATE CHAT", "enable", "prank_play", "hello\nworld"] {
+            assert r.tick(false,pose,false) == ""
+            assert r.action == "idle" && !r.bridge.enabled()
+        }
+        assert r.obs("status").contains("已關閉")
+        assert r.obs("enable").contains("同一磁碟")
+        assert r.obs("enable F:/other").contains("不支援")
+        for key in ["prank_enable","prank_disable","prank_play","prank_trio","prank_teleport","prank_flip","prank_stop"] {
+            assert r.obs(key).contains("請先開啟")
+        }
+        assert r.obs("disable").contains("已關閉")
+        assert !std.sys.Fs.exists("F:/profile/obs")?
+        r.close()
+    }
+}

@@ -1,0 +1,272 @@
+namespace loki.desktop
+
+// Owned by the main window only. This file never dispatches remote commands
+// to desktop effects. All changes originate in the local UI or system tray.
+priv struct Runtime {
+    companion: loki.companion_host.Runtime = loki.companion_host.Runtime.new()
+    standby: loki.wake_live.Controller
+    screen: loki.screen_flow.Flow = loki.screen_flow.Flow.new()
+    privacy: loki.winscreen.Screen = loki.winscreen.Screen.new()
+    dir: str
+    applied: bool = false
+    pranks: bool = false
+    changed: bool = false
+    dictation_until: u64 = 0
+    request_serial: u64 = 0
+}
+
+priv fn start(window: u64, url: str, token: str, live: bool) -> Runtime
+    needs { std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Fs, lokitray.Device, lokiicon.Device } {
+    let folder = loki.engine.folder()
+    let root = std.sys.Fs.resolve(folder) ?? folder.clone()
+    let runtime = Runtime { dir: root.clone(), standby: loki.wake_live.Controller.new(root) }
+    runtime.screen.bind(url, token)
+    if live {
+        runtime.companion.start(window, root, true)
+        let path = std.path.join(root, "screen-preferences.json")
+        if (try std.sys.Fs.lstat(path)) is .Ok(meta) && meta.kind == .File && meta.len <= 131072 {
+            let saved: Option<str> = try std.sys.Fs.read_text(path)
+            if saved is .Some(data) {
+                let _ = runtime.screen.load(data, loki.engine.clock_ms())
+            }
+        }
+    }
+    move runtime
+}
+
+priv fn dispose(mut r: Runtime) needs { ui.WindowHost, std.sys.Fs, lokitray.Device, lokiicon.Device, lokiwake.Input } {
+    r.standby.shutdown()
+    r.companion.close()
+}
+
+priv fn save_settings(mut r: Runtime, now: u64) needs { std.sys.Fs } {
+    let path = std.path.join(r.dir, "screen-preferences.json")
+    if (try std.sys.Fs.lstat(path)) is .Ok(info) && info.kind != .File { return }
+    let _ = try std.sys.Fs.write_atomic(path, r.screen.save(now))
+}
+
+priv fn login_name(mode: Result<loki.login.Mode, str>) -> str {
+    match mode {
+        .Ok(.Off) => "off"
+        .Ok(.Main) => "main"
+        .Ok(.Pet) => "pet"
+        .Ok(.Classic) => "classic"
+        .Err(problem) => problem.clone()
+    }
+}
+
+priv fn login_change(previous: str, action: str) -> str needs { lokilogin.Device } {
+    let old: loki.login.Mode = match previous {
+        "main" => .Main
+        "pet" => .Pet
+        "classic" => .Classic
+        "off" => .Off
+        _ => return login_name(loki.login.mode())
+    }
+    let next: loki.login.Mode = match action {
+        "login_main" => .Main
+        "login_pet" => .Pet
+        "login_off" => .Off
+        _ => return previous.clone()
+    }
+    login_name(loki.login.set(old, next))
+}
+
+priv fn visibility(mut c: loki.client.Client, visible: bool) {
+    c.view.panel.pet = visible
+    if !c.local_ready || c.saved.avatar == visible { return }
+    let next = c.saved.clone()
+    next.avatar = visible
+    let old = std.json.encode(c.saved)
+    let new = std.json.encode(next)
+    c.on_device("prefs-save", "settings.form", "{\"action\":\"blood_preferences\",\"value\":{\"previous\":$old,\"change\":$new}}")
+}
+
+priv fn operation(mut r: Runtime, mut c: loki.client.Client, item: loki.machine.Msg, now: u64, mono: u64)
+    needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, lokilogin.Device, lokiwake.Input } {
+    if item is .Wake { action } {
+        let _ = r.standby.control(action, c.view.panel.guard, mono)
+        c.view.panel.wake = r.standby.status()
+        return
+    }
+    let .Action { name } = item else { return }
+    let p = c.view.panel
+    match name {
+        "open" => {
+            c.view.machine_open = true
+            c.view.panel.login = login_name(loki.login.mode())
+            c.view.panel.obs = r.companion.obs("status")
+            let _ = r.standby.load()
+            c.view.panel.wake = r.standby.status()
+        }
+        "close" => c.view.machine_open = false
+        "privacy" => c.voice_event("privacy")
+        "pet" => visibility(mut c, !p.pet)
+        "theme" => r.companion.toggle_theme()
+        "login_main" | "login_pet" | "login_off" => c.view.panel.login = login_change(p.login, name)
+        "obs_enable" | "obs_disable" | "obs_play" | "pranks" => {
+            let task = match name {
+                "obs_enable" => "enable"
+                "obs_disable" => "disable"
+                "obs_play" => "prank_play"
+                _ => if r.pranks { "prank_disable" } else { "prank_enable" }
+            }
+            if name == "pranks" { r.pranks = !r.pranks }
+            if name == "obs_disable" { r.pranks = false }
+            c.view.panel.obs = r.companion.obs(task)
+        }
+        "consent" => {
+            if !c.view.paused && c.online && c.privileged { c.view.panel.consent = true }
+            else { c.view.panel.summary = "請確認已連線、具有管理權限且未暫停。" }
+        }
+        "interval" | "threshold" | "cooldown" => {
+            let (mins, score, delay) = r.screen.options()
+            let a = if name != "interval" { mins } else if mins < 5 { 5 } else if mins < 15 { 15 } else if mins < 30 { 30 } else { 1 }
+            let b = if name == "threshold" { (score + 1) % 11 } else { score }
+            let d = if name != "cooldown" { delay } else if delay < 60 { delay + 10 } else { 10 }
+            let _ = r.screen.configure(a, b, d)
+            save_settings(mut r, now)
+        }
+        "manual" | "start" | "game" | "stop" | "less" | "wrong" => {
+            if name == "stop" {
+                c.view.panel.consent = false
+                let _ = r.standby.stop()
+            } else if !p.consent || c.view.paused || !c.privileged || !c.online { return }
+            if (name == "start" || name == "game") && c.service.is_empty() {
+                c.view.panel.summary = "無法確認主機看圖服務，請檢查伺服器設定。"
+                return
+            }
+            let result = r.screen.control(name, now)
+            if result is .Err(why) { c.view.panel.summary = why.clone() }
+            if name == "wrong" || name == "less" { save_settings(mut r, now) }
+        }
+        _ => {}
+    }
+}
+
+priv fn guard(c: loki.client.Client, game: bool) -> loki.wake_live.Guard {
+    loki.wake_live.Guard {
+        microphone: c.saved.microphone, paused: c.view.paused, foreground: c.foreground_voice(),
+        speaking: c.view.voice_wait, game_active: game
+    }
+}
+
+priv fn poll_screen(mut r: Runtime, mut c: loki.client.Client, now: u64)
+    needs { lokicapture.Device, std.sys.Random } {
+    if !c.glance.is_empty() && (!c.result.is_empty() || !c.glance_error.is_empty() || !c.online) {
+        if !c.result.is_empty() && c.online && !c.view.paused {
+            r.screen.receive(c.result, now)
+        } else { r.screen.failed(c.glance_error) }
+        c.result = ""
+        c.glance_error = ""
+        c.glance = ""
+    }
+    if !c.online || c.view.paused || !c.view.panel.consent { return }
+    if r.screen.poll(now) is .Some(value) {
+        // A service must still match what the client agreed to. Automatic
+        // requests to an old host carry its own exact base URL, never a URL
+        // selected by the model. No prior caption is sent with an image.
+        if c.service.is_empty() && value.contains("blood:local") {
+            r.screen.failed("forbidden")
+            return
+        }
+        let confirmed = value.replace("\"blood:local\"", std.json.encode(c.service))
+        let packet = confirmed.replace("{\"picture\":", "{\"model\":\"\",\"picture\":")
+        r.request_serial += 1
+        c.glance = "screen-${r.request_serial}"
+        c.outbox.push(loki.engine.envelope(.Some(c.glance.clone()), "settings.form", "{\"action\":\"look\",\"value\":$packet}"))
+    }
+    if r.screen.said() is .Some(remark) && remark.char_count() <= 240 {
+        let bytes = std.sys.Random.bytes(16) ?? return
+        let id = "remark-"
+        std.enc.push_hex(mut id, bytes, 16)
+        let data = "{\"turn_id\":\"$id\",\"text\":${std.json.encode(remark)}}"
+        c.outbox.push(loki.engine.envelope(.Some("archive-remark"), "conversation.remark", data))
+    }
+}
+
+priv fn panel_status(mut r: Runtime, mut c: loki.client.Client) {
+    let (minutes, threshold, cooldown) = r.screen.options()
+    c.view.panel.minutes = minutes
+    c.view.panel.threshold = threshold
+    c.view.panel.cooldown = cooldown
+    c.view.panel.pending = r.screen.waiting()
+    c.view.panel.reviewing = r.screen.reviewing()
+    c.view.panel.active = r.screen.active()
+    c.view.panel.paused = c.view.paused
+    c.view.panel.guard = guard(c, r.screen.in_game())
+}
+
+priv fn service(mut r: Runtime, mut c: loki.client.Client, now: u64, mono: u64) -> str
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, lokiwake.Input,
+        lokitray.Device, lokiicon.Device, lokicapture.Device, lokilogin.Device } {
+    let before = r.screen.summary()
+    r.changed = false
+    if r.privacy.poll_privacy().is_some() { c.voice_event("privacy") }
+    let pose = if c.view.paused { "idle" } else if c.view.recording { "listening" }
+        else if c.view.question.is_some() { "asking" } else if c.view.voice_wait { "talking" }
+        else if c.view.busy { "thinking" } else { "idle" }
+    let action = r.companion.tick(c.view.panel.pet, pose, c.view.paused)
+    let quick = false
+    if !action.is_empty() {
+        r.changed = true
+        match action {
+            "exit" => return "exit"
+            "quick" => quick = true
+            "toggle_privacy" => c.voice_event("privacy")
+            "toggle_pet" => visibility(mut c, !c.view.panel.pet)
+            "close" | "failed" => {
+                visibility(mut c, false)
+                if action == "failed" { c.view.warning = "無法啟動桌面角色，請確認圖集存在。" }
+            }
+            _ => {}
+        }
+    }
+    c.view.panel.guard = guard(c, r.screen.in_game())
+    let pending = std.mem.take(mut c.system)
+    for item in pending {
+        r.changed = true
+        operation(mut r, mut c, item, now, mono)
+    }
+    if r.applied != c.view.paused || (!c.online && c.view.panel.consent) {
+        r.applied = c.view.paused
+        r.privacy.set_paused(r.applied)
+        c.view.panel.consent = false
+        let _ = r.screen.control(if r.applied { "pause" } else { "stop" }, now)
+        if !r.applied { let _ = r.screen.control("resume", now) }
+        if !c.glance.is_empty() {
+            r.screen.failed("cancelled")
+            c.glance = ""
+            c.glance_error = ""
+            c.result = ""
+        }
+        let _ = r.standby.stop()
+        r.dictation_until = 0
+        r.changed = true
+    }
+    if c.foreground_voice() && !r.standby.released() && !r.standby.stop() {
+        c.voice_event("cancel")
+        c.view.warning = "語音喚醒未停止，已取消前景錄音。"
+    }
+    let signal = r.standby.tick(guard(c, r.screen.in_game()), mono)
+    if signal.changed || r.changed { c.view.panel.wake = r.standby.status() }
+    if signal.exclamation && r.screen.in_game() { r.screen.cue(now) }
+    if signal.wake && c.saved.microphone && c.ready_to_wake() && !c.view.paused && c.online {
+        quick = true
+        c.view.machine_open = false
+        c.view.configuring = false
+        c.voice_event("press")
+        r.dictation_until = mono.saturating_add(6000)
+    }
+    if r.dictation_until != 0 && mono >= r.dictation_until {
+        c.voice_event("release")
+        r.dictation_until = 0
+    }
+    poll_screen(mut r, mut c, now)
+    let after = r.screen.summary()
+    if before != after { c.view.panel.summary = after.clone() }
+    r.changed = r.changed || signal.changed || before != after ||
+        c.view.panel.reviewing != r.screen.reviewing() || c.view.panel.active != r.screen.active()
+    panel_status(mut r, mut c)
+    if quick { "quick" } else { move action }
+}

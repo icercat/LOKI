@@ -1,0 +1,153 @@
+namespace loki.machine
+
+// Parent-style dispatch, without a host, input service, OS window or device.
+priv enum Parent { Local { event: Msg } }
+priv struct Demo {
+    panel: Panel = Panel {}
+    action: str = ""
+    wake: Option<loki.wake_live.Action> = .None
+}
+
+priv fn lift(move event: Msg) -> Parent { .Local { event: move event } }
+
+priv fn show(s: Demo, mut v: ui.View<Parent>) {
+    let width = v.width()
+    v.stack("parent", ui.Box { h: .Fill }) { mut v =>
+        draw(mut v, s.panel, width, lift)
+    }
+}
+
+priv fn receive(mut s: Demo, move msg: Parent, move commands: ui.Cmds<Parent>) -> ui.Cmds<Parent> {
+    match move msg {
+        .Local { event } => match move event {
+            .Action { name } => s.action = move name
+            .Wake { action } => s.wake = .Some(action)
+        }
+    }
+    move commands
+}
+
+priv fn root() -> ui.Id { ui.key("parent").child("machine") }
+priv fn content() -> ui.Id { root().child("scroll").child("content") }
+
+test "machine panel requires a destination and a separate capture action after consent" {
+    let s = Demo {}
+    let scene = ui.Scene.open<Parent>(256, 700.0, 1700.0)
+    let shell = ui.FakeShell {}
+    let screen = content().child("capture")
+    let start = screen.child("observe").child("start")
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, show)
+    assert scene.rect_of(screen.child("consent")).is_none() && scene.rect_of(start).is_none()
+    for remote in [false, true] {
+        s.panel.remote = .Some(remote)
+        s.panel.consent = false
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, show)
+        assert scene.rect_of(screen.child("notice")).is_some()
+        assert scene.rect_of(screen.child("destination")).is_some() && scene.rect_of(start).is_none()
+        scene.input_with(mut s, .Activate { id: screen.child("consent") }, show, receive)
+        assert s.action == "consent" && !s.panel.active && !s.panel.consent
+        s.panel.consent = true
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, show)
+        for key in ["manual", "start", "game"] {
+            let id = screen.child("observe").child(key)
+            assert scene.rect_of(id).is_some()
+            scene.input_with(mut s, .Activate { id }, show, receive)
+            assert s.action == key
+        }
+    }
+    s.panel.remote = .None
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, show)
+    assert scene.rect_of(start).is_none() && scene.rect_of(screen.child("unavailable")).is_some()
+    s.panel.remote = .Some(true)
+    s.panel.pending = true
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, show)
+    assert scene.rect_of(start).is_none()
+    scene.input_with(mut s, .Activate { id: root().child("live").child("stop") }, show, receive)
+    assert s.action == "stop"
+}
+
+test "machine panel respects privacy, routes wake controls and limits review actions" {
+    let s = Demo { panel: Panel { remote: .Some(true), consent: true, reviewing: true,
+        guard: loki.wake_live.Guard { microphone: true } } }
+    let scene = ui.Scene.open<Parent>(256, 712.0, 1700.0)
+    let shell = ui.FakeShell {}
+    let screen = content().child("capture")
+    let voice = content().child("voice").child("wake-live")
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, show)
+    for key in ["less", "wrong"] {
+        scene.input_with(mut s, .Activate { id: screen.child("feedback").child(key) }, show, receive)
+        assert s.action == key
+    }
+    scene.input_with(mut s, .Activate { id: voice.child("train") }, show, receive)
+    assert s.wake == .Some(.Train)
+    s.panel.paused = true
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, show)
+    assert scene.rect_of(screen.child("feedback")).is_none()
+    assert scene.rect_of(screen.child("observe")).is_none()
+    assert scene.rect_of(voice.child("train")).is_none()
+    assert scene.rect_of(voice.child("blocked")).is_some()
+    s.panel.wake.listening = true
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, show)
+    scene.input_with(mut s, .Activate { id: voice.child("stop") }, show, receive)
+    assert s.wake == .Some(.Stop)
+    for key in ["privacy", "close"] {
+        scene.input_with(mut s, .Activate { id: root().child("header").child(key) }, show, receive)
+        assert s.action == key
+    }
+}
+
+test "machine panel exposes desktop, timing, login and OBS actions as typed local events" {
+    let s = Demo { panel: Panel { login: "pet", pet: true, obs: "合成來源" } }
+    let scene = ui.Scene.open<Parent>(256, 710.0, 1800.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, show)
+    assert s.action.is_empty() && s.wake.is_none()
+    for (section, group, key) in [
+        ("capture", "timing", "interval"), ("capture", "timing", "threshold"), ("capture", "timing", "cooldown"),
+        ("companion", "choices", "pet"), ("companion", "choices", "theme"),
+        ("obs", "output", "obs_enable"), ("obs", "output", "obs_disable"),
+        ("obs", "play", "obs_play"), ("obs", "play", "pranks"),
+        ("login", "modes", "login_off"), ("login", "modes", "login_main"), ("login", "modes", "login_pet")
+    ] {
+        let id = content().child(section).child(group).child(key)
+        scene.input_with(mut s, .Activate { id }, show, receive)
+        assert s.action == key
+    }
+}
+
+test "machine screen and privacy stops remain in reach while scrolling on small and large windows" {
+    for width in [288.0f32, 320.0, 390.0, 440.0, 500.0, 712.0, 1100.0] {
+        let s = Demo { panel: Panel { consent: true, remote: .Some(true), active: true,
+            summary: "正在觀察遊戲視窗", login: "main", threshold: 10, minutes: 120, cooldown: 120,
+            wake: loki.wake_live.Status { trained: true },
+            guard: loki.wake_live.Guard { microphone: true, game_active: true } } }
+        let scene = ui.Scene.open<Parent>(256, width, 520.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, show)
+        let scroll = root().child("scroll")
+        let assert .Some(area) = scene.rect_of(scroll)
+        let stop = root().child("live").child("stop")
+        let assert .Some(before) = scene.rect_of(stop)
+        assert area.y >= before.y + before.h && area.h > 300.0
+        assert ui.lint_layout(scene, ui.LayoutLintConfig {}).is_empty()
+        scene.input_with(mut s, .Wheel { x: area.x + 24.0, y: area.y + 20.0, dy: 460.0 }, show, receive)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, show)
+        assert scene.scroll_of(scroll) > 0.0
+        assert scene.rect_of(stop) is .Some(after) && after == before
+        assert ui.lint_layout(scene, ui.LayoutLintConfig {}).is_empty()
+        s.panel.active = false
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, show)
+        let choices = content().child("capture").child("observe")
+        let assert .Some(once) = scene.rect_of(choices.child("manual"))
+        let assert .Some(game) = scene.rect_of(choices.child("game"))
+        if width < 440.0 { assert game.y > once.y } else { assert game.x > once.x }
+        assert ui.lint_layout(scene, ui.LayoutLintConfig {}).is_empty()
+    }
+}
