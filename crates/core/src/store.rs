@@ -141,6 +141,11 @@ pub fn vector_from_bytes(bytes: &[u8]) -> Vec<f32> {
 /// Every method that writes does so completely or not at all.
 #[async_trait]
 pub trait Store: Send + Sync {
+    /// Changes from other connections to a shared user library, if any.
+    fn external_revision(&self) -> Option<u64> {
+        None
+    }
+
     /// Makes this process the only host of the data until [`Store::release`].
     /// Tools that only manage devices do not claim.
     async fn claim(&self) -> Result<(), StoreError>;

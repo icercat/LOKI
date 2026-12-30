@@ -91,8 +91,11 @@ function HostPicker({ values, onChanged }: Props) {
   return (
     <section className="settings-section" aria-labelledby="host-heading">
       <h3 className="settings-heading" id="host-heading">
-        主機
+        主機 · Qwen 預覽版
       </h3>
+      <p className="setting-note">
+        預覽版區網連接埠為 25655，請使用預覽版主機核發的裝置權杖。預設與同一 Windows 帳號的穩定版共用已結束的對話、個人記憶和知識。刪除也會同步，設定和配對各自保留。
+      </p>
       {serverVersion && <p className="setting-note">已連線的伺服器版本 v{serverVersion}</p>}
       {isDesktop && (
         <Segments

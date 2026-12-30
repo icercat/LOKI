@@ -17,7 +17,7 @@ use loki_providers::{
     AvatarStage, Pictures, Screens, SideJob, SlotError, Workshop, build_eyes, build_hearing,
     build_pictures, build_search, build_side_model, build_slots, build_tools,
 };
-use loki_stores::open_store;
+use loki_stores::{DATABASE_FILE, Sqlite, StorageConfig, open_store};
 use thiserror::Error;
 use tokio::{net::TcpListener, sync::Semaphore, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
@@ -211,7 +211,45 @@ pub async fn open_configured_store(data_dir: &Path) -> Result<Arc<dyn Store>, Ho
     let config = HostConfig::load(data_dir)?;
     let secrets = load_secrets(data_dir)?;
     let secret = |name: &str| secret_from(&secrets, name);
-    Ok(open_store(&config.storage, data_dir, &secret).await?)
+    profile_store(
+        &config.storage,
+        data_dir,
+        &secret,
+        crate::config::shared_library(data_dir),
+    )
+    .await
+}
+
+async fn profile_store(
+    storage: &StorageConfig,
+    data_dir: &Path,
+    secret: &(dyn Fn(&str) -> Option<String> + Sync),
+    library: Option<PathBuf>,
+) -> Result<Arc<dyn Store>, HostError> {
+    let (StorageConfig::Sqlite {}, Some(library)) = (storage, library) else {
+        return Ok(open_store(storage, data_dir, secret).await?);
+    };
+    if !library.is_absolute() || library == data_dir {
+        return Err(StoreError::Config("共用資料夾必須是與預覽版分開的絕對路徑".into()).into());
+    }
+    if HostConfig::path(&library).exists()
+        && !matches!(
+            HostConfig::look(&library)?.storage,
+            StorageConfig::Sqlite {}
+        )
+    {
+        return Err(
+            StoreError::Config("Qwen 預覽版的共用功能目前支援穩定版 SQLite 資料庫".into()).into(),
+        );
+    }
+    fs::create_dir_all(&library).map_err(|source| HostError::Io {
+        path: library.clone(),
+        source,
+    })?;
+    Ok(Arc::new(Sqlite::shared(
+        &library.join(DATABASE_FILE),
+        &data_dir.join(DATABASE_FILE),
+    )?))
 }
 
 /// Whether a host with these settings can start as far as dreams go.
@@ -296,7 +334,13 @@ impl Host {
             components: config.reply.components,
         };
 
-        let store = open_store(&config.storage, &data_dir, &secret).await?;
+        let store = profile_store(
+            &config.storage,
+            &data_dir,
+            &secret,
+            crate::config::shared_library(&data_dir),
+        )
+        .await?;
         store.claim().await?;
         // Run once before the memory cache, Dream or any conversation starts.
         if let Err(error) = store
@@ -512,6 +556,37 @@ mod tests {
         ClientEnvelope, ClientMessage, PROTOCOL_VERSION, ServerEnvelope, ServerMessage,
     };
     use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
+
+    #[tokio::test]
+    async fn preview_observes_other_host_memory_changes_without_restarting() {
+        let stable = tempfile::tempdir().unwrap();
+        let lab = tempfile::tempdir().unwrap();
+        let store = Sqlite::open(&stable.path().join(DATABASE_FILE)).unwrap();
+        let paired = profile_store(
+            &StorageConfig::default(),
+            lab.path(),
+            &|_| None,
+            Some(stable.path().to_owned()),
+        )
+        .await
+        .unwrap();
+        let memories = Memories::new(paired, Arc::new(loki_providers::Lexical), 6);
+        assert!(memories.list().await.unwrap().0.is_empty());
+        let saved = store
+            .add_memory(&loki_core::store::NewMemory {
+                text: "a live fact",
+                turn_id: None,
+                vector: None,
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(memories.list().await.unwrap().0[0].text, "a live fact");
+        store.delete_memory(&saved.id).await.unwrap();
+        assert!(memories.list().await.unwrap().0.is_empty());
+        memories.remember("a second fact").await.unwrap();
+        assert_eq!(store.memories().await.unwrap()[0].text, "a second fact");
+    }
 
     #[test]
     fn quiet_starts_after_the_last_pending_reply_even_on_disconnect() {

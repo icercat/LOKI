@@ -2,9 +2,12 @@
 //! functions and PostgreSQL's are async, which is the only difference.
 
 macro_rules! adapter {
-    ($adapter:ty; $($wait:tt)*) => {
+    ($adapter:ty $(, $revision:ident)?; $($wait:tt)*) => {
         #[async_trait::async_trait]
         impl loki_core::Store for $adapter {
+            $(fn external_revision(&self) -> Option<u64> {
+                self.$revision()
+            })?
             async fn claim(&self) -> Result<(), loki_core::StoreError> {
                 Ok(<$adapter>::claim(self)$($wait)*?)
             }

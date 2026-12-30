@@ -26,12 +26,14 @@ import { followTheme } from "./lib/theme";
 import { followGameMic } from "./state/gameMic";
 import { followErrands } from "./state/errands";
 import { followRemarks } from "./state/speech";
-import { connect, start } from "./state/store";
+import { connect, refreshLibrary, start } from "./state/store";
 import { isDesktop, type Session } from "./lib/platform";
 import { listen } from "@tauri-apps/api/event";
 import { UpdateActivity, isUpdateDesktop } from "./state/updateActivity";
 
 const stopDiagnostics = followRuntimeErrors();
+window.addEventListener("focus", refreshLibrary);
+if (import.meta.hot) import.meta.hot.dispose(() => window.removeEventListener("focus", refreshLibrary));
 if (import.meta.hot) import.meta.hot.dispose(stopDiagnostics);
 if (isDesktop) {
   void followPrivacy();

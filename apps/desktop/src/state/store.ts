@@ -4,7 +4,7 @@ import { canShowScreen, isDesktop, loadSession, onLooked, type Session } from ".
 import { archiveHost, RemarkArchive } from "./remarks";
 import type { ServerMessage } from "../protocol/ServerMessage";
 import type { TurnView } from "../protocol/TurnView";
-import { EMPTY, NO_TRUST, patchyTurns, reduce, type Timeline } from "./reduce";
+import { EMPTY, NO_TRUST, isFinished, patchyTurns, reduce, type Timeline } from "./reduce";
 import { syncPrompts } from "./promptSync";
 import { clearDiagnostics, recordLink, recordMessage } from "./diagnostics";
 
@@ -102,6 +102,30 @@ async function attempt<T>(action: () => Promise<T>): Promise<T | null> {
 
 const refreshStatus = () => void ask({ type: "status.get" }).catch(() => undefined);
 
+// The stable host has its own event bus. Refresh only the sidebar and an
+// idle thread that changed, never replace the active streaming snapshot.
+let refreshing = false;
+export async function refreshLibrary(): Promise<void> {
+  const before = get();
+  if (refreshing || !home.remembers || before.link !== "online" || !before.loaded ||
+      document.hidden || before.turns.some(t => !isFinished(t.status))) return;
+  refreshing = true;
+  try {
+    const previous = before.conversations.find(c => c.id === before.openId);
+    const answer = await ask({ type: "conversation.list" });
+    const now = get();
+    if (!previous || answer.type !== "conversation.list" || now.session !== before.session ||
+      now.openId !== previous.id || now.turns !== before.turns) return;
+    const fresh = answer.data.items.find(c => c.id === previous.id);
+    if (!fresh) await home.lost();
+    else if (fresh.updated_at !== previous.updated_at) await openConversation(previous.id);
+  } catch {
+    // The regular reconnect path obtains the current list after a disconnect.
+  } finally {
+    refreshing = false;
+  }
+}
+
 /** Lets the model ask to look. A host that is older than this says no. */
 async function offerScreen(): Promise<void> {
   if (await canShowScreen().catch(() => false)) {
@@ -139,7 +163,10 @@ export function connect(session: Session): void {
     archive = new RemarkArchive(archiveHost(session), owner.request.bind(owner),
       () => link === owner && get().link === "online", (notice) => set({ notice }));
   }
-  polling = setInterval(refreshStatus, STATUS_EVERY_MS);
+  polling = setInterval(() => {
+    refreshStatus();
+    void refreshLibrary();
+  }, STATUS_EVERY_MS);
 }
 
 export async function start(): Promise<void> {

@@ -116,6 +116,20 @@ pub fn default_data_dir() -> Option<PathBuf> {
     dirs::data_dir().map(|folder| folder.join("Loki Qwen"))
 }
 
+/// The path comes only from this host's profile or its process environment.
+/// A development profile never silently opens the current user's library.
+pub(crate) fn shared_library(folder: &Path) -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("LOKI_QWEN_LIBRARY_DIR") {
+        return (!path.is_empty()).then(|| PathBuf::from(path));
+    }
+    if default_data_dir().as_deref() == Some(folder)
+        && std::env::var_os("LOKI_QWEN_DATA_DIR").is_none()
+    {
+        return folder.parent().map(|p| p.join("Loki"));
+    }
+    None
+}
+
 /// The desktop and its CLI opt into the lab profile. Tooling that passes an
 /// unrelated temporary directory keeps the self-contained scripted fixture.
 fn initial_config(folder: &Path) -> &'static str {

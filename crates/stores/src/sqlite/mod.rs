@@ -110,6 +110,13 @@ impl Sqlite {
         self.profile.as_deref().unwrap_or(self).lock()
     }
 
+    fn library_revision(&self) -> Option<u64> {
+        self.profile.as_ref()?;
+        self.lock()
+            .query_row("PRAGMA main.data_version", [], |row| row.get(0))
+            .ok()
+    }
+
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         Ok(Self::prepare(Connection::open(path).map_err(Fail::from)?)?)
     }
@@ -153,7 +160,7 @@ impl Sqlite {
     }
 }
 
-adapter!(Sqlite;);
+adapter!(Sqlite, library_revision;);
 
 #[cfg(test)]
 mod tests {

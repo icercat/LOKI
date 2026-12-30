@@ -59,6 +59,7 @@ pub struct Memories {
     embedder: Arc<dyn Embedder>,
     limit: usize,
     loaded: OnceCell<()>,
+    revision: Mutex<Option<u64>>,
     known: Mutex<HashMap<String, StoredMemory>>,
     more: Notify,
     remember_remarks: AtomicBool,
@@ -127,6 +128,7 @@ impl Memories {
             embedder,
             limit,
             loaded: OnceCell::new(),
+            revision: Mutex::default(),
             known: Mutex::default(),
             more: Notify::new(),
             remember_remarks: AtomicBool::new(false),
@@ -167,6 +169,22 @@ impl Memories {
     }
 
     async fn load(&self) -> Result<(), StoreError> {
+        if let Some(current) = self.store.external_revision() {
+            let mut revision = self.revision.lock().await;
+            if *revision != Some(current) {
+                let mut known = self.known.lock().await;
+                *known = self
+                    .store
+                    .memories()
+                    .await?
+                    .into_iter()
+                    .map(|memory| (memory.id.clone(), memory))
+                    .collect();
+                *revision = Some(current);
+                self.more.notify_one();
+            }
+            return Ok(());
+        }
         self.loaded
             .get_or_try_init(|| async {
                 let stored = self.store.memories().await?;
