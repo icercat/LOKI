@@ -1,0 +1,190 @@
+namespace loki.policies
+
+// Form data only. A validated folder is a setting, not authority to open a
+// file or run a command. The engine separately checks the calling peer.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Files {
+    priv folders: Vec<str>
+    priv write: bool
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Commands {
+    priv enabled: bool
+    priv folders: Vec<str>
+    priv reviewer: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Search {
+    priv kind: str
+    priv base_url: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SearchChange {
+    priv kind: str
+    priv base_url: str
+    priv api_key: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct SearchView {
+    priv kind: str
+    priv base_url: str
+    priv has_key: bool
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Saved {
+    priv files: Files = Files { folders: [], write: false }
+    priv commands: Commands = Commands { enabled: false, folders: [], reviewer: "" }
+    priv search: Search = Search { kind: "exa", base_url: "" }
+}
+
+pub struct Settings {
+    priv saved: Saved = Saved {}
+    priv keys: Map<str, std.Redacted<str>> = Map.new()
+}
+
+pub fn Settings.new() -> Settings { Settings {} }
+
+// The journal persists exactly the three configuration sections. A clone
+// for a host transaction retains session keys. JSON and diagnostics never
+// contain a key, a placeholder that could be reused as one, or a stale flag.
+impl std.Json for Settings {
+    fn to_json(s: Self, mut out: [u8], mut at: u64) {
+        s.saved.to_json(mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        Settings { saved: Saved.from_json(bytes, mut at)? }
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        Settings { saved: Saved.from_json_at(bytes, mut at, depth)? }
+    }
+    fn absent() -> Self fails { std.json.Bad } {
+        Settings { saved: Saved.absent()? }
+    }
+}
+
+pub fn Settings.describe(s: Settings, section: str) -> Option<str> {
+    match section {
+        "files" | "apply_files" => .Some(std.json.encode(s.saved.files))
+        "commands" | "apply_commands" => .Some(std.json.encode(s.saved.commands))
+        "search" | "apply_search" => .Some(std.json.encode(SearchView {
+            kind: s.saved.search.kind.clone()
+            base_url: s.saved.search.base_url.clone()
+            has_key: s.keys.contains(s.saved.search.kind)
+        }))
+        _ => .None
+    }
+}
+
+priv const BAD_FORM: str = "請檢查設定欄位與格式"
+priv const BAD_URL: str = "請填入完整的 SearXNG HTTP 或 HTTPS 網址，請勿包含登入資料、查詢參數或片段。"
+
+// Same Unicode whitespace semantics as the Rust forms.
+priv fn clean(value: str) -> str {
+    let start = value.len()
+    let end = value.len()
+    for (i, c) in value.char_indices() {
+        if std.text.is_whitespace(c) {
+            if start < i && end == value.len() { end = i }
+        } else {
+            if start == value.len() { start = i }
+            end = value.len()
+        }
+    }
+    value[start..end].clone()
+}
+
+priv fn controls(value: str) -> bool {
+    for c in value.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { return true }
+    }
+    false
+}
+
+// SearXNG may run on the user's own LAN. Parse only, never resolve a host
+// or send a test query here. Preserve the trimmed spelling and subpath.
+priv fn searxng(raw: str) -> Result<str, str> {
+    let input = clean(raw)
+    if input.is_empty() { return .Err("請填入 SearXNG 的網址") }
+    if input.len() > 4096 || controls(input) || input.contains("\\") { return .Err(BAD_URL) }
+    for c in input.chars() {
+        if std.text.is_whitespace(c) { return .Err(BAD_URL) }
+    }
+    let origin = input.split_once("://") ?? return .Err(BAD_URL)
+    let authority = origin.after.split("/")[0].clone()
+    if authority.is_empty() || authority.contains("@") || authority.ends_with(":") { return .Err(BAD_URL) }
+    let url = std.url.parse(input) ?? return .Err(BAD_URL)
+    if (url.scheme != "http" && url.scheme != "https") || url.host.is_empty() ||
+        !url.userinfo.is_empty() || url.query.is_some() || url.fragment.is_some() || url.port == .Some(0) {
+        return .Err(BAD_URL)
+    }
+    .Ok(input)
+}
+
+priv fn Settings.change_search(mut s: Settings, value: str) -> Result<(), str> {
+    let change = std.json.decode<SearchChange>(value) ?? return .Err(BAD_FORM)
+    let kind = change.kind
+    let keyed = kind == "exa" || kind == "brave" || kind == "tavily"
+    if !keyed && kind != "off" && kind != "searxng" { return .Err("不支援這個搜尋服務") }
+    let base_url = if kind == "searxng" { searxng(change.base_url)? } else { "" }
+    let required = kind == "brave" || kind == "tavily"
+    if change.api_key is .Some(raw) {
+        let key = clean(raw)
+        if key.is_empty() {
+            if required { return .Err("請填入 API 金鑰") }
+            let _ = s.keys.remove(kind)
+        } else {
+            if !keyed { return .Err("這個搜尋服務不接受 API 金鑰") }
+            if key.len() > 4096 || controls(key) || key.contains("'") { return .Err("API 金鑰格式不正確") }
+            s.keys.insert(kind.clone(), std.Redacted.new(move key))
+        }
+    } else if required && !s.keys.contains(kind) {
+        return .Err("請填入 API 金鑰")
+    }
+    s.saved.search = Search { kind: kind.clone(), base_url }
+    .Ok(())
+}
+
+priv fn Settings.change(mut s: Settings, section: str, value: str, profile: str, remote: bool)
+    -> Result<(), str> needs { std.sys.Fs } {
+    match section {
+        "files" | "apply_files" => {
+            let next = std.json.decode<Files>(value) ?? return .Err(BAD_FORM)
+            let roots = validate_folders(next.folders, profile, if remote { .Remote } else { .Files })?
+            s.saved.files = Files { folders: roots, write: next.write }
+            .Ok(())
+        }
+        "commands" | "apply_commands" => {
+            let next = std.json.decode<Commands>(value) ?? return .Err(BAD_FORM)
+            let reviewer = clean(next.reviewer)
+            if reviewer.len() > 256 || controls(reviewer) { return .Err("請檢查指令審查模型的名稱") }
+            let roots = validate_folders(next.folders, profile, if remote { .Remote } else { .Commands })?
+            s.saved.commands = Commands { enabled: next.enabled, folders: roots, reviewer }
+            .Ok(())
+        }
+        "search" | "apply_search" => s.change_search(value)
+        _ => .Err("不支援這個設定區段")
+    }
+}
+
+/// Local desktop form. An unavailable disk may be retained for later use.
+pub fn Settings.apply(mut s: Settings, section: str, value: str, profile: str)
+    -> Result<(), str> needs { std.sys.Fs } {
+    s.change(section, value, profile, false)
+}
+
+/// For an already-authorized remote manager. Require existing server folders,
+/// excluding roots and both directions of overlap with the host profile.
+pub fn Settings.apply_remote(mut s: Settings, section: str, value: str, profile: str)
+    -> Result<(), str> needs { std.sys.Fs } {
+    s.change(section, value, profile, true)
+}

@@ -1,0 +1,212 @@
+namespace loki.policies
+
+// Exercise the same nested JSON boundary as the host without loading a real
+// journal. All filesystem calls in this suite go to a fresh in-memory volume.
+@derive(std.Json)
+priv struct SampleJournal {
+    priv schema: u64
+    priv policy: Settings = Settings.new()
+}
+
+priv fn files(folders: Vec<str>, write: bool) -> str {
+    std.json.encode(Files { folders: folders.clone(), write })
+}
+
+priv fn commands(folders: Vec<str>, reviewer: str) -> str {
+    std.json.encode(Commands { enabled: true, folders: folders.clone(), reviewer: reviewer.clone() })
+}
+
+priv fn search(kind: str, key: Option<str>) -> str {
+    std.json.encode(SearchChange { kind: kind.clone(), base_url: "", api_key: key.clone() })
+}
+
+priv fn searx(url: str) -> str {
+    std.json.encode(SearchChange { kind: "searxng", base_url: url.clone() })
+}
+
+priv fn has_key(s: Settings) -> bool {
+    let data = s.describe("search") ?? return false
+    let value = std.json.decode<SearchView>(data) ?? return false
+    value.has_key
+}
+
+test "default schema, section routing and independent file and command settings" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/data/loki")?
+        std.sys.Fs.make_dir_all("/work/project")?
+        let journal = std.json.decode<SampleJournal>(r#"{"schema":1}"#)?
+        let s = journal.policy
+        assert s.describe("files") == .Some(r#"{"folders":[],"write":false}"#)
+        assert s.describe("commands") == .Some(r#"{"enabled":false,"folders":[],"reviewer":""}"#)
+        assert s.describe("search") == .Some(r#"{"kind":"exa","base_url":"","has_key":false}"#)
+        assert s.describe("unknown").is_none()
+        let dirs: Vec<str> = ["/work/project", "/work/project/", "/away/disk", "/work/project"]
+        assert s.apply("apply_files", files(dirs, true), "/data/loki").is_ok()
+        assert s.describe("files") == .Some(files(["/work/project", "/away/disk"], true))
+        assert s.apply("commands", commands(dirs, "　 small \t"), "/data/loki").is_ok()
+        assert s.describe("commands") == .Some(commands(["/work/project", "/away/disk"], "small"))
+        assert s.apply("apply_search", search("off", .None), "/data/loki").is_ok()
+        let snapshot = std.json.encode(SampleJournal { schema: 1, policy: s.clone() })
+        let saved = std.json.decode<SampleJournal>(snapshot)?
+        assert saved.policy.describe("files") == s.describe("files")
+        assert saved.policy.describe("commands") == s.describe("commands")
+        assert saved.policy.describe("search") == s.describe("search")
+        assert !std.sys.Fs.exists("/away")?
+    }
+}
+
+test "directory overlap and invalid last root never partially update a section" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/data/profile/inside")?
+        std.sys.Fs.make_dir_all("/data/profile-other")?
+        std.sys.Fs.make_dir_all("/code")?
+        std.sys.write_text("/code/regular", "synthetic")?
+        let home = "/data/profile"
+        let s = Settings.new()
+        assert s.apply("files", files(["/data/profile-other"], true), home).is_ok()
+        // Local command folders are starting points, as in running::changed.
+        assert s.apply("apply_commands", commands(["/data"], ""), home).is_ok()
+        let before = std.json.encode(s)
+        assert s.apply("files", files(["/data"], false), home).is_err()
+        for unsafe in [home.clone(), "/data/profile/inside", "/data/profile/offline", "/code/regular",
+                       "/code/regular/child", "/code/../data/profile", "relative", "", "/", "/bad\u{0}dir"] {
+            let paths: Vec<str> = ["/code", unsafe.clone()]
+            assert s.apply("files", files(paths, false), home).is_err()
+            assert s.apply("commands", commands(paths, "new"), home).is_err()
+        }
+        assert s.apply("files", files(["/code"], false), "/absent").is_err()
+        assert std.json.encode(s) == before
+    }
+}
+
+test "strict remote configuration checks existence and blocks ancestors for either permission" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/srv/blood/data")?
+        std.sys.Fs.make_dir_all("/srv/share")?
+        let home = "/srv/blood/data"
+        let s = Settings.new()
+        assert s.apply_remote("files", files(["/srv/share"], false), home).is_ok()
+        assert s.apply_remote("commands", commands(["/srv/share"], ""), home).is_ok()
+        let before = std.json.encode(s)
+        for path in ["/", "/srv", "/srv/blood", "/srv/blood/data", "/offline", "/srv/share/absent"] {
+            let roots: Vec<str> = [path.clone()]
+            assert s.apply_remote("commands", commands(roots, "review"), home).is_err()
+            assert s.apply_remote("files", files(roots, true), home).is_err()
+        }
+        assert std.json.encode(s) == before
+    }
+}
+
+test "relative host profile resolves before comparing folders and links never confer access" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/private/loki/cache")?
+        std.sys.Fs.make_dir_all("/project/docs")?
+        std.sys.Fs.make_dir_all("profiles")?
+        std.sys.Fs.symlink("/private/loki", "profiles/blood")?
+        std.sys.Fs.symlink("/private/loki", "/project/alias")?
+        std.sys.Fs.symlink("/project/docs", "/project/link")?
+        let s = Settings.new()
+        let profile = "profiles/blood"
+        assert s.apply("files", files(["/project/docs"], true), profile).is_ok()
+        let before = std.json.encode(s)
+        for path in ["/private/loki", "/private/loki/cache", "/project/alias",
+                     "/project/alias/cache", "/project/alias/missing", "/project/link"] {
+            assert s.apply("files", files([path.clone()], false), profile).is_err()
+            assert s.apply_remote("commands", commands([path.clone()], ""), profile).is_err()
+        }
+        assert std.json.encode(s) == before
+    }
+}
+
+test "Windows drive aliases and suspicious names cannot bypass the profile guard" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("C:/Host/血色")?
+        std.sys.Fs.make_dir_all("C:/Host/血色-2")?
+        std.sys.Fs.make_dir_all("C:/Work")?
+        let home = "C:/Host/血色"
+        let s = Settings.new()
+        let roots: Vec<str> = [r"C:\Work", "c:/work", "C:/Work/", r"D:\離線磁碟"]
+        assert s.apply("files", files(roots, true), home).is_ok()
+        assert s.describe("files") == .Some(files([r"C:\Work", r"D:\離線磁碟"], true))
+        assert s.apply_remote("commands", commands(["C:/Host/血色-2"], "r"), home).is_ok()
+        let before = std.json.encode(s)
+        for bad in [r"c:\host\血色", "C:/HOST/血色/private", "c:/Host", "C:/", "C:relative",
+                    r"\\server\share", r"\\?\C:\Host", r"\\.\NUL", "C:/work/NUL.txt",
+                    "C:/work/COM1", "C:/Work/LPT²", "C:/work/x:y", "C:/work/..", "C:/work/name.",
+                    "C:/work/dir ", "/relative-to-drive", "C:/work/*", "C:/work/\n"] {
+            assert s.apply("files", files([bad.clone()], false), home).is_err()
+        }
+        assert std.json.encode(s) == before
+    }
+}
+
+test "provider credentials are session-only, separated by kind and never serialized" {
+    provide { std.sys.MemFs } {
+        let s = Settings.new()
+        assert s.apply("search", search("brave", .None), "").is_err()
+        assert s.apply("search", search("brave", .Some("  ")), "").is_err()
+        assert s.apply("search", search("brave", .Some("  synthetic-one  ")), "").is_ok()
+        assert has_key(s) && !std.json.encode(s).contains("synthetic-one")
+        assert s.describe("search") == .Some(r#"{"kind":"brave","base_url":"","has_key":true}"#)
+        let first = s.keys.get_view("brave") ?? return assert false
+        assert first.eq_str("synthetic-one")
+        assert s.apply("search", search("tavily", .None), "").is_err()
+        assert s.apply("search", search("tavily", .Some("synthetic-two")), "").is_ok()
+        assert s.apply("search", search("exa", .None), "").is_ok() && !has_key(s)
+        assert s.apply("search", search("exa", .Some("synthetic-three")), "").is_ok() && has_key(s)
+        assert s.apply("search", search("exa", .Some("")), "").is_ok() && !has_key(s)
+        assert s.apply("search", search("off", .None), "").is_ok()
+        assert s.apply("search", search("brave", .None), "").is_ok() && has_key(s)
+        let copy = s.clone()
+        assert has_key(copy)
+        let encoded = std.json.encode(SampleJournal { schema: 1, policy: copy })
+        assert !encoded.contains("synthetic") && !encoded.contains("api_key") && !encoded.contains("has_key")
+        let loaded = std.json.decode<SampleJournal>(encoded)?
+        assert !has_key(loaded.policy)
+        assert loaded.policy.apply("search", search("brave", .None), "").is_err()
+        assert has_key(s)
+    }
+}
+
+test "SearXNG parses HTTP and HTTPS locally, rejects userinfo, credentials and malformed addresses" {
+    provide { std.sys.MemFs } {
+        let s = Settings.new()
+        for url in ["http://127.0.0.1:8888", "http://[::1]:8888/path", "https://search.invalid/sub/"] {
+            assert s.apply("search", searx("　$url  "), "").is_ok()
+            let json = s.describe("search") ?? return assert false
+            let view = std.json.decode<SearchView>(json)?
+            assert view.kind == "searxng" && view.base_url == url && !view.has_key
+        }
+        let before = std.json.encode(s)
+        for bad in ["", "   ", "ftp://x", "http:/missing", "https://", "https://:8000",
+                    "http://host:0", "https://host:65536", "https://host:", "https://@host",
+                    "https://user:synthetic@site.invalid", "https://site.invalid?k=synthetic",
+                    "http://host/#synthetic", "https://ho st/", "http://x\nx", "http://host\\path"] {
+            let assert .Err(why) = s.apply("search", searx(bad), "")
+            assert !why.contains("synthetic")
+        }
+        for bad in ["synthetic'key", "synthetic\nvalue", "synthetic\u{0}key"] {
+            let assert .Err(reason) = s.apply("search", search("brave", .Some(bad.clone())), "")
+            assert !reason.contains("synthetic")
+        }
+        assert s.apply("search", search("bing", .None), "").is_err()
+        assert s.apply("search", search("off", .Some("synthetic")), "").is_err()
+        assert std.json.encode(s) == before
+    }
+}
+
+test "malformed and extra form fields never inject settings or paths" {
+    provide { std.sys.MemFs } {
+        let s = Settings.new()
+        let before = std.json.encode(s)
+        for section in ["files", "commands", "search", "unknown"] {
+            for input in ["null", "[]", "{}", "1", r#"{"folders":[],"write":true,"profile":"elsewhere"}"#,
+                          r#"{"kind":"brave","base_url":"","has_key":true}"#,
+                          r#"{"enabled":true,"folders":[],"reviewer":"","command":"ignored"}"#] {
+                assert s.apply(section, input, "/virtual").is_err()
+            }
+        }
+        assert s.apply("commands", commands([], "bad\nname"), "/virtual").is_err()
+        assert std.json.encode(s) == before
+    }
+}

@@ -1,0 +1,130 @@
+namespace loki.policies
+
+@derive(Copy)
+priv enum Scope { Files, Commands, Remote }
+
+priv const PROFILE_ERROR: str = "無法確認 Loki 資料目錄，請先檢查主機設定。"
+priv const INVALID_FOLDER: str = "請選擇本機磁碟上的完整資料夾路徑，不能使用連結、裝置名稱或相對路徑。"
+priv const OVERLAP: str = "這個資料夾與 Loki 的資料目錄重疊，請選別的資料夾。"
+priv const MISSING: str = "請輸入伺服器上現有資料夾的完整路徑。"
+
+priv fn drive(path: str) -> bool {
+    path.len() >= 3 && std.text.is_ascii_alpha(path.byte(0)) && path.byte(1) == ':' && path.byte(2) == '/'
+}
+
+priv fn device_name(part: str) -> bool {
+    let name = std.text.ascii_lower_str(part.split(".")[0].trim_end())
+    match name {
+        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$" => true
+        _ => {
+            if !name.starts_with("com") && !name.starts_with("lpt") { return false }
+            let suffix = name[3..]
+            suffix == "¹" || suffix == "²" || suffix == "³" ||
+                (suffix.len() == 1 && std.text.is_ascii_digit(suffix.byte(0)))
+        }
+    }
+}
+
+// Reject network and device namespaces before any filesystem operation.
+// Do not collapse '..' on either side of a possible symlink.
+priv fn plain_path(raw: str) -> Option<str> {
+    if raw.is_empty() || raw.len() > 4096 || controls(raw) { return .None }
+    let path = raw.replace("\\", "/")
+    let win = drive(path)
+    if path.starts_with("//") || (!win && !path.starts_with("/")) { return .None }
+    let start: u64 = if win { 3 } else { 1 }
+    for part in path[start..].clone().split("/") {
+        if part.is_empty() { continue }
+        if part == "." || part == ".." || part.ends_with(".") || part.ends_with(" ") ||
+            part.contains(":") || part.contains("*") || part.contains("?") || part.contains("\"") ||
+            part.contains("<") || part.contains(">") || part.contains("|") || device_name(part) { return .None }
+    }
+    let flavor: std.path.PathFlavor = if win { .Windows } else { .Posix }
+    .Some(std.path.normalize_in(flavor, path).replace("\\", "/"))
+}
+
+// Only the trusted filesystem resolver may supply the Win32 extended prefix.
+priv fn resolved_path(raw: str) -> Option<str> {
+    let path = raw.replace("\\", "/")
+    let local = path.strip_prefix("//?/") ?? path.clone()
+    plain_path(local)
+}
+
+priv fn comparison(path: str) -> str {
+    if drive(path) { std.text.lower(path) } else { path.clone() }
+}
+
+priv fn excluded(path: str, profile: str, scope: Scope) -> bool {
+    let flavor: std.path.PathFlavor = if drive(path) { .Windows } else { .Posix }
+    if path == profile || std.path.is_under_in(flavor, path, profile) { return true }
+    // On the local desktop a command root is only a starting location.
+    // An eventual command still needs its own working-directory authorization.
+    !(scope is .Commands) && std.path.is_under_in(flavor, profile, path)
+}
+
+// Check each existing component before resolving the candidate. A missing
+// local drive is not a permission to descend through a link or a regular file.
+priv fn folder_exists(path: str) -> Result<bool, str> needs { std.sys.Fs } {
+    let start: u64 = if drive(path) { 3 } else { 1 }
+    let prefix = path[0..start].clone()
+    for part in path[start..].clone().split("/") {
+        if part.is_empty() { continue }
+        if !prefix.ends_with("/") { prefix.push("/") }
+        prefix.push(part)
+        match try std.sys.Fs.lstat(prefix) {
+            .Ok(info) => {
+                if info.kind != .Dir { return .Err(INVALID_FOLDER) }
+            }
+            .Err(e) => {
+                if e.kind == .NotFound { return .Ok(false) }
+                return .Err("無法確認資料夾，請檢查存取權限。")
+            }
+        }
+    }
+    .Ok(true)
+}
+
+priv fn validate_folders(folders: Vec<str>, profile: str, scope: Scope) -> Result<Vec<str>, str> needs { std.sys.Fs } {
+    if folders.is_empty() { return .Ok([]) }
+    if profile.is_empty() || controls(profile) || profile.replace("\\", "/").starts_with("//") {
+        return .Err(PROFILE_ERROR)
+    }
+    let base = std.sys.Fs.resolve(profile) ?? return .Err(PROFILE_ERROR)
+    let root = resolved_path(base) ?? return .Err(PROFILE_ERROR)
+    let home = std.sys.Fs.lstat(root) ?? return .Err(PROFILE_ERROR)
+    if home.kind != .Dir { return .Err(PROFILE_ERROR) }
+    let own = comparison(root)
+    let seen: Set<str> = Set.new()
+    let result: Vec<str> = []
+    for raw in folders {
+        let path = plain_path(raw) ?? return .Err(INVALID_FOLDER)
+        if drive(root) != drive(path) || path == "/" || (drive(path) && path.len() == 3) {
+            return .Err(INVALID_FOLDER)
+        }
+        let lexical = comparison(path)
+        if excluded(lexical, own, scope) { return .Err(OVERLAP) }
+        let exists = folder_exists(path)?
+        if !exists && scope is .Remote { return .Err(MISSING) }
+        let real = match try std.sys.Fs.resolve(path) {
+            .Ok(resolved) => resolved_path(resolved) ?? return .Err(INVALID_FOLDER)
+            .Err(e) => {
+                if exists || e.kind != .NotFound { return .Err(INVALID_FOLDER) }
+                path.clone()
+            }
+        }
+        let key = comparison(real)
+        if drive(real) != drive(root) || real == "/" || (drive(real) && real.len() == 3) {
+            return .Err(INVALID_FOLDER)
+        }
+        if excluded(key, own, scope) { return .Err(OVERLAP) }
+        if exists {
+            let info = std.sys.Fs.lstat(real) ?? return .Err(INVALID_FOLDER)
+            if info.kind != .Dir { return .Err(INVALID_FOLDER) }
+            if home.file_id() is .Some(id) {
+                if info.file_id() == .Some(id) { return .Err(OVERLAP) }
+            }
+        }
+        if seen.insert(key) { result.push(raw.clone()) }
+    }
+    .Ok(result)
+}

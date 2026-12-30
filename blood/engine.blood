@@ -20,6 +20,7 @@ priv struct Journal {
     devices: loki.devices.Registry = loki.devices.Registry.new()
     games_seeded: bool = false
     tools_enabled: bool = false
+    policy: loki.policies.Settings = loki.policies.Settings.new()
     memories: bool = true
     embeddings: loki.notes.EmbeddingSettings = loki.notes.EmbeddingSettings {}
     vectors: loki.notes.EmbeddingCache = loki.notes.EmbeddingCache.new()
@@ -549,13 +550,7 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
             if v.is_null() { return reply }
             host.commit(move next, reply, id)
         }
-        "settings.form" if field(req.data, "action") == "read" => {
-            if !manager(host) { return problem(id, "forbidden", "請由管理裝置讀取設定") }
-            let endpoint = "http://127.0.0.1:${host.settings.port}/v1"
-            let model = std.json.encode(host.settings.model)
-            let kind = std.json.encode(host.settings.provider)
-            envelope(id, "settings.form", "{\"value\":{\"model\":{\"kind\":$kind,\"model\":$model,\"base_url\":\"$endpoint\",\"limits\":{\"context_tokens\":${host.settings.context_tokens},\"max_output_tokens\":${host.settings.max_output}}}}}")
-        }
+        "settings.form" if field(req.data, "action") == "read" || field(req.data, "action") == "save" => server_form(mut host, req)
         "settings.form" if field(req.data, "action") == "probe_model" || field(req.data, "action") == "capabilities" => {
             if !manager(host) { return problem(id, "forbidden", "需要主機管理權") }
             let value = req.data.get("value") ?? return invalid(id)

@@ -1,0 +1,120 @@
+namespace loki.engine
+
+// A v1 snapshot exposes only editable values; the Journal also contains device
+// hashes, chat text, vector data and local-only controls that never go here.
+priv fn form_snapshot(v: loki.preferences.Values, h: loki.voice.Hearing, policy: loki.policies.Settings) -> str {
+    let model = std.json.encode(v.model)
+    let kind = std.json.encode(v.provider)
+    let endpoint = "http://127.0.0.1:${v.port}/v1"
+    let model_view = "{\"kind\":$kind,\"model\":$model,\"base_url\":\"$endpoint\",\"key_url\":null,\"limits\":{\"context_tokens\":${v.context_tokens},\"max_output_tokens\":${v.max_output}},\"token_defaults\":{}}"
+    let semantic = v.memory && !v.embedding_model.is_empty()
+    let mk = if !v.memory { "off" } else if semantic { "openai_compatible" } else { "lexical" }
+    let base = if semantic { "http://127.0.0.1:${v.embedding_port}/v1" } else { "" }
+    let name = if semantic { std.json.encode(v.embedding_model) } else { "\"\"" }
+    let mem = "{\"kind\":\"$mk\",\"base_url\":\"$base\",\"model\":$name,\"has_key\":false}"
+    let service = if h.kind == "openai_compatible" { "http://127.0.0.1:${h.port}/v1" } else { "" }
+    let hearing = "{\"kind\":${std.json.encode(h.kind)},\"base_url\":\"$service\"}"
+    let data = "{\"model\":$model_view,\"memory\":$mem,\"hearing\":$hearing,\"exam\":null,\"helpers\":{\"memory\":false,\"hearing\":false},\"dream\":{\"enabled\":${v.dream},\"idle_minutes\":${v.idle_minutes}}"
+    for section in ["commands", "search", "files"] {
+        let part = policy.describe(section) ?? "null"
+        data.push(",\"$section\":$part")
+    }
+    data.push("}")
+    move data
+}
+
+priv fn form_reply(id: Option<str>, state: loki.preferences.Values, j: Journal) -> str {
+    let data = form_snapshot(state, j.voice.hearing, j.policy)
+    envelope(id, "settings.form", "{\"value\":$data}")
+}
+
+priv fn port_of(input: str) -> Option<str> {
+    let prefix = "http://127.0.0.1:"
+    if !input.starts_with(prefix) || !input.ends_with("/v1") || input.len() <= prefix.len() + 3 { return .None }
+    let text = input[prefix.len()..input.len()-3].clone()
+    let port = std.num.parse_u64(text) ?? return .None
+    if port < 1 || port > 65535 || "$port" != text { return .None }
+    .Some(move text)
+}
+
+priv fn server_form(mut host: Host, req: Request) -> str needs { std.sys.Fs } {
+    let id = req.request_id
+    if !manager(host) { return problem(id, "forbidden", "需要主機管理權") }
+    let v = values(host)
+    if field(req.data, "action") == "read" { return form_reply(id, v, host.journal) }
+    let val = req.data.get("value") ?? return invalid(id)
+    let section = field(val, "section")
+    let before = val.get("previous") ?? return invalid(id)
+    let edit = val.get("change") ?? return invalid(id)
+    let current = std.json.Value.parse(form_snapshot(v, host.journal.voice.hearing, host.journal.policy)) ?? return invalid(id)
+    let expected = current.get(section) ?? return invalid(id)
+    if expected.encode() != before.encode() { return problem(id, "conflict", "主機設定已更新，請重新讀取") }
+    if section != "search" && !field(edit, "api_key").is_empty() {
+        return problem(id, "invalid_settings", "目前僅支援主機本機模型服務")
+    }
+    match section {
+        "model" => {
+            v.provider = field(edit, "kind")
+            v.port = port_of(field(edit, "base_url")) ?? return invalid(id)
+            v.model = field(edit, "model").trim()
+            if v.model.is_empty() { return invalid(id) }
+            if (try edit.get("limits")) is .Ok(limits) && !limits.is_null() {
+                let c = (limits.get("context_tokens") ?? return invalid(id)).as_u64() ?? return invalid(id)
+                let m = (limits.get("max_output_tokens") ?? return invalid(id)).as_u64() ?? return invalid(id)
+                v.context_tokens = "$c"
+                v.max_output = "$m"
+            }
+        }
+        "memory" => {
+            let kind = field(edit, "kind")
+            if kind != "off" && kind != "lexical" && kind != "openai_compatible" { return invalid(id) }
+            v.memory = kind != "off"
+            v.embedding_model = ""
+            if kind == "openai_compatible" {
+                v.embedding_port = port_of(field(edit, "base_url")) ?? return invalid(id)
+                v.embedding_model = field(edit, "model").trim()
+                if v.embedding_model.is_empty() { return invalid(id) }
+            }
+        }
+        "dream" => v.dream = edit.as_bool() ?? return invalid(id)
+        "search" | "commands" | "files" | "hearing" => {
+            let next = host.journal.clone()
+            if section == "hearing" {
+                let hearing = next.voice.hearing.clone()
+                hearing.kind = field(edit, "kind")
+                if hearing.kind == "openai_compatible" {
+                    let port = port_of(field(edit, "base_url")) ?? return invalid(id)
+                    hearing.port = std.num.parse_u64(port) ?? return invalid(id)
+                }
+                let change = "{\"hearing\":${std.json.encode(hearing)}}"
+                if next.voice.apply(change).is_err() { return invalid(id) }
+            } else {
+                let result = if owner(host) { next.policy.apply(section, edit.encode(), host.path) }
+                    else { next.policy.apply_remote(section, edit.encode(), host.path) }
+                if result is .Err(why) { return problem(id, "invalid_settings", why) }
+            }
+            let reply = form_reply(id, v, next)
+            return host.commit(move next, reply, id)
+        }
+        _ => return invalid(id)
+    }
+    if !v.valid() { return problem(id, "invalid_settings", loki.preferences.problem(v)) }
+    persist(mut host, v, req, form_reply(id, v, host.journal))
+}
+
+test "paired owners use per-section optimistic locking without permission to change local inputs" {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let h = test_host("")
+        let _ = h.handle(r#"{"v":1,"type":"hello","data":{"device_name":"ICE","token":""}}"#)
+        let read = r#"{"v":1,"type":"settings.form","data":{"action":"read","value":null}}"#
+        let reply = std.json.decode<Request>(h.handle(read))?
+        let before = reply.data.get("value")?.get("model")?.encode()
+        let change = r#"{"kind":"openai_compatible","model":"vision","base_url":"http://127.0.0.1:8191/v1","limits":{"context_tokens":8192,"max_output_tokens":512}}"#
+        let cmd = "{\"v\":1,\"type\":\"settings.form\",\"data\":{\"action\":\"save\",\"value\":{\"section\":\"model\",\"previous\":$before,\"change\":$change}}}"
+        assert h.handle(cmd.replace("127.0.0.1:8191", "remote:8191")).contains("bad_message")
+        assert h.handle(cmd).contains("\"model\":\"vision\"")
+        assert h.settings.model == "vision" && h.settings.port == 8191 && h.settings.context_tokens == 8192
+        assert h.handle(cmd).contains("conflict")
+        assert !h.journal.microphone && http.ClientStubCtrl.request_count() == 0
+    }
+}

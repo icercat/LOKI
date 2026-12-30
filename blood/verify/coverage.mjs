@@ -170,7 +170,8 @@ ui('provider', 'probe_model model_capabilities', 'probe:form probe_verify:run', 
 ui('provider', 'codex_status codex_sign_in', '', '核對 Codex 登入、取消和失效恢復');
 ui('memory', 'apply_memory set_dreaming', 'settings:persist settings:change', '驗證記憶供應商切換及做夢排程');
 ui('memory', 'pick_notes', 'cli:notes', '核對選取筆記、匯入預覽及來源限制');
-ui('tools', 'apply_commands apply_files apply_search examine_reviewer', '', '逐項驗證命令、檔案、搜尋和審核器設定，內建工具開關不足以證明相容');
+ui('tools', 'examine_reviewer', '', '審核器設定與實際測驗分開驗收');
+ui('tools', 'apply_commands apply_files apply_search', 'server_forms:server_form policies:Settings.apply_remote', '逐項驗證命令、檔案、搜尋和審核器設定，內建工具開關不足以證明相容');
 ui('speech', 'apply_voice apply_hearing', 'voice:Settings.apply settings:persist', '核對輸入、輸出模型與本機憑證處理');
 ui('speech', 'speak_local preview_local_voice', 'voice:Session.speak_local', '分別驗證朗讀、預覽和中止');
 ui('speech', 'local_transcript release_local_ear', 'wake_live:Controller.stop voice:Settings.transcribe_local', '本機喚醒範本與一般聽寫不同，需驗證離線逐字辨識及釋放');
