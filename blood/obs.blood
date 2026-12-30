@@ -1,0 +1,331 @@
+namespace loki.obs
+
+// Wire format consumed by tools/obs/loki.lua. Only numbers, a UUID, booleans
+// and three fixed effect identifiers can reach the native OBS source.
+@derive(std.Json, Copy)
+priv struct Action {
+    row: u64
+    frames: u64 = 4
+    fps: f64
+    @std.Json(rename: "loop") repeatable: bool
+}
+
+@derive(std.Json, Copy)
+priv struct Frame {
+    width: u64 = 384
+    height: u64 = 410
+}
+
+@derive(std.Json)
+priv struct Cue {
+    kind: str
+    started: i64
+    pose: Action
+}
+
+@derive(std.Json)
+priv struct Snapshot {
+    revision: str
+    frame: Frame
+    idle: Action
+    walk: Action
+    pose: Action
+    busy: bool
+    updated: i64
+    @std.Json(omit_empty) prank: Option<Cue>
+}
+
+@derive(Eq, Copy)
+pub enum Effect { Trio, Teleport, Flip }
+
+@derive(Copy)
+pub enum Prank { Enable, Disable, Play { effect: Effect }, Stop }
+
+@derive(std.Json)
+pub struct PrankStatus {
+    pub enabled: bool
+    pub active: Option<str>
+    pub remaining_ms: u64
+    pub ready_in_ms: u64
+}
+
+/// Coordinates are relative to the OBS canvas. Never pass desktop coordinates.
+/// Captions are fixed status labels, with no arbitrary text input.
+@derive(Copy, Eq)
+pub struct Viewer {
+    pub x: i64
+    pub y: i64
+    pub width: u64
+    pub height: u64
+    pub captions: bool = false
+}
+
+@derive(std.Json)
+priv struct Overlay {
+    x: i64
+    y: i64
+    width: u64
+    height: u64
+    pose: Action
+    updated: i64
+    @std.Json(omit_empty) caption: Option<str>
+}
+
+@derive(Copy)
+priv struct Timing {
+    row: u64 = 0
+    updated: i64 = 0
+    refreshed: u64 = 0
+    allowed: bool = false
+    effect: Effect = .Trio
+    started: i64 = 0
+    until: u64 = 0
+    ready: u64 = 0
+}
+
+pub struct Bridge {
+    priv folder: str = ""
+    priv revision: str = ""
+    priv dev: u64 = 0
+    priv inode: u64 = 0
+    priv inode_hi: u64 = 0
+    priv timing: Timing = Timing {}
+    priv viewer: Option<Viewer> = .None
+    priv problem: str = ""
+}
+
+pub fn Bridge.new() -> Bridge { Bridge {} }
+pub fn Bridge.enabled(b: Bridge) -> bool { !b.folder.is_empty() }
+pub fn Bridge.problem(b: Bridge) -> str { b.problem.clone() }
+pub fn Bridge.path(b: Bridge) -> Option<str> {
+    if !b.enabled() { return .None }
+    .Some(std.path.join(b.folder, "loki.lua"))
+}
+
+priv fn reject(mut b: Bridge, why: str) -> bool {
+    b.problem = why.clone()
+    false
+}
+
+priv fn row_for(name: str) -> u64 {
+    match name {
+        "thinking" | "queued" | "building_context" | "calling_model" | "reviewing" | "tool_finished" => 1
+        "talking" | "streaming" => 2
+        "working" => 3
+        "asking" | "awaiting_approval" => 4
+        "happy" => 5
+        "sad" | "failed" => 6
+        "walk" => 7
+        "tool" | "running_tool" => 8
+        "listening" => 9
+        "mischievous" => 10
+        "amused" => 11
+        "annoyed" => 12
+        "confused" => 13
+        "worried" => 14
+        "tired" => 15
+        _ => 0
+    }
+}
+
+priv fn describe(row: u64) -> Action {
+    let rates: [f64; 16] = [2.0, 3.0, 7.0, 5.0, 4.0, 6.0, 4.0, 8.0, 6.0, 3.0, 4.0, 5.0, 4.0, 3.5, 4.0, 2.5]
+    Action { row, fps: rates[row], repeatable: row < 10 && row != 5 && row != 6 }
+}
+
+priv fn fixed_label(row: u64) -> str {
+    match row {
+        1 => "思考中"
+        2 => "說話中"
+        3 | 8 => "忙碌中"
+        4 => "等待確認"
+        7 => "散步中"
+        9 => "聆聽中"
+        _ => ""
+    }
+}
+
+priv fn effect_name(effect: Effect) -> str {
+    match effect { .Trio => "trio", .Teleport => "teleport", .Flip => "flip" }
+}
+
+priv fn snapshot(revision: str, t: Timing, now: u64) -> str {
+    let prank: Option<Cue> = if t.until > now {
+        .Some(Cue { kind: effect_name(t.effect), started: t.started, pose: describe(10) })
+    } else { .None }
+    std.json.encode(Snapshot {
+        revision: revision.clone(), frame: Frame {}, idle: describe(0), walk: describe(7)
+        pose: describe(t.row), busy: t.row != 0, updated: t.updated, prank: move prank
+    })
+}
+
+priv fn overlay(v: Viewer, t: Timing) -> str {
+    std.json.encode(Overlay {
+        x: std.num.clamp(v.x, 0, v.width.to_i64() - 1), y: std.num.clamp(v.y, 0, v.height.to_i64() - 1)
+        width: v.width, height: v.height, pose: describe(t.row), updated: t.updated
+        caption: if v.captions { .Some(fixed_label(t.row)) } else { .None }
+    })
+}
+
+priv fn same_folder(b: Bridge) -> bool needs { std.sys.Fs } {
+    b.enabled() && unchanged(b.folder, b.dev, b.inode, b.inode_hi)
+}
+
+priv fn update_viewer(folder: str, settings: Option<Viewer>, t: Timing) -> bool needs { std.sys.Fs } {
+    let .Some(v) = settings else {
+        return remove_output(folder, "caption.txt") && remove_output(folder, "viewer.json")
+    }
+    if v.captions {
+        if !replace(folder, "caption.txt", fixed_label(t.row)) { return false }
+    } else if !remove_output(folder, "caption.txt") { return false }
+    replace(folder, "viewer.json", overlay(v, t))
+}
+
+priv fn publish(mut b: Bridge, t: Timing, now: u64) -> bool needs { std.sys.Fs } {
+    if !same_folder(b) { return reject(mut b, "OBS 資料夾已變更，請重新選取。") }
+    if !replace(b.folder, "avatar.json", snapshot(b.revision, t, now)) {
+        return reject(mut b, "無法更新 OBS 角色狀態。")
+    }
+    b.timing = t
+    b.problem = ""
+    true
+}
+
+priv fn enable_at(mut b: Bridge, root: str, folder: str, theme: str)
+    -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if !local_path(folder, root) || (b.enabled() && b.folder != folder) {
+        return reject(mut b, "請選擇程式所在磁碟的本機專用資料夾。切換前請先關閉來源。")
+    }
+    let classic = theme == "classic" || theme == "loki-classic"
+    let id = if classic { "classic" } else { "loki" }
+    let source = "$root/tools/obs"
+    let atlas = "$root/themes/$id"
+    if directory(source, false).is_none() || directory(atlas, false).is_none() {
+        return reject(mut b, "找不到內建的 OBS 腳本或角色資料夾。")
+    }
+    let .Some(lua) = script_at("$source/loki.lua") else { return reject(mut b, "OBS 腳本遺失或已變更。") }
+    let .Some(png) = sheet_at("$atlas/sheet-complete.png", classic) else {
+        return reject(mut b, "OBS 角色圖遺失或已變更。")
+    }
+    let revision = std.Uuid.v4() ?? return reject(mut b, "無法建立 OBS 角色版本。")
+    let .Some(info) = destination(folder) else {
+        return reject(mut b, "請選擇空白資料夾或先前匯出的 Loki 資料夾，請勿使用捷徑。")
+    }
+    if b.enabled() && !same_folder(b) { return reject(mut b, "OBS 資料夾已變更。") }
+    if !replace(folder, "loki.lua", lua) || !replace(folder, "sheet.png", png) {
+        return reject(mut b, "無法準備 OBS 腳本和角色圖。")
+    }
+    let now = std.sys.Clock.now() / 1000000
+    let t = b.timing
+    if !b.enabled() {
+        t.updated = std.sys.Clock.wall().ns / 1000000000
+        t.refreshed = now
+    }
+    let next = Bridge {
+        folder: folder.clone(), revision: revision.text(), dev: info.dev, inode: info.inode, inode_hi: info.inode_hi
+        timing: t, viewer: b.viewer
+    }
+    // Publish the revision last. OBS never loads a partially written atlas.
+    if !update_viewer(folder, next.viewer, t) || !publish(mut next, t, now) {
+        return reject(mut b, "無法發布 OBS 角色，請檢查資料夾寫入權限。")
+    }
+    b = move next
+    true
+}
+
+/// Call only after the local GUI user enables the source. `folder` is the
+/// dedicated output directory itself. Re-enable with another theme to refresh.
+pub fn Bridge.enable(mut b: Bridge, folder: str, theme: str) -> bool
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let exe = std.sys.Process.self_path() ?? return reject(mut b, "找不到 Loki 程式。")
+    let parent = std.path.parent(exe.replace("\\", "/")) ?? return reject(mut b, "找不到 Loki 程式資料夾。")
+    enable_at(mut b, parent, folder.replace("\\", "/"), theme)
+}
+
+/// Call on each GUI update with the current action. Only changes and active
+/// 2.5-second heartbeats write a snapshot. Lua drops stale poses after 6 s.
+pub fn Bridge.pose(mut b: Bridge, action: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if !b.enabled() { return true }
+    let row = row_for(action)
+    let now = std.sys.Clock.now() / 1000000
+    let t = b.timing
+    let expire = t.until > 0 && now >= t.until
+    let refresh = row != t.row || (row != 0 && now.saturating_sub(t.refreshed) >= 2500)
+    if !refresh && !expire { return true }
+    if expire { t.until = 0 }
+    if refresh {
+        t.row = row
+        t.updated = std.sys.Clock.wall().ns / 1000000000
+        t.refreshed = now
+        if b.viewer.is_some() && (!same_folder(b) || !update_viewer(b.folder, b.viewer, t)) {
+            return reject(mut b, "無法更新觀眾畫面。")
+        }
+    }
+    publish(mut b, t, now)
+}
+
+/// Separately opt in to viewer.json and optional fixed labels for a Text
+/// (GDI+) source reading caption.txt. The Lua source never reads these files.
+pub fn Bridge.viewer(mut b: Bridge, settings: Option<Viewer>) -> bool needs { std.sys.Fs } {
+    if !b.enabled() { return reject(mut b, "請先開啟 OBS 角色來源。") }
+    if settings is .Some(v) && (v.width == 0 || v.height == 0 || v.width > 16384 || v.height > 16384) {
+        return reject(mut b, "請確認 OBS 畫布尺寸。")
+    }
+    if settings == b.viewer { return true }
+    if !same_folder(b) || !update_viewer(b.folder, settings, b.timing) {
+        return reject(mut b, "無法設定觀眾畫面。")
+    }
+    b.viewer = settings
+    b.problem = ""
+    true
+}
+
+pub fn Bridge.status(b: Bridge) -> PrankStatus needs { std.sys.Clock } {
+    let now = std.sys.Clock.now() / 1000000
+    let t = b.timing
+    PrankStatus {
+        enabled: t.allowed, active: if now < t.until { .Some(effect_name(t.effect)) } else { .None }
+        remaining_ms: t.until.saturating_sub(now), ready_in_ms: t.ready.saturating_sub(now)
+    }
+}
+
+/// Manual GUI requests only. The cooldown survives stop, disable, and theme
+/// changes. A cue never updates the last speaking timestamp.
+pub fn Bridge.prank(mut b: Bridge, request: Prank) -> bool needs { std.sys.Clock, std.sys.Fs } {
+    if !b.enabled() { return reject(mut b, "請先開啟 OBS 角色來源。") }
+    let now = std.sys.Clock.now() / 1000000
+    let t = b.timing
+    match request {
+        .Enable => t.allowed = true
+        .Disable | .Stop => {
+            if request is .Disable { t.allowed = false }
+            t.until = 0
+        }
+        .Play { effect } => {
+            if !t.allowed { return reject(mut b, "請先開啟觀眾惡作劇。") }
+            if now < t.ready { return reject(mut b, "惡作劇冷卻中，請稍後再試。") }
+            t.effect = effect
+            t.started = std.sys.Clock.wall().ns / 1000000000
+            t.until = now + 4000
+            t.ready = now + 10000
+        }
+    }
+    if t.until != b.timing.until { return publish(mut b, t, now) }
+    b.timing = t
+    b.problem = ""
+    true
+}
+
+/// Preserve the registered Lua file. Removing avatar.json first makes all
+/// scene instances disappear at their next poll.
+pub fn Bridge.disable(mut b: Bridge) -> bool needs { std.sys.Fs } {
+    if !b.enabled() { return true }
+    if !same_folder(b) || !remove_output(b.folder, "avatar.json") {
+        return reject(mut b, "無法關閉 OBS 角色來源。")
+    }
+    let views_clean = b.viewer.is_none() || update_viewer(b.folder, .None, b.timing)
+    let sheet_clean = remove_output(b.folder, "sheet.png")
+    b = Bridge { timing: Timing { ready: b.timing.ready } }
+    if !views_clean || !sheet_clean { return reject(mut b, "OBS 角色已關閉，部分圖檔或字幕無法移除。") }
+    true
+}

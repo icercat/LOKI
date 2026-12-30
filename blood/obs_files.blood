@@ -1,0 +1,170 @@
+namespace loki.obs
+
+// Only ship the v0.3.24 source and its two known, complete PNGs. Checking the
+// exact payload also excludes imported images, attached metadata, or an
+// unrelated Lua program that happened to be named loki.lua.
+priv const LUA: str = "4b94a894c2f196659b45382d2ec35971390b0453e2e2a57ab3a11cb10ecaaa7a"
+priv const FOX: str = "92248a1fdf83c8dc24dde1aa58bd69e9a020637b18c9f0791d358c5a57275e37"
+priv const CLASSIC: str = "a296b686ea51102b28773a62193e6c0a4ffb6bbd80192aab4b285c657045d81d"
+
+priv fn local_name(part: str) -> bool {
+    if part.is_empty() || part.len() > 255 || part.ends_with(".") || part.ends_with(" ") { return false }
+    for c in part.chars() {
+        if c < 32 || c == ':' || c == '<' || c == '>' || c == '"' || c == '|' || c == '*' || c == '?' {
+            return false
+        }
+    }
+    let pieces = part.split(".")
+    let stem = std.text.ascii_lower_str(pieces[0].trim())
+    match stem {
+        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$" => false
+        _ => {
+            if stem.starts_with("com") || stem.starts_with("lpt") {
+                let suffix = stem[3..stem.len()]
+                if suffix.len() == 1 && suffix.byte(0) >= 48 && suffix.byte(0) <= 57 { return false }
+                if suffix == "¹" || suffix == "²" || suffix == "³" { return false }
+            }
+            true
+        }
+    }
+}
+
+// Stay on the installed application's local drive. Do the lexical checks
+// before even asking for metadata, including rejecting UNC/device paths.
+priv fn local_path(folder: str, root: str) -> bool {
+    if folder.len() < 4 || folder.len() > 2048 || root.len() < 3 || !std.text.is_ascii_alpha(folder.byte(0)) ||
+        root.byte(1) != 58 || root.byte(2) != 47 || std.text.ascii_lower(folder.byte(0)) != std.text.ascii_lower(root.byte(0)) ||
+        folder.byte(1) != 58 || folder.byte(2) != 47 ||
+        folder.contains("\\") { return false }
+    let tail = folder[3..folder.len()].clone()
+    for part in tail.split("/") {
+        if !local_name(part) { return false }
+    }
+    true
+}
+
+priv fn directory(folder: str, create: bool) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    // No implicit directory tree creation. lstat rejects symlinks and Windows
+    // junctions at every level, even when the ultimate target is a directory.
+    let path = folder[0..3].clone()
+    let tail = folder[3..folder.len()].clone()
+    let parts = tail.split("/")
+    for i in 0..parts.len() {
+        if i != 0 { path.push("/") }
+        path.push(parts[i])
+        let last = i + 1 == parts.len()
+        let info = match try std.sys.Fs.lstat(path) {
+            .Ok(stat) => stat
+            .Err(e) => {
+                if !create || !last || e.kind != .NotFound { return .None }
+                std.sys.Fs.make_dir_all(path) ?? return .None
+                std.sys.Fs.lstat(path) ?? return .None
+            }
+        }
+        if info.kind != .Dir { return .None }
+        if last { return .Some(info) }
+    }
+    .None
+}
+
+priv fn regular(file: str, limit: u64) -> bool needs { std.sys.Fs } {
+    let stat = std.sys.Fs.lstat(file) ?? return false
+    stat.kind == .File && stat.nlink <= 1 && stat.len <= limit
+}
+
+priv fn digest(bytes: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(bytes)) }
+
+priv fn script_at(file: str) -> Option<str> needs { std.sys.Fs } {
+    if !regular(file, 32768) { return .None }
+    let text = std.sys.Fs.read_text(file) ?? return .None
+    let script = text.replace("\r\n", "\n")
+    if digest(script) != LUA { return .None }
+    .Some(move script)
+}
+
+priv fn sheet_at(file: str, classic: bool) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if !regular(file, 10000000) { return .None }
+    let png = std.sys.Fs.read(file) ?? return .None
+    let expected = if classic { CLASSIC } else { FOX }
+    if digest(png) != expected { return .None }
+    .Some(move png)
+}
+
+// The selected folder must be dedicated to this source. A matching script
+// identifies an existing export, including one left disabled by a prior run.
+priv fn destination(folder: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let .Some(info) = directory(folder, true) else { return .None }
+    let entries = std.sys.Fs.list(folder) ?? return .None
+    if entries.is_empty() { return .Some(info) }
+    for entry in entries {
+        let file = "$folder/${entry.name}"
+        let limit: u64 = match entry.name {
+            "loki.lua" => 32768
+            "sheet.png" => 10000000
+            "avatar.json" | "viewer.json" => 4096
+            "caption.txt" => 256
+            _ => return .None
+        }
+        if entry.kind != .File || !regular(file, limit) { return .None }
+        if entry.name != "sheet.png" && !owned_file(file, entry.name) { return .None }
+    }
+    if script_at("$folder/loki.lua").is_none() { return .None }
+    .Some(info)
+}
+
+priv fn unchanged(folder: str, dev: u64, lo: u64, hi: u64) -> bool needs { std.sys.Fs } {
+    let .Some(info) = directory(folder, false) else { return false }
+    info.dev == dev && info.inode == lo && info.inode_hi == hi
+}
+
+priv fn replace(folder: str, name: str, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    let file = "$folder/$name"
+    match try std.sys.Fs.lstat(file) {
+        .Ok(s) => if s.kind != .File || s.nlink > 1 || !owned_file(file, name) { return false }
+        .Err(e) => if e.kind != .NotFound { return false }
+    }
+    std.sys.Fs.write_atomic(file, bytes) ?? return false
+    true
+}
+
+priv fn remove_output(folder: str, name: str) -> bool needs { std.sys.Fs } {
+    let file = "$folder/$name"
+    match try std.sys.Fs.lstat(file) {
+        .Ok(s) => if s.kind != .File || s.nlink > 1 || !owned_file(file, name) { return false }
+        .Err(e) => return e.kind == .NotFound
+    }
+    std.sys.Fs.remove(file) ?? return false
+    true
+}
+
+// Refuse an unrelated same-name file even when it appeared after enable.
+// Only the selected source's own fixed labels can ever be replaced or removed.
+priv fn owned_file(file: str, name: str) -> bool needs { std.sys.Fs } {
+    if name == "loki.lua" { return script_at(file).is_some() }
+    if name == "sheet.png" {
+        if !regular(file, 10000000) { return false }
+        let png = std.sys.Fs.read(file) ?? return false
+        let id = digest(png)
+        return id == FOX || id == CLASSIC
+    }
+    if !regular(file, 4096) { return false }
+    let text = std.sys.Fs.read_text(file) ?? return false
+    match name {
+        "caption.txt" => {
+            for row in 0..16 {
+                if text == fixed_label(row) { return true }
+            }
+            false
+        }
+        "viewer.json" => {
+            let data = std.json.decode<Overlay>(text) ?? return false
+            data.width > 0 && data.height > 0 && data.pose.row < 16 && std.json.encode(data) == text
+        }
+        "avatar.json" => {
+            let state = std.json.decode<Snapshot>(text) ?? return false
+            state.frame.width == 384 && state.frame.height == 410 && state.idle.row == 0 &&
+                state.pose.row < 16 && state.walk.row == 7 && (try std.Uuid.parse(state.revision)).is_ok()
+        }
+        _ => false
+    }
+}
