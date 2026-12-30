@@ -1,0 +1,21 @@
+namespace lokishortcut
+
+// The GUI thread owns each ticket. No HWND, raw input, text or callback
+// crosses this boundary. Tests provide Device directly, never Win32.
+pub extern service Win32 {
+    fn bind(modifiers: u32, key: u32) -> u64 = "loki_shortcut_bind"
+    fn take(ticket: u64) -> bool = "loki_shortcut_take"
+    fn release(ticket: u64) -> bool = "loki_shortcut_release"
+}
+
+pub service Device {
+    fn bind(modifiers: u32, key: u32) -> u64
+    fn take(ticket: u64) -> bool
+    fn release(ticket: u64) -> bool
+}
+
+pub layer Windows: Device needs { Win32 } {
+    fn bind(modifiers: u32, key: u32) -> u64 { Win32.bind(modifiers, key) }
+    fn take(ticket: u64) -> bool { Win32.take(ticket) }
+    fn release(ticket: u64) -> bool { Win32.release(ticket) }
+}

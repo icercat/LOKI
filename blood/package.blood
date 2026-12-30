@@ -3,6 +3,7 @@ Package {
     version: "0.3.25-blood.2"
     entry: "loki.main"
     deps: [
+        Dep { name: "lokishortcut", source: .Path { path: "platform/shortcut" }, allow_ffi: true }
         Dep { name: "lokiaudio", source: .Path { path: "platform/audio" }, allow_ffi: true }
         Dep { name: "lokicapture", source: .Path { path: "platform/capture" }, allow_ffi: true }
         Dep { name: "lokitray", source: .Path { path: "platform/tray" }, allow_ffi: true }

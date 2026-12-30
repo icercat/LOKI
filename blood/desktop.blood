@@ -143,12 +143,15 @@ priv fn preview(runtime: Runtime, mut s: loki.view.State, mut window: ui.Window,
 }
 
 pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sink<str>, Options)) -> bool) -> u8
-    needs { ui.WindowHost, std.sys.Threads, std.sys.Clock, std.sys.Env, lokiaudio.Device, std.sys.Process,
+    needs { ui.WindowHost, std.sys.Threads, std.sys.Clock, std.sys.Env, lokiaudio.Device, std.sys.Process, lokishortcut.Device,
         std.sys.Fs, std.sys.Random, lokitray.Device, lokiicon.Device, lokicapture.Device, lokilogin.Device, lokiwake.Input } {
     let audio = loki.winaudio.Audio.new()
     defer audio.set_paused(true)
     let mode = std.sys.Env.arg(0) ?? ""
     let quick = mode == "--quick" || mode == "--quick-smoke"
+    let keys = loki.shortcut.Binding.new()
+    let requested = ""
+    defer { let _ = keys.close() }
     let width: f32 = if quick { 560.0 } else { 1120.0 }
     let height: f32 = if quick { 420.0 } else { 760.0 }
     let sh = ui.Window.open(width, height, if quick { "Loki · 快速對話" } else { "Loki · Blood" }, .Dark, .Standard {})
@@ -216,7 +219,15 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
             let signal = service(mut runtime, mut client, loki.engine.clock_ms(), now / 1000000)
             if signal == "exit" { break }
             if signal == "main" { sh.set_visible(true) }
-            if signal == "quick" && !quick {
+            if !quick && requested != client.saved.shortcut {
+                requested = client.saved.shortcut.clone()
+                if keys.set(requested) is .Err(issue) {
+                    let old = keys.current()
+                    client.view.warning = if old.is_empty() { issue.clone() } else { "$issue 目前仍使用 $old。" }
+                    scene.invalidate()
+                }
+            }
+            if !quick && (signal == "quick" || keys.poll() == "quick") {
                 if popups.is_empty() {
                     let popup = ui.Window.open(560.0, 420.0, "Loki · 快速對話", .Dark, .Standard {})
                     if popup.is_open() {

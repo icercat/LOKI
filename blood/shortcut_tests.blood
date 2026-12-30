@@ -1,0 +1,173 @@
+namespace loki.shortcut
+
+// This suite has no Win32 provider. The model tracks only synthetic tickets.
+priv struct Model {
+    serial: u64 = 0
+    fail_bind: bool = false
+    fail_release: u64 = 0
+    issued: Vec<u64> = []
+    pending: u64 = 0
+    log: Vec<str> = []
+}
+
+priv service Probe {
+    fn snapshot() -> Model
+    fn busy(value: bool)
+    fn fail_next(count: u64)
+    fn signal(ticket: u64)
+}
+
+priv fn dispose(move state: std.sync.Shared<std.sync.Mutex<Model>>) {
+    std.sync.Shared.release_mutex(move state)
+}
+
+priv layer Mock: lokishortcut.Device, Probe {
+    let state: std.sync.Shared<std.sync.Mutex<Model>> = std.sync.Shared.new_mutex<Model>(Model {})
+    defer dispose(move state)
+    fn snapshot() -> Model {
+        std.sync.Shared.with_mutex<Model, Model>(state, |mut m: Model| { m.clone() })
+    }
+    fn busy(value: bool) {
+        std.sync.Shared.with_mutex<Model, ()>(state, |mut m: Model| { m.fail_bind = value })
+    }
+    fn fail_next(count: u64) {
+        std.sync.Shared.with_mutex<Model, ()>(state, |mut m: Model| { m.fail_release = count })
+    }
+    fn signal(ticket: u64) {
+        std.sync.Shared.with_mutex<Model, ()>(state, |mut m: Model| { m.pending = ticket })
+    }
+    fn bind(modifiers: u32, key: u32) -> u64 {
+        std.sync.Shared.with_mutex<Model, u64>(state, |mut m: Model| {
+            m.log.push("bind-$modifiers-$key")
+            if m.fail_bind { return 0 }
+            assert m.issued.len() < 2
+            m.serial += 1
+            m.issued.push(m.serial)
+            m.serial
+        })
+    }
+    fn take(ticket: u64) -> bool {
+        std.sync.Shared.with_mutex<Model, bool>(state, |mut m: Model| {
+            assert m.issued.contains(ticket)
+            if ticket != m.pending { return false }
+            m.pending = 0
+            true
+        })
+    }
+    fn release(ticket: u64) -> bool {
+        std.sync.Shared.with_mutex<Model, bool>(state, |mut m: Model| {
+            m.log.push("release-$ticket")
+            if m.fail_release > 0 {
+                m.fail_release -= 1
+                return false
+            }
+            for i in 0..m.issued.len() {
+                if m.issued[i] == ticket {
+                    let _ = m.issued.swap_remove(i) ?? return false
+                    if m.pending == ticket { m.pending = 0 }
+                    return true
+                }
+            }
+            false
+        })
+    }
+}
+
+test "default and shorthand normalize to v1 Control Alt KeyL" {
+    for text in [DEFAULT_SHORTCUT, "ctrl+alt+l", " ALT + Ctrl + KeyL ", "CommandOrControl+Alt+L"] {
+        let assert .Ok(keys) = parse(text)
+        assert keys.name == "Control+Alt+KeyL" && keys.modifiers == 3 && keys.key == 76
+    }
+    let assert .Ok(alt) = parse("Alt+KeyL")
+    assert alt.modifiers == 1 && alt.key == 76
+    let assert .Ok(num) = parse("shift+ctrl+2")
+    assert num.name == "Control+Shift+Digit2" && num.modifiers == 6 && num.key == 50
+    let assert .Ok(f) = parse("Alt+Shift+F24")
+    assert f.name == "Alt+Shift+F24" && f.modifiers == 5 && f.key == 135
+}
+
+test "key names round trip without guessing a keyboard layout" {
+    for key in ["KeyZ","Digit0","Space","Enter","Home","End","Insert","PageUp","PageDown",
+        "ArrowUp","ArrowLeft","ArrowDown","ArrowRight","Minus","Equal","Comma","Period","Slash",
+        "Backslash","Backquote","Semicolon","Quote","BracketLeft","BracketRight","F1","F10","F13","F24"] {
+        let label = "Control+Shift+$key"
+        let assert .Ok(parsed) = parse(label)
+        assert parsed.name == label
+    }
+}
+
+test "no ordinary typing reserved system actions or malformed input reaches the provider" {
+    provide { Mock } {
+        let b = Binding.new()
+        assert b.current() == "" && b.poll() == ""
+        for text in ["L","Space","Shift+KeyA","Ctrl","Ctrl+Shift","Alt+Alt+L","Control+ctrl+l",
+            "+A","ctrl+","ctrl++l"," ","Alt+KeyL+M","l+ctrl","ctrl+あ","ctrl+\nL","Ctrl+L\u{0}",
+            "Alt+Key9","ctrl+DigitX","Alt+F01","Alt+F0","Ctrl+F25","Nonsense+Q","Win+L","Super+Space",
+            "Alt+F4","Ctrl+Shift+F4","Alt+Tab","Alt+Esc","Ctrl+Escape","Ctrl+Shift+Esc","Alt+Space",
+            "Ctrl+Alt+Del","Ctrl+Alt+Delete","Ctrl+Alt+End","Alt+F12","Ctrl+ScrollLock","Ctrl+C","Ctrl+W"] {
+            assert b.set(text).is_err()
+        }
+        assert b.set(std.text.repeat("a",81)).is_err()
+        assert b.close() && Probe.snapshot().log.is_empty()
+    }
+}
+
+test "explicit enable, idempotent edit, single signal, disable and shutdown" {
+    provide { Mock } {
+        let b = Binding.new()
+        assert b.set("ctrl+alt+l") == .Ok(DEFAULT_SHORTCUT)
+        assert b.set("Alt+Control+KeyL") == .Ok(DEFAULT_SHORTCUT)
+        assert Probe.snapshot().log == ["bind-3-76"]
+        Probe.signal(1)
+        assert b.poll() == "quick" && b.poll().is_empty()
+        assert b.set("") == .Ok("")
+        assert b.current().is_empty() && b.poll().is_empty()
+        assert b.close() && b.close()
+        assert Probe.snapshot().issued.is_empty()
+        assert Probe.snapshot().log == ["bind-3-76","release-1"]
+    }
+}
+
+test "busy and invalid replacements keep the previous registration and queued activation" {
+    provide { Mock } {
+        let b = Binding.new()
+        assert b.set(DEFAULT_SHORTCUT).is_ok()
+        Probe.signal(1)
+        Probe.busy(true)
+        assert b.set("Alt+Tab").is_err()
+        assert b.set("Control+Shift+KeyK").is_err()
+        assert b.current() == DEFAULT_SHORTCUT && b.poll() == "quick"
+        assert Probe.snapshot().issued == [1]
+        assert Probe.snapshot().log == ["bind-3-76","bind-6-75"]
+        Probe.busy(false)
+        Probe.signal(1)
+        assert b.set("ctrl+shift+k") == .Ok("Control+Shift+KeyK")
+        assert Probe.snapshot().log == ["bind-3-76","bind-6-75","bind-6-75","release-1"]
+        assert b.poll() == ""
+        Probe.signal(2)
+        assert b.poll() == "quick"
+        assert b.close() && Probe.snapshot().issued.is_empty()
+    }
+}
+
+test "failed removal rolls back the candidate and retries cleanup without dispatching it" {
+    provide { Mock } {
+        let b = Binding.new()
+        assert b.set("ctrl+alt+l").is_ok()
+        Probe.fail_next(1)
+        assert b.set("alt+j").is_err()
+        assert b.current() == DEFAULT_SHORTCUT && Probe.snapshot().issued == [1]
+        assert Probe.snapshot().log == ["bind-3-76","bind-1-74","release-1","release-2"]
+        Probe.fail_next(3)
+        assert b.set("alt+k").is_err()
+        Probe.signal(3)
+        assert b.poll().is_empty()
+        assert b.current() == DEFAULT_SHORTCUT
+        assert b.poll().is_empty() && Probe.snapshot().issued == [1]
+        Probe.fail_next(1)
+        assert b.set("").is_err() && b.current() == DEFAULT_SHORTCUT
+        Probe.signal(1)
+        assert b.poll() == "quick"
+        assert b.close() && Probe.snapshot().issued.is_empty()
+    }
+}

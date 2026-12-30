@@ -1,0 +1,11 @@
+Package {
+    name: "lokishortcut"
+    caps: []
+    ffi: .Some { value: Ffi {
+        symbols: ["loki_shortcut_bind", "loki_shortcut_take", "loki_shortcut_release"]
+        windows: Link {
+            c_sources: ["hotkey.c"]
+            libs: ["user32"]
+        }
+    } }
+}

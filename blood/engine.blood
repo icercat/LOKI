@@ -30,6 +30,7 @@ priv struct Journal {
     identity: loki.identity.Sync = loki.identity.Sync.new()
     microphone: bool = false
     avatar: bool = false
+    shortcut: str = ""
     desktop_budget: loki.vram.Budget = loki.vram.Budget.new()
     server_budget: loki.vram.Budget = loki.vram.Budget.new()
 }

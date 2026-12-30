@@ -22,6 +22,7 @@ pub struct Values {
     pub tts_voice: str = ""
     pub tts_port: str = "8091"
     pub avatar: bool = false
+    pub shortcut: str = ""
 }
 
 pub enum Msg {
@@ -87,6 +88,8 @@ priv fn issue(v: Values, key: str) -> str {
             "語音模型名稱限單行，最多 256 個 UTF-8 位元組。"
         "tts_voice" if !clean(v.tts_voice, false) || v.tts_voice.char_count() > 200 =>
             "聲音名稱限單行，最多 200 個字。"
+        "shortcut" if !v.shortcut.is_empty() && loki.shortcut.parse(v.shortcut).is_err() =>
+            "請使用有效的快捷鍵組合，或留空關閉。"
         _ => ""
     }
 }
@@ -95,7 +98,7 @@ priv fn issue(v: Values, key: str) -> str {
 /// fields can be converted to the host's settings types.
 pub fn problem(values: Values) -> str {
     for key in ["provider", "model", "port", "context_tokens", "max_output", "persona", "idle_minutes",
-        "language", "tts_model", "tts_voice", "tts_port"] {
+        "language", "tts_model", "tts_voice", "tts_port", "shortcut"] {
         let message = issue(values, key)
         if !message.is_empty() { return move message }
     }
@@ -119,6 +122,7 @@ pub fn update(mut values: Values, move msg: Msg) -> Action {
             values.model = values.model.trim()
             values.tts_model = values.tts_model.trim()
             values.tts_voice = values.tts_voice.trim()
+            if loki.shortcut.parse(values.shortcut) is .Ok(combo) { values.shortcut = move combo.name }
             return .Save
         }
         .Cancel => return .Cancel
@@ -146,6 +150,7 @@ pub fn update(mut values: Values, move msg: Msg) -> Action {
                 "language" if text == "zh" || text == "ja" => values.language = move text
                 "tts_model" => values.tts_model = move text
                 "tts_voice" => values.tts_voice = move text
+                "shortcut" => values.shortcut = move text
                 "tts_port" => values.tts_port = move text
                 _ => return .Invalid
             }

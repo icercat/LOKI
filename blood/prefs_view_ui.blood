@@ -251,6 +251,8 @@ pub fn draw<PMsg>(mut v: ui.View<PMsg>, values: Values, width: f32, busy: bool,
     audio(mut v, values, style, wrap)
     let avatar = section(mut v, "desktop", "桌面顯示", style)
     toggle(mut v, "avatar", "顯示桌面角色", values.avatar, style, wrap)
+    editor(mut v, values, "shortcut", "快速對話快捷鍵（留空關閉）", values.shortcut, style, wrap)
+    copy_line(mut v, "shortcut-example", "例如 ${loki.shortcut.DEFAULT_SHORTCUT}。套用後由這台電腦的主視窗接收。", style.hint)
     v.end(move avatar)
     let privacy = section(mut v, "privacy", "隱私提醒", style)
     copy_line(mut v, "notice", "連線前請確認主機可信任。請勿在模型名稱或角色描述中填入密碼、金鑰或私人資料。", style.hint)

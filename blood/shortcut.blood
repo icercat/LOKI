@@ -1,0 +1,179 @@
+namespace loki.shortcut
+
+// Same spelling as v0.3.24 desktop preferences. This is a suggested value,
+// never a registration made by the constructor.
+pub const DEFAULT_SHORTCUT: str = "Control+Alt+KeyL"
+
+priv const ALT: u32 = 1
+priv const CTRL: u32 = 2
+priv const SHIFT: u32 = 4
+priv const INVALID: str = "請使用一組有效的快捷鍵，例如 Ctrl+Alt+L。"
+priv const RESERVED: str = "這組按鍵是系統或常用操作的保留鍵，請換一組。"
+priv const RELEASE_FAILED: str = "無法釋放快捷鍵，請在主視窗重試。"
+
+pub struct Keys {
+    pub name: str
+    pub modifiers: u32
+    pub key: u32
+}
+
+// Use virtual key constants only. Never query the keyboard state or map
+// typed characters through the current keyboard layout.
+priv fn main_key(token: str) -> Option<(str, u32)> {
+    let single = if token.starts_with("key") && token.len() == 4 && std.text.is_ascii_alpha(token.byte(3)) {
+        token[3..4].clone()
+    } else if token.starts_with("digit") && token.len() == 6 && std.text.is_ascii_digit(token.byte(5)) {
+        token[5..6].clone()
+    } else { token.clone() }
+    if single.len() == 1 {
+        let letter = std.text.ascii_upper_str(single)
+        let code = letter.byte(0)
+        if std.text.is_ascii_alpha(code) { return .Some(("Key$letter", code.to_u32())) }
+        if std.text.is_ascii_digit(code) { return .Some(("Digit$letter", code.to_u32())) }
+    }
+    if token.starts_with("f") && token.len() >= 2 && token.len() <= 3 {
+        let n = std.num.parse_u32(token[1..token.len()]) ?? return .None
+        if n >= 1 && n <= 24 && token == "f$n" { return .Some(("F$n", 0x70 + n - 1)) }
+        return .None
+    }
+    match token {
+        "space" => .Some(("Space", 0x20))
+        "enter" => .Some(("Enter", 0x0d))
+        "insert" => .Some(("Insert", 0x2d))
+        "home" => .Some(("Home", 0x24))
+        "end" => .Some(("End", 0x23))
+        "pageup" => .Some(("PageUp", 0x21))
+        "pagedown" => .Some(("PageDown", 0x22))
+        "arrowleft" | "left" => .Some(("ArrowLeft", 0x25))
+        "arrowup" | "up" => .Some(("ArrowUp", 0x26))
+        "arrowright" | "right" => .Some(("ArrowRight", 0x27))
+        "arrowdown" | "down" => .Some(("ArrowDown", 0x28))
+        "semicolon" | ";" => .Some(("Semicolon", 0xba))
+        "equal" | "=" => .Some(("Equal", 0xbb))
+        "comma" | "," => .Some(("Comma", 0xbc))
+        "minus" | "-" => .Some(("Minus", 0xbd))
+        "period" | "." => .Some(("Period", 0xbe))
+        "slash" | "/" => .Some(("Slash", 0xbf))
+        "backquote" => .Some(("Backquote", 0xc0))
+        "bracketleft" | "[" => .Some(("BracketLeft", 0xdb))
+        "backslash" | "\\" => .Some(("Backslash", 0xdc))
+        "bracketright" | "]" => .Some(("BracketRight", 0xdd))
+        "quote" | "'" => .Some(("Quote", 0xde))
+        _ => .None
+    }
+}
+
+priv fn reserved(mods: u32, key: u32) -> bool {
+    // F4 closes windows/tabs, F12 belongs to the debugger. Keep the shell,
+    // remote desktop and common edit/quit combinations available system-wide.
+    if key == 0x73 || key == 0x7b { return true }
+    if (mods & ALT) != 0 && (key == 0x20 || key == 0x0d) { return true }
+    if (mods & (CTRL | ALT)) == (CTRL | ALT) &&
+        ((key >= 0x21 && key <= 0x28) || key == 0x2d || key == 0xbd || key == 0xbb) { return true }
+    if mods == CTRL {
+        return match key {
+            0x41 | 0x43 | 0x51 | 0x53 | 0x56 | 0x57 | 0x58 | 0x59 | 0x5a => true
+            _ => false
+        }
+    }
+    false
+}
+
+/// Validate and canonicalize a nonempty Windows shortcut without OS access.
+/// Shift may accompany Control or Alt, but cannot qualify a key by itself.
+pub fn parse(text: str) -> Result<Keys, str> {
+    if text.is_empty() || text.len() > 80 || !text.is_ascii() { return .Err(INVALID) }
+    for i in 0..text.len() {
+        if text.byte(i) < 32 || text.byte(i) == 127 { return .Err(INVALID) }
+    }
+    let parts = std.text.ascii_lower_str(text).split("+")
+    if parts.len() < 2 || parts.len() > 4 { return .Err(INVALID) }
+    let mods: u32 = 0
+    for i in 0..(parts.len() - 1) {
+        let bit: u32 = match parts[i].trim() {
+            "control" | "ctrl" | "commandorcontrol" | "cmdorctrl" => CTRL
+            "alt" => ALT
+            "shift" => SHIFT
+            "win" | "windows" | "super" | "meta" | "command" | "cmd" => return .Err(RESERVED)
+            _ => return .Err(INVALID)
+        }
+        if (mods & bit) != 0 { return .Err("修飾鍵不能重複。") }
+        mods |= bit
+    }
+    if (mods & (CTRL | ALT)) == 0 { return .Err("快捷鍵須包含 Ctrl 或 Alt。") }
+    let token = parts[parts.len() - 1].trim()
+    match token {
+        "esc" | "escape" | "tab" | "del" | "delete" | "backspace" | "scrolllock" |
+        "pause" | "break" | "printscreen" => return .Err(RESERVED)
+        _ => ()
+    }
+    let .Some((label, key)) = main_key(token) else { return .Err(INVALID) }
+    if reserved(mods, key) { return .Err(RESERVED) }
+    let name = ""
+    if (mods & CTRL) != 0 { name.push("Control+") }
+    if (mods & ALT) != 0 { name.push("Alt+") }
+    if (mods & SHIFT) != 0 { name.push("Shift+") }
+    name.push(label)
+    .Ok(Keys { name: move name, modifiers: mods, key })
+}
+
+/// One per main UI thread. Keep it outside persistent or cloned UI state.
+pub struct Binding {
+    priv ticket: u64 = 0
+    priv retiring: u64 = 0
+    priv name: str = ""
+}
+
+pub fn Binding.new() -> Binding { Binding {} }
+pub fn Binding.current(b: Binding) -> str { b.name.clone() }
+
+// A failed rollback must not lose the candidate ticket. It cannot produce
+// commands, and cleanup is retried before editing again and at shutdown.
+priv fn retire(mut b: Binding) -> bool needs { lokishortcut.Device } {
+    if b.retiring == 0 { return true }
+    if !lokishortcut.Device.release(b.retiring) { return false }
+    b.retiring = 0
+    true
+}
+
+/// Called only on explicit local opt-in or to restore a saved opt-in.
+/// An empty string disables. Save only the canonical name returned on success.
+pub fn Binding.set(mut b: Binding, text: str) -> Result<str, str> needs { lokishortcut.Device } {
+    if !retire(mut b) { return .Err(RELEASE_FAILED) }
+    if text.is_empty() {
+        if !b.close() { return .Err(RELEASE_FAILED) }
+        return .Ok("")
+    }
+    let keys = match parse(text) {
+        .Err(problem) => return .Err(move problem)
+        .Ok(value) => move value
+    }
+    if keys.name == b.name { return .Ok(b.name.clone()) }
+    let next = lokishortcut.Device.bind(keys.modifiers, keys.key)
+    if next == 0 { return .Err("無法註冊這組快捷鍵，可能已被其他程式使用。") }
+    // Keep the previous shortcut live until registration succeeds.
+    if b.ticket != 0 && !lokishortcut.Device.release(b.ticket) {
+        b.retiring = next
+        let _ = retire(mut b)
+        return .Err(RELEASE_FAILED)
+    }
+    b.ticket = next
+    b.name = keys.name.clone()
+    .Ok(b.name.clone())
+}
+
+/// Poll after the native message pump. No input data leaves the adapter.
+pub fn Binding.poll(mut b: Binding) -> str needs { lokishortcut.Device } {
+    let _ = retire(mut b)
+    if b.ticket != 0 && lokishortcut.Device.take(b.ticket) { "quick" } else { "" }
+}
+
+pub fn Binding.close(mut b: Binding) -> bool needs { lokishortcut.Device } {
+    let clean = retire(mut b)
+    if b.ticket != 0 {
+        if !lokishortcut.Device.release(b.ticket) { return false }
+        b.ticket = 0
+        b.name = ""
+    }
+    clean
+}

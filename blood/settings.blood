@@ -34,7 +34,7 @@ priv fn values(host: Host) -> loki.preferences.Values {
         provider: m.provider.clone(), port: "${m.port}", model: m.model.clone(), persona: m.persona.clone(),
         max_output: "${m.max_output}", context_tokens: "${m.context_tokens}",
         memory: j.memories, remember_remarks: j.remember_remarks, dream: j.dreams, idle_minutes: "${j.idle_minutes}",
-        microphone: j.microphone, output: j.voice.speak_enabled(), language: j.voice.language.clone(),
+        microphone: j.microphone, output: j.voice.speak_enabled(), language: j.voice.language.clone(), shortcut: j.shortcut.clone(),
         tts_model: j.voice.voice.model.clone(), tts_voice: j.voice.voice.voice.clone(),
         tts_port: "${j.voice.voice.port}", avatar: j.avatar
     }
@@ -128,6 +128,7 @@ priv fn persist(mut host: Host, s: loki.preferences.Values, req: Request, reply:
     next.idle_minutes = std.num.parse_u64(s.idle_minutes) ?? 0
     if owner(host) {
         next.avatar = s.avatar
+        next.shortcut = s.shortcut.clone()
         next.microphone = s.microphone
         let voice = next.voice.clone()
         voice.language = s.language.clone()
