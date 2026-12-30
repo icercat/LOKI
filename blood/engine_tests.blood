@@ -9,6 +9,21 @@ priv fn test_host(token: str) -> Host {
     }
 }
 
+test "a measured shortage defers background vision, not explicit looks" {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let h = test_host("")
+        let _ = h.handle(r#"{"v":1,"type":"hello","data":{"device_name":"ICE","token":""}}"#)
+        h.sample = .Some(loki.vram.Sample { card: "mock", total_mb: 4096, used_mb: 4000, free_mb: 96 })
+        let save = r#"{"v":1,"type":"settings.form","data":{"action":"vram_budget","value":{"op":"save","reserve_mb":128,"previous":0}}}"#
+        assert h.handle(save).contains("VRAM")
+        let look = r#"{"v":1,"type":"settings.form","data":{"action":"look","value":{"picture":"bad","service":"http://127.0.0.1:11434/v1"}}}"#
+        assert h.handle(look).contains("\"busy\"")
+        assert !h.handle(look.replace("service", "other")).contains("\"busy\"")
+        assert h.journal.desktop_budget.reserve_mb == 0
+        assert http.ClientStubCtrl.requests().is_empty()
+    }
+}
+
 test "retry keeps the position, only the last failure can be retried, and traces disappear on deletion" {
     provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_post("/v1/chat/completions", 200,

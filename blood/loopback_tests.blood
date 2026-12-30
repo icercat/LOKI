@@ -120,7 +120,7 @@ test "bounded writes discard sent prefixes and evict a stalled reader without re
 
 test "idle websocket and waiting HTTP client do not block another health request" {
     provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Net.Live, std.sys.Poll.Live,
-        std.sys.Clock.Live, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        std.sys.Clock.Live, std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let .Some(host) = loki.engine.Host.open("synthetic") else {
             assert false
             return
@@ -168,7 +168,7 @@ test "idle websocket and waiting HTTP client do not block another health request
 
 test "concurrent subscribers see committed data and an unauthenticated socket does not" {
     provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Net.Live, std.sys.Poll.Live,
-        std.sys.Clock.Live, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        std.sys.Clock.Live, std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let .Some(host) = loki.engine.Host.open("synthetic") else {
             assert false
             return

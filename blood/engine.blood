@@ -26,12 +26,18 @@ priv struct Journal {
     preferences: Option<loki.context.Settings> = .None
     microphone: bool = false
     avatar: bool = false
+    desktop_budget: loki.vram.Budget = loki.vram.Budget.new()
+    server_budget: loki.vram.Budget = loki.vram.Budget.new()
 }
 
 pub struct Host {
     priv token: str
     priv current: Peer = Peer { socket: false }
     priv events: Vec<str> = []
+    priv meter: loki.vram.Meter = loki.vram.Meter.new()
+    priv sample: Option<loki.vram.Sample> = .None
+    priv stress: loki.vram.Stress = loki.vram.Stress.new()
+    priv local_stress: loki.vram.Stress = loki.vram.Stress.new()
     priv activity_ms: u64 = 0
     priv retry_after: u64 = 0
     priv speaker: loki.voice.Session = loki.voice.Session.new()
@@ -258,6 +264,7 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
     let now = clock_ms()
     if host.activity_ms == 0 || req.kind == "turn.start" || req.kind == "turn.retry" { host.activity_ms = now }
     match req.kind {
+        "settings.form" if gpu_request(field(req.data, "action")) => video_settings(mut host, req, now)
         "settings.get" | "settings.set" | "settings.restart" => configuration(mut host, req)
         "settings.form" if field(req.data, "action") == "blood_preferences" => preferences(mut host, req)
         "speech.get" | "transcript.get" | "speech.translate" => {
@@ -310,6 +317,9 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
                 now.saturating_sub(host.journal.last_dream) < 72000000) {
                 return envelope(id, "ok", "")
             }
+            if host.journal.server_budget.reason(true, host.sample) is .Some(reason) {
+                return problem(id, "busy", reason)
+            }
             let heard = std.num.min(host.journal.notes.heard_until(), now)
             let start = if heard == 0 { now.saturating_sub(86400000) } else { heard }
             let messages = host.journal.history.said_since(start, now)
@@ -356,7 +366,8 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
             let cap = host.settings.context_tokens
             let speak = owner(host) && host.journal.voice.speak_enabled()
             let hear = host.journal.voice.hear_enabled()
-            envelope(id, "status", "{\"status\":{\"host_name\":\"Loki Blood\",\"version\":\"$VERSION\",\"model_slot\":\"openai\",\"model\":$model,\"model_state\":\"$status\",\"context_tokens\":$cap,\"can_speak\":$speak,\"can_hear\":$hear}}")
+            let gpu = loki.vram.status(host.sample)
+            envelope(id, "status", "{\"status\":{\"host_name\":\"Loki Blood\",\"version\":\"$VERSION\",\"model_slot\":\"openai\",\"model\":$model,\"model_state\":\"$status\",\"context_tokens\":$cap,\"can_speak\":$speak,\"can_hear\":$hear,\"vram\":$gpu}}")
         }
         "turn.trace" => {
             let .Some(trace) = host.journal.history.trace(field(req.data, "turn_id")) else {
@@ -406,6 +417,12 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
         "settings.form" if field(req.data, "action") == "look" => {
             if !manager(host) { return problem(id, "forbidden", "這張圖片需要本機授權") }
             let value = req.data.get("value") ?? return invalid(id)
+            if value.get_view("service") is .Some(service) && !service.is_null() {
+                if host.journal.server_budget.reason(true, host.sample) is .Some(why) { return problem(id, "busy", why) }
+                if owner(host) && host.journal.desktop_budget.reason(false, host.sample) is .Some(why) {
+                    return problem(id, "busy", why)
+                }
+            }
             match loki.vision.look(mut host.attention, host.settings, value.encode()) {
                 .Ok(report) => envelope(id, "settings.form", "{\"value\":$report}")
                 .Err(reason) => problem(id, "settings_failed", reason)

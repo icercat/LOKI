@@ -1,0 +1,52 @@
+namespace loki.engine
+
+pub fn Host.authenticated(host: Host, peer: Peer) -> bool {
+    !peer.device.is_empty() && !host.revoked(peer)
+}
+
+priv fn gpu_request(action: str) -> bool {
+    action == "vram_budget" || action == "vram_stress" || action == "local_vram_budget" || action == "local_vram_stress"
+}
+
+// Only the actual host can sample devices. A client cannot submit a PID,
+// adapter, shell command, or a substitute reading with the JSON request.
+pub fn Host.measure_for(mut host: Host, frame: str) needs { std.sys.Process, std.sys.Clock } {
+    let req = std.json.decode<Request>(frame) ?? return
+    if req.v != 1 { return }
+    let action = if req.kind == "settings.form" { field(req.data, "action") } else { "" }
+    let reserve = host.journal.server_budget.reserve_mb > 0 || host.journal.desktop_budget.reserve_mb > 0
+    if req.kind == "status.get" || gpu_request(action) ||
+        (reserve && (req.kind == "dream.start" || req.kind == "dream.tick" || action == "look")) {
+        host.sample = host.meter.read(std.sys.Clock.now() / 1000000)
+    }
+}
+
+priv fn video_settings(mut host: Host, req: Request, now: u64) -> str needs { std.sys.Fs, http.Client } {
+    let id = req.request_id
+    let action = field(req.data, "action")
+    let local = action.starts_with("local_")
+    if !manager(host) || (local && !owner(host)) { return problem(id, "forbidden", "這台裝置沒有管理權限") }
+    let value = req.data.get("value") ?? return invalid(id)
+    let body = value.encode()
+    if action.ends_with("_budget") {
+        let next = host.journal.clone()
+        let result = if local { next.desktop_budget.apply(body, false, host.sample) }
+            else { next.server_budget.apply(body, true, host.sample) }
+        match result {
+            .Err(why) => return problem(id, "invalid_settings", why)
+            .Ok(data) => {
+                let answer = envelope(id, "settings.form", "{\"value\":$data}")
+                if field(value, "op") == "read" { return answer }
+                return host.commit(move next, answer, id)
+            }
+        }
+    }
+    let plan = if local { loki.vram.Plan.desktop(host.settings.port, host.settings.model, true) }
+        else { loki.vram.Plan.server(host.settings.port, host.settings.model) }
+    let result = if local { host.local_stress.apply(body, plan, host.sample, now) }
+        else { host.stress.apply(body, plan, host.sample, now) }
+    match result {
+        .Ok(data) => envelope(id, "settings.form", "{\"value\":$data}")
+        .Err(why) => problem(id, "busy", why)
+    }
+}

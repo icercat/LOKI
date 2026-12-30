@@ -2,7 +2,7 @@ namespace loki
 
 // This is the same desktop executable in all modes. No listener is created
 // by the regular embedded desktop, and secrets never appear in arguments.
-priv fn stdio() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Random, http.Client } {
+priv fn stdio() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Process, http.Client } {
     let .Some(host) = loki.engine.Host.open("") else {
         std.sys.Stdio.eprintln("無法開啟實驗資料或模型設定。已保留原檔。")
         return 1
@@ -10,6 +10,7 @@ priv fn stdio() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.St
     let input = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 4194304 })
     loop {
         let .Some(line) = input.next_line() ?? return 1 else { break }
+        host.measure_for(line)
         let answer = host.local(line)
         std.sys.Stdio.write_out("$answer\n") ?? return 1
     }
@@ -17,7 +18,7 @@ priv fn stdio() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.St
 }
 
 priv fn local(mode: str) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, http.Client } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Process, http.Client } {
     let dir = loki.engine.folder()
     if dir.is_empty() { return 2 }
     std.sys.Fs.make_dir_all(dir) ?? return 1

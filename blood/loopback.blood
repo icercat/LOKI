@@ -266,7 +266,10 @@ priv fn Wire.advance(mut w: Wire, events: Vec<std.sys.PollEvent>, now: u64) -> O
 // Finish the transaction and drain its outbox before any other request.
 // The requester keeps its updated Peer and passes the same delivery filter.
 priv fn exchange(mut host: loki.engine.Host, mut wires: Vec<Wire>, sender: u64, request: str)
-    needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, http.Client } {
+    if !host.revoked(wires[sender].session.peer) && host.authenticated(wires[sender].session.peer) {
+        host.measure_for(request)
+    }
     let reply = host.exchange(mut wires[sender].session.peer, request)
     let events = host.take_events()
     let now = std.sys.Clock.now()
@@ -336,7 +339,7 @@ priv fn prepare(mut poll: std.sys.Poller, mut wires: Vec<Wire>) -> Option<u64>
 
 priv fn step(listener: std.os.Fd, mut poll: std.sys.Poller, mut wires: Vec<Wire>,
     mut events: Vec<std.sys.PollEvent>, mut host: loki.engine.Host)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client }
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, http.Client }
     fails { std.sys.IoError } {
     let timeout = prepare(mut poll, mut wires)
     let _ = http.poll.wait_once(mut poll, mut events, timeout)?
@@ -368,7 +371,7 @@ priv fn listen(port: u16, mut poll: std.sys.Poller) -> std.os.Fd
 /// Opt-in IPv4 loopback only. One shared Host, independent authenticated
 /// sessions, 5 s for headers or pending writes, 60 s per message, 1 MiB max.
 pub fn serve(port: u16, token: str)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, http.Client }
     fails { std.sys.IoError } {
     let .Some(host) = loki.engine.Host.open(token) else { fail std.sys.io(.Invalid, "loopback") }
     let poll = std.sys.Poll.open()?
