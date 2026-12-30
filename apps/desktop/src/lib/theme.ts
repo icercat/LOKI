@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
-import loki from "../../src-tauri/themes/loki/theme.json";
-import lokiSheet from "../../src-tauri/themes/loki/sheet-complete.png";
+import mugi from "../../src-tauri/themes/mugi/theme.json";
+import mugiSheet from "../../src-tauri/themes/mugi/sheet-complete.png";
 import { isDesktop, type Session } from "./platform";
 
 export interface Palette {
@@ -52,12 +52,12 @@ export interface ThemeDraft {
   colors: Colors;
 }
 
-const BUILT_IN: Theme = { ...loki, id: "loki", built_in: true, personality: null, avatar_prompt: "" };
-const LOKI: Character = { ...loki.avatar, source: lokiSheet };
+const BUILT_IN: Theme = { ...mugi, id: "mugi", built_in: true, personality: null, avatar_prompt: "" };
+const MUGI: Character = { ...mugi.avatar, source: mugiSheet };
 
 export const useTheme = create<{ theme: Theme; character: Character }>(() => ({
   theme: BUILT_IN,
-  character: LOKI,
+  character: MUGI,
 }));
 
 export const listThemes = () => invoke<Theme[]>("themes");
@@ -107,7 +107,7 @@ function paint(colors: Colors): void {
 
 async function refresh(): Promise<void> {
   const theme = await invoke<Theme>("theme");
-  const character = await loadCharacter(theme.id).catch(() => LOKI);
+  const character = await loadCharacter(theme.id).catch(() => MUGI);
   paint(theme.colors);
   useTheme.setState({ theme, character });
 }

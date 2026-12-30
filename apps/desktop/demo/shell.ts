@@ -21,8 +21,8 @@ import type {
 import { screens } from "./screens";
 import type { PetView } from "../src/state/pet";
 import type { Character, Theme, ThemeDraft } from "../src/lib/theme";
-import loki from "../src-tauri/themes/loki/theme.json";
-import sheet from "../src-tauri/themes/loki/sheet-complete.png";
+import mugi from "../src-tauri/themes/mugi/theme.json";
+import sheet from "../src-tauri/themes/mugi/sheet-complete.png";
 import prompt from "../src-tauri/themes/avatar-prompt.md?raw";
 
 /** What the shell asks of the desktop around it. */
@@ -73,8 +73,8 @@ const helper = (bytes: number, vram_mb: number): HelperView => ({
   problem: null,
 });
 const NEARBY: readonly FoundHost[] = [
-  { name: "書房的電腦", address: "192.168.1.5:25654" },
-  { name: "HOME-SERVER", address: "192.168.1.12:25654" },
+  { name: "書房的電腦", address: "192.168.1.5:25655" },
+  { name: "HOME-SERVER", address: "192.168.1.12:25655" },
 ];
 
 /** So that nobody waits for a download that does not happen. */
@@ -105,9 +105,9 @@ export class DemoShell {
     data_dir: "",
   };
   private themes: Theme[] = [
-    { ...loki, id: "loki", built_in: true, personality: null, avatar_prompt: prompt.replaceAll("{appearance}", loki.appearance) },
+    { ...mugi, id: "mugi", built_in: true, personality: null, avatar_prompt: prompt.replaceAll("{appearance}", mugi.appearance) },
   ];
-  private theme = "loki";
+  private theme = "mugi";
   private codex: CodexState = { state: "signed_out" };
 
   private pet: PetView = NO_PET;
@@ -157,7 +157,7 @@ export class DemoShell {
       case "themes":
         return this.themes;
       case "theme_avatar":
-        return { ...loki.avatar, source: sheet } satisfies Character;
+        return { ...mugi.avatar, source: sheet } satisfies Character;
       case "can_show_screen":
         return true;
       case "capture_screens":
@@ -187,7 +187,7 @@ export class DemoShell {
         return this.pet;
       }
       case "pet_character":
-        return { ...loki.avatar, source: sheet } satisfies Character;
+        return { ...mugi.avatar, source: sheet } satisfies Character;
       case "pet_use": {
         const base = this.themes.find(({ id }) => id === this.theme) ?? this.themes[0];
         const made = this.saveTheme({
@@ -196,7 +196,7 @@ export class DemoShell {
           appearance: String(args.appearance),
           voice: base?.voice ?? "",
           personality: base?.personality ?? "",
-          colors: base?.colors ?? loki.colors,
+          colors: base?.colors ?? mugi.colors,
         });
         this.pet = NO_PET;
         return this.arrange("use_theme", { id: made.id });
@@ -286,7 +286,7 @@ export class DemoShell {
         return { exam: EXAM, session: session() };
       case "set_sharing": {
         const sharing = Boolean(args.sharing);
-        this.settings = { ...this.settings, sharing, addresses: sharing ? ["192.168.1.20:25654"] : [] };
+        this.settings = { ...this.settings, sharing, addresses: sharing ? ["192.168.1.20:25655"] : [] };
         return session();
       }
       case "set_avatar": {
@@ -332,7 +332,7 @@ export class DemoShell {
         return this.saveTheme(args.draft as ThemeDraft);
       case "delete_theme":
         this.themes = this.themes.filter(({ id, built_in }) => built_in || id !== args.id);
-        this.theme = "loki";
+        this.theme = "mugi";
         desktop.tell("theme-changed", null);
         return session();
       case "avatar_bubble":

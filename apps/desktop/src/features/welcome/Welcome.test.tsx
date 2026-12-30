@@ -94,7 +94,7 @@ const press = (name: string) => fireEvent.click(screen.getByRole("button", { nam
 const goOn = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "Enter" });
 const showStep = async (step: "brain" | "memory" | "voice" | "character" | "ready") => {
   render(<App />);
-  await screen.findByRole("heading", { name: "嗨，我是 Loki" });
+  await screen.findByRole("heading", { name: "嗨，我是 Mugi 麥吉" });
   act(() => useWelcome.setState({ step }));
 };
 const settled = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
@@ -123,7 +123,7 @@ it("keeps the character step quiet when animations are already on", async () => 
 
 it("opens by itself when nobody has used the app yet", async () => {
   render(<App />);
-  const heading = await screen.findByRole("heading", { name: "嗨，我是 Loki" });
+  const heading = await screen.findByRole("heading", { name: "嗨，我是 Mugi 麥吉" });
   expect(document.activeElement).toBe(heading);
 });
 
@@ -136,7 +136,7 @@ it.each([
   prepare();
   render(<App />);
   await settled();
-  expect(screen.queryByRole("heading", { name: "嗨，我是 Loki" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "嗨，我是 Mugi 麥吉" })).toBeNull();
   expect(screen.getByText("想聊什麼")).toBeTruthy();
 });
 
@@ -231,16 +231,16 @@ it("ends in the empty conversation with something to ask, and never comes back u
   cleanup();
   render(<App />);
   await settled();
-  expect(screen.queryByRole("heading", { name: "嗨，我是 Loki" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "嗨，我是 Mugi 麥吉" })).toBeNull();
 });
 
 it("leaves out what belongs to another host", async () => {
   useLoki.setState({ session: { ...session, mode: "remote" } });
   render(<App />);
   act(openWelcome);
-  await screen.findByRole("heading", { name: "嗨，我是 Loki" });
+  await screen.findByRole("heading", { name: "嗨，我是 Mugi 麥吉" });
   goOn();
   await screen.findByRole("heading", { name: "你想看到誰？" });
   press("上一步");
-  await screen.findByRole("heading", { name: "嗨，我是 Loki" });
+  await screen.findByRole("heading", { name: "嗨，我是 Mugi 麥吉" });
 });

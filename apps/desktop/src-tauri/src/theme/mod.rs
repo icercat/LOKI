@@ -18,7 +18,7 @@ use uuid::Uuid;
 #[cfg(test)]
 pub(crate) use sheet::sample_picture;
 
-pub const BUILT_IN: &str = "loki";
+pub const BUILT_IN: &str = "mugi";
 const FOLDER: &str = "themes";
 const MANIFEST: &str = "theme.json";
 const PERSONALITY: &str = "personality.md";
@@ -26,16 +26,20 @@ const PROMPT: &str = "avatar-prompt.md";
 const SHEET: &str = "sheet.png";
 const APPEARANCE_MARK: &str = "{appearance}";
 
+const MUGI_THEME: &str = include_str!("../../themes/mugi/theme.json");
+const MUGI_SHEET: &[u8] = include_bytes!("../../themes/mugi/sheet-complete.png");
+const LOKI: &str = "loki";
+const LOKI_THEME: &str = include_str!("../../themes/loki/theme.json");
+const LOKI_SHEET: &[u8] = include_bytes!("../../themes/loki/sheet-complete.png");
 const CLASSIC: &str = "loki-classic";
 const CLASSIC_THEME: &str = include_str!("../../themes/classic/theme.json");
 const CLASSIC_SHEET: &[u8] = include_bytes!("../../themes/classic/sheet-complete.png");
+const BUILT_INS: [&str; 3] = [BUILT_IN, LOKI, CLASSIC];
 
 fn is_builtin(id: &str) -> bool {
-    matches!(id, BUILT_IN | CLASSIC)
+    BUILT_INS.contains(&id)
 }
 
-const LOKI: &str = include_str!("../../themes/loki/theme.json");
-const LOKI_SHEET: &[u8] = include_bytes!("../../themes/loki/sheet-complete.png");
 const DEFAULT_PROMPT: &str = include_str!("../../themes/avatar-prompt.md");
 
 pub const MAX_IMAGE_BYTES: u64 = 12 * 1024 * 1024;
@@ -126,7 +130,7 @@ pub struct Themes {
 }
 
 fn built_in_manifest() -> Manifest {
-    serde_json::from_str(LOKI).expect("checked by a test")
+    serde_json::from_str(MUGI_THEME).expect("checked by a test")
 }
 
 fn dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
@@ -292,6 +296,9 @@ impl Themes {
     }
 
     fn manifest(&self, id: &str) -> Result<Manifest, String> {
+        if id == LOKI {
+            return Ok(serde_json::from_str(LOKI_THEME).expect("checked by a test"));
+        }
         if id == CLASSIC {
             return Ok(serde_json::from_str(CLASSIC_THEME).expect("checked by a test"));
         }
@@ -323,7 +330,7 @@ impl Themes {
         })
     }
 
-    /// The built-in one first, the rest by name. Broken ones are left out.
+    /// Built-ins first, then custom themes by name. Broken ones are left out.
     pub fn list(&self) -> Vec<Theme> {
         let mut own: Vec<_> = fs::read_dir(&self.folder)
             .into_iter()
@@ -338,7 +345,7 @@ impl Themes {
             })
             .collect();
         own.sort_by(|a, b| a.manifest.name.cmp(&b.manifest.name));
-        [BUILT_IN, CLASSIC]
+        BUILT_INS
             .into_iter()
             .filter_map(|id| self.get(id).ok())
             .chain(own)
@@ -347,16 +354,16 @@ impl Themes {
 
     /// The character, and the picture its frames are cut from.
     pub fn avatar(&self, id: &str) -> Result<(Avatar, Vec<u8>), String> {
-        if id == CLASSIC {
-            return Ok((
-                self.manifest(id)?.avatar.ok_or("沒有角色圖")?,
-                CLASSIC_SHEET.to_vec(),
-            ));
-        }
-        let Some(mut avatar) = self.manifest(id)?.avatar.filter(|_| id != BUILT_IN) else {
+        let Some(mut avatar) = self.manifest(id)?.avatar else {
             let avatar = built_in_manifest().avatar.ok_or("沒有角色圖")?;
-            return Ok((avatar, LOKI_SHEET.to_vec()));
+            return Ok((avatar, MUGI_SHEET.to_vec()));
         };
+        match id {
+            BUILT_IN => return Ok((avatar, MUGI_SHEET.to_vec())),
+            LOKI => return Ok((avatar, LOKI_SHEET.to_vec())),
+            CLASSIC => return Ok((avatar, CLASSIC_SHEET.to_vec())),
+            _ => {}
+        }
         let path = self.path(id)?.join(&avatar.image);
         let size = plain_size(&path).ok_or("找不到角色圖")?;
         if size > MAX_IMAGE_BYTES {
@@ -502,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn prompt_pairs_match_both_built_in_atlases() {
+    fn prompt_pairs_match_all_built_in_atlases() {
         let prompt = drawing_prompt("  一隻松鼠  ").unwrap();
         assert!(prompt.contains("Character: 一隻松鼠."));
         assert!(prompt.contains("8 columns and 8 rows"));
@@ -522,7 +529,7 @@ mod tests {
 
         let folder = tempfile::tempdir().unwrap();
         let themes = Themes::new(folder.path());
-        for id in [BUILT_IN, CLASSIC] {
+        for id in BUILT_INS {
             let (avatar, png) = themes.avatar(id).unwrap();
             assert_eq!(avatar.image, "sheet-complete.png");
             assert_eq!(avatar.frame.width, sheet::WIDTH);
@@ -620,17 +627,29 @@ mod tests {
         let themes = Themes::new(folder.path());
         built_in_manifest().check().unwrap();
         let theme = themes.get(BUILT_IN).unwrap();
-        assert!(theme.avatar_prompt.contains("cyber fox"));
+        assert_eq!(theme.manifest.name, "Mugi 麥吉");
+        assert!(theme.avatar_prompt.contains("sea-green penguin courier"));
+        assert_eq!(themes.avatar(BUILT_IN).unwrap().1, MUGI_SHEET);
         assert!(!theme.avatar_prompt.contains(APPEARANCE_MARK));
         assert!(themes.save(draft(Some(BUILT_IN), "x")).is_err());
         assert!(themes.delete(BUILT_IN).is_err());
     }
 
     #[test]
-    fn classic_is_selectable_but_the_fox_stays_first() {
+    fn older_characters_are_selectable_after_mugi() {
         let folder = tempfile::tempdir().unwrap();
         let themes = Themes::new(folder.path());
-        assert_eq!(themes.list()[0].id, BUILT_IN);
+        let list = themes.list();
+        let ids: Vec<_> = list.iter().map(|theme| theme.id.as_str()).collect();
+        assert_eq!(ids, ["mugi", "loki", "loki-classic"]);
+        let fox = themes.get(LOKI).unwrap();
+        assert!(fox.built_in);
+        assert!(fox.avatar_prompt.contains("cyber fox"));
+        fox.manifest.check().unwrap();
+        assert_eq!(themes.avatar(LOKI).unwrap().1, LOKI_SHEET);
+        assert!(themes.delete(LOKI).is_err());
+        assert!(themes.save(draft(Some(LOKI), "x")).is_err());
+        assert!(themes.import_sheet(LOKI, MUGI_SHEET).is_err());
         let classic = themes.get(CLASSIC).unwrap();
         assert!(classic.built_in);
         assert!(classic.avatar_prompt.contains("trickster imp"));
@@ -651,7 +670,7 @@ mod tests {
         assert!(themes.personality_file(&made.id).is_some());
         assert_eq!(
             themes.avatar(&made.id).unwrap().1,
-            LOKI_SHEET,
+            MUGI_SHEET,
             "until it has its own"
         );
 
@@ -661,9 +680,9 @@ mod tests {
         };
         themes.save(plain).unwrap();
         assert!(themes.personality_file(&made.id).is_none());
-        assert_eq!(themes.list().len(), 3);
+        assert_eq!(themes.list().len(), BUILT_INS.len() + 1);
         themes.delete(&made.id).unwrap();
-        assert_eq!(themes.list().len(), 2);
+        assert_eq!(themes.list().len(), BUILT_INS.len());
     }
 
     #[test]
@@ -710,6 +729,10 @@ mod tests {
         ));
         assert!(bad(|m| m.colors.dark.ink = "red;}body{".into()));
         assert!(bad(|m| m.avatar.as_mut().unwrap().frame.width = 0));
-        assert_eq!(themes.list().len(), 2, "broken themes are left out");
+        assert_eq!(
+            themes.list().len(),
+            BUILT_INS.len(),
+            "broken themes are left out"
+        );
     }
 }

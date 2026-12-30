@@ -1,0 +1,122 @@
+{
+  "name": "Mugi 麥吉",
+  "appearance": "Mugi, a small sea-green penguin courier with a cream heart-shaped face and belly, big dark oval eyes, an orange beak and tiny golden feet. A sunny yellow rain hat with a sky-blue band and a wide curved brim sits on the round head. A tangerine scarf is knotted to the viewer's right. Short rounded flippers, bold dark navy outlines and simple bright colours",
+  "voice": "清亮溫暖的台灣華語，咬字清楚，語氣輕快，像剛送來好消息的小信差",
+  "colors": {
+    "light": {
+      "accent": "#ffc532",
+      "ground": "#fcfffb",
+      "ink": "#102d36"
+    },
+    "dark": {
+      "accent": "#ffd14b",
+      "ground": "#0c2028",
+      "ink": "#f2fcf9"
+    }
+  },
+  "avatar": {
+    "image": "sheet-complete.png",
+    "frame": {
+      "width": 384,
+      "height": 410
+    },
+    "actions": {
+      "asking": {
+        "row": 4,
+        "frames": 4,
+        "fps": 4.0,
+        "loop": true
+      },
+      "happy": {
+        "row": 5,
+        "frames": 4,
+        "fps": 6.0,
+        "loop": false
+      },
+      "idle": {
+        "row": 0,
+        "frames": 4,
+        "fps": 2.0,
+        "loop": true
+      },
+      "sad": {
+        "row": 6,
+        "frames": 4,
+        "fps": 4.0,
+        "loop": false
+      },
+      "talking": {
+        "row": 2,
+        "frames": 4,
+        "fps": 7.0,
+        "loop": true
+      },
+      "thinking": {
+        "row": 1,
+        "frames": 4,
+        "fps": 3.0,
+        "loop": true
+      },
+      "working": {
+        "row": 3,
+        "frames": 4,
+        "fps": 5.0,
+        "loop": true
+      },
+      "walk": {
+        "row": 7,
+        "frames": 4,
+        "fps": 8,
+        "loop": true
+      },
+      "tool": {
+        "row": 8,
+        "frames": 4,
+        "fps": 6,
+        "loop": true
+      },
+      "listening": {
+        "row": 9,
+        "frames": 4,
+        "fps": 3,
+        "loop": true
+      },
+      "mischievous": {
+        "row": 10,
+        "frames": 4,
+        "fps": 4,
+        "loop": false
+      },
+      "amused": {
+        "row": 11,
+        "frames": 4,
+        "fps": 5,
+        "loop": false
+      },
+      "annoyed": {
+        "row": 12,
+        "frames": 4,
+        "fps": 4,
+        "loop": false
+      },
+      "confused": {
+        "row": 13,
+        "frames": 4,
+        "fps": 3.5,
+        "loop": false
+      },
+      "worried": {
+        "row": 14,
+        "frames": 4,
+        "fps": 4,
+        "loop": false
+      },
+      "tired": {
+        "row": 15,
+        "frames": 4,
+        "fps": 2.5,
+        "loop": false
+      }
+    }
+  }
+}

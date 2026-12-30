@@ -4,10 +4,11 @@ use image::{DynamicImage, ImageReader, RgbaImage, imageops::FilterType};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Cursor, path::Path};
 
-use super::{Avatar, BUILT_IN, LOKI_SHEET, MAX_IMAGE_BYTES, Themes, is_builtin, plain_size};
+use super::{Avatar, BUILT_IN, LOKI, LOKI_SHEET, MAX_IMAGE_BYTES, Themes, is_builtin, plain_size};
 
 const AUTO: &str = "icon.auto.png";
 const SIDE: u32 = 256;
+const MUGI_FACE: &[u8] = include_bytes!("../../icons/128x128@2x.png");
 const FOX_FACE: &[u8] = include_bytes!("../../themes/loki/tray.png");
 
 // Older installations may have the original fox as a locally named theme.
@@ -116,7 +117,7 @@ fn tray_size(source: &RgbaImage, side: u32) -> RgbaImage {
 impl Themes {
     fn uses_fox_face(&self, id: &str) -> bool {
         if is_builtin(id) {
-            return id == BUILT_IN;
+            return id == LOKI;
         }
         let Ok(dir) = self.path(id) else { return false };
         if plain_size(&dir.join("icon.png")).is_some() {
@@ -147,6 +148,9 @@ impl Themes {
     }
 
     pub fn icon(&self, id: &str) -> Option<RgbaImage> {
+        if id == BUILT_IN {
+            return decode(MUGI_FACE);
+        }
         if is_builtin(id) {
             let (avatar, sheet) = self.avatar(id).ok()?;
             return from_sheet(&avatar, &sheet);
@@ -189,7 +193,7 @@ mod tests {
     fn tray_fills_the_small_slot_without_changing_the_window_or_classic_character() {
         let dir = tempfile::tempdir().unwrap();
         let themes = Themes::new(dir.path());
-        let fox = themes.icon(BUILT_IN).unwrap();
+        let fox = themes.icon(LOKI).unwrap();
         let face = decode(FOX_FACE).unwrap();
         for side in [16, 20, 24, 32, 48] {
             let icon = tray_size(&face, side);
@@ -198,7 +202,7 @@ mod tests {
             let ink = |img: &RgbaImage| img.pixels().map(|p| u64::from(p[3])).sum::<u64>();
             assert!(ink(&icon) * 4 > ink(&tray_size(&fox, side)) * 5);
         }
-        let (window, small) = themes.window_and_tray(BUILT_IN, 20).unwrap();
+        let (window, small) = themes.window_and_tray(LOKI, 20).unwrap();
         assert_eq!(window, fox);
         assert_eq!(small, tray_size(&face, 20));
         let (classic, small) = themes.window_and_tray(super::super::CLASSIC, 20).unwrap();
@@ -211,7 +215,7 @@ mod tests {
         let themes = Themes::new(dir.path());
         let fox = themes
             .with_character(
-                themes.get(BUILT_IN).unwrap(),
+                themes.get(LOKI).unwrap(),
                 "My pet".into(),
                 "fox".into(),
                 include_bytes!("../../themes/loki/sheet.png"),
@@ -229,14 +233,19 @@ mod tests {
     }
 
     #[test]
-    fn both_built_in_characters_have_different_transparent_icons() {
+    fn built_in_characters_have_different_transparent_icons() {
         let temp = tempfile::tempdir().unwrap();
         let themes = Themes::new(temp.path());
-        let fox = themes.icon(super::super::BUILT_IN).unwrap();
+        let (mugi, small) = themes.window_and_tray(BUILT_IN, 20).unwrap();
+        assert_eq!(mugi, decode(MUGI_FACE).unwrap());
+        assert_eq!(small, tray_size(&mugi, 20));
+        let fox = themes.icon(LOKI).unwrap();
         let imp = themes.icon(super::super::CLASSIC).unwrap();
-        assert_eq!(fox.dimensions(), (256, 256));
+        assert_ne!(mugi, fox);
+        assert_ne!(mugi, imp);
         assert_ne!(fox, imp);
-        for icon in [fox, imp] {
+        for icon in [mugi, fox, imp] {
+            assert_eq!(icon.dimensions(), (256, 256));
             assert_eq!(icon.get_pixel(0, 0)[3], 0);
             assert!(icon.pixels().any(|pixel| pixel[3] > 200));
         }
