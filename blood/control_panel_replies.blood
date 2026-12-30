@@ -79,11 +79,11 @@ priv fn store_dream(mut p: Panel, data: str, a: Action) -> bool {
 }
 
 priv fn store_chat(mut p: Panel, data: str, a: Action) -> bool {
-    let c = std.json.decode<Chat>(data) ?? return false
-    if !c.untrusted || c.total > 80 || c.twitch > c.total || c.youtube > c.total || c.twitch + c.youtube != c.total ||
-        c.questions > c.total || c.known > c.questions || c.greetings > c.total - c.questions ||
-        (!c.enabled && (c.online || c.total != 0)) { return false }
+    let c = std.json.decode<loki.stream_chat.Counts>(data) ?? return false
+    if !c.valid() { return false }
     if a is .SetChat { enabled } && c.enabled != enabled { return false }
+    if a is .ClearChat && c.total != 0 { return false }
+    if !c.has_answers() { p.answers = false }
     p.chat = .Some(c)
     true
 }
@@ -119,6 +119,14 @@ priv fn accept(mut p: Panel, a: Action, data: str) -> bool {
 
 priv fn unsuccessful(mut p: Panel, a: Action, detail: str) {
     p.error = true
+    // A failed local read must not keep stale suggestions on display.
+    match a {
+        .ReadChat | .RefreshChat | .SetChat { .. } | .ClearChat => {
+            p.answers = false
+            if p.chat is .Some(c) { p.chat = .Some(loki.stream_chat.Counts.offline(c.enabled)) }
+        }
+        _ => ()
+    }
     // If an acknowledgement was lost, never start a second test or advance
     // the first one. Only an explicit stop may reuse that exact owner ID.
     if a is .Test { local, op } {

@@ -6,18 +6,16 @@ priv const COMMENTS: str = "http://127.0.0.1:11180/api/comments?limit=64"
 priv const KEEP: u64 = 80
 priv const TTL: u64 = 600000
 
+@derive(Copy)
 priv struct Stored {
     at: u64
-    serial: u64
     key: Key
-    text: str
     kind: Kind
 }
 
 pub struct Inbox {
     priv enabled: bool = false
     priv online: bool = false
-    priv serial: u64 = 0
     priv rows: Vec<Stored> = []
     priv baseline: bool = false
     priv seen: Vec<Key> = []
@@ -30,34 +28,99 @@ pub fn Inbox.new() -> Inbox { Inbox {} }
 pub fn Inbox.enabled(b: Inbox) -> bool { b.enabled }
 
 @derive(std.Json, Copy)
-priv struct Counts {
-    enabled: bool
-    online: bool
-    untrusted: bool = true
-    total: u64
-    twitch: u64 = 0
-    youtube: u64 = 0
-    questions: u64 = 0
-    known: u64 = 0
-    greetings: u64 = 0
+@std.Json(deny_unknown_fields)
+priv struct Categories {
+    identity: u64 = 0
+    capabilities: u64 = 0
+    topics: u64 = 0
+    gaming: u64 = 0
+    chat: u64 = 0
 }
 
-/// Status and counts only. No viewer-controlled strings, names, text, IDs,
-/// links or request objects can enter this result or a refresh error.
+/// A closed, numeric projection shared with the local settings panel.
+/// Older summaries without a category breakdown remain readable.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Counts {
+    pub enabled: bool
+    pub online: bool
+    pub untrusted: bool
+    pub total: u64
+    pub twitch: u64
+    pub youtube: u64
+    pub questions: u64
+    pub known: u64
+    pub greetings: u64
+    @std.Json(omit_empty) priv categories: Option<Categories> = .None
+}
+
+pub fn Counts.offline(enabled: bool) -> Counts {
+    Counts {
+        enabled, online: false, untrusted: true, total: 0, twitch: 0, youtube: 0
+        questions: 0, known: 0, greetings: 0
+    }
+}
+
+pub fn Counts.has_answers(c: Counts) -> bool {
+    c.enabled && c.online && (c.greetings > 0 || (c.known > 0 && c.categories.is_some()))
+}
+
+pub fn Counts.valid(c: Counts) -> bool {
+    if !c.untrusted || c.total > KEEP || c.twitch > c.total || c.youtube > c.total ||
+        c.twitch + c.youtube != c.total || c.questions > c.total || c.known > c.questions ||
+        c.greetings > c.total - c.questions || (!c.enabled && c.online) || (!c.online && c.total != 0) {
+        return false
+    }
+    if c.categories is .Some(cat) {
+        let remaining = c.known
+        for count in [cat.identity, cat.capabilities, cat.topics, cat.gaming, cat.chat] {
+            if count > remaining { return false }
+            remaining -= count
+        }
+        if remaining != 0 { return false }
+    }
+    true
+}
+
+pub fn Counts.count(c: Counts, kind: Kind) -> u64 {
+    if !c.enabled || !c.online { return 0 }
+    let cat = c.categories ?? Categories {}
+    match kind {
+        .Comment => c.total.saturating_sub(c.questions).saturating_sub(c.greetings)
+        .Question => c.questions.saturating_sub(c.known)
+        .Greeting => c.greetings
+        .Identity => cat.identity
+        .Capabilities => cat.capabilities
+        .Topics => cat.topics
+        .Gaming => cat.gaming
+        .Chat => cat.chat
+    }
+}
+
+/// Only status flags and bounded counters cross the process boundary. The
+/// UI resolves all fixed scripts locally, never from a response string.
 pub fn Inbox.summary(b: Inbox) -> str {
-    let counts = Counts { enabled: b.enabled, online: b.enabled && b.online, total: b.rows.len() }
+    let counts = Counts.offline(b.enabled())
+    if !counts.enabled || !b.online { return std.json.encode(counts) }
+    counts.online = true
+    let cat = Categories {}
+    counts.total = b.rows.len()
     for row in b.rows {
         if row.key.platform == .Twitch { counts.twitch += 1 } else { counts.youtube += 1 }
         match row.kind {
             .Greeting => counts.greetings += 1
             .Comment => ()
             .Question => counts.questions += 1
-            _ => {
-                counts.questions += 1
-                counts.known += 1
-            }
+            .Identity => cat.identity += 1
+            .Capabilities => cat.capabilities += 1
+            .Topics => cat.topics += 1
+            .Gaming => cat.gaming += 1
+            .Chat => cat.chat += 1
         }
     }
+    counts.known = cat.identity + cat.capabilities + cat.topics + cat.gaming + cat.chat
+    counts.questions += counts.known
+    counts.categories = .Some(cat)
     std.json.encode(counts)
 }
 
@@ -97,29 +160,9 @@ pub fn Inbox.apply(mut b: Inbox, value: str) -> Result<str, str> {
     let .Some(setting) = n.get("enabled") else { return .Err(bad) }
     let .Some(enabled) = setting.as_bool() else { return .Err(bad) }
     if enabled != b.enabled {
-        b = Inbox { enabled, generation: b.generation + 1, serial: b.serial }
+        b = Inbox { enabled, generation: b.generation + 1 }
     }
     .Ok(b.summary())
-}
-
-/// Plain text for a protected, local settings panel only. Deliberately has
-/// no JSON encoder. Never route this type through any model or command path.
-pub struct ViewerRow {
-    pub key: u64
-    pub platform: Platform
-    pub untrusted_text: str
-    pub kind: Kind
-}
-
-pub fn Inbox.viewer_rows(mut b: Inbox, questions_only: bool) -> Vec<ViewerRow> needs { std.sys.Clock } {
-    expire(mut b, std.sys.Clock.now() / 1000000)
-    let out: Vec<ViewerRow> = []
-    for row in b.rows {
-        if questions_only && (row.kind == .Comment || row.kind == .Greeting) { continue }
-        out.push(ViewerRow { key: row.serial, platform: row.key.platform, untrusted_text: row.text.clone(), kind: row.kind })
-    }
-    out.reverse()
-    move out
 }
 
 priv fn append(mut b: Inbox, move group: Batch, snapshot: bool, now: u64) {
@@ -133,10 +176,7 @@ priv fn append(mut b: Inbox, move group: Batch, snapshot: bool, now: u64) {
             for old in b.rows {
                 if old.key == line.key { break }
             } else {
-                b.serial += 1
-                b.rows.push(Stored {
-                    key: line.key, text: line.text.clone(), kind: classify(line.text), serial: b.serial, at: now
-                })
+                b.rows.push(Stored { key: line.key, kind: line.kind, at: now })
             }
         }
         if b.rows.len() > KEEP { b.rows.drop_front(b.rows.len() - KEEP) }
@@ -148,7 +188,7 @@ priv fn append(mut b: Inbox, move group: Batch, snapshot: bool, now: u64) {
 }
 
 priv fn receive(mut b: Inbox, move update: Update, now: u64) {
-    if !b.enabled { return }
+    if !b.enabled() { return }
     expire(mut b, now)
     match move update {
         .Connected => {
@@ -171,7 +211,7 @@ priv fn receive(mut b: Inbox, move update: Update, now: u64) {
 pub fn Inbox.refresh(mut b: Inbox) -> Result<str, str> needs { http.Client, std.sys.Clock } {
     let now = std.sys.Clock.now() / 1000000
     expire(mut b, now)
-    if !b.enabled || b.subscribed || now < b.next_ms { return .Ok(b.summary()) }
+    if !b.enabled() || b.subscribed || now < b.next_ms { return .Ok(b.summary()) }
     let req = http.ClientRequest.get(COMMENTS).with_max_response_bytes(MAX_BODY).with_timeout(http.ClientTimeout {
         connect_ms: 1500, headers_ms: 3000, idle_ms: 2000, total_ms: 5000
     })

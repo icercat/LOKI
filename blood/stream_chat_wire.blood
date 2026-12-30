@@ -136,9 +136,11 @@ priv struct Key {
     id: [u8; 32]
 }
 
+// Classify at the wire boundary. Even a pending batch has no text to replay.
+@derive(Copy)
 priv struct Line {
     key: Key
-    text: str
+    kind: Kind
 }
 
 priv struct Batch {
@@ -177,7 +179,7 @@ priv fn batch(items: std.json.DocNode) -> Option<Batch> {
         }
         bytes += text.len() + id.len()
         if bytes > 65536 { return .None }
-        result.lines.push(Line { key, text: move text })
+        result.lines.push(Line { key, kind: classify(text) })
     }
     .Some(move result)
 }

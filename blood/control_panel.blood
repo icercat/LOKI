@@ -41,6 +41,8 @@ pub enum Msg {
     Side { local: bool }
     Amount { local: bool, text: str }
     Effect { name: str }
+    Answers
+    AnswerLanguage { japanese: bool }
     Older
     Newer
     Request { action: Action }
@@ -94,19 +96,6 @@ priv struct Dream {
     report: Option<Outcome> = .None
 }
 
-@derive(std.Json, Copy)
-priv struct Chat {
-    enabled: bool
-    online: bool
-    untrusted: bool
-    total: u64
-    twitch: u64
-    youtube: u64
-    questions: u64
-    known: u64
-    greetings: u64
-}
-
 @derive(std.Json)
 priv struct Prank {
     enabled: bool
@@ -131,7 +120,9 @@ pub struct Panel {
     priv dreams: Option<Dream> = .None
     priv offset: u64 = 0
     priv tools: Option<bool> = .None
-    priv chat: Option<Chat> = .None
+    priv chat: Option<loki.stream_chat.Counts> = .None
+    priv answers: bool = false
+    priv japanese: bool = false
     priv obs: Option<Obs> = .None
     priv error: bool = false
     priv sequence: u64 = 0
@@ -272,6 +263,7 @@ pub fn Panel.event(mut p: Panel, move event: Msg) -> Option<Command> {
     if p.confirmation.is_some() && !(event is .Confirm) && !(event is .Cancel) { return .None }
     match move event {
         .Page { page } => {
+            if page != .Broadcast { p.answers = false }
             p.page = page
             p.status = ""
         }
@@ -288,6 +280,11 @@ pub fn Panel.event(mut p: Panel, move event: Msg) -> Option<Command> {
         .Older => if p.dreams is .Some(d) && p.offset + PAGE_SIZE < d.changes.len() { p.offset += PAGE_SIZE }
         .Newer => p.offset = p.offset.saturating_sub(PAGE_SIZE)
         .Effect { name } => if valid_effect(name) { p.effect = move name }
+        // Local presentation only. No command, speech or viewer text.
+        .Answers => if p.page == .Broadcast && p.chat is .Some(c) && c.has_answers() {
+            p.answers = !p.answers
+        }
+        .AnswerLanguage { japanese } => if p.page == .Broadcast && p.answers { p.japanese = japanese }
         .Request { action } => {
             if !permitted(p, action) { return .None }
             if confirmation(action).is_empty() { return issue(mut p, move action) }

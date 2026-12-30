@@ -290,10 +290,69 @@ priv fn host<M>(mut v: ui.View<M>, p: Panel, look: Look, wrap: fn(move Msg) -> M
     v.end(move tools)
 }
 
+priv fn topic(kind: loki.stream_chat.Kind) -> str {
+    match kind {
+        .Identity => "Loki 是誰"
+        .Capabilities => "功能介紹"
+        .Topics => "可以問什麼"
+        .Gaming => "遊戲陪伴"
+        .Chat => "能否看到聊天室"
+        .Greeting => "問候"
+        .Question => "其他提問"
+        .Comment => "一般留言"
+    }
+}
+
+priv fn answers<M>(mut v: ui.View<M>, p: Panel, c: loki.stream_chat.Counts, look: Look, wrap: fn(move Msg) -> M) {
+    if !c.enabled || !c.online { return }
+    let unknown = c.count(.Question)
+    if unknown > 0 { line(mut v, "unmatched", "另有 $unknown 則提問沒有固定回答，請由實況主處理。", look.muted) }
+    if !c.has_answers() { return }
+    let kinds: [loki.stream_chat.Kind; 6] = [.Identity, .Capabilities, .Topics, .Gaming, .Chat, .Greeting]
+    let panel = v.open_col("answers", ui.Box { gap: 9.0 })
+    if !p.answers {
+        let summary = ""
+        for kind in kinds {
+            let count = c.count(kind)
+            if count == 0 { continue }
+            if !summary.is_empty() { summary.push("　·　") }
+            summary.push("${topic(kind)} $count")
+        }
+        line(mut v, "topics", summary, look.body)
+    }
+    let header = split(mut v, "header", !look.wide || !p.answers)
+    button(mut v, "preview", if p.answers { "收起回答" } else { "查看固定回答" }, .Hug,
+        if p.answers { look.chosen } else { look.normal }, !look.locked, look, wrap(.Answers))
+    if p.answers {
+        v.row("languages", ui.Box { gap: 6.0, w: .Hug }) { mut v =>
+            for (key, label, japanese) in [("zh", "繁中", false), ("ja", "日本語", true)] {
+                button(mut v, key, label, .Hug, if p.japanese == japanese { look.chosen } else { look.normal },
+                    !look.locked, look, wrap(.AnswerLanguage { japanese }))
+            }
+        }
+    }
+    v.end(move header)
+    if p.answers {
+        line(mut v, "privacy", "僅供本機參考，不會自動朗讀或傳送到聊天室。", look.muted)
+        for i in 0..kinds.len() {
+            let kind = kinds[i]
+            let count = c.count(kind)
+            if count == 0 { continue }
+            let .Some(script) = kind.answer(p.japanese) else { continue }
+            let row = v.open_col("answer-$i", ui.Box { gap: 4.0 })
+            line(mut v, "topic", "${topic(kind)} · $count 則", look.number)
+            line(mut v, "script", script, look.body)
+            v.end(move row)
+        }
+    }
+    v.end(move panel)
+}
+
+
 priv fn chat<M>(mut v: ui.View<M>, p: Panel, look: Look, wrap: fn(move Msg) -> M) {
     let block = start_card(mut v, "chat", look)
     heading(mut v, p, "OneComme 留言統計", .ReadChat, look, wrap)
-    line(mut v, "info", "僅在本機接收 Twitch 和 YouTube 的公開留言。這裡只顯示數量，不執行指令或回覆觀眾。", look.muted)
+    line(mut v, "info", "開啟後在本機分類 Twitch 和 YouTube 公開留言。面板只顯示統計與預寫回答，不顯示留言原文。", look.muted)
     if p.chat is .Some(c) {
         switch_row(mut v, p, "listen", "接收觀眾留言", c.enabled, .SetChat { enabled: !c.enabled }, look, wrap)
         if c.enabled {
@@ -305,6 +364,7 @@ priv fn chat<M>(mut v: ui.View<M>, p: Panel, look: Look, wrap: fn(move Msg) -> M
             request(mut v, p, "refresh", "更新統計", .RefreshChat, look.normal, look, wrap)
             request(mut v, p, "clear", "清空本機留言", .ClearChat, look.normal, look, wrap)
             v.end(move actions)
+            answers(mut v, p, c, look, wrap)
         }
     }
     v.end(move block)

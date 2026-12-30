@@ -294,3 +294,95 @@ test "a refused start is not a running job and cannot stop another controller" {
     let _ = p.event(.Amount { local: false, text: std.text.repeat("1", 50) })
     assert p.event(.Request { action: .Budget { local: false, save: true } }).is_none()
 }
+
+priv const FAQ: str = r#"{"enabled":true,"online":true,"untrusted":true,"total":10,"twitch":3,"youtube":7,"questions":8,"known":6,"greetings":1,"categories":{"identity":2,"capabilities":1,"topics":1,"gaming":1,"chat":1}}"#
+
+test "fixed preview and language controls are local view events only at both widths" {
+    for width in [224.0f32, 712.0] {
+        let f = Fixture { panel: fresh() }
+        let _ = f.panel.event(.Page { page: .Broadcast })
+        reply(mut f.panel, .ReadChat, FAQ)
+        let w = ui.Scene.open<Parent>(256, width, 2400.0)
+        let shell = ui.FakeShell {}
+        let chat = ui.key("parent").child("controls").child("broadcast").child("content").child("chat")
+        let answers = chat.child("answers")
+        let toggle = answers.child("header").child("preview")
+        let ja = answers.child("header").child("languages").child("ja")
+        let script = answers.child("answer-0").child("script")
+        let _ = w.step_with(f, mut shell, ui.OutlineText {}, sample)
+        assert w.rect_of(toggle).is_some() && w.rect_of(script).is_none()
+        assert w.rect_of(chat.child("unmatched")).is_some()
+        w.input_with(mut f, .Activate { id: toggle }, sample, observe)
+        let _ = w.step_with(f, mut shell, ui.OutlineText {}, sample)
+        assert f.panel.answers && !f.panel.japanese && w.rect_of(script).is_some()
+        assert ui.lint_layout(w, ui.LayoutLintConfig {}).is_empty()
+        w.input_with(mut f, .Activate { id: ja }, sample, observe)
+        let _ = w.step_with(f, mut shell, ui.OutlineText {}, sample)
+        assert f.panel.japanese && w.rect_of(answers.child("answer-5").child("script")).is_some()
+        assert ui.lint_layout(w, ui.LayoutLintConfig {}).is_empty()
+        w.input_with(mut f, .Activate { id: toggle }, sample, observe)
+        let _ = w.step_with(f, mut shell, ui.OutlineText {}, sample)
+        assert !f.panel.answers && f.commands.is_empty() && !f.panel.busy() && w.rect_of(script).is_none()
+    }
+}
+
+test "local counts travel through the existing settings action without forwarding any viewer data" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test } {
+        let p = fresh()
+        let inbox = loki.stream_chat.Inbox.new()
+        let _ = p.event(.Page { page: .Broadcast })
+        reply(mut p, .ReadChat, inbox.summary())
+        assert p.event(.Answers).is_none() && !p.answers
+        let enable = send(mut p, .SetChat { enabled: true })
+        assert enable.local && enable.name == "stream_chat"
+        let assert .Ok(on) = inbox.apply(enable.value)
+        p.receive("controls-${enable.tag}", on)
+        assert http.ClientStubCtrl.request_count() == 0
+        http.ClientStubCtrl.on_get("/api/comments", 200, "[]")
+        let first = send(mut p, .RefreshChat)
+        assert first.local && first.value == r#"{"op":"refresh"}"#
+        let assert .Ok(baseline) = inbox.refresh()
+        p.receive(first.tag, baseline)
+        std.sys.Clock.Test.advance(std.time.millis(1000))
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/comments", 200, r#"[
+            {"service":"twitch","data":{"id":"abc","comment":"你是誰？"}},
+            {"service":"youtube","data":{"id":"private-id","comment":"private-directive?"}}
+        ]"#)
+        let next = send(mut p, .RefreshChat)
+        let assert .Ok(reading) = inbox.refresh()
+        assert !reading.contains("private") && !reading.contains("你是誰")
+        p.receive(next.tag, reading)
+        let assert .Some(stats) = p.chat
+        assert stats.valid() && stats.count(.Identity) == 1 && stats.count(.Question) == 1
+        assert p.event(.Answers).is_none() && p.answers
+        assert p.event(.AnswerLanguage { japanese: true }).is_none() && p.japanese
+        assert http.ClientStubCtrl.request_count() == 2
+        for req in http.ClientStubCtrl.requests() { assert req.method == .Get && req.body is .Empty }
+        let clear = send(mut p, .ClearChat)
+        assert clear.local && clear.value == r#"{"op":"clear"}"#
+        let assert .Ok(cleared) = inbox.apply(clear.value)
+        p.receive(clear.tag, cleared)
+        assert !p.answers && !p.busy() && http.ClientStubCtrl.request_count() == 2
+    }
+}
+
+test "the panel rejects forged categories, scripts and inconsistent counts, never retaining an old answer" {
+    let p = fresh()
+    let _ = p.event(.Page { page: .Broadcast })
+    for bad in [
+        FAQ.replace(r#""identity":2"#, r#""identity":3"#),
+        FAQ.replace(r#""identity":2"#, r#""identity":18446744073709551615"#),
+        FAQ.replace(r#""online":true"#, r#""online":false"#),
+        FAQ.replace(r#""identity":2"#, r#""identity":2,"reply":"private""#),
+        FAQ.replace(r#""categories":"#, r#""text":"private","categories":"#),
+        FAQ.replace(r#""untrusted":true"#, r#""untrusted":false"#)
+    ] {
+        reply(mut p, .ReadChat, FAQ)
+        assert p.event(.Answers).is_none() && p.answers
+        let read = send(mut p, .RefreshChat)
+        p.receive(read.tag, bad)
+        assert p.error && !p.status.contains("private")
+        assert p.event(.Answers).is_none() && !p.answers
+    }
+}
