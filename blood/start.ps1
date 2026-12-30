@@ -34,7 +34,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Paired') {
     $vars['LOKI_BLOOD_TOKEN'] = Read-Host -MaskInput -Prompt '輸入這台裝置的配對權杖（僅本次使用）'
     if ([string]::IsNullOrWhiteSpace($vars['LOKI_BLOOD_TOKEN'])) { throw '已取消，未提供配對權杖。' }
 } else {
-    $vars['LOKI_BLOOD_PORT'] = [string]$Port
+    if ($PSBoundParameters.ContainsKey('Port')) { $vars['LOKI_BLOOD_PORT'] = [string]$Port }
     if ($Model) { $vars['LOKI_BLOOD_MODEL'] = $Model }
 }
 if ($Window -eq 'Pet') {

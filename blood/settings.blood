@@ -1,0 +1,191 @@
+namespace loki.engine
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ModelOptions {
+    model: str
+    port: u64
+    max_output: u64
+    context_tokens: u64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ModelTable {
+    kind: str
+    base_url: str
+    model: str
+    max_output_tokens: u64
+    context_tokens: u64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct DreamTable { enabled: bool, idle_minutes: u64 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct MemoryTable { kind: str }
+
+priv fn values(host: Host) -> loki.preferences.Values {
+    let m = host.settings
+    let j = host.journal
+    loki.preferences.Values {
+        port: "${m.port}", model: m.model.clone(), persona: m.persona.clone(),
+        max_output: "${m.max_output}", context_tokens: "${m.context_tokens}",
+        memory: j.memories, dream: j.dreams, idle_minutes: "${j.idle_minutes}",
+        microphone: j.microphone, output: j.voice.speak_enabled(), language: j.voice.language.clone(),
+        tts_model: j.voice.voice.model.clone(), tts_voice: j.voice.voice.voice.clone(),
+        tts_port: "${j.voice.voice.port}", avatar: j.avatar
+    }
+}
+
+priv fn section(s: loki.preferences.Values, name: str) -> Option<str> {
+    match name {
+        "personality" => .Some(s.persona.clone())
+        "model" => .Some("kind = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:${s.port}/v1\"\nmodel = ${std.json.encode(s.model)}\ncontext_tokens = ${s.context_tokens}\nmax_output_tokens = ${s.max_output}\n")
+        "blood_model" => .Some(std.json.encode(ModelOptions {
+            model: s.model.clone(), port: std.num.parse_u64(s.port) ?? 0,
+            context_tokens: std.num.parse_u64(s.context_tokens) ?? 0, max_output: std.num.parse_u64(s.max_output) ?? 0
+        }))
+        "dream" => .Some("enabled = ${s.dream}\nidle_minutes = ${s.idle_minutes}\n")
+        "memory" => .Some(if s.memory { "kind = \"lexical\"\n" } else { "kind = \"off\"\n" })
+        _ => .None
+    }
+}
+
+priv fn change(mut s: loki.preferences.Values, name: str, text: str) -> bool {
+    if text.len() > 16384 { return false }
+    if name == "personality" {
+        s.persona = text.clone()
+        return s.valid()
+    }
+    if name == "blood_model" {
+        let m = std.json.decode<ModelOptions>(text) ?? return false
+        s.model = m.model.clone()
+        s.port = "${m.port}"
+        s.context_tokens = "${m.context_tokens}"
+        s.max_output = "${m.max_output}"
+        return s.valid()
+    }
+    let doc = toml.parse(text) ?? return false
+    let raw = toml.encode_json(doc, false)
+    match name {
+        "model" => {
+            let m = std.json.decode<ModelTable>(raw) ?? return false
+            let base = "http://127.0.0.1:"
+            let url = m.base_url
+            if m.kind != "openai_compatible" || !url.starts_with(base) || !url.ends_with("/v1") || url.len() <= base.len() + 3 { return false }
+            s.port = url[base.len()..(url.len() - 3)].clone()
+            s.model = m.model.clone()
+            s.context_tokens = "${m.context_tokens}"
+            s.max_output = "${m.max_output_tokens}"
+        }
+        "dream" => {
+            let d = std.json.decode<DreamTable>(raw) ?? return false
+            s.dream = d.enabled
+            s.idle_minutes = "${d.idle_minutes}"
+        }
+        "memory" => {
+            let m = std.json.decode<MemoryTable>(raw) ?? return false
+            if m.kind != "lexical" && m.kind != "off" { return false }
+            s.memory = m.kind == "lexical"
+        }
+        _ => return false
+    }
+    s.valid()
+}
+
+priv fn persist(mut host: Host, s: loki.preferences.Values, req: Request, reply: str) -> str needs { std.sys.Fs } {
+    if !s.valid() { return problem(req.request_id, "invalid_settings", loki.preferences.problem(s)) }
+    let config = loki.context.Settings {
+        model: s.model.clone(), persona: s.persona.clone(), port: std.num.parse_u64(s.port) ?? 0,
+        max_output: std.num.parse_u64(s.max_output) ?? 0, context_tokens: std.num.parse_u64(s.context_tokens) ?? 0
+    }
+    if !config.valid() { return invalid(req.request_id) }
+    let next = host.journal.clone()
+    next.preferences = .Some(config.clone())
+    next.memories = s.memory
+    next.dreams = s.dream
+    next.idle_minutes = std.num.parse_u64(s.idle_minutes) ?? 0
+    if owner(host) {
+        next.avatar = s.avatar
+        next.microphone = s.microphone
+        let voice = next.voice.clone()
+        voice.language = s.language.clone()
+        if !s.output { voice.voice.kind = "off" }
+        else if voice.voice.kind == "off" {
+            voice.voice.kind = if s.tts_model.is_empty() { "built_in" } else { "openai_compatible" }
+        }
+        voice.voice.model = s.tts_model.clone()
+        voice.voice.voice = s.tts_voice.clone()
+        voice.voice.port = std.num.parse_u64(s.tts_port) ?? 0
+        if s.microphone && voice.hearing.kind == "off" { voice.hearing.kind = "built_in" }
+        if !s.microphone { voice.hearing.kind = "off" }
+        if next.voice.apply(std.json.encode(voice)).is_err() {
+            return problem(req.request_id, "invalid_settings", "請檢查語音服務與聲音名稱")
+        }
+    }
+    if !save(host.path, next) { return problem(req.request_id, "storage", "設定無法寫入") }
+    host.journal = move next
+    host.settings = move config
+    host.speaker.clear()
+    reply.clone()
+}
+
+priv fn preferences(mut host: Host, req: Request) -> str needs { std.sys.Fs } {
+    if !owner(host) { return problem(req.request_id, "forbidden", "請使用這台電腦的設定") }
+    let value = req.data.get("value") ?? return invalid(req.request_id)
+    let current = values(host)
+    if value.is_null() {
+        return envelope(req.request_id, "settings.form", "{\"value\":${std.json.encode(current)}}")
+    }
+    let previous = value.get("previous") ?? return invalid(req.request_id)
+    let saved = std.json.decode<loki.preferences.Values>(previous.encode()) ?? return invalid(req.request_id)
+    if current != saved { return problem(req.request_id, "conflict", "設定已變更，請取消後重新讀取") }
+    let changed = value.get("change") ?? return invalid(req.request_id)
+    let s = std.json.decode<loki.preferences.Values>(changed.encode()) ?? return invalid(req.request_id)
+    let response = envelope(req.request_id, "settings.form", "{\"value\":${std.json.encode(s)}}")
+    persist(mut host, s, req, response)
+}
+
+priv fn configuration(mut host: Host, req: Request) -> str needs { std.sys.Fs } {
+    if !manager(host) { return problem(req.request_id, "forbidden", "需要主機管理權") }
+    let id = req.request_id
+    if req.kind == "settings.restart" {
+        let .Some(current) = read(host.path) else { return problem(id, "read_failed", "設定重載失敗") }
+        if current.preferences is .Some(m) {
+            if !m.valid() { return problem(id, "invalid_settings", "設定有誤，已保留現況") }
+            host.settings = m.clone()
+        }
+        host.journal = move current
+        host.speaker.clear()
+        return envelope(id, "ok", "")
+    }
+    let name = field(req.data, "section")
+    let s = values(host)
+    let .Some(before) = section(s, name) else { return problem(id, "unknown_section", "無法調整此區段") }
+    if req.kind == "settings.set" {
+        let .Ok(previous) = try req.data.get("previous") else { return invalid(id) }
+        if previous.as_str() != .Some(before.clone()) { return problem(id, "conflict", "設定已被修改，請重新讀取") }
+        let text = req.data.get("text") ?? return invalid(id)
+        let .Some(t) = text.as_str() else { return invalid(id) }
+        if !change(mut s, name, t) { return problem(id, "invalid_settings", "格式或額度有誤，已保留原設定") }
+    }
+    let encoded = std.json.encode(section(s, name) ?? "")
+    let reply = envelope(id, "settings.value", "{\"section\":${std.json.encode(name)},\"text\":$encoded}")
+    if req.kind == "settings.get" { return reply }
+    persist(mut host, s, req, reply)
+}
+
+test "TOML context and dream settings round trip and reject invalid endpoints and fields" {
+    let s = loki.preferences.Values {}
+    let original = section(s, "model") ?? ""
+    assert change(mut s, "model", original.replace("32768", "16384"))
+    assert s.context_tokens == "16384"
+    assert !change(mut s, "model", original.replace("127.0.0.1", "example.invalid"))
+    assert !change(mut s, "model", original.replace("32768", "invalid"))
+    assert !change(mut s, "model", original.replace("model =", "unknown ="))
+    assert change(mut s, "dream", "enabled = true\nidle_minutes = 15\n")
+    assert s.dream && s.idle_minutes == "15"
+}

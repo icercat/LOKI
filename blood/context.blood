@@ -2,6 +2,7 @@ namespace loki.context
 
 // A conservative byte ceiling works across tokenizers. Keep whole exchanges,
 // newest first, and never send a partial question, diagnostic, or failed turn.
+@derive(std.Json)
 pub struct Settings {
     pub model: str = ""
     pub port: u64 = 11434

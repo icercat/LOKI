@@ -22,6 +22,9 @@ priv struct Journal {
     idle_minutes: u64 = 30
     last_dream: u64 = 0
     voice: loki.voice.Settings = loki.voice.Settings.new()
+    preferences: Option<loki.context.Settings> = .None
+    microphone: bool = false
+    avatar: bool = false
 }
 
 pub struct Host {
@@ -77,6 +80,15 @@ pub fn Host.open(token: str) -> Option<Host> needs { std.sys.Fs, std.sys.Env } {
     std.sys.Fs.make_dir_all(dir) ?? return .None
     let path = "$dir/blood-history-v1.json"
     let journal = read(path) ?? return .None
+    if journal.preferences is .Some(saved) {
+        if !saved.valid() { return .None }
+        if std.sys.Env.var("LOKI_BLOOD_MODEL").is_none() { settings.model = saved.model.clone() }
+        if std.sys.Env.var("LOKI_BLOOD_PORT").is_none() { settings.port = saved.port }
+        if std.sys.Env.var("LOKI_BLOOD_CONTEXT").is_none() { settings.context_tokens = saved.context_tokens }
+        if std.sys.Env.var("LOKI_BLOOD_OUTPUT").is_none() { settings.max_output = saved.max_output }
+        if std.sys.Env.var("LOKI_BLOOD_PERSONA").is_none() { settings.persona = saved.persona.clone() }
+        if !settings.valid() { return .None }
+    }
     .Some(Host {
         token: token.clone(), path: move path, journal: move journal, settings: move settings,
         attention: loki.attention.Attention.new()
@@ -238,6 +250,8 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
     let now = clock_ms()
     if host.activity_ms == 0 || req.kind == "turn.start" || req.kind == "turn.retry" { host.activity_ms = now }
     match req.kind {
+        "settings.get" | "settings.set" | "settings.restart" => configuration(mut host, req)
+        "settings.form" if field(req.data, "action") == "blood_preferences" => preferences(mut host, req)
         "speech.get" | "transcript.get" | "speech.translate" => {
             if req.kind == "speech.get" {
                 if !owner(host) { return problem(id, "forbidden", "朗讀由用戶端執行") }
