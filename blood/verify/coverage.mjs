@@ -429,12 +429,97 @@ scenario('non_openai', 'settings.form', '', '非 OpenAI 模型的 capabilities �
 `);
 
 
+// Extra positive paths use an inert turn and tiny audio/image samples. No
+// credentials, local device, live process, account or filesystem are needed.
+scenario('approve', 'turn.approve', '', '完成一次核准並拒絕再次使用，模型的 ID 不具授權力', String.raw`
+    login_fixture(mut h)
+    open_fixture(mut h)
+    h.journal.tools_enabled = true
+    http.ClientStubCtrl.on_post("/v1/chat/completions", 200,
+        r#"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"a","type":"function","function":{"name":"current_time","arguments":"{}"}}]}}]}"#)
+    let pending = ask(mut h, "turn.start", "turn.status", r#"{"turn_id":"t","conversation_id":"blood-1","text":"fixture"}"#)
+    let call = field(pending.get("turn")?.get("pending")?, "call_id")
+    assert !call.is_empty() && call != "a"
+    http.ClientStubCtrl.clear_routes()
+    stub_response()
+    let yes = "{\"turn_id\":\"t\",\"call_id\":\"$call\",\"allow\":true,\"lasting\":false}"
+    let reply = ask(mut h, "turn.approve", "turn.status", yes)
+    assert field(reply.get("turn")?, "reply_text") == "合成回覆"
+    let _ = ask(mut h, "turn.approve", "!not_pending", yes)
+`);
+
+scenario('reload', 'settings.restart', '', '擁有者重新讀取空白合成資料，另有 SQLite 持久化驗收', String.raw`
+    login_fixture(mut h)
+    let _ = ask(mut h, "settings.restart", "ok")
+    let status = ask(mut h, "status.get", "status")
+    assert field(status.get("status")?, "model") == "synthetic-model"
+`);
+
+scenario('consolidate', 'dream.start dream.undo', '', '由使用者明說的內容產生一筆記憶，復原後項目消失', String.raw`
+    login_fixture(mut h)
+    open_fixture(mut h)
+    std.sys.Clock.Test.advance(std.time.millis(22000))
+    h.journal.dreams = true
+    assert h.journal.history.append(loki.history.Turn {
+        id: "cat", conversation_id: "blood-1", position: 1, status: "completed",
+        user_text: "我家的貓叫豆豆", reply_text: "真可愛", device: "test", created_at: 1, finished_at: 2
+    })
+    http.ClientStubCtrl.on_post("/v1/chat/completions", 200, r#"{"choices":[{"message":{"content":"{\"do\":\"add\",\"fact\":\"養了一隻叫豆豆的貓\",\"quote\":\"我家的貓叫豆豆\"}"}}]}"#)
+    let _ = ask(mut h, "dream.start", "dreamt")
+    let before = ask(mut h, "memory.list", "memory.list")
+    let key = field(before.get("changes")?.at(0)?, "id")
+    assert !key.is_empty() && before.get("items")?.len() == 1
+    let _ = ask(mut h, "dream.undo", "ok", "{\"change_id\":\"$key\"}")
+    let after = ask(mut h, "memory.list", "memory.list")
+    assert after.get("items")?.len() == 0 && after.get("changes")?.len() == 0
+`);
+
+scenario('sound', 'speech.get transcript.get', '', '合成語音欄位與 WAV 聽寫往返，真實錄音和音效卡另驗', String.raw`
+    login_fixture(mut h)
+    let _ = ask(mut h, "settings.form", "settings.form", r#"{"action":"voice","value":{"voice":{"kind":"openai_compatible","model":"mock","voice":"合成","format":"mp3"},"hearing":{"kind":"openai_compatible","model":"mock","language":"zh"}}}"#)
+    http.ClientStubCtrl.on_post("/v1/audio/speech", 200, "ID3sample")
+    let audio = ask(mut h, "speech.get", "speech", r#"{"text":"合成"}"#)
+    assert field(audio, "audio") == "SUQzc2FtcGxl"
+    let b = std.bytes.Bytes.new()
+    b.push_str("RIFF")
+    b.push_u32_le(996)
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(1)
+    b.push_u16_le(1)
+    b.push_u32_le(48000)
+    b.push_u32_le(96000)
+    b.push_u16_le(2)
+    b.push_u16_le(16)
+    b.push_str("data")
+    b.push_u32_le(960)
+    for _ in 0..240 {
+        b.push_u16_le(10000)
+        b.push_u16_le(55536)
+    }
+    let wav = std.enc.base64_str(std.bytes.Bytes.into_vec(move b), .Standard)
+    http.ClientStubCtrl.on_post("/v1/audio/transcriptions", 200, r#"{"text":"合成聽寫"}"#)
+    let transcript = ask(mut h, "transcript.get", "transcript", "{\"audio\":\"$wav\",\"media_type\":\"audio/wav\"}")
+    assert field(transcript, "text") == "合成聽寫"
+`);
+
+scenario('picture', 'picture.get', '', '上傳合成 PNG 並從對應對話取回圖片與尺寸', String.raw`
+    login_fixture(mut h)
+    open_fixture(mut h)
+    let file = ask(mut h, "file.add", "file.added", r#"{"conversation_id":"blood-1","name":"test.png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg=="}"#)
+    assert field(file, "path") == "/inbox/blood-1/test.png"
+    stub_response()
+    let _ = ask(mut h, "turn.start", "turn.status", r#"{"conversation_id":"blood-1","turn_id":"pic","text":"test.png"}"#)
+    let pic = ask(mut h, "picture.get", "picture", r#"{"turn_id":"pic","src":"/inbox/blood-1/test.png"}"#)
+    assert field(pic, "media_type") == "image/png" && pic.get("width")?.as_u64() == .Some(1)
+`);
+
 const prefix = 'v024_inventory_';
 const testFile = 'inventory_tests.blood';
 function testSource() {
   return helpers + cases.map(c => `
 test "${prefix}${c.id}" {
-  provide { std.sys.Process.Test, std.sys.Fs.Empty, std.sys.Random.Fixed, std.sys.Clock.Fixed,
+  provide { std.sys.Process.Test, std.sys.Fs.Empty, std.sys.Random.Fixed, ${c.id === "consolidate" ? "std.sys.Clock.Test" : "std.sys.Clock.Fixed"},
             http.Client.Stub(http.ClientStubConfig.empty()) } {
     let h = fixture()
 ${c.body}
@@ -589,7 +674,7 @@ function inventory(dynamic) {
     version, dynamic, notes: [
       'partial = 找到分派或人工對應，尚未證明整個功能相容。unmapped = 尚無經審查的對應。',
       'scenario = 指定合成案例通過。rejection-only = 只驗證拒絕路徑。兩者都不代表完整相容。',
-      '未開網路、未測硬體或持久化。Peer 只測記憶體內分派，Journal 只測 JSON 往返。'
+      '未開網路、未測硬體或實際資料庫。Peer 只測記憶體內分派，Journal 只測 JSON 往返。'
     ],
     summary: { requests: rows.length, requestReview: counts(rows, 'review'), requestEvidence: counts(rows, 'evidence'),
       commands: counts(desktop, 'scope'), commandReview: counts(desktop, 'review'), formActions: forms.length },
@@ -604,7 +689,7 @@ function print(report, details) {
   console.log(`對應待驗證：V1 ${s.requestReview.partial ?? 0}，原生指令 ${s.commandReview.partial ?? 0}。未找到對應：V1 ${s.requestReview.unmapped ?? 0}，原生指令 ${s.commandReview.unmapped ?? 0}。`);
   if (report.dynamic) {
     const e = s.requestEvidence;
-    console.log(`隔離案例 ${report.tests.filter(t => t.pass).length}/${report.tests.length}（含已知差異檢查）。V1 成功情境 ${e.scenario ?? 0}，僅拒絕 ${e['rejection-only'] ?? 0}，失敗或未測 ${(e.failed ?? 0) + (e.untested ?? 0)}。`);
+    console.log(`隔離案例 ${report.tests.filter(t => t.pass).length}/${report.tests.length}（含拒絕情境）。V1 成功情境 ${e.scenario ?? 0}，僅拒絕 ${e['rejection-only'] ?? 0}，失敗或未測 ${(e.failed ?? 0) + (e.untested ?? 0)}。`);
     console.log(report.notes[2]);
     for (const t of report.tests.filter(t => !t.pass)) console.log(`  FAIL ${t.id} — ${t.reason.split('\n')[0]}`);
   } else console.log('本次只整理原始碼。加 --probe 執行隔離測試。');
@@ -632,3 +717,4 @@ assert([...args].every(arg => ['--details','--json','--probe'].includes(arg)), '
 const report = inventory(args.has('--probe'));
 if (args.has('--json')) console.log(JSON.stringify(report, null, 2));
 else print(report, args.has('--details'));
+if (args.has('--probe') && report.tests.some(t => !t.pass)) process.exitCode = 1;
