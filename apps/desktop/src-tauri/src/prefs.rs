@@ -5,8 +5,8 @@ use std::{fs, io, path::Path};
 use serde::{Deserialize, Serialize};
 
 const PREFS_FILE: &str = "app.json";
-pub const DEFAULT_SHORTCUT: &str = "Control+Alt+KeyL";
-const KEYCHAIN_SERVICE: &str = "com.icercat.loki";
+pub const DEFAULT_SHORTCUT: &str = "Control+Alt+KeyQ";
+pub(crate) const KEYCHAIN_SERVICE: &str = "com.icercat.loki.qwen";
 const KEYCHAIN_USER: &str = "remote-host";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

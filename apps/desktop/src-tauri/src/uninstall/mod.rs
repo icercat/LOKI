@@ -53,7 +53,7 @@ fn confirm(window: &WebviewWindow, zh: bool, prompt: &str, paths: &str) -> bool 
         .set_parent(window)
         .set_level(MessageLevel::Warning)
         .set_buttons(MessageButtons::OkCancel)
-        .set_title(text(zh, "解除安裝 Loki", "Uninstall Loki"))
+        .set_title(text(zh, "解除安裝 Loki Qwen", "Uninstall Loki Qwen"))
         .set_description(format!("{prompt}\n\n{paths}"))
         .show()
         == MessageDialogResult::Ok
@@ -72,8 +72,8 @@ fn confirm_all(window: &WebviewWindow, zh: bool, selected: &[&Entry]) -> bool {
             zh,
             text(
                 zh,
-                "永久刪除下列 Loki 資料？本機 Server 可能與桌面版共用這些資料。此操作無法復原。",
-                "Permanently delete the following Loki data? The local Server may share it. This cannot be undone.",
+                "永久刪除下列 Loki Qwen 資料？本機 Server 可能與桌面版共用這些資料。此操作無法復原。",
+                "Permanently delete the following Loki Qwen data? The local Server may share it. This cannot be undone.",
             ),
             &own,
         )
@@ -169,6 +169,9 @@ fn wizard(zh: bool, drives: String) -> Result<i32, Box<dyn std::error::Error>> {
     let mut context = crate::desktop_context();
     context.config_mut().app.windows.clear();
     let bundle = context.config().identifier.clone();
+    if bundle != crate::prefs::KEYCHAIN_SERVICE {
+        return Ok(CANCEL);
+    }
     // An ephemeral WebView profile leaves the real one unlocked for cleanup.
     let scratch = tempfile::Builder::new().prefix("loki-review-").tempdir()?;
     let guard = Guard::new(drives, scratch.path())?;
@@ -195,7 +198,7 @@ fn wizard(zh: bool, drives: String) -> Result<i32, Box<dyn std::error::Error>> {
         ])
         .setup(move |app| {
             WebviewWindowBuilder::new(app, "uninstall", WebviewUrl::App("uninstall.html".into()))
-                .title(text(zh, "解除安裝 Loki", "Uninstall Loki"))
+                .title(text(zh, "解除安裝 Loki Qwen", "Uninstall Loki Qwen"))
                 .inner_size(660.0, 620.0)
                 .min_inner_size(520.0, 420.0)
                 .center()

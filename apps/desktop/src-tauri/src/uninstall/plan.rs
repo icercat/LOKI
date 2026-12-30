@@ -132,28 +132,28 @@ impl Manifest {
         for (kind, default, override_name) in [
             (
                 Kind::Local,
-                loki_server::default_data_dir(),
-                crate::DATA_DIR_ENV,
+                roaming.as_ref().map(|p| p.join("Loki Qwen")),
+                "LOKI_QWEN_DATA_DIR",
             ),
             (
                 Kind::Models,
-                local.as_ref().map(|p| p.join("Loki").join("helpers")),
-                "LOKI_HELPERS_DIR",
+                local.as_ref().map(|p| p.join("Loki Qwen").join("helpers")),
+                "LOKI_QWEN_HELPERS_DIR",
             ),
         ] {
             if let Some(path) = default {
-                list.add(guard, path, kind, kind, &mut folders);
+                list.add(guard, path, kind, &mut folders);
             }
             if let Some(path) = env::var_os(override_name).filter(|d| !d.is_empty()) {
                 // A custom working directory may contain unrelated personal files.
-                list.add(guard, path.into(), Kind::Custom, kind, &mut folders);
+                list.add(guard, path.into(), Kind::Custom, &mut folders);
             }
         }
         for root in [roaming, local].into_iter().flatten() {
-            list.add(guard, root.join(bundle), Kind::Web, Kind::Web, &mut folders);
+            list.add(guard, root.join(bundle), Kind::Web, &mut folders);
         }
         for path in std::mem::take(&mut folders) {
-            list.add(guard, path, Kind::Folder, Kind::Folder, &mut folders);
+            list.add(guard, path, Kind::Folder, &mut folders);
         }
         // A standalone host can still be using the helpers even after it has
         // released the download locks. Its granted folders must also stay put.
@@ -179,14 +179,7 @@ impl Manifest {
         list
     }
 
-    fn add(
-        &mut self,
-        guard: &Guard,
-        path: PathBuf,
-        kind: Kind,
-        source: Kind,
-        folders: &mut Vec<PathBuf>,
-    ) {
+    fn add(&mut self, guard: &Guard, path: PathBuf, kind: Kind, folders: &mut Vec<PathBuf>) {
         let zh = self.zh;
         let candidate = key(&path);
         if let Some(existing) = self
@@ -215,7 +208,21 @@ impl Manifest {
             blocked: None,
             identity: None,
         };
-        match guard.check(&path, kind.external()) {
+        // A grant or override can point to stable Loki's data or models. Keep
+        // it visible for nested selection checks without opening anything there.
+        if kind.external() {
+            entry.blocked = Some(
+                text(
+                    zh,
+                    "外部資料夾可能與其他版本共用，已保留。",
+                    "Kept. External folders may be shared with other editions.",
+                )
+                .into(),
+            );
+            self.entries.push(entry);
+            return;
+        }
+        match guard.check(&path, false) {
             Err(e) if missing(&e) => return,
             Err(_) => {
                 entry.blocked = Some(
@@ -229,8 +236,8 @@ impl Manifest {
             }
             Ok(identity) => {
                 entry.identity = Some(Arc::new(identity));
-                let mut known = recognized(&path, source);
-                if source == Kind::Local {
+                let mut known = recognized(&path, kind);
+                if kind == Kind::Local {
                     if let Some(paths) = grants(&path) {
                         known = true;
                         folders.extend(paths);
@@ -239,35 +246,22 @@ impl Manifest {
                             "Some local grants could not be read safely. Unlisted folders will be kept.").into());
                     }
                 }
-                if source != Kind::Folder && !known {
+                if !known {
                     entry.blocked = Some(
                         text(
                             zh,
-                            "找不到可辨識的 Loki 資料，已保留。",
-                            "No recognizable Loki data. Kept.",
+                            "找不到可辨識的 Loki Qwen 資料，已保留。",
+                            "No recognizable Loki Qwen data. Kept.",
                         )
                         .into(),
                     );
-                } else if kind == Kind::Folder
-                    && self.entries.iter().any(|other| {
-                        other.kind != Kind::Folder && paths::overlaps(&path, Path::new(&other.path))
-                    })
-                {
+                } else if locks(&path, kind).is_err() {
+                    self.host_busy |= kind == Kind::Local;
                     entry.blocked = Some(
                         text(
                             zh,
-                            "和 Loki 資料位置重疊，已保留。",
-                            "Overlaps a Loki data location. Kept.",
-                        )
-                        .into(),
-                    );
-                } else if source != Kind::Folder && locks(&path, source).is_err() {
-                    self.host_busy |= source == Kind::Local;
-                    entry.blocked = Some(
-                        text(
-                            zh,
-                            "資料使用中或無法鎖定。請先關閉 Loki、Server 和模型服務。",
-                            "In use or inaccessible. Close Loki, Server and model services first.",
+                            "資料使用中或無法鎖定。請先關閉 Loki Qwen、Server 和模型服務。",
+                            "In use or inaccessible. Close Loki Qwen, Server and model services first.",
                         )
                         .into(),
                     );
@@ -425,11 +419,11 @@ mod tests {
 
     fn sample() -> Manifest {
         let entries = [
-            (Kind::Local, r"C:\AppData\Loki"),
+            (Kind::Local, r"C:\AppData\Loki Qwen"),
             (Kind::Folder, r"F:\Games"),
             (Kind::Folder, r"f:\games\Saves"),
-            (Kind::Custom, r"F:\My Loki"),
-            (Kind::Web, r"C:\AppData\com.icercat.loki"),
+            (Kind::Custom, r"F:\My Loki Qwen"),
+            (Kind::Web, r"C:\AppData\com.icercat.loki.qwen"),
         ]
         .into_iter()
         .enumerate()
@@ -524,6 +518,21 @@ mod tests {
     }
 
     #[test]
+    fn grants_and_overrides_cannot_remove_shared_data_even_with_confirmation() {
+        let tmp = local_fixture();
+        let guard = Guard::new("ABCDEFGHIJKLMNOPQRSTUVWXYZ".into(), tmp.path()).unwrap();
+        let mut list = sample();
+        for (kind, name) in [(Kind::Folder, "Loki"), (Kind::Custom, "helpers")] {
+            let path = tmp.path().join(name);
+            fs::create_dir(&path).unwrap();
+            let id = list.entries.len();
+            list.add(&guard, path, kind, &mut vec![]);
+            assert!(list.entries[id].identity.is_none());
+            assert!(list.select(&[id], "DELETE").is_err());
+        }
+    }
+
+    #[test]
     fn removal_only_touches_the_selected_temporary_folder() {
         let tmp = local_fixture();
         let guard = Guard::new("ABCDEFGHIJKLMNOPQRSTUVWXYZ".into(), tmp.path()).unwrap();
@@ -537,7 +546,7 @@ mod tests {
             let path = tmp.path().join(name);
             fs::create_dir(&path).unwrap();
             fs::write(path.join("sample"), b"fixture").unwrap();
-            list.add(&guard, path, Kind::Web, Kind::Web, &mut vec![]);
+            list.add(&guard, path, Kind::Web, &mut vec![]);
         }
         let selected = list.select(&[1], "").unwrap();
         let prepared = prepare(&guard, &selected, false).unwrap();
@@ -561,7 +570,7 @@ mod tests {
         let second = tmp.path().join("second");
         for path in [&first, &second] {
             fs::create_dir(path).unwrap();
-            list.add(&guard, path.clone(), Kind::Web, Kind::Web, &mut vec![]);
+            list.add(&guard, path.clone(), Kind::Web, &mut vec![]);
         }
         let selected = list.select(&[0, 1], "").unwrap();
         fs::rename(&second, tmp.path().join("old")).unwrap();

@@ -42,7 +42,7 @@ Var LokiReviewResult
       !insertmacro RestartManager_EndSession $RestartManagerSession
     ${EndIf}
     ${If} $LokiReviewResult != "closed"
-      !insertmacro LokiText "尚未確認 Loki 已關閉。請從系統匣結束 Loki 後重試。" "Cannot verify that Loki has exited. Quit Loki from the system tray and retry."
+      !insertmacro LokiText "尚未確認 Loki Qwen 已關閉。請從系統匣結束 Loki Qwen 後重試。" "Cannot verify that Loki Qwen has exited. Quit Loki Qwen from the system tray and retry."
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$LokiLoginText" IDRETRY verify_loki_exit
       SetErrorLevel 1
       Abort

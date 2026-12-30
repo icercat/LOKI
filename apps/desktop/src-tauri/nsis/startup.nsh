@@ -1,7 +1,7 @@
 ﻿; Tauri includes this file before declaring MAINBINARYNAME, the install flags
 ; and the pages. Expand the functions at PREFINISHPAGE, when all are available.
 !define LOKI_RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
-!define LOKI_RUN_NAME "Loki"
+!define LOKI_RUN_NAME "Loki Qwen"
 !include "${TAURIDIR}\nsis\uninstall.nsh"
 
 Var LokiLoginBox
@@ -36,7 +36,7 @@ Var LokiOtherType
   ${EndIf}
 !macroend
 
-; Tauri's stock non-update uninstaller deletes Run\Loki by name. Keep a
+; Tauri's stock non-update uninstaller deletes Run\Loki Qwen by name. Keep a
 ; foreign value in memory across that deletion, preserving its type and bytes.
 ; Generate the same checks for the installer (legacy upgrades) and uninstaller.
 !macro LokiRunFunctions prefix
@@ -130,7 +130,7 @@ Var LokiOtherType
     System::Free $LokiOtherData
     StrCpy $LokiOtherData ""
     ${If} $0 != 0
-      !insertmacro LokiText "無法還原原有的 Loki 登入項目，請檢查 Windows 啟動設定。" "Could not restore the previous Loki sign-in entry. Check Windows Startup settings."
+      !insertmacro LokiText "無法還原原有的 Loki Qwen 登入項目，請檢查 Windows 啟動設定。" "Could not restore the previous Loki Qwen sign-in entry. Check Windows Startup settings."
       !insertmacro LokiWarn
       SetErrorLevel 1
     ${EndIf}
@@ -221,7 +221,7 @@ Var LokiOtherType
       ${EndIf}
     ${EndIf}
     ${If} ${Errors}
-      !insertmacro LokiText "無法變更登入設定。請在 Loki 設定中重試。" "Could not change sign-in settings. Try again in Loki settings."
+      !insertmacro LokiText "無法變更登入設定。請在 Loki Qwen 設定中重試。" "Could not change sign-in settings. Try again in Loki Qwen settings."
       !insertmacro LokiWarn
       ClearErrors
     ${EndIf}
@@ -246,7 +246,7 @@ Var LokiOtherType
     StrCpy $LokiShownMode $LokiMode
     ${If} $LokiMode == "other"
     ${OrIf} $LokiMode == "error"
-      !insertmacro LokiText "無法安全變更現有的 Loki 登入項目，已保留原設定。" "The existing Loki sign-in entry cannot be changed safely. It will be left alone."
+      !insertmacro LokiText "無法安全變更現有的 Loki Qwen 登入項目，已保留原設定。" "The existing Loki Qwen sign-in entry cannot be changed safely. It will be left alone."
       ${NSD_CreateLabel} 120u 130u 195u 34u "$LokiLoginText"
       Pop $LokiChoice
       SetCtlColors $LokiChoice "${MUI_TEXTCOLOR}" "${MUI_BGCOLOR}"
@@ -254,7 +254,7 @@ Var LokiOtherType
     ${EndIf}
 
     ; MUI2 Finish.nsh puts Run at 90u and the desktop shortcut at 110u.
-    !insertmacro LokiText "登入 Windows 時啟動 Loki" "Start Loki when I sign in to Windows"
+    !insertmacro LokiText "登入 Windows 時啟動 Loki Qwen" "Start Loki Qwen at sign-in"
     ${NSD_CreateCheckbox} 120u 130u 195u 14u "$LokiLoginText"
     Pop $LokiLoginBox
     !insertmacro LokiText "登入時只顯示桌面角色" "Show only the avatar at sign-in"
@@ -302,14 +302,26 @@ Var LokiOtherType
       ${If} $LokiMode == $LokiShownMode
         Call LokiWriteStartup
       ${Else}
-        !insertmacro LokiText "登入項目已變更。請在 Loki 設定中確認。" "The sign-in entry changed. Check it in Loki settings."
+        !insertmacro LokiText "登入項目已變更。請在 Loki Qwen 設定中確認。" "The sign-in entry changed. Check it in Loki Qwen settings."
         !insertmacro LokiWarn
       ${EndIf}
     ${EndIf}
   FunctionEnd
 !macroend
 
+; Both editions ship uninstall.exe and AUDIO-NOTICES.txt. A manual destination
+; or /D override must never cause one package to replace the other's files.
+!macro LokiCheckInstallDir
+  ${If} ${FileExists} "$INSTDIR\loki-desktop.exe"
+    !insertmacro LokiText "此資料夾已有 Loki。請為 Loki Qwen 使用另一個資料夾。" "Loki is installed here. Use a separate folder for Loki Qwen."
+    !insertmacro LokiWarn
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
+  !insertmacro LokiCheckInstallDir
   ; Silent setup skips GUI initialization and the reinstall page.
   ${If} ${Silent}
     Call LokiRememberStartup
@@ -337,6 +349,7 @@ Var LokiOtherType
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro LokiCheckInstallDir
   ; Snapshot the Run entry after the review, which may stay open for a while.
   !insertmacro LokiReviewData
   ${If} $UpdateMode != 1

@@ -1,7 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Loki",
-  "identifier": "com.icercat.loki",
+  "productName": "Loki Qwen",
+  "mainBinaryName": "loki-qwen",
+  "identifier": "com.icercat.loki.qwen",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "beforeBuildCommand": "pnpm build",
@@ -12,7 +13,7 @@
     "macOSPrivateApi": true,
     "windows": [
       {
-        "title": "Loki",
+        "title": "Loki Qwen",
         "visible": false,
         "width": 1240,
         "height": 800,

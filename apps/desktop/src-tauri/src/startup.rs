@@ -16,7 +16,7 @@ mod windows {
     use std::{os::windows::process::CommandExt, process::Command};
 
     const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-    const NAME: &str = "Loki";
+    const NAME: &str = "Loki Qwen";
 
     fn reg() -> Command {
         let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
@@ -49,7 +49,7 @@ mod windows {
                     return Ok(expected.into());
                 }
             }
-            return Err("已有其他名為 Loki 的登入項目".into());
+            return Err(format!("已有其他名為 {NAME} 的登入項目"));
         }
         Ok("off".into())
     }
@@ -125,9 +125,9 @@ pub fn sync_privacy(app: &tauri::AppHandle, paused: bool) {
     }
     if let Some(tray) = app.tray_by_id("loki-tray") {
         let _ = tray.set_tooltip(Some(if paused {
-            "Loki · 隱私暫停中"
+            "Loki Qwen · 隱私暫停中"
         } else {
-            "Loki"
+            "Loki Qwen"
         }));
     }
 }
@@ -160,7 +160,7 @@ pub fn tray(app: &tauri::AppHandle, single_screen: bool) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
-            &item(crate::avatar::OPEN, "開啟 Loki")?,
+            &item(crate::avatar::OPEN, "開啟 Loki Qwen")?,
             &item("tray-quick", "快速對話")?,
             &privacy,
             &item("tray-obs", "舊版 OBS 字幕視窗（開啟／關閉）")?,
@@ -168,13 +168,13 @@ pub fn tray(app: &tauri::AppHandle, single_screen: bool) -> tauri::Result<()> {
             &screen_choice,
             &item("tray-pass", "角色滑鼠穿透")?,
             &item("tray-interact", "恢復角色互動")?,
-            &item(crate::avatar::QUIT, "結束 Loki")?,
+            &item(crate::avatar::QUIT, "結束 Loki Qwen")?,
         ],
     )?;
     if let Some(icon) = app.default_window_icon() {
         TrayIconBuilder::with_id("loki-tray")
             .icon(icon.clone())
-            .tooltip("Loki")
+            .tooltip("Loki Qwen")
             .menu(&menu)
             .show_menu_on_left_click(true)
             .build(app)?;
