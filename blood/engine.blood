@@ -1,6 +1,6 @@
 namespace loki.engine
 
-pub const VERSION: str = "0.3.25-blood.1"
+pub const VERSION: str = "0.3.25-blood.2"
 priv const LIMIT: u64 = 16 * 1024 * 1024
 
 @derive(std.Json)

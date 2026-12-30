@@ -1,6 +1,6 @@
 Package {
     name: "loki"
-    version: "0.3.25-blood.1"
+    version: "0.3.25-blood.2"
     entry: "loki.main"
     deps: [
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
