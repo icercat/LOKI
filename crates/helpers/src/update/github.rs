@@ -12,6 +12,7 @@ use super::{
 };
 
 const MANIFEST: &str = "loki-update.json";
+const TAG_PREFIX: &str = "qwen-v";
 const PER_PAGE: usize = 100;
 const MAX_PAGES: usize = 3;
 const MAX_PAGE_BYTES: u64 = 4 * 1024 * 1024;
@@ -47,12 +48,11 @@ impl ListedAsset {
 }
 
 impl Listing {
-    fn channel(&self, version: &Version) -> Channel {
-        if self.prerelease || !version.pre.is_empty() {
-            Channel::Preview
-        } else {
-            Channel::Stable
+    fn preview_version(&self) -> Option<Version> {
+        if self.draft || !self.prerelease {
+            return None;
         }
+        line_version(self.tag_name.strip_prefix(TAG_PREFIX)?).ok()
     }
 
     fn asset(&self, name: &str) -> Result<&ListedAsset, String> {
@@ -64,14 +64,16 @@ impl Listing {
         Ok(asset)
     }
 
-    fn verify(&self, version: &Version, release: &Release) -> Result<(), String> {
-        if self.channel(version) != release.channel {
+    fn verify(&self, release: &Release) -> Result<(), String> {
+        if release.channel != Channel::Preview
+            || self
+                .preview_version()
+                .is_none_or(|v| v.to_string() != release.version)
+        {
             return Err("GitHub 發行通道與更新清單不符".into());
         }
-        for (_, asset) in release.signed.assets() {
-            self.asset(&asset.name)?.verify(asset.size, &asset.sha256)?;
-        }
-        Ok(())
+        let asset = &release.signed.desktop;
+        self.asset(&asset.name)?.verify(asset.size, &asset.sha256)
     }
 }
 
@@ -84,19 +86,12 @@ fn parse_page(bytes: &[u8]) -> Result<Vec<Listing>, String> {
     Ok(results)
 }
 
-fn newest(
-    listings: Vec<Listing>,
-    current: &Version,
-    channel: Channel,
-) -> Option<(Version, Listing)> {
+fn newest(listings: Vec<Listing>, current: &Version) -> Option<(Version, Listing)> {
     listings
         .into_iter()
         .filter_map(|listing| {
-            let version = line_version(listing.tag_name.strip_prefix('v')?).ok()?;
-            if listing.draft || &version <= current || !channel.accepts(listing.channel(&version)) {
-                return None;
-            }
-            Some((version, listing))
+            let version = listing.preview_version()?;
+            (&version > current).then_some((version, listing))
         })
         .max_by(|a, b| a.0.cmp(&b.0))
 }
@@ -149,7 +144,7 @@ fn client(timeout: Duration) -> Result<Client, String> {
 }
 
 fn asset_url(version: &Version, name: &str) -> String {
-    format!("https://github.com/{PROJECT}/releases/download/v{version}/{name}")
+    format!("https://github.com/{PROJECT}/releases/download/{TAG_PREFIX}{version}/{name}")
 }
 
 async fn fetch(client: &Client, url: String, limit: u64) -> Result<Vec<u8>, String> {
@@ -178,6 +173,9 @@ async fn fetch(client: &Client, url: String, limit: u64) -> Result<Vec<u8>, Stri
 
 /// 在公開發行清單中選出最新的相容版本，驗證失敗時不回退到其他版本。
 pub async fn check(channel: Channel, package: Package) -> Result<Option<Release>, String> {
+    if channel != Channel::Preview || package != Package::Desktop {
+        return Ok(None);
+    }
     let current = line_version(CURRENT)?;
     let client = client(Duration::from_secs(30))?;
     let mut listings = Vec::new();
@@ -193,7 +191,7 @@ pub async fn check(channel: Channel, package: Package) -> Result<Option<Release>
             break;
         }
     }
-    let Some((version, listing)) = newest(listings, &current, channel) else {
+    let Some((version, listing)) = newest(listings, &current) else {
         return Ok(None);
     };
     let manifest = listing.asset(MANIFEST)?;
@@ -203,7 +201,7 @@ pub async fn check(channel: Channel, package: Package) -> Result<Option<Release>
     let bytes = fetch(&client, asset_url(&version, MANIFEST), manifest.size).await?;
     manifest.verify(bytes.len() as u64, &sha256(&bytes))?;
     let release = verify_manifest(&bytes, &version.to_string(), channel, package)?;
-    listing.verify(&version, &release)?;
+    listing.verify(&release)?;
     Ok(Some(release))
 }
 
@@ -223,13 +221,13 @@ pub async fn download(release: &Release) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::update::{Asset, tests::stable_release};
+    use crate::update::tests::preview_release;
 
     fn listing(tag: &str) -> Listing {
         Listing {
             tag_name: tag.into(),
             draft: false,
-            prerelease: false,
+            prerelease: true,
             assets: Vec::new(),
         }
     }
@@ -246,80 +244,72 @@ mod tests {
 
     #[test]
     fn selection_filters_before_fetching_and_orders_by_semver() {
-        let current = Version::new(0, 3, 9);
+        let current = line_version("0.3.24-qwen.1").unwrap();
         let excluded = [
-            "v4.0.0",
-            "v0.4.0",
-            "v0.3.9",
-            "v0.3.8",
-            "0.3.99",
-            "v0.3.99+other",
+            "v0.3.99",
+            "v0.3.99-qwen.1",
+            "0.3.99-qwen.1",
+            "qwen-v0.3.99",
+            "qwen-v0.3.99-beta.1",
+            "qwen-v0.4.0-qwen.1",
+            "qwen-v0.3.24-qwen.1",
+            "qwen-v0.3.23-qwen.9",
+            "qwen-v0.3.99-qwen.1+other",
         ];
-        assert!(newest(excluded.map(listing).into(), &current, Channel::Preview).is_none());
-        let candidates = || {
-            let mut draft = listing("v0.3.99");
-            draft.draft = true;
-            let mut preview = listing("v0.3.12");
-            preview.prerelease = true;
-            vec![
-                draft,
-                preview,
-                listing("v0.3.11-beta.1"),
-                listing("v0.3.10"),
-                listing("v4.0.0"),
-            ]
-        };
-        let choose = |listings, channel| newest(listings, &current, channel).unwrap().0;
-        assert_eq!(
-            choose(candidates(), Channel::Stable),
-            Version::new(0, 3, 10)
-        );
-        assert_eq!(
-            choose(candidates(), Channel::Preview),
-            Version::new(0, 3, 12)
-        );
-        let mut releases = candidates();
-        releases.push(listing("v0.3.13"));
-        assert_eq!(choose(releases, Channel::Preview), Version::new(0, 3, 13));
+        assert!(newest(excluded.map(listing).into(), &current).is_none());
+        let mut draft = listing("qwen-v0.3.99-qwen.1");
+        draft.draft = true;
+        let mut regular = listing("qwen-v0.3.98-qwen.1");
+        regular.prerelease = false;
+        let candidates = vec![
+            draft,
+            regular,
+            listing("qwen-v0.3.24-qwen.2"),
+            listing("qwen-v0.3.24-qwen.10"),
+        ];
+        let (version, entry) = newest(candidates, &current).unwrap();
+        assert_eq!(version.to_string(), "0.3.24-qwen.10");
+        assert!(!entry.tag_name.starts_with('v'));
     }
 
     #[test]
     fn listed_assets_must_be_unique_complete_and_match_the_signed_release() {
-        let release = stable_release(Package::Server);
-        let version = line_version(&release.version).unwrap();
-        let mut entry = listing(&format!("v{version}"));
-        let asset = |asset: &Asset| ListedAsset {
+        let release = preview_release();
+        let mut entry = listing(&format!("qwen-v{}", release.version));
+        let asset = &release.signed.desktop;
+        let listed = || ListedAsset {
             name: asset.name.clone(),
             state: "uploaded".into(),
             size: asset.size,
             digest: Some(format!("sha256:{}", asset.sha256)),
         };
-        entry.assets.push(asset(&release.signed.desktop));
         assert!(entry.asset(MANIFEST).is_err());
-        assert!(entry.verify(&version, &release).is_err());
-        let server = release.signed.server.as_ref().unwrap();
-        entry.assets.push(asset(server));
-        entry.verify(&version, &release).unwrap();
-        entry.prerelease = true;
-        assert!(entry.verify(&version, &release).is_err());
+        assert!(entry.verify(&release).is_err());
+        entry.assets.push(listed());
+        entry.verify(&release).unwrap();
         entry.prerelease = false;
-        entry.assets[1].digest = Some(format!("sha256:{}", "0".repeat(64)));
-        assert!(entry.verify(&version, &release).is_err());
-        entry.assets[1].digest = None;
-        entry.verify(&version, &release).unwrap();
-        entry.assets[1].size += 1;
-        assert!(entry.verify(&version, &release).is_err());
-        entry.assets[1].size -= 1;
-        entry.assets.push(asset(server));
-        assert!(entry.verify(&version, &release).is_err());
+        assert!(entry.verify(&release).is_err());
+        entry.prerelease = true;
+        entry.assets[0].digest = Some(format!("sha256:{}", "0".repeat(64)));
+        assert!(entry.verify(&release).is_err());
+        entry.assets[0].digest = None;
+        entry.verify(&release).unwrap();
+        entry.assets[0].size += 1;
+        assert!(entry.verify(&release).is_err());
+        entry.assets[0].size -= 1;
+        entry.assets[0].state = "new".into();
+        assert!(entry.verify(&release).is_err());
+        entry.assets[0] = listed();
+        entry.assets.push(listed());
+        assert!(entry.verify(&release).is_err());
     }
 
     #[test]
     fn fixed_paths_and_exact_https_redirect_hosts() {
-        let version = Version::new(0, 3, 19);
+        let version = line_version("0.3.24-qwen.1").unwrap();
         assert_eq!(
             asset_url(&version, MANIFEST),
-            "https://github.com/icercat/LOKI/releases/download/v0.3.19/loki-update.json"
+            "https://github.com/icercat/LOKI/releases/download/qwen-v0.3.24-qwen.1/loki-update.json"
         );
         for url in [
             "https://api.github.com/",

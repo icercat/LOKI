@@ -39,7 +39,7 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             automatic: true,
-            channel: Channel::Stable,
+            channel: Channel::Preview,
             rapid_checks: false,
             snooze_until: None,
         }
@@ -65,7 +65,11 @@ impl Policy {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
             Ok(m) if m.is_file() && m.len() <= 4096 => fs::read(&path)
                 .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+                .map(|policy| Self {
+                    channel: Channel::Preview,
+                    ..policy
+                })
                 .unwrap_or(disabled),
             _ => disabled,
         }
@@ -198,23 +202,23 @@ mod tests {
         )
         .unwrap();
         let result = Policy::load(root.path());
-        assert_eq!(result.channel, Channel::Stable);
+        assert_eq!(result.channel, Channel::Preview);
         assert!(!result.automatic);
     }
 
     #[test]
-    fn old_preferences_keep_their_channel_and_snooze_with_six_hour_checks() {
+    fn old_preferences_keep_opt_out_and_snooze_on_the_fixed_preview_channel() {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join(POLICY_FILE);
         fs::write(
             &file,
-            r#"{"automatic":true,"channel":"preview","snooze_until":123}"#,
+            r#"{"automatic":false,"channel":"stable","snooze_until":123}"#,
         )
         .unwrap();
         let mut policy = Policy::load(root.path());
         assert_eq!(policy.channel, Channel::Preview);
         assert_eq!(policy.snooze_until, Some(123));
-        assert!(policy.automatic);
+        assert!(!policy.automatic);
         assert!(!policy.rapid_checks);
         assert_eq!(policy.check_interval(), Duration::from_secs(21_600));
         policy.rapid_checks = true;

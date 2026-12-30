@@ -24,7 +24,7 @@ pub(super) fn installed() -> bool {
         return false;
     }
     let Ok(key) = RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Loki")
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Loki Qwen")
     else {
         return false;
     };
@@ -35,13 +35,13 @@ pub(super) fn installed() -> bool {
     };
     if !folder.join("uninstall.exe").is_file()
         || value("Publisher") != "icercat"
-        || value("MainBinaryName") != "loki-desktop.exe"
+        || value("MainBinaryName") != "loki-qwen.exe"
         || value("DisplayVersion") != env!("CARGO_PKG_VERSION")
     {
         return false;
     }
     matches!((std::env::current_exe().and_then(fs::canonicalize),
-        folder.join("loki-desktop.exe").canonicalize()), (Ok(a), Ok(b)) if a == b)
+        folder.join("loki-qwen.exe").canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 // Tauri NSIS restores the target from the quoted UninstallString. Only update
@@ -99,13 +99,13 @@ pub(super) struct Installer {
     directory: TempDir,
 }
 
-const SETUP: &str = "Loki-update.exe";
+const SETUP: &str = "Loki-Qwen-update.exe";
 
 impl Installer {
     pub fn stage(release: &Release, bytes: Vec<u8>) -> Result<Self, String> {
         let problem = |e: std::io::Error| format!("無法準備安裝檔：{e}");
         let directory = tempfile::Builder::new()
-            .prefix("Loki-update-")
+            .prefix("Loki-Qwen-update-")
             .tempdir()
             .map_err(problem)?;
         // Keep the parent directory from being renamed or replaced during

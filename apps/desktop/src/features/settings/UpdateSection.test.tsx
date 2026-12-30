@@ -34,10 +34,10 @@ vi.mock("../../lib/platform", async original => ({
 }));
 
 const idle: Snapshot = {
-  current: "0.3.19", available: null, automatic: true, rapid_checks: false, channel: "stable", phase: "idle",
+  current: "0.3.24-qwen.1", available: null, automatic: true, rapid_checks: false, channel: "preview", phase: "idle",
   reason: null, last_checked: null, install_at: null, snooze_until: null, supported: true,
 };
-const ready: Snapshot = { ...idle, phase: "ready", available: "0.3.20" };
+const ready: Snapshot = { ...idle, phase: "ready", available: "0.3.24-qwen.2" };
 const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
 const listener = (event: string) => shell.listen.mock.calls.findLast(([name]) => name === event)![1];
 const changed = (payload: Snapshot) => act(() => { listener("update-changed")({ payload }); });
@@ -72,8 +72,8 @@ it.each(["embedded", "remote"] as const)("offers local updates without host priv
   });
   render(<Settings />);
   fireEvent.click(button("更新"));
-  await screen.findByText("目前版本 v0.3.19");
-  expect(screen.getByText(/這台電腦的 Loki 用戶端和內建主機/)).toBeTruthy();
+  await screen.findByText("目前版本 v0.3.24-qwen.1");
+  expect(screen.getByText(/這台電腦的 Loki Qwen 用戶端和內建主機/)).toBeTruthy();
   expect(!!screen.queryByText(/伺服器版本 v0.3.11（唯讀）/)).toBe(mode === "remote");
   act(() => useLoki.setState({ link: "offline" }));
   expect(screen.queryByText(/伺服器版本/)).toBeNull();
@@ -90,25 +90,22 @@ it.each([["Win32", false], ["MacIntel", true]] as const)("skips update IPC on %s
   expect(shell.listen).not.toHaveBeenCalled();
 });
 
-it("preserves the opt-out across channel changes and prepares a manual preview for idle installation", async () => {
-  const manual: Snapshot = { ...idle, automatic: false, channel: "preview" };
-  const found: Snapshot = { ...manual, phase: "available", available: "0.3.20-rc.1", last_checked: Date.now() };
-  shell.invoke.mockResolvedValueOnce(idle).mockResolvedValueOnce({ ...idle, automatic: false })
-    .mockResolvedValueOnce(manual).mockResolvedValueOnce({ ...manual, phase: "checking" })
+it("preserves the opt-out and prepares a manual Qwen preview for idle installation", async () => {
+  const manual: Snapshot = { ...idle, automatic: false };
+  const found: Snapshot = { ...manual, phase: "available", available: "0.3.24-qwen.2", last_checked: Date.now() };
+  shell.invoke.mockResolvedValueOnce(idle).mockResolvedValueOnce(manual).mockResolvedValueOnce({ ...manual, phase: "checking" })
     .mockResolvedValueOnce({ ...found, phase: "downloading" });
   render(<UpdateSection />);
   const toggle = await screen.findByRole("switch", { name: "自動更新" });
-  const channel = screen.getByRole<HTMLSelectElement>("combobox", { name: "更新頻道" });
+  expect(screen.queryByRole("combobox")).toBeNull();
   expect(toggle.getAttribute("aria-checked")).toBe("true");
-  expect(channel.value).toBe("stable");
+  expect(screen.getByText("Qwen 預覽版")).toBeTruthy();
   fireEvent.click(toggle);
   await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
-  fireEvent.change(channel, { target: { value: "preview" } });
-  await waitFor(() => expect(channel.value).toBe("preview"));
   await act(async () => { fireEvent.click(button("檢查更新")); });
   expect(screen.getByText("正在檢查更新…")).toBeTruthy();
   changed(found);
-  expect(screen.getByText("有可用的更新 v0.3.20-rc.1")).toBeTruthy();
+  expect(screen.getByText("有可用的更新 v0.3.24-qwen.2")).toBeTruthy();
   expect(screen.getByText(/上次檢查/)).toBeTruthy();
   await act(async () => { fireEvent.click(button("下載並在閒置時安裝")); });
   expect(screen.getByText(/正在下載更新/)).toBeTruthy();
@@ -117,7 +114,6 @@ it("preserves the opt-out across channel changes and prepares a manual preview f
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   expect(shell.invoke.mock.calls).toEqual([
     ["update_status"],
-    ["update_configure", { automatic: false, channel: "stable", rapidChecks: false }],
     ["update_configure", { automatic: false, channel: "preview", rapidChecks: false }],
     ["update_check"], ["update_prepare"],
   ]);
@@ -125,12 +121,11 @@ it("preserves the opt-out across channel changes and prepares a manual preview f
 
 const rapidName = "開發期間每 10 分鐘檢查";
 
-it("switches the local interval and preserves it across a channel change and automatic opt-out", async () => {
+it("switches the local interval and preserves it across automatic opt-out", async () => {
   const fast = { ...idle, rapid_checks: true };
-  const preview: Snapshot = { ...fast, channel: "preview" };
-  shell.invoke.mockResolvedValueOnce(idle).mockResolvedValueOnce(fast).mockResolvedValueOnce(preview)
-    .mockResolvedValueOnce({ ...preview, automatic: false }).mockResolvedValueOnce(preview)
-    .mockResolvedValueOnce({ ...preview, rapid_checks: false });
+  shell.invoke.mockResolvedValueOnce(idle).mockResolvedValueOnce(fast)
+    .mockResolvedValueOnce({ ...fast, automatic: false }).mockResolvedValueOnce(fast)
+    .mockResolvedValueOnce(idle);
   render(<UpdateSection />);
   const rapid = await screen.findByRole<HTMLButtonElement>("switch", { name: rapidName });
   const automatic = screen.getByRole("switch", { name: "自動更新" });
@@ -140,9 +135,6 @@ it("switches the local interval and preserves it across a channel change and aut
   expect(rapid.getAttribute("aria-checked")).toBe("true");
   expect(screen.getByText(/每 10 分鐘檢查一次/)).toBeTruthy();
   expect(screen.queryByText(/每 6 小時檢查一次/)).toBeNull();
-  await act(async () => {
-    fireEvent.change(screen.getByRole("combobox", { name: "更新頻道" }), { target: { value: "preview" } });
-  });
   await act(async () => { fireEvent.click(automatic); });
   expect(rapid.disabled).toBe(true);
   expect(rapid.getAttribute("aria-checked")).toBe("true");
@@ -154,7 +146,6 @@ it("switches the local interval and preserves it across a channel change and aut
   expect(screen.getByText(/每 6 小時檢查一次/)).toBeTruthy();
   expect(shell.invoke.mock.calls).toEqual([
     ["update_status"],
-    ["update_configure", { automatic: true, channel: "stable", rapidChecks: true }],
     ["update_configure", { automatic: true, channel: "preview", rapidChecks: true }],
     ["update_configure", { automatic: false, channel: "preview", rapidChecks: true }],
     ["update_configure", { automatic: true, channel: "preview", rapidChecks: true }],
@@ -195,17 +186,20 @@ it("keeps completion events that arrive before the initial checking and download
   expect(button("延後 1 小時").disabled).toBe(false);
 });
 
-it("never offers another series or a preview on stable", async () => {
+it("only offers Qwen previews in the 0.3 series on the preview channel", async () => {
   render(<UpdateSection />);
   await screen.findByRole("switch", { name: "自動更新" });
-  for (const channel of ["stable", "preview"] as const) {
-    changed({ ...idle, channel, phase: "available", available: "4.0.0" });
-    expect(screen.queryByText(/4\.0\.0/)).toBeNull();
+  for (const available of [
+    "4.0.0-qwen.1", "0.3.99", "0.3.99-beta.2", "0.3.99-qwen.01", "0.3.99-qwen.2+build",
+    "0.3.99-qwen.1.2", "v0.3.99-qwen.2", "0.3.99-qwen.x",
+  ]) {
+    changed({ ...idle, phase: "available", available });
+    expect(screen.getByText("這個頻道沒有可安裝的版本")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /下載/ })).toBeNull();
   }
-  changed({ ...idle, phase: "available", available: "0.3.20-beta.2" });
+  changed({ ...ready, phase: "available", channel: "stable" });
   expect(screen.queryByRole("button", { name: /下載/ })).toBeNull();
-  changed({ ...ready, phase: "available", channel: "preview" });
+  changed({ ...ready, phase: "available" });
   expect(button("下載並在閒置時安裝").disabled).toBe(false);
 });
 
@@ -213,7 +207,7 @@ it("explains portable installs and links to the official releases without offeri
   shell.invoke.mockResolvedValue({ ...idle, supported: false });
   render(<UpdateSection />);
   await screen.findByText(/免安裝版/);
-  expect(screen.getByRole("link").getAttribute("href")).toBe("https://github.com/icercat/LOKI/releases");
+  expect(screen.getByRole("link").getAttribute("href")).toBe("https://github.com/icercat/LOKI/releases?q=qwen-v");
   expect(screen.queryByRole("switch")).toBeNull();
   expect(screen.queryByRole("button")).toBeNull();
 });
@@ -402,7 +396,7 @@ describe("update activity in each webview", () => {
     expect(field.value).toBe("未儲存的測試文字");
     expect(JSON.stringify(shell.invoke.mock.calls)).not.toContain("未儲存的測試文字");
     await act(async () => { fireEvent.click(button("更新")); });
-    expect(screen.getByRole("combobox", { name: "更新頻道" })).toBeTruthy();
+    expect(screen.getByText("Qwen 預覽版")).toBeTruthy();
     expect(lastReport().busy).toBe(false);
     vi.advanceTimersByTime(15_000);
     expect(lastReport()).toEqual({ busy: false, interacted: false });

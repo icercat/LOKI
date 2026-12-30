@@ -22,7 +22,7 @@ export interface Snapshot {
   supported: boolean;
 }
 
-const RELEASES = "https://github.com/icercat/LOKI/releases";
+const RELEASES = "https://github.com/icercat/LOKI/releases?q=qwen-v";
 const version = (value: string) => value.startsWith("v") ? value : "v" + value;
 const failures = {
   update_status: "無法讀取更新狀態",
@@ -107,8 +107,7 @@ function useUpdateEvents() {
 
 function allowed({ available, channel }: Snapshot) {
   if (!available || available.length > 64) return false;
-  const match = /^v?0\.3\.(?:0|[1-9]\d*)(-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?$/.exec(available);
-  return !!match && (!match[1] || channel === "preview");
+  return channel === "preview" && /^0\.3\.(?:0|[1-9]\d*)-qwen\.(?:0|[1-9]\d*)$/.test(available);
 }
 
 function Postpone() {
@@ -138,10 +137,10 @@ function Seconds({ until }: { until: number }) {
 
 function RestartTime({ view }: { view: Snapshot }) {
   const { available, install_at } = view;
-  if (install_at === null) return <span role="status">倒數已暫停，Loki 會等到閒置時再更新。</span>;
+  if (install_at === null) return <span role="status">倒數已暫停，Loki Qwen 會等到閒置時再更新。</span>;
   return (
     <>
-      <span role="status">Loki 即將重新啟動並更新{available && allowed(view) ? "至 " + version(available) : ""}</span>
+      <span role="status">Loki Qwen 即將重新啟動並更新{available && allowed(view) ? "至 " + version(available) : ""}</span>
       {" · "}<Seconds key={install_at} until={install_at} />
     </>
   );
@@ -193,16 +192,16 @@ function status(view: Snapshot, pending: Command | null) {
     case "available": return target ? "有可用的更新" + target : "這個頻道沒有可安裝的版本";
     case "downloading": return "正在下載更新" + target + "…";
     case "ready": return "已下載" + target + "，等待閒置時安裝";
-    case "installing": return "正在安裝更新" + target + "，Loki 將重新啟動…";
+    case "installing": return "正在安裝更新" + target + "，Loki Qwen 將重新啟動…";
     case "failed": return "更新失敗";
   }
 }
 
 function UpdateControls({ view }: { view: Snapshot }) {
   const pending = useView(state => state.pending);
-  const { automatic, rapid_checks: rapidChecks, channel, phase, reason, last_checked, install_at, snooze_until } = view;
-  const configure = (change: Partial<Preferences>) =>
-    void run("update_configure", { automatic, channel, rapidChecks, ...change });
+  const { automatic, rapid_checks: rapidChecks, phase, reason, last_checked, install_at, snooze_until } = view;
+  const configure = (change: Partial<Omit<Preferences, "channel">>) =>
+    void run("update_configure", { automatic, rapidChecks, ...change, channel: "preview" });
   const interval = rapidChecks ? "10 分鐘" : "6 小時";
   // Changing preferences also cancels an in-flight automatic check or download.
   const locked = !!pending || phase === "installing";
@@ -222,15 +221,11 @@ function UpdateControls({ view }: { view: Snapshot }) {
           onToggle={() => configure({ rapidChecks: !rapidChecks })} />
         <div className="setting-row">
           <div>
-            <label className="setting-name" htmlFor="update-channel">更新頻道</label>
-            <p className="setting-note">只更新 0.3.x 系列。預覽頻道也會收到穩定版。</p>
+            <p className="setting-name">更新頻道</p>
+            <p className="setting-note">只接收 Loki Qwen 0.3.x 的預覽版。</p>
           </div>
           <div className="row-actions">
-            <select className="input" id="update-channel" value={channel} disabled={locked}
-              onChange={event => configure({ channel: event.target.value === "preview" ? "preview" : "stable" })}>
-              <option value="stable">穩定版（預設）</option>
-              <option value="preview">預覽版與穩定版</option>
-            </select>
+            <span className="setting-name">Qwen 預覽版</span>
           </div>
         </div>
       </div>
@@ -256,7 +251,7 @@ function UpdateControls({ view }: { view: Snapshot }) {
         </div>
       </div>
       <p className="setting-note">
-        電腦閒置 5 分鐘、Loki 完成工作且 OBS 已關閉後，會先倒數 60 秒，再安裝更新並重新啟動 Loki。倒數時可延後 1 小時。
+        電腦閒置 5 分鐘、Loki Qwen 完成工作且 OBS 已關閉後，會先倒數 60 秒，再安裝更新並重新啟動 Loki Qwen。倒數時可延後 1 小時。
       </p>
     </>
   );
@@ -271,7 +266,7 @@ export function UpdateSection() {
   return (
     <section className="settings-section" aria-labelledby="update-heading">
       <h3 className="settings-heading" id="update-heading">更新 · 這台電腦</h3>
-      <p className="setting-note">只更新這台電腦的 Loki 用戶端和內建主機。遠端伺服器需另行更新。</p>
+      <p className="setting-note">只更新這台電腦的 Loki Qwen 用戶端和內建主機。遠端伺服器需另行更新。</p>
       <div className="settings-headline">
         <div>
           {snapshot && <p className="setting-name">目前版本 {version(snapshot.current)}</p>}
@@ -282,7 +277,7 @@ export function UpdateSection() {
       {!snapshot && !error && <p role="status">正在讀取更新狀態…</p>}
       {snapshot && (snapshot.supported ? <UpdateControls view={snapshot} /> : (
         <p className="setting-note" role="status">
-          目前的安裝方式不支援應用程式內更新。免安裝版請從 GitHub 官方發布頁下載 0.3.x 的 Windows 安裝檔。
+          目前的安裝方式不支援應用程式內更新。免安裝版請從 GitHub 官方發布頁下載 Loki Qwen 0.3.x 預覽版的 Windows 安裝檔。
           {snapshot.reason}
         </p>
       ))}

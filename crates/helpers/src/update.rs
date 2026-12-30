@@ -19,15 +19,9 @@ const MAX_PACKAGE: u64 = 256 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Channel {
-    #[default]
     Stable,
+    #[default]
     Preview,
-}
-
-impl Channel {
-    fn accepts(self, channel: Self) -> bool {
-        self == Self::Preview || channel == Self::Stable
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -35,15 +29,6 @@ impl Channel {
 pub enum Package {
     Desktop,
     Server,
-}
-
-impl Package {
-    fn filename(self, version: &str) -> String {
-        match self {
-            Self::Desktop => format!("Loki_{version}_x64-setup.exe"),
-            Self::Server => format!("Loki-Server_{version}_x64.zip"),
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -55,12 +40,11 @@ pub struct Release {
     pub sha256: String,
     // 公開欄位可由呼叫端修改，下載及驗證時須比對原始簽章涵蓋的內容。
     signed: Manifest,
-    package: Package,
 }
 
 impl Release {
     fn ensure_unchanged(&self) -> Result<(), String> {
-        let asset = self.signed.asset(self.package)?;
+        let asset = &self.signed.desktop;
         if self.version != self.signed.version
             || self.channel != self.signed.channel
             || self.name != asset.name
@@ -89,25 +73,6 @@ struct Manifest {
     channel: Channel,
     version: String,
     desktop: Asset,
-    // Schema 1 included a separate server ZIP. Schema 2 is desktop only.
-    server: Option<Asset>,
-}
-
-impl Manifest {
-    fn asset(&self, package: Package) -> Result<&Asset, String> {
-        match package {
-            Package::Desktop => Ok(&self.desktop),
-            Package::Server => self
-                .server
-                .as_ref()
-                .ok_or_else(|| "此版本僅提供桌面版".into()),
-        }
-    }
-
-    fn assets(&self) -> impl Iterator<Item = (Package, &Asset)> {
-        std::iter::once((Package::Desktop, &self.desktop))
-            .chain(self.server.iter().map(|asset| (Package::Server, asset)))
-    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -125,10 +90,13 @@ fn line_version(value: &str) -> Result<Version, String> {
         && version.major == 0
         && version.minor == 3
         && version.build.is_empty()
+        && let Some(number) = version.pre.as_str().strip_prefix("qwen.")
+        && !number.is_empty()
+        && number.bytes().all(|b| b.is_ascii_digit())
     {
         return Ok(version);
     }
-    Err("只支援 0.3.x 系列的更新".into())
+    Err("只支援 0.3.x-qwen.N 預覽版更新".into())
 }
 
 /// 驗證指定版本的簽章及套件資訊。允許用目前版本核對剛封裝的檔案。
@@ -179,31 +147,27 @@ fn verify_with_key(
         .map_err(|_| "更新清單簽章驗證失敗")?;
 
     let signed: Manifest = serde_json::from_slice(&payload).map_err(|_| "更新清單內容格式錯誤")?;
-    if !matches!((signed.schema, &signed.server), (1, Some(_)) | (2, None))
+    if signed.schema != 2
         || signed.project != PROJECT
         || signed.line != "0.3"
         || signed.version != expected_version
     {
         return Err("更新清單的格式版本、專案或版本不符".into());
     }
-    if !channel.accepts(signed.channel)
-        || (signed.channel == Channel::Stable && !version.pre.is_empty())
-    {
+    if channel != Channel::Preview || signed.channel != channel || package != Package::Desktop {
         return Err("更新清單的發行通道不符".into());
     }
-    for (kind, asset) in signed.assets() {
-        if asset.name != kind.filename(expected_version)
-            || !(1..=MAX_PACKAGE).contains(&asset.size)
-            || asset.sha256.len() != 64
-            || !asset
-                .sha256
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        {
-            return Err("更新清單的檔名、大小或 SHA-256 格式錯誤".into());
-        }
+    let asset = &signed.desktop;
+    if asset.name != format!("Loki-Qwen_{expected_version}_x64-setup.exe")
+        || !(1..=MAX_PACKAGE).contains(&asset.size)
+        || asset.sha256.len() != 64
+        || !asset
+            .sha256
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err("更新清單的檔名、大小或 SHA-256 格式錯誤".into());
     }
-    let asset = signed.asset(package)?;
     Ok(Release {
         version: signed.version.clone(),
         channel: signed.channel,
@@ -211,7 +175,6 @@ fn verify_with_key(
         size: asset.size,
         sha256: asset.sha256.clone(),
         signed,
-        package,
     })
 }
 
