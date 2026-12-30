@@ -1,6 +1,7 @@
 //! Runs turns. One conversation handles one turn at a time, in order; the
 //! database is the queue, so queued turns are never held only in memory.
 
+mod omni;
 mod permit;
 mod record;
 mod run;
@@ -92,6 +93,10 @@ pub enum EngineError {
     Store(#[from] StoreError),
     #[error("the message is empty")]
     EmptyMessage,
+    #[error("請先啟動並選用本機 Qwen2.5-Omni-3B 服務。")]
+    OmniUnavailable,
+    #[error("Omni 正在處理其他訊息，請稍後再試。")]
+    OmniBusy,
     #[error("主機正在關閉，請稍後再試。")]
     Stopping,
 }
@@ -134,6 +139,7 @@ struct Active {
     /// A retired worker could not establish that its queue was empty.
     unchecked_queues: HashSet<String>,
     running: HashMap<String, Running>,
+    omni: omni::OmniTurns,
     trusted: Trusted,
     /// What a turn found out, for the next one of its conversation to go on with.
     handed_over: HashMap<String, (String, Work)>,
@@ -156,6 +162,7 @@ impl Default for Active {
             working: HashSet::new(),
             unchecked_queues: HashSet::new(),
             running: HashMap::new(),
+            omni: omni::OmniTurns::default(),
             trusted: Trusted::default(),
             handed_over: HashMap::new(),
             at_host: HashSet::new(),
@@ -206,6 +213,7 @@ struct Shared {
     extra_tools: RwLock<Vec<Arc<dyn Tool>>>,
     events: broadcast::Sender<Event>,
     active: Mutex<Active>,
+    omni_generation: tokio::sync::Semaphore,
     /// Set once the model has refused tools, until the host restarts.
     model_refuses_tools: AtomicBool,
     stop: CancellationToken,
@@ -232,6 +240,7 @@ impl Engine {
                 extra_tools: RwLock::default(),
                 events,
                 active: Mutex::default(),
+                omni_generation: tokio::sync::Semaphore::new(1),
                 model_refuses_tools: AtomicBool::new(false),
                 stop,
             }),
@@ -339,9 +348,12 @@ impl Engine {
             active.trusted.end(id);
             active.handed_over.remove(id);
             active.wake_up();
+            // Serialize deletion with acceptance and claim. A failed deletion
+            // must not turn queued Omni requests into ordinary text turns.
+            self.shared.parts.store.delete_conversation(id).await?;
+            active.omni.delete_conversation(id);
+            active.unchecked_queues.remove(id);
         }
-        self.shared.parts.store.delete_conversation(id).await?;
-        self.active().await.unchecked_queues.remove(id);
         if let Some(memories) = self.memories() {
             memories.conversation_deleted(id).await;
         }
@@ -422,6 +434,7 @@ impl Engine {
         let mut active = self.active().await;
         if let Some(running) = active.running.get(turn_id) {
             running.cancel.cancel();
+            active.omni.discard(turn_id);
             return Ok(());
         }
         active.at_host.remove(turn_id);
@@ -445,6 +458,7 @@ impl Engine {
                 .store
                 .finish_turn(turn_id, &outcome, step)
                 .await?;
+            active.omni.discard(turn_id);
             self.emit_step(&turn, step);
             self.emit(Event::TurnStatus(turn));
         }
@@ -481,6 +495,7 @@ impl Engine {
         {
             let mut active = self.active().await;
             active.stopping = true;
+            active.omni = omni::OmniTurns::default();
             for running in active.running.values() {
                 running.cancel.cancel();
             }
@@ -510,6 +525,7 @@ impl Engine {
             }
             let mut active = self.active().await;
             active.running.remove(&turn.id);
+            active.omni.discard(&turn.id);
             active.at_host.remove(&turn.id);
             active.stirred = Instant::now();
         }

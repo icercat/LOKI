@@ -462,10 +462,25 @@ impl Engine {
         .await?;
         self.advance(turn, TurnStatus::CallingModel).await?;
 
+        let omni = self.active().await.omni.take_input(&turn.id);
+        let direct = omni.is_some();
+        let _generation = if direct {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Ok(Ending::Cancelled(Stage::Model).into()),
+                permit = self.shared.omni_generation.acquire() => Some(permit.expect("engine semaphore stays open")),
+            }
+        } else {
+            None
+        };
+        let open = match omni {
+            Some(input) => parts.model.stream_omni(request, &turn.id, input),
+            None => parts.model.stream_chat(request),
+        };
         let mut stream = tokio::select! {
             biased;
             () = cancel.cancelled() => return Ok(Ending::Cancelled(Stage::Model).into()),
-            opened = parts.model.stream_chat(request) => match opened {
+            opened = open => match opened {
                 Ok(stream) => stream,
                 Err(error) => return Ok(Ending::model_failed(error, Stage::Model).into()),
             },
@@ -518,7 +533,8 @@ impl Engine {
                 }
                 ModelEvent::ReasoningDelta(text) => progress.reasoning.push_str(&text),
                 ModelEvent::ToolCall(call) => calls.push(call),
-                ModelEvent::Original(message) => original = Some(message),
+                ModelEvent::Original(message) if !direct => original = Some(message),
+                ModelEvent::Original(_) => {}
                 ModelEvent::Completed { finish, usage } => {
                     progress.add_usage(usage);
                     if may_call && !calls.is_empty() {
@@ -611,7 +627,9 @@ impl Engine {
             .await?;
         self.emit_step(&turn, step);
         if turn.status == TurnStatus::Completed {
-            let handed_over = &mut self.active().await.handed_over;
+            let mut active = self.active().await;
+            active.omni.completed(&turn);
+            let handed_over = &mut active.handed_over;
             if handed_over
                 .get(&turn.conversation_id)
                 .is_some_and(|(turn_id, _)| *turn_id == turn.id)

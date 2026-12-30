@@ -6,7 +6,8 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use loki_core::slots::{
     FinishReason, ModelDescriptor, ModelError, ModelEvent, ModelHealth, ModelMessage,
-    ModelProvider, ModelRequest, ModelStream, TimeoutPhase, ToolCall, ToolSpec, WireRequest,
+    ModelProvider, ModelRequest, ModelStream, OmniInput, TimeoutPhase, ToolCall, ToolSpec,
+    WireRequest,
 };
 use loki_protocol::Usage;
 use reqwest::{Client, ClientBuilder, RequestBuilder, Response, StatusCode, header::RETRY_AFTER};
@@ -14,6 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::events::{Dialect, Out, decode};
+use crate::omni;
 
 pub(crate) const HEALTH_TIMEOUT: Duration = Duration::from_secs(4);
 
@@ -398,6 +400,51 @@ impl ModelProvider for OpenAiCompatible {
         }
     }
 
+    fn supports_omni(&self) -> bool {
+        self.config.base_url == omni::BASE_URL && self.config.model == omni::MODEL
+    }
+
+    async fn stream_omni(
+        &self,
+        request: ModelRequest,
+        turn_id: &str,
+        input: OmniInput,
+    ) -> Result<ModelStream, ModelError> {
+        if !self.supports_omni() {
+            return Err(ModelError::Unreachable {
+                detail: "Omni 僅能使用本機 Qwen2.5-Omni-3B 服務。".into(),
+            });
+        }
+        // Keep the private extension out of wire_request(), retries and messages.
+        let mut body = self.body(&request);
+        attach_omni(&mut body, turn_id, input);
+        let client = omni::client(Duration::from_secs(self.config.connect_timeout_seconds))
+            .map_err(|error| sending_failed(&error))?;
+        let post = client
+            .post(format!("{}/chat/completions", omni::BASE_URL))
+            .json(&body);
+        drop(body);
+        let first_token = Duration::from_secs(self.config.first_token_timeout_seconds.max(180));
+        let response = send(post, first_token).await?;
+        // Validation failures may quote the entire private request. Never
+        // read an HTTP error body or pass along diagnostics from the SSE feed.
+        if !response.status().is_success() {
+            return Err(ModelError::Rejected {
+                status: response.status().as_u16(),
+                body: "本機 Omni 無法處理這筆訊息。".into(),
+            });
+        }
+        let idle = Duration::from_secs(self.config.idle_timeout_seconds);
+        Ok(decode(
+            response.bytes_stream(),
+            Chunks::default(),
+            first_token,
+            idle,
+        )
+        .map(|event| event.map_err(redact_omni_error))
+        .boxed())
+    }
+
     async fn stream_chat(&self, request: ModelRequest) -> Result<ModelStream, ModelError> {
         let wire = self.wire_request(&request);
         let retry = self.no_thinking_retry(&wire);
@@ -477,12 +524,7 @@ impl OpenAiCompatible {
         let first_token = Duration::from_secs(self.config.first_token_timeout_seconds);
         let sends_tools = body.get("tools").is_some();
         let request = authorized(self.client.post(endpoint), self.api_key.as_deref()).json(&body);
-        let response = tokio::time::timeout(first_token, request.send())
-            .await
-            .map_err(|_| ModelError::TimedOut {
-                phase: TimeoutPhase::FirstToken,
-            })?
-            .map_err(|error| sending_failed(&error))?;
+        let response = send(request, first_token).await?;
         let response = checked(response).await.map_err(|error| {
             if sends_tools && refuses_tools(&error) {
                 ModelError::ToolsUnsupported
@@ -498,6 +540,35 @@ impl OpenAiCompatible {
             idle,
         )
         .boxed())
+    }
+}
+
+async fn send(request: RequestBuilder, first_token: Duration) -> Result<Response, ModelError> {
+    tokio::time::timeout(first_token, request.send())
+        .await
+        .map_err(|_| ModelError::TimedOut {
+            phase: TimeoutPhase::FirstToken,
+        })?
+        .map_err(|error| sending_failed(&error))
+}
+
+fn attach_omni(body: &mut Value, turn_id: &str, input: OmniInput) {
+    let mut private = json!({"turn_id": turn_id, "speak": input.speak});
+    if let Some(audio) = input.audio {
+        private["audio"] = Value::String(audio);
+    }
+    if let Some(image) = input.image {
+        private["image"] = Value::String(image);
+    }
+    body["omni"] = private;
+}
+
+fn redact_omni_error(error: ModelError) -> ModelError {
+    match error {
+        ModelError::TimedOut { .. } => error,
+        _ => ModelError::Interrupted {
+            detail: "本機 Omni 回覆中斷或格式錯誤。".into(),
+        },
     }
 }
 
@@ -623,5 +694,60 @@ impl Chunks {
             // A few servers send the object itself.
             Some(whole) => call.arguments = whole.to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod omni_tests {
+    use super::*;
+    use loki_core::slots::Role;
+
+    fn service(url: &str, model: &str) -> OpenAiCompatible {
+        let config = serde_json::from_value(json!({"base_url": url, "model": model})).unwrap();
+        OpenAiCompatible::new(config, None).unwrap()
+    }
+
+    #[test]
+    fn only_exact_local_pair_can_receive_media() {
+        assert!(service(omni::BASE_URL, omni::MODEL).supports_omni());
+        for url in [
+            "http://localhost:18094/v1",
+            "http://127.0.0.1:18094/v1/",
+            "http://127.0.0.1:18093/v1",
+            "https://example.org/v1",
+        ] {
+            assert!(!service(url, omni::MODEL).supports_omni());
+        }
+        assert!(!service(omni::BASE_URL, "other-model").supports_omni());
+    }
+
+    #[test]
+    fn private_fields_are_separate_from_messages_and_diagnostics() {
+        let provider = service(omni::BASE_URL, omni::MODEL);
+        let mut user = ModelMessage::new(Role::User, "🎙️ 語音訊息");
+        user.original = Some(json!({"audio": "private-input"}));
+        let request = ModelRequest {
+            messages: vec![user],
+            tools: vec![],
+        };
+        let trace = provider.wire_request(&request);
+        let mut body = provider.body(&request);
+        let input = OmniInput {
+            audio: Some("private-input".into()),
+            image: None,
+            speak: true,
+        };
+        attach_omni(&mut body, "t", input);
+        assert_eq!(
+            body["omni"],
+            json!({"turn_id":"t","audio":"private-input","speak":true})
+        );
+        assert_eq!(body["messages"], trace.body["messages"]);
+        assert!(trace.body.get("omni").is_none());
+        assert!(!trace.body.to_string().contains("private-input"));
+        let error = redact_omni_error(ModelError::Interrupted {
+            detail: "private-input".into(),
+        });
+        assert!(!error.to_string().contains("private-input"));
     }
 }

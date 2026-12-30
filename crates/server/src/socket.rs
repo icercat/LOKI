@@ -14,13 +14,14 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures::{StreamExt, stream::FuturesUnordered};
 use loki_core::{
     DreamError, EngineError, Event, Origin, Reply, StoreError,
-    slots::{ModelError, Recording},
+    slots::{ModelError, OmniInput, Recording},
     store::NewTurn,
 };
 use loki_protocol::{
     ClientEnvelope, ClientMessage, HostStatus, ModelState, PROTOCOL_VERSION, ServerEnvelope,
     ServerMessage, Vram,
 };
+use loki_providers::omni;
 use tokio::{
     sync::{Semaphore, broadcast::error::RecvError, mpsc},
     time::{Instant, interval, timeout},
@@ -35,9 +36,12 @@ use crate::{
 /// Room for a minute of talking, 16 kHz with 16 bits, or a part of a file, in
 /// Base64.
 const MAX_MESSAGE_BYTES: usize = 3 * 1024 * 1024;
+// A full minute of PCM and a 2 MiB image can share one authenticated turn.
+const MAX_OMNI_MESSAGE_BYTES: usize = 6 * 1024 * 1024;
+const MAX_OMNI_ID_BYTES: usize = 256;
 const MAX_SPEECH_CHARS: usize = 600;
 // Leave room for Base64 and the envelope.
-const MAX_SPEECH_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SPEECH_BYTES: usize = omni::MAX_AUDIO_BYTES;
 const SPEECH_TIMEOUT: Duration = Duration::from_secs(65);
 const MAX_NAME_CHARS: usize = 40;
 /// Parts of files that one connection may have in memory at the same time.
@@ -96,7 +100,7 @@ pub(crate) async fn upgrade(
         }
     }
     upgrade
-        .max_message_size(MAX_MESSAGE_BYTES)
+        .max_message_size(MAX_OMNI_MESSAGE_BYTES)
         .on_upgrade(move |socket| async move {
             let mut connection = Connection { socket, state };
             // Closing is the normal way for a connection to end.
@@ -157,7 +161,7 @@ impl Connection {
             return Err(self.refuse("busy", "too many new connections").await);
         };
         let first = match timeout(HELLO_TIMEOUT, self.socket.recv()).await {
-            Ok(Some(Ok(Message::Text(text)))) => text,
+            Ok(Some(Ok(Message::Text(text)))) if text.len() <= MAX_MESSAGE_BYTES => text,
             _ => return Err(self.refuse("hello_expected", "send hello first").await),
         };
         let Ok(envelope) = serde_json::from_str::<ClientEnvelope>(&first) else {
@@ -220,6 +224,7 @@ impl Connection {
         let mut translating_id = None;
         let mut speeches = FuturesUnordered::new();
         let mut speaking_id = None;
+        let mut omni_speeches = FuturesUnordered::new();
         let parts = Arc::new(Semaphore::new(MAX_PARTS));
         let stopping = self.state.stopping.clone();
         let mut check = interval(CHECK_EVERY);
@@ -246,6 +251,12 @@ impl Connection {
                                 continue;
                             };
                             let id = envelope.request_id;
+                            if text.len() > MAX_MESSAGE_BYTES
+                                && !matches!(envelope.message, ClientMessage::OmniStart { .. })
+                            {
+                                self.send(id, error("bad_message", "message too large")).await?;
+                                continue;
+                            }
                             // Account for work before it can be queued, including
                             // requests that will outlive this connection.
                             let busy = match self.state.admit(passive(&envelope.message)) {
@@ -270,6 +281,20 @@ impl Connection {
                                         Err(_) => error("translation_failed", "Japanese narration unavailable"),
                                     };
                                     (answer, busy)
+                                });
+                                continue;
+                            }
+                            if matches!(
+                                envelope.message,
+                                ClientMessage::OmniAudio { .. } | ClientMessage::OmniJapanese { .. }
+                            ) {
+                                if !omni_speeches.is_empty() {
+                                    self.send(id, error("busy", "Omni 正在處理上一段語音。")).await?;
+                                    continue;
+                                }
+                                let state = Arc::clone(&self.state);
+                                omni_speeches.push(async move {
+                                    (id, omni_speech(&state, peer, envelope.message).await, busy)
                                 });
                                 continue;
                             }
@@ -362,6 +387,9 @@ impl Connection {
                 Some((answer, _busy)) = speeches.next(), if !speeches.is_empty() => {
                     self.send(speaking_id.take(), answer).await?;
                 }
+                Some((id, answer, _busy)) = omni_speeches.next(), if !omni_speeches.is_empty() => {
+                    self.send(id, answer).await?;
+                }
                 event = events.recv() => match event {
                     Ok(event) => {
                         if let Some(message) = relayed(event, opened.as_deref(), on_stage.is_some()) {
@@ -414,6 +442,8 @@ pub(crate) fn error(code: &str, message: &str) -> ServerMessage {
 pub(crate) fn describe(problem: &EngineError) -> ServerMessage {
     let code = match problem {
         EngineError::EmptyMessage => "empty_message",
+        EngineError::OmniUnavailable => "omni_unavailable",
+        EngineError::OmniBusy => "busy",
         EngineError::Stopping => "busy",
         EngineError::Store(StoreError::NotFound) => "not_found",
         EngineError::Store(StoreError::NotRetryable) => "not_retryable",
@@ -548,7 +578,9 @@ async fn handle(
     let engine = &state.engine;
     if matches!(
         message,
-        ClientMessage::TurnStart { .. } | ClientMessage::TurnRetry { .. }
+        ClientMessage::TurnStart { .. }
+            | ClientMessage::OmniStart { .. }
+            | ClientMessage::TurnRetry { .. }
     ) {
         state.refresh_prompt();
     }
@@ -644,6 +676,40 @@ async fn handle(
                 )
                 .await?,
         },
+        ClientMessage::OmniStart {
+            turn_id,
+            conversation_id,
+            text,
+            audio,
+            image,
+            speak,
+        } => {
+            if !valid_omni_id(&turn_id)
+                || !valid_omni_id(&conversation_id)
+                || text.len() > MAX_MESSAGE_BYTES
+            {
+                return Ok(error("bad_message", "Omni 訊息或識別碼格式錯誤。"));
+            }
+            let input = OmniInput {
+                audio,
+                image,
+                speak,
+            };
+            if let Err(message) = omni::validate(&input) {
+                return Ok(error("bad_message", message));
+            }
+            let new = NewTurn {
+                turn_id: &turn_id,
+                conversation_id: &conversation_id,
+                text: text.trim(),
+                device: &peer.name,
+            };
+            ServerMessage::TurnStatus {
+                turn: engine
+                    .start_omni_turn(&new, peer.device_id.as_deref(), input)
+                    .await?,
+            }
+        }
         ClientMessage::TurnCancel { turn_id } => {
             engine.cancel_turn(&turn_id).await?;
             ServerMessage::Ok
@@ -751,6 +817,8 @@ async fn handle(
         ClientMessage::ActivityWatch { .. } | ClientMessage::ScreenOffer => ServerMessage::Ok,
         // Answered separately because it waits for the model service.
         ClientMessage::StatusGet
+        | ClientMessage::OmniAudio { .. }
+        | ClientMessage::OmniJapanese { .. }
         | ClientMessage::SpeechGet { .. }
         | ClientMessage::SpeechTranslate { .. }
         | ClientMessage::PictureGet { .. }
@@ -779,6 +847,50 @@ async fn handle(
             ServerMessage::Ok
         }
     })
+}
+
+fn valid_omni_id(id: &str) -> bool {
+    !id.trim().is_empty() && id.len() <= MAX_OMNI_ID_BYTES && !id.chars().any(char::is_control)
+}
+
+async fn omni_speech(state: &HostState, peer: &Peer, message: ClientMessage) -> ServerMessage {
+    let Ok(_permit) = state.speaking.try_acquire() else {
+        return error("busy", "主機正在處理其他語音。");
+    };
+    let device = peer.device_id.as_deref();
+    let result = match &message {
+        ClientMessage::OmniAudio { turn_id } => {
+            if !valid_omni_id(turn_id) || !state.engine.can_play_omni(turn_id, device).await {
+                return error("forbidden", "只能取得這台裝置已完成的 Omni 回覆語音。");
+            }
+            omni::audio(turn_id).await
+        }
+        ClientMessage::OmniJapanese { text } => {
+            if text.trim().is_empty() || text.chars().count() > MAX_SPEECH_CHARS {
+                return error("bad_message", "expected a short sentence");
+            }
+            omni::japanese(text.trim()).await
+        }
+        _ => return error("bad_message", "expected an Omni speech request"),
+    };
+    match result {
+        Ok(bytes) => {
+            if let ClientMessage::OmniAudio { turn_id } = &message
+                && !state.engine.can_play_omni(turn_id, device).await
+            {
+                return error("forbidden", "這筆回覆已無法取得。");
+            }
+            ServerMessage::Speech {
+                audio: STANDARD.encode(bytes),
+                media_type: "audio/wav".into(),
+            }
+        }
+        Err(omni::AudioError::Expired) => error("omni_audio_missing", "回覆語音已過期或不存在。"),
+        Err(omni::AudioError::Invalid) => {
+            error("speech_failed", "主機回傳的 WAV 格式錯誤或超過 2 MiB。")
+        }
+        Err(omni::AudioError::Unavailable) => error("speech_failed", "本機語音服務無法使用。"),
+    }
 }
 
 async fn speech(state: &HostState, text: &str) -> ServerMessage {
@@ -859,6 +971,26 @@ async fn status(state: &HostState) -> ServerMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authenticated_omni_envelope_has_room_for_both_media() {
+        let message = ClientMessage::OmniStart {
+            turn_id: "t".into(),
+            conversation_id: "c".into(),
+            text: "🎙️ 語音訊息".into(),
+            audio: Some(STANDARD.encode(vec![0; 44 + 60 * 16_000 * 2])),
+            image: Some(STANDARD.encode(vec![0; 2 * 1024 * 1024])),
+            speak: true,
+        };
+        assert!(!passive(&message));
+        let envelope = ClientEnvelope {
+            v: PROTOCOL_VERSION,
+            request_id: Some("r".into()),
+            message,
+        };
+        let len = serde_json::to_vec(&envelope).unwrap().len();
+        assert!(len > MAX_MESSAGE_BYTES && len <= MAX_OMNI_MESSAGE_BYTES);
+    }
 
     #[test]
     fn subscriptions_and_polls_do_not_count_as_user_requests() {

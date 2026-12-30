@@ -11,6 +11,7 @@ mod exam;
 mod hearing;
 pub mod mcp;
 pub use capabilities::capabilities;
+pub mod omni;
 mod onlook;
 mod openai;
 mod pictures;

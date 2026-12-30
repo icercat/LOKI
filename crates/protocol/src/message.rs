@@ -145,6 +145,23 @@ pub enum ClientMessage {
     DeviceRevoke { id: String },
     #[serde(rename = "speech.translate")]
     SpeechTranslate { text: String },
+    #[serde(rename = "omni.start")]
+    OmniStart {
+        turn_id: String,
+        conversation_id: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        audio: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        image: Option<String>,
+        speak: bool,
+    },
+    #[serde(rename = "omni.audio")]
+    OmniAudio { turn_id: String },
+    #[serde(rename = "omni.japanese")]
+    OmniJapanese { text: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -302,6 +319,19 @@ mod tests {
                 text: "hi".into()
             }
         );
+    }
+
+    #[test]
+    fn omni_messages_round_trip_without_inventing_media() {
+        for json in [
+            r#"{"type":"omni.start","data":{"turn_id":"t","conversation_id":"c","text":"🎙️ 語音訊息","audio":"YQ==","speak":true}}"#,
+            r#"{"type":"omni.start","data":{"turn_id":"t","conversation_id":"c","text":"hi","image":"Yg==","speak":false}}"#,
+            r#"{"type":"omni.audio","data":{"turn_id":"t"}}"#,
+            r#"{"type":"omni.japanese","data":{"text":"こんにちは"}}"#,
+        ] {
+            let message: ClientMessage = serde_json::from_str(json).unwrap();
+            assert_eq!(serde_json::to_string(&message).unwrap(), json);
+        }
     }
 
     #[test]

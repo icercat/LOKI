@@ -11,18 +11,42 @@ use thiserror::Error;
 
 pub type ModelStream = BoxStream<'static, Result<ModelEvent, ModelError>>;
 
+/// Private input to a single accepted turn. Never part of ModelRequest,
+/// conversation history, tool handover, or the diagnostic wire request.
+pub struct OmniInput {
+    pub audio: Option<String>,
+    pub image: Option<String>,
+    pub speak: bool,
+}
+
 #[async_trait]
 pub trait ModelProvider: Send + Sync {
     fn descriptor(&self) -> ModelDescriptor;
 
     async fn health(&self) -> Result<ModelHealth, ModelError>;
 
-    /// The exact request `stream_chat` will send, without credentials.
+    /// The request without credentials or private Omni input.
     /// Core records it before calling, so failed calls are visible too.
     fn wire_request(&self, request: &ModelRequest) -> WireRequest;
 
     /// Dropping the stream cancels the upstream request.
     async fn stream_chat(&self, request: ModelRequest) -> Result<ModelStream, ModelError>;
+
+    fn supports_omni(&self) -> bool {
+        false
+    }
+
+    /// Only a provider with a pinned local destination may opt in.
+    async fn stream_omni(
+        &self,
+        _request: ModelRequest,
+        _turn_id: &str,
+        _input: OmniInput,
+    ) -> Result<ModelStream, ModelError> {
+        Err(ModelError::Unreachable {
+            detail: "目前的模型不支援本機 Omni 輸入。".into(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
