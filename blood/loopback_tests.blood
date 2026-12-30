@@ -217,3 +217,35 @@ test "concurrent subscribers see committed data and an unauthenticated socket do
         assert http.ClientStubCtrl.requests().is_empty()
     }
 }
+
+test "sharing binds exact local literal IPv4 only and excludes Tailscale service addresses" {
+    for address in ["127.0.0.1", "10.12.1.2", "172.16.0.7", "172.31.255.4", "192.168.8.1",
+        "100.64.0.1", "100.127.255.254", "100.101.102.104"] {
+        let assert .Some(ip) = bind_ip(address)
+        assert ip.text() == address
+    }
+    for address in ["", "localhost", "0.0.0.0", "127.0.0.2", "169.254.1.2", "::1", "::", "::ffff:127.0.0.1",
+        "10.0.0.1:5000", " 10.1.1.1", "10.0.1.002", "10.0.0.256", "172.15.0.1", "172.32.0.1",
+        "192.169.1.2", "203.0.113.1", "255.255.255.255", "100.63.255.254", "100.128.0.1",
+        "100.100.0.1", "100.100.100.100", "100.115.92.4", "100.115.93.4", "100.101.102.103"] {
+        assert bind_ip(address).is_none()
+    }
+}
+
+test "empty host bootstrap never authenticates a websocket and stdio ownership survives peer exchange" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Random.Fixed,
+        http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let assert .Some(host) = loki.engine.Host.open("")
+        assert !host.registered()
+        let peer = loki.engine.Peer.new()
+        let hello = r#"{"v":1,"type":"hello","data":{"token":"","device_name":"test"}}"#
+        assert host.owner_exchange(hello).contains("\"owner\":true")
+        assert host.exchange(mut peer, hello).contains("unauthorized")
+        assert host.exchange(mut peer, r#"{"v":1,"type":"hello","data":{"token":"bootstrap","device_name":"test"}}"#).contains("unauthorized")
+        assert !host.authenticated(peer)
+        assert host.owner_exchange(r#"{"v":1,"type":"conversation.create"}"#).contains("conversation.changed")
+        let messages = host.take_events()
+        assert messages.len() == 1 && !host.deliver(peer, messages[0])
+        assert host.owner_exchange(r#"{"v":1,"type":"device.list"}"#).contains("device.list")
+    }
+}

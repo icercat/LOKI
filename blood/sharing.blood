@@ -1,0 +1,110 @@
+namespace loki.loopback
+
+// Match the IPv4 destinations accepted by loki.link. A literal is required:
+// no resolver, wildcard, interface discovery or fallback to a second address.
+priv fn bind_ip(address: str) -> Option<std.sys.Ipv4Addr> {
+    if address.len() > 15 { return .None }
+    let ip = std.sys.Ipv4Addr.parse(address) ?? return .None
+    if ip.text() != address { return .None }
+    let b = ip.octets()
+    if ip == std.sys.Ipv4Addr.LOCALHOST || b[0] == 10 ||
+        (b[0] == 172 && b[1] >= 16 && b[1] <= 31) || (b[0] == 192 && b[1] == 168) {
+        return .Some(ip)
+    }
+    if b[0] != 100 || b[1] < 64 || b[1] > 127 ||
+        (b[1] == 100 && (b[2] == 0 || b[2] == 100)) ||
+        (b[1] == 115 && (b[2] == 92 || b[2] == 93)) ||
+        (b[1] == 101 && b[2] == 102 && b[3] == 103) { return .None }
+    .Some(ip)
+}
+
+priv const OWNER_WAKE: u64 = 0x7fff_ffff_ffff_fffe
+
+// The reader owns no host, client, file state or socket. Close the sender
+// before waking on EOF so a coalesced notification cannot strand the poller.
+pub fn read_owner(move sink: std.sync.Sink<str>, move wake: std.sys.Waker) -> bool needs { std.sys.Stdio } {
+    defer {
+        std.sync.Sink.release(move sink)
+        wake.wake()
+        std.sys.Waker.release(move wake)
+    }
+    let reader = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: MESSAGE_LIMIT })
+    loop {
+        let next: Option<Option<str>> = try reader.next_line()
+        let .Some(line) = next else { return false }
+        let .Some(request) = line else { return true }
+        if sink.send(move request).is_err() { return false }
+        wake.wake()
+    }
+}
+
+priv fn owner_loop(mut host: loki.engine.Host, listener: std.os.Fd, mut poll: std.sys.Poller,
+    input: std.sync.Channel<str>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs,
+        std.sys.Random, std.sys.Stdio, http.Client } fails { std.sys.IoError } {
+    let wires = Vec.new_linear<Wire>()
+    defer {
+        for wire in move wires {
+            host.disconnected(wire.session.peer)
+            close_wire(move wire, mut poll)
+        }
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        // At most one owner request per ready batch. After processing a
+        // line, poll with zero timeout to drain coalesced wakes fairly.
+        let immediate = false
+        match input.try_recv() {
+            .Ok(line) => {
+                host.measure_for(line)
+                let reply = host.owner_exchange(line)
+                broadcast(mut host, mut wires, std.sys.Clock.now())
+                std.sys.Stdio.write_out("$reply\n")?
+                immediate = true
+            }
+            .Err(.Empty) => ()
+            .Err(.Closed) => return
+        }
+        step(listener, mut poll, mut wires, mut events, mut host, immediate)?
+    }
+}
+
+/// One foreground process and one host. The caller holds the profile's
+/// session lock. Only stdio has the local owner path. Socket peers are
+/// always Peer.new() and Host.open("") disables the bootstrap credential.
+pub fn shared(address: str, port: u16, reader_entry: (move (std.sync.Sink<str>, std.sys.Waker)) -> bool) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process,
+        std.sys.Stdio, std.sys.Random, std.sys.Threads, http.Client } {
+    let .Some(ip) = bind_ip(address) else { return 2 }
+    if port < 1024 { return 2 }
+    let .Some(host) = loki.engine.Host.open("") else { return 1 }
+    if !host.registered() {
+        std.sys.Stdio.eprintln("請先在主機配對至少一台裝置，再啟用分享。")
+        return 2
+    }
+    host.load_games()
+    let poll = std.sys.Poll.open() ?? return 1
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    let listener = listen(port, mut poll, ip) ?? return 1
+    defer std.sys.Net.close_quiet(move listener)
+    let wake = poll.waker(std.sys.Token { raw: OWNER_WAKE }) ?? return 1
+    let input = std.sync.Channel.new<str>(4)
+    defer std.sync.Channel.release(move input)
+    let worker = std.sys.Thread.spawn((input.sink(), move wake), reader_entry)
+    let reader = match move worker {
+        .Ok(t) => move t
+        .Err(e) => {
+            let (sink, signal) = move e.arg
+            std.sync.Sink.release(move sink)
+            std.sys.Waker.release(move signal)
+            return 1
+        }
+    }
+    let finished = (try owner_loop(mut host, listener, mut poll, input)).is_ok()
+    input.close()
+    // A failed poll or stdout pipe cannot cancel a blocking Windows read.
+    // On normal EOF the sender is already released and joining is safe.
+    if !finished && !reader.is_finished() { std.sys.Process.exit(1) }
+    let clean = std.sys.Thread.join(move reader)
+    if finished && clean { 0 } else { 1 }
+}

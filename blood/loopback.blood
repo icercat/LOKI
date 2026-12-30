@@ -271,10 +271,16 @@ priv fn exchange(mut host: loki.engine.Host, mut wires: Vec<Wire>, sender: u64, 
         host.measure_for(request)
     }
     let reply = host.exchange(mut wires[sender].session.peer, request)
-    let events = host.take_events()
     let now = std.sys.Clock.now()
     wires[sender].session.read_by = http.read_deadline(now, IDLE_MS)
     wires[sender].session.text(reply, now)
+    broadcast(mut host, mut wires, now)
+}
+
+// The stdio owner and WebSocket peers share the same transaction outbox.
+// Only the direct caller receives a response. Events follow peer subscriptions.
+priv fn broadcast(mut host: loki.engine.Host, mut wires: Vec<Wire>, now: u64) {
+    let events = host.take_events()
     for wire in mut wires {
         if wire.session.phase is .Head || wire.session.phase is .Dead { continue }
         if host.revoked(wire.session.peer) {
@@ -339,11 +345,11 @@ priv fn prepare(mut poll: std.sys.Poller, mut wires: Vec<Wire>, mut host: loki.e
 }
 
 priv fn step(listener: std.os.Fd, mut poll: std.sys.Poller, mut wires: Vec<Wire>,
-    mut events: Vec<std.sys.PollEvent>, mut host: loki.engine.Host)
+    mut events: Vec<std.sys.PollEvent>, mut host: loki.engine.Host, immediate: bool = false)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, http.Client }
     fails { std.sys.IoError } {
     let timeout = prepare(mut poll, mut wires, mut host)
-    let _ = http.poll.wait_once(mut poll, mut events, timeout)?
+    let _ = http.poll.wait_once(mut poll, mut events, if immediate { .Some(0) } else { timeout })?
     for i in 0..wires.len_linear() {
         if wires[i].advance(events, std.sys.Clock.now()) is .Some(request) {
             exchange(mut host, mut wires, i, request)
@@ -359,9 +365,9 @@ priv fn step(listener: std.os.Fd, mut poll: std.sys.Poller, mut wires: Vec<Wire>
     }
 }
 
-priv fn listen(port: u16, mut poll: std.sys.Poller) -> std.os.Fd
+priv fn listen(port: u16, mut poll: std.sys.Poller, ip: std.sys.Ipv4Addr = std.sys.Ipv4Addr.LOCALHOST) -> std.os.Fd
     needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
-    let listener = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port },
+    let listener = std.sys.Net.listen(.V4 { ip, port },
         std.sys.ListenOptions { backlog: 32 })?
     errdefer std.sys.Net.close_quiet(move listener)
     std.sys.Net.set_nonblocking(listener, true)?
@@ -369,16 +375,21 @@ priv fn listen(port: u16, mut poll: std.sys.Poller) -> std.os.Fd
     move listener
 }
 
-/// Opt-in IPv4 loopback only. One shared Host, independent authenticated
-/// sessions, 5 s for headers or pending writes, 60 s per message, 1 MiB max.
-pub fn serve(port: u16, token: str)
+/// Existing loopback launchers keep their local bootstrap. A private
+/// interface always requires registered device authentication.
+pub fn serve(port: u16, token: str, address: str = "127.0.0.1")
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, http.Client }
     fails { std.sys.IoError } {
-    let .Some(host) = loki.engine.Host.open(token) else { fail std.sys.io(.Invalid, "loopback") }
+    let .Some(ip) = bind_ip(address) else { fail std.sys.io(.Invalid, "bind address") }
+    let local = ip == std.sys.Ipv4Addr.LOCALHOST
+    if port < 1024 || (local && token.trim().is_empty()) { fail std.sys.io(.Invalid, "loopback") }
+    let bootstrap = if local { token.clone() } else { "" }
+    let .Some(host) = loki.engine.Host.open(bootstrap) else { fail std.sys.io(.Invalid, "loopback") }
+    if !local && !host.registered() { fail std.sys.io(.Invalid, "no registered devices") }
     host.load_games()
     let poll = std.sys.Poll.open()?
     defer { std.sys.Poll.close(mut poll) ?? () }
-    let listener = listen(port, mut poll)?
+    let listener = listen(port, mut poll, ip)?
     defer std.sys.Net.close_quiet(move listener)
     let wires = Vec.new_linear<Wire>()
     defer { for wire in move wires { close_wire(move wire, mut poll) } }

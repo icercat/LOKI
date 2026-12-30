@@ -31,9 +31,18 @@ priv fn session(mut child: std.sys.PipeChild, input: std.sync.Channel<str>, outp
     true
 }
 
-priv fn embedded(input: std.sync.Channel<str>, output: std.sync.Sink<str>) -> bool needs { std.sys.Process } {
+pub struct Options {
+    pub url: str = ""
+    pub token: str = ""
+    pub address: str = ""
+    pub port: u64 = 0
+}
+
+priv fn embedded(options: Options, input: std.sync.Channel<str>, output: std.sync.Sink<str>) -> bool needs { std.sys.Process } {
     let exe = std.sys.Process.self_path() ?? return false
-    let cmd = std.sys.Command { args: ["--stdio"], ..std.sys.command(exe) }
+    let args: Vec<str> = if options.address.is_empty() { ["--stdio"] }
+        else { ["--stdio-shared", options.address.clone(), "${options.port}"] }
+    let cmd = std.sys.Command { args: move args, ..std.sys.command(exe) }
     let child = std.sys.spawn_stdin(cmd) ?? return false
     if !session(mut child, input, output) {
         std.sys.PipeChild.abort(move child)
@@ -46,14 +55,14 @@ priv fn embedded(input: std.sync.Channel<str>, output: std.sync.Sink<str>) -> bo
     exit is .Code { code: 0 }
 }
 
-pub fn transport(move args: (std.sync.Channel<str>, std.sync.Sink<str>, str, str)) -> bool
+pub fn transport(move args: (std.sync.Channel<str>, std.sync.Sink<str>, Options)) -> bool
     needs { std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
-    let (input, output, url, token) = move args
+    let (input, output, options) = move args
     defer std.sync.Channel.release(move input)
     defer std.sync.Sink.release(move output)
     defer output.close()
-    if url.is_empty() { embedded(input, output) }
-    else { loki.link.desktop(url, token, input, output) }
+    if options.url.is_empty() { embedded(options, input, output) }
+    else { loki.link.desktop(options.url, options.token, input, output) }
 }
 
 priv fn draw(c: loki.client.Client, mut view: ui.View<loki.view.Msg>) {
@@ -109,7 +118,7 @@ priv fn quick_step(mut popup: Quick, mut c: loki.client.Client, dirty: bool) -> 
     popup.window.poll_inputs_with(0, mut into, mut popup.scene, mut c, ui.OutlineText {}, draw, dispatch)
 }
 
-pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sink<str>, str, str)) -> bool) -> u8
+pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sink<str>, Options)) -> bool) -> u8
     needs { ui.WindowHost, std.sys.Threads, std.sys.Clock, std.sys.Env, lokiaudio.Device, std.sys.Process,
         std.sys.Fs, std.sys.Random, lokitray.Device, lokiicon.Device, lokicapture.Device, lokilogin.Device, lokiwake.Input } {
     let audio = loki.winaudio.Audio.new()
@@ -127,16 +136,23 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
     defer dispose(mut runtime)
     let popups: Vec<Quick> = []
     let client = loki.client.Client.new(!url.is_empty(), std.sys.Clock.wall().ns.to_u64())
+    let target = Options { url: move url, token: move token }
+    if mode == "--share" {
+        if client.remote { return 2 }
+        target.address = std.sys.Env.arg(1) ?? return 2
+        target.port = std.num.parse_u64(std.sys.Env.arg(2) ?? "25684") ?? return 2
+        if target.address.is_empty() || target.port < 1024 || target.port > 65535 { return 2 }
+    }
     let input = std.sync.Channel.new<str>(16)
     let send = input.sink()
     defer std.sync.Sink.release(move send)
     let inbox = std.sync.Channel.new<str>(256)
     defer std.sync.Channel.release(move inbox)
-    let spawned = std.sys.Thread.spawn((move input, inbox.sink(), move url, move token), worker_entry)
+    let spawned = std.sys.Thread.spawn((move input, inbox.sink(), move target), worker_entry)
     let worker = match move spawned {
         .Ok(t) => move t
         .Err(e) => {
-            let (rx, tx, _, _) = move e.arg
+            let (rx, tx, _) = move e.arg
             std.sync.Channel.release(move rx)
             std.sync.Sink.release(move tx)
             return 3
@@ -148,11 +164,11 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
     let local_inbox = std.sync.Channel.new<str>(8)
     defer std.sync.Channel.release(move local_inbox)
     let local_worker: Option<std.sys.Thread<bool>> = if client.remote {
-        let result = std.sys.Thread.spawn((move local_rx, local_inbox.sink(), "", ""), worker_entry)
+        let result = std.sys.Thread.spawn((move local_rx, local_inbox.sink(), Options {}), worker_entry)
         match move result {
             .Ok(t) => .Some(move t)
             .Err(e) => {
-                let (rx, tx, _, _) = move e.arg
+                let (rx, tx, _) = move e.arg
                 std.sync.Channel.release(move rx)
                 std.sync.Sink.release(move tx)
                 .None
