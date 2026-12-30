@@ -58,6 +58,7 @@ try {
     $vars['CARGO_BUILD_JOBS'] = '10'
     $vars['CARGO_PROFILE_DEV_DEBUG'] = '0'
     $vars['CARGO_INCREMENTAL'] = '0'
+    $vars['VSCMD_SKIP_SENDTELEMETRY'] = '1'
     $vars['LOKI_COMPAT_HOST'] = $HostExe
     $vars['LOKI_COMPAT_LINK'] = $LinkExe
     $cargo = [Diagnostics.Process]::Start($start)
@@ -68,8 +69,21 @@ try {
         $cargo.Dispose()
     }
 } finally {
-    $dir = Get-Item -LiteralPath $scratch
-    if ($dir.Parent.FullName -eq $root -and $dir.Name -match '^run-[0-9a-f]{32}$' -and !$dir.LinkType) {
-        Remove-Item -LiteralPath $dir.FullName -Recurse -Force
+    # A build tool can briefly keep a file open or finish its own cleanup
+    # after cargo exits. Revalidate our disposable directory on every retry.
+    for ($attempt = 0; $attempt -lt 6; $attempt++) {
+        if (!(Test-Path -LiteralPath $scratch)) { break }
+        $dir = Get-Item -LiteralPath $scratch -Force
+        if (!$dir.PSIsContainer -or $dir.Parent.FullName -ne $root -or $dir.Name -notmatch '^run-[0-9a-f]{32}$' -or
+            ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $dir.FullName -ne [IO.Path]::GetFullPath($scratch)) {
+            throw 'Unexpected compatibility scratch path.'
+        }
+        try {
+            Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction Stop
+            break
+        } catch [System.IO.IOException] {
+            if ($attempt -eq 5) { throw }
+            Start-Sleep -Milliseconds (150 * ($attempt + 1))
+        }
     }
 }
