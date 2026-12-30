@@ -32,7 +32,10 @@
   "bundle": {
     "active": true,
     "targets": ["app", "dmg", "nsis"],
-    "resources": ["AUDIO-NOTICES.txt"],
+    "resources": {
+      "AUDIO-NOTICES.txt": "AUDIO-NOTICES.txt",
+      "../../../tools/qwen-audio/": "QwenHost/"
+    },
     "category": "Productivity",
     "copyright": "© 2026 Suko Kuo",
     "macOS": { "entitlements": "entitlements.plist" },

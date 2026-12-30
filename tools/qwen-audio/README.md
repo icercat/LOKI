@@ -2,7 +2,20 @@
 
 只在執行 LOKI 桌面版內建 Server 的 Windows 主機安裝。遊戲或 OBS 電腦照常連到 LOKI，語音請求由主機送到固定的 `127.0.0.1:18093`。不要開放防火牆、轉發連接埠或設反向代理。本機 API 無密碼，同一台主機的其他程式也能呼叫，只適合可信任的電腦。
 
-## 一次性安裝
+## 安裝版快速設定
+
+在主機裝好 Ollama 和 Python 3.11 x64（含 Windows Python Launcher）後開啟 PowerShell，進入安裝目錄下的 `QwenHost`。以下以預設位置為例。只有 `Install` 會下載模型和相依套件，請預留足夠磁碟空間。已經有執行中的 Ollama 時可沿用。
+
+```powershell
+Set-Location -LiteralPath "$env:LOCALAPPDATA\Loki Qwen\QwenHost"
+.\QwenHost.ps1 Check
+.\QwenHost.ps1 Install
+.\QwenHost.ps1 Start
+```
+
+要讓語音使用 CPU，請在 Install 和 Start 後都加 `-Cpu`。設定完成後只須執行 Start。啟動後請保留該視窗。這份腳本不會改變系統啟動項目、Windows 防火牆或穩定版模型設定。
+
+## 原始碼手動安裝
 
 準備 Windows x64、Python 3.11 x64 和足夠的磁碟空間。從專案根目錄開啟 PowerShell。下列命令只將套件和模型放在目前帳號的專用目錄，首次安裝需要網路。[Qwen TTS 0.1.1](https://github.com/QwenLM/Qwen3-TTS/blob/main/pyproject.toml) 需要 Transformers 4.57.3，[Qwen ASR 0.0.6](https://github.com/QwenLM/Qwen3-ASR/blob/main/pyproject.toml) 需要 4.57.6，所以各用一個虛擬環境。
 
@@ -53,7 +66,7 @@ py -3.11 -I -B .\tools\qwen-audio\adapter.py
 Invoke-RestMethod -Uri 'http://127.0.0.1:18093/health'
 ```
 
-`status=ok` 表示轉接器已啟動。首次請求前 `loaded` 為空，這項檢查不驗證權重或 GPU。在主機的 LOKI 設定中以以下內容取代對應區段。Client 的聽寫要選主機辨識。雙機朗讀需要支援將朗讀請求送交主機的預覽版。若 Client 仍只執行本機朗讀，請先在主機驗證，勿將 Client 的語音網址改指向主機的區網 IP。
+`status=ok` 表示轉接器已啟動。首次請求前 `loaded` 為空，這項檢查不驗證權重或 GPU。Qwen 預覽版已預設下列服務，Client 的朗讀及聽寫透過已配對的主機處理。
 
 ```toml
 [voice]
