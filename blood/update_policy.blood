@@ -9,7 +9,7 @@ priv const INITIAL_MS: u64 = 30000
 priv const SNOOZE_MS: u64 = 3600000
 priv const NORMAL_MS: u64 = 21600000
 priv const RAPID_MS: u64 = 600000
-priv const HELP: str = "update status | check | diagnostics | recovery | automatic on|off | rapid on|off | postpone | resume | channel blood"
+priv const HELP: str = "update status | check | prepare | diagnostics | recovery | automatic on|off | rapid on|off | postpone | resume | channel blood"
 priv const INVALID_CHANNEL: str = "Loki Blood 僅接受獨立的 blood 通道，不能切換到正式版或預覽版。"
 priv const MISSING: str = "尚未提供獨立簽署的 Blood 更新清單，無法確認是否有新版。"
 priv const MANUAL: str = "可繼續使用目前版本。請向發行者索取專用的 loki-blood-update.json 與相符的 Windows x64 套件，完成簽章與檔案驗證前請勿安裝。"
@@ -148,8 +148,9 @@ pub fn Session.snapshot(s: Session, wall_ms: u64) -> Snapshot {
     let (phase, diagnostic, reason) = describe(issue)
     let action = match issue {
         .Missing => MANUAL
+        .Signed => "執行 update prepare 驗證同一資料夾內的安裝檔。"
         .Checking => "請等待本機檢查完成。"
-        .Unverified => "請等待支援 Blood 專用公鑰驗證的版本。現有檔案不能作為安裝依據。"
+        .Unverified => "請重新取得有發行簽章的 Blood 清單。"
         _ => "保留目前版本，請執行 update diagnostics 檢視原因。"
     }
     Snapshot {

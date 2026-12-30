@@ -43,13 +43,23 @@ priv fn edit(root: str, mut policy: Policy, args: Vec<str>, wall: u64) -> Result
 pub fn command(root: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let policy = read_policy(root)
     let now = loki.engine.clock_ms()
+    if args.len() == 2 && args[1] == "prepare" {
+        match prepare(root) {
+            .Ok(info) => { std.sys.Stdio.write_out("$info\n") ?? return 1 }
+            .Err(why) => {
+                std.sys.Stdio.eprintln(why)
+                return 1
+            }
+        }
+        return 0
+    }
     if args.len() == 2 && (args[1] == "check" || args[1] == "diagnostics") {
         let s = Session.new(loki.engine.VERSION, policy, 0)
         let .Some(id) = s.begin(0, true) else { return 1 }
         let _ = s.finish(id, 0, observe(root))
         let detail = s.snapshot(now)
         std.sys.Stdio.write_out("${std.json.encode(detail)}\n") ?? return 1
-        return if args[1] == "check" { 1 } else { 0 }
+        return if args[1] == "check" && detail.diagnostic != "signature_verified" { 1 } else { 0 }
     }
     match edit(root, mut policy, args, now) {
         .Ok(reply) => {
@@ -78,6 +88,12 @@ pub fn Runtime.new(root: str, live: bool, mono: u64) -> Runtime needs { std.sys.
 
 pub fn Runtime.control(mut r: Runtime, root: str, command: str, wall: u64, mono: u64) -> str needs { std.sys.Fs } {
     if !r.live { return "" }
+    if command == "prepare" {
+        return match prepare(root) {
+            .Ok(info) => move info
+            .Err(why) => move why
+        }
+    }
     if command == "info" || command == "check" {
         if command == "check" && r.session.begin(mono, true) is .Some(id) {
             let _ = r.session.finish(id, mono, observe(root))

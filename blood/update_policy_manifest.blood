@@ -1,7 +1,6 @@
 namespace loki.update_policy
 
-// Structural diagnostics only. Blood has no pinned release key or verified
-// feed. No method turns an envelope, a flag or a JSON field into trust.
+// Structural checks are followed by verification with the pinned project key.
 pub enum Observation {
     Missing
     Unreadable
@@ -19,6 +18,7 @@ priv enum Issue {
     Signature
     WrongPackage
     Unverified
+    Signed
 }
 
 priv fn describe(issue: Issue) -> (str, str, str) {
@@ -31,7 +31,8 @@ priv fn describe(issue: Issue) -> (str, str, str) {
         .Invalid => ("failed", "invalid_manifest", "更新清單的大小、格式或編碼不符。")
         .Signature => ("failed", "signature_missing_or_invalid", "缺少有效格式的獨立清單簽章。")
         .WrongPackage => ("failed", "artifact_mismatch", "Blood 桌面安裝檔的名稱、大小或 SHA-256 格式不符。")
-        .Unverified => ("failed", "verifier_unavailable", "尚無 Blood 專用簽章驗證器，無法確認更新清單的真實性。")
+        .Unverified => ("failed", "signature_invalid", "更新清單的發行簽章不符。")
+        .Signed => ("checked", "signature_verified", "已驗證本機 Blood 清單簽章，請再驗證安裝檔。")
     }
 }
 
@@ -122,6 +123,11 @@ priv fn inspect(current: str, observation: Observation) -> Issue {
     match observation {
         .Missing => .Missing
         .Unreadable => .Unreadable
-        .Envelope { name, body } => envelope_issue(name, body)
+        .Envelope { name, body } => {
+            let issue = envelope_issue(name, body)
+            if issue != .Unverified { return issue }
+            let key = std.enc.base64_decode_vec_with(RELEASE_PUBLIC, .Standard, .Strict) ?? return .Signature
+            if verified(body, key).is_ok() { .Signed } else { .Unverified }
+        }
     }
 }

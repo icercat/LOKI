@@ -1,0 +1,74 @@
+namespace loki.update_policy
+
+// Same release authority as crates/helpers/src/update-key.pub, but a disjoint
+// project, artifact name, channel and version line. Payloads never supply keys.
+priv const RELEASE_PUBLIC: str = "zkoLGdT9LaV0doeHsPBQBu912lznsrRrUfMoXWkqidQ="
+
+priv fn verified(body: str, public_key: [u8]) -> Result<Metadata, str> {
+    if public_key.len != 32 { return .Err("發行公鑰無效") }
+    let issue = envelope_issue(MANIFEST, body)
+    if issue != .Unverified {
+        let (_, _, reason) = describe(issue)
+        return .Err(move reason)
+    }
+    let error = "更新清單簽章無效"
+    let env = std.json.decode<Envelope>(body) ?? return .Err(error)
+    let bytes = std.enc.base64_decode_vec_with(env.payload, .Standard, .Strict) ?? return .Err(error)
+    let signature = std.enc.base64_decode_vec_with(env.signature, .Standard, .Strict) ?? return .Err(error)
+    let key: [u8; 32] = [0; 32]
+    for i in 0..32 { key[i] = public_key[i] }
+    if signature.len() != 64 || !(std.crypto.ed25519_verify_bytes(key, bytes, signature) is std.crypto.SignatureCheck.Valid) {
+        return .Err(error)
+    }
+    let candidate = std.json.decode_bytes<Metadata>(bytes) ?? return .Err(error)
+    .Ok(move candidate)
+}
+
+// Verify the exact local package in a single bounded read. Nothing is
+// executed. A future installer must revalidate its own opened file at apply.
+priv fn package_ready(root: str, body: str, key: [u8]) -> Result<str, str> needs { std.sys.Fs } {
+    let entry = verified(body, key)?
+    if !older(loki.engine.VERSION, entry.version) { return .Err("此版本沒有比目前的 Blood 新") }
+    let package = entry.desktop
+    let path = std.path.join(root, package.name)
+    let file = std.sys.Fs.read_regular_bounded_nofollow(path, package.size) ?? return .Err("缺少指定的 Blood 桌面安裝檔，或尺寸不符")
+    if file.len() != package.size || std.enc.hex_32(std.crypto.sha256(file.view_of())) != package.sha256 {
+        return .Err("安裝檔大小或 SHA-256 不符")
+    }
+    .Ok("已驗證 Blood ${entry.version} 的簽章、檔名、大小與 SHA-256。未執行安裝。")
+}
+
+priv fn prepare(root: str) -> Result<str, str> needs { std.sys.Fs } {
+    let key = std.enc.base64_decode_vec_with(RELEASE_PUBLIC, .Standard, .Strict) ?? return .Err("發行公鑰無效")
+    match observe(root) {
+        .Missing => .Err(MISSING)
+        .Unreadable => .Err("更新清單無法讀取")
+        .Envelope { body, .. } => package_ready(root, body, key)
+    }
+}
+
+test "offline package preparation verifies a fixture key, exact package and forward version, never a production signature" {
+    provide { std.sys.MemFs } {
+        // Public, deterministic unit-test material, never accepted by prepare().
+        let seed: [u8; 32] = [17; 32]
+        let pk = std.crypto.ed25519_public_slice(seed)
+        let data = "inert"
+        let file = "Loki-Blood-0.3.99-blood.1-windows-x64-setup.exe"
+        let meta = Metadata {
+            schema: 1, project: "loki-blood", line: "0.3", channel: "blood", version: "0.3.99-blood.1"
+            desktop: Desktop { name: file.clone(), size: data.len(), sha256: std.enc.hex_32(std.crypto.sha256(data)) }
+        }
+        let msg = std.json.encode(meta)
+        let signature = std.crypto.ed25519_sign_slice(seed, msg)
+        let body = std.json.encode(Envelope { payload: std.enc.base64_str(msg, .Standard),
+            signature: std.enc.base64_str(signature, .Standard) })
+        std.sys.Fs.make_dir_all("test")?
+        std.sys.Fs.write_atomic("test/$MANIFEST", body)?
+        assert package_ready("test", body, pk).is_err()
+        std.sys.Fs.write_atomic("test/$file", data)?
+        assert package_ready("test", body, pk).is_ok()
+        assert prepare("test").is_err()
+        std.sys.Fs.write_atomic("test/$file", "other")?
+        assert package_ready("test", body, pk).is_err()
+    }
+}

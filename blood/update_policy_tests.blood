@@ -102,7 +102,7 @@ test "foreign manifests and unsigned data never confer availability, trust or in
     let assert .Some(ticket) = session.begin(1, true)
     assert session.finish(ticket, 2, .Envelope { name: MANIFEST, body: fake })
     let view = session.snapshot(3)
-    assert view.diagnostic == "verifier_unavailable" && view.phase == "failed"
+    assert view.diagnostic == "signature_invalid" && view.phase == "failed"
     assert !view.can_install && view.last_checked.is_none() && view.available.is_none()
 }
 

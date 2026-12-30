@@ -151,7 +151,7 @@ priv fn operation(mut r: Runtime, mut c: loki.client.Client, item: loki.machine.
             c.outbox.push(loki.engine.envelope(.Some("memory-file"), "settings.form", command))
             c.view.panel.files_message = "等待主機確認…"
         }
-        "update-check" | "update-rapid" | "update-automatic" | "update-postpone" => {
+        "update-check" | "update-prepare" | "update-rapid" | "update-automatic" | "update-postpone" => {
             if c.view.machine_open { c.view.panel.update = r.updates.control(r.dir, name[7..], now, mono) }
         }
         "privacy" => c.voice_event("privacy")
