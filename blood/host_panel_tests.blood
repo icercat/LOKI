@@ -1,0 +1,231 @@
+namespace loki.host_panel
+
+priv const MODEL: str = r#"{"kind":"openai_compatible","base_url":"http://127.0.0.1:11434/v1","model":"fox:7b","key_url":null,"limits":{"context_tokens":32768,"max_output_tokens":2048},"token_defaults":{"openai_compatible":{"context_tokens":8192,"max_output_tokens":1024}}}"#
+priv const MEMORY: str = r#"{"kind":"lexical","base_url":"","model":"","has_key":false}"#
+priv const DREAM: str = r#"{"idle_minutes":30,"enabled":false}"#
+priv const REMARKS: str = r#"{"enabled":false,"available":true}"#
+
+priv fn example() -> str {
+    "{\"model\":$MODEL,\"memory\":$MEMORY,\"dream\":$DREAM,\"helpers\":{\"memory\":true},\"files\":{\"folders\":[\"ignored\"]}}"
+}
+
+priv fn request(mut p: Panel, action: Action) -> loki.controls.Command {
+    let assert .Some(c) = p.event(.Request { action })
+    assert !c.local && p.busy()
+    move c
+}
+
+priv fn change(mut p: Panel, key: str, text: str) {
+    assert p.event(.Edit { key: key.clone(), text: text.clone() }).is_none()
+}
+
+priv fn loaded() -> Panel {
+    let p = Panel { session: 29 }
+    let read = request(mut p, .Read)
+    assert read.name == "read" && read.value == "null"
+    p.receive(read.tag, example())
+    assert p.loaded && !p.error && !p.busy()
+    move p
+}
+
+test "host model uses a loopback port, exact previous section and no credential fields in change" {
+    let p = loaded()
+    assert p.event(.Request { action: .SaveModel }).is_none()
+    change(mut p, "memory", "built_in")
+    change(mut p, "provider", "anthropic_compatible")
+    change(mut p, "port", "8001")
+    change(mut p, "model", "local/model-tw")
+    change(mut p, "context_tokens", "16384")
+    change(mut p, "max_output_tokens", "4096")
+    let cmd = request(mut p, .SaveModel)
+    assert cmd.name == "save" && !cmd.value.contains("api_key") && !cmd.value.contains("ignored")
+    let body = std.json.Cursor.new(cmd.value)
+    assert body.field("section")?.as_str()? == "model"
+    assert body.field("previous")?.decode<std.json.Value>()? == std.json.Value.parse(MODEL)?
+    let next = body.field("change")?
+    assert next.field("base_url")?.as_str()? == "http://127.0.0.1:8001/v1"
+    assert next.field("kind")?.as_str()? == "anthropic_compatible"
+    assert next.field("limits")?.field("max_output_tokens")?.as_u64()? == 4096
+    assert next.field("limits")?.field("context_tokens")?.as_u64()? == 16384
+    assert p.event(.Request { action: .Read }).is_none()
+    change(mut p, "port", "1234")
+    p.receive("different", "{}")
+    assert p.busy() && p.model.port == "8001"
+    let encoded = next.decode<std.json.Value>()?.encode()
+    p.receive(cmd.tag, "{\"model\":$encoded,\"memory\":{\"kind\":\"off\"}}")
+    assert !p.busy() && !p.error && p.model == p.saved.model
+    assert p.memory.kind == "built_in" && p.saved.memory_json == MEMORY
+    p.failed(cmd.tag, "late")
+    assert !p.error && p.event(.Request { action: .SaveModel }).is_none()
+}
+
+test "host memory modes, explicit disabling, availability and vector endpoint" {
+    let p = loaded()
+    change(mut p, "memory", "openai_compatible")
+    change(mut p, "memory_model", "embedding")
+    change(mut p, "memory_port", "8900")
+    let cmd = request(mut p, .SaveMemory)
+    let body = std.json.Cursor.new(cmd.value)
+    assert body.field("section")?.as_str()? == "memory"
+    assert body.field("previous")?.decode<std.json.Value>()? == std.json.Value.parse(MEMORY)?
+    let next = body.field("change")?.decode<std.json.Value>()?.encode()
+    assert next == r#"{"kind":"openai_compatible","base_url":"http://127.0.0.1:8900/v1","model":"embedding"}"#
+    p.receive(cmd.tag, "{\"memory\":$next}")
+    assert !p.error && !dirty_memory(p)
+    change(mut p, "memory", "off")
+    assert p.event(.Request { action: .SaveMemory }).is_none()
+    assert p.confirmation.is_some() && !p.busy()
+    assert p.event(.Request { action: .Read }).is_none()
+    let assert .Some(disable) = p.event(.Confirm)
+    assert !disable.local && disable.value.contains(r#""change":{"kind":"off","base_url":"","model":""}"#)
+    p.receive(disable.tag, r#"{"memory":{"kind":"off","model":"","base_url":"","has_key":false}}"#)
+    assert !p.error && !memory_on(p)
+    assert p.event(.Request { action: .SetDream { enabled: true } }).is_none()
+}
+
+test "dream saves a boolean and the exact original idle setting; remark memory has its own compare and confirm" {
+    let p = loaded()
+    let dream = request(mut p, .SetDream { enabled: true })
+    assert dream.value == "{\"section\":\"dream\",\"previous\":$DREAM,\"change\":true}"
+    p.receive(dream.tag, r#"{"dream":{"enabled":true,"idle_minutes":30}}"#)
+    assert !p.error && !p.busy()
+    assert p.event(.Request { action: .SetRemarks { enabled: true } }).is_none()
+    let off = request(mut p, .ReadRemarks)
+    assert off.name == "remark_memory" && off.value == "null"
+    p.receive(off.tag, r#"{"enabled":false,"available":false}"#)
+    assert p.event(.Request { action: .SetRemarks { enabled: true } }).is_none() && p.confirmation.is_none()
+    let ready = request(mut p, .ReadRemarks)
+    p.receive(ready.tag, REMARKS)
+    assert p.event(.Request { action: .SetRemarks { enabled: true } }).is_none()
+    assert p.event(.Cancel).is_none() && p.confirmation.is_none()
+    assert p.event(.Request { action: .SetRemarks { enabled: true } }).is_none()
+    let assert .Some(write) = p.event(.Confirm)
+    assert write.name == "remark_memory" && write.value == r#"{"previous":false,"enabled":true}"#
+    p.receive(write.tag, r#"{"enabled":true,"available":true}"#)
+    let disable = request(mut p, .SetRemarks { enabled: false })
+    assert disable.value == r#"{"previous":true,"enabled":false}"#
+    p.receive(disable.tag, r#"{"enabled":true,"available":true}"#)
+    assert p.error && p.remarks.is_none()
+}
+
+test "malformed or off-host input cannot become a settings request, and errors never echo raw details" {
+    for url in ["http://127.0.0.1:80@elsewhere/v1", "http://127.0.0.1:11434/v1?token=x",
+        "https://example.invalid/v1", "http://127.0.0.1:0/v1", "http://127.0.0.1:65536/v1",
+        "http://127.0.0.1:0x10/v1", "file:///path", "http://127.0.0.1:1/../v1"] {
+        let p = Panel.new()
+        let read = request(mut p, .Read)
+        let bad = MODEL.replace("http://127.0.0.1:11434/v1", url)
+        p.receive(read.tag, "{\"model\":$bad}")
+        assert p.error && !p.loaded && p.saved.model_json.is_empty()
+        assert p.event(.Request { action: .SaveModel }).is_none()
+    }
+    let p = Panel.new()
+    let read = request(mut p, .Read)
+    p.receive(read.tag, r#"{"memory":{"kind":"lexical","api_key":"synthetic-secret"}}"#)
+    assert p.error && p.saved.memory_json.is_empty() && !p.status.contains("synthetic-secret")
+    let refresh = request(mut p, .Read)
+    p.receive(refresh.tag, example())
+    for (key, value) in [("port", "1/path"), ("port", "-3"), ("port", "65536"), ("context_tokens", "1023"),
+        ("max_output_tokens", "32512"), ("model", "line\nbreak"), ("model", "sk-synthetic")] {
+        change(mut p, key, value)
+        assert p.event(.Request { action: .SaveModel }).is_none()
+        let _ = p.event(.Reset { section: "model" })
+    }
+    change(mut p, "port", "8181")
+    let write = request(mut p, .SaveModel)
+    p.failed(write.tag, "synthetic-private-error")
+    assert !p.status.contains("private") && p.stale && !p.busy() && p.model.port == "8181"
+    assert p.event(.Request { action: .SaveModel }).is_none()
+    assert p.event(.Request { action: .Read }).is_none()
+    let assert .Some(retry) = p.event(.Confirm)
+    p.receive(retry.tag, "{\"model\":$MODEL}")
+    assert !p.stale && p.model.port == "11434" && p.saved.memory_json.is_empty()
+}
+
+priv enum Parent { Host { event: Msg } }
+priv struct Example { panel: Panel, issued: Vec<loki.controls.Command> = [] }
+priv fn wrap(move event: Msg) -> Parent { .Host { event: move event } }
+
+priv fn render(s: Example, mut v: ui.View<Parent>) {
+    let width = v.width()
+    v.col("parent", ui.Box { h: .Fill }) { mut v =>
+        draw(mut v, s.panel, width, wrap)
+    }
+}
+
+priv fn apply(mut s: Example, move message: Parent, move effects: ui.Cmds<Parent>) -> ui.Cmds<Parent> {
+    match move message {
+        .Host { event } => if s.panel.event(move event) is .Some(cmd) { s.issued.push(move cmd) }
+    }
+    move effects
+}
+
+test "native host panel is passive and keeps the read action visible at all supported widths" {
+    for width in [224.0f32, 320.0, 390.0, 480.0, 712.0, 1100.0] {
+        let f = Example { panel: loaded() }
+        change(mut f.panel, "memory", "openai_compatible")
+        let scene = ui.Scene.open<Parent>(256, width, 620.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(f, mut shell, ui.OutlineText {}, render)
+        let root = ui.key("parent").child("host-panel")
+        let scroll = root.child("scroll")
+        let assert .Some(area) = scene.rect_of(scroll)
+        let read = root.child("header").child("read")
+        let assert .Some(first) = scene.rect_of(read)
+        assert ui.lint_layout(scene, ui.LayoutLintConfig {}).is_empty()
+        scene.input_with(mut f, .Wheel { x: area.x + 14.0, y: area.y + 20.0, dy: 420.0 }, render, apply)
+        let _ = scene.step_with(f, mut shell, ui.OutlineText {}, render)
+        assert scene.scroll_of(scroll) > 0.0
+        assert scene.rect_of(read) is .Some(last) && first == last
+        assert f.issued.is_empty() && ui.lint_layout(scene, ui.LayoutLintConfig {}).is_empty()
+    }
+}
+
+test "the Blood snapshot preserves field order, omits local-only state and uses trimmed model IDs" {
+    let p = Panel.new()
+    let original = r#"{"kind":"ollama","model":"synthetic","base_url":"http://127.0.0.1:11434/v1","key_url":null,"limits":{"context_tokens":32768,"max_output_tokens":2048},"token_defaults":{}}"#
+    let wire = "{\"model\":$original,\"memory\":$MEMORY,\"helpers\":{\"memory\":false,\"hearing\":false},\"dream\":{\"enabled\":false,\"idle_minutes\":20},\"search\":{\"ignored\":true}}"
+    let read = request(mut p, .Read)
+    p.receive(read.tag, wire)
+    assert p.saved.model_json == original
+    change(mut p, "memory", "built_in")
+    assert p.memory.kind == "lexical"
+    change(mut p, "model", " local-vision  ")
+    let save = request(mut p, .SaveModel)
+    assert save.value.contains("\"previous\":$original,")
+    assert !save.value.contains("ignored") && !save.value.contains("api_key")
+    assert std.json.Cursor.new(save.value).field("change")?.field("model")?.as_str()? == "local-vision"
+    p.receive(save.tag, wire.replace("synthetic", "local-vision"))
+    assert !p.error && p.saved.model.model == "local-vision"
+    let dream = request(mut p, .SetDream { enabled: true })
+    assert dream.value == r#"{"section":"dream","previous":{"enabled":false,"idle_minutes":20},"change":true}"#
+    p.failed(dream.tag, "conflict")
+    assert p.error && p.stale
+}
+
+test "a real UI read, provider choice, numeric field and save produce only the intended host commands" {
+    let f = Example { panel: Panel.new() }
+    let scene = ui.Scene.open<Parent>(256, 720.0, 1700.0)
+    let shell = ui.FakeShell {}
+    let root = ui.key("parent").child("host-panel")
+    let _ = scene.step_with(f, mut shell, ui.OutlineText {}, render)
+    assert f.issued.is_empty()
+    scene.input_with(mut f, .Activate { id: root.child("header").child("read") }, render, apply)
+    assert f.issued.len() == 1 && f.issued[0].name == "read"
+    f.panel.receive(f.issued[0].tag, example())
+    scene.invalidate()
+    let _ = scene.step_with(f, mut shell, ui.OutlineText {}, render)
+    let model = root.child("scroll").child("content").child("model")
+    scene.input_with(mut f, .Activate { id: model.child("providers").child("ollama") }, render, apply)
+    let _ = scene.step_with(f, mut shell, ui.OutlineText {}, render)
+    let port = model.child("service").child("port-row").child("port")
+    scene.input_with(mut f, .Focus { id: port }, render, apply)
+    scene.input_with(mut f, .Commit { text: "8", composed: true }, render, apply)
+    assert f.panel.model.kind == "ollama" && f.panel.model.port.len() == 6
+    scene.input_with(mut f, .Activate { id: model.child("actions").child("reset") }, render, apply)
+    let _ = scene.step_with(f, mut shell, ui.OutlineText {}, render)
+    scene.input_with(mut f, .Activate { id: model.child("providers").child("ollama") }, render, apply)
+    let _ = scene.step_with(f, mut shell, ui.OutlineText {}, render)
+    scene.input_with(mut f, .Activate { id: model.child("actions").child("save") }, render, apply)
+    assert f.issued.len() == 2 && f.issued[1].name == "save" && !f.issued[1].local
+}

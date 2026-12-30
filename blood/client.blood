@@ -38,6 +38,7 @@ pub struct Client {
 pub fn Client.new(remote: bool, time_ns: u64) -> Client {
     let c = Client { view: loki.view.State { status: "連線中…" }, remote, serial: time_ns }
     c.view.controls.session = time_ns
+    c.view.host.session = time_ns
     move c
 }
 
@@ -108,6 +109,24 @@ priv fn select_next(mut c: Client) {
 }
 
 pub fn Client.event(mut c: Client, move msg: loki.view.Msg) {
+    if msg is .SwitchHostSettings {
+        if c.view.host_open { c.view.host_open = false
+            return }
+        if !c.remote || !c.privileged || !c.online || !c.view.configuring || c.view.busy { return }
+        c.view.host_open = true
+        if !c.view.host.busy() && c.view.host.status.is_empty() &&
+            c.view.host.event(.Request { action: .Read }) is .Some(cmd) {
+            form(mut c, cmd.tag, cmd.name, cmd.value)
+        }
+        return
+    }
+    if c.view.host_open {
+        if c.online && c.remote && c.privileged && msg is .HostSettings { edit } &&
+            c.view.host.event(edit.clone()) is .Some(cmd) {
+            form(mut c, cmd.tag, cmd.name, cmd.value)
+        }
+        return
+    }
     if msg is .Advanced {
         c.view.advanced = !c.view.advanced
         return
@@ -190,6 +209,7 @@ pub fn Client.event(mut c: Client, move msg: loki.view.Msg) {
     if !c.online { return }
     c.view.warning = ""
     match move msg {
+        .SwitchHostSettings | .HostSettings { .. } => {}
         .Advanced | .Control { .. } => {}
         .Probe => {
             if !c.privileged || !c.view.probing.is_empty() || c.view.model.is_empty() { return }
@@ -359,6 +379,20 @@ pub fn Client.failed(mut c: Client, why: str) {
 
 priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, std.NotFound } {
     let tag = msg.request_id ?? ""
+    if tag.starts_with("host-") {
+        if !c.remote || !c.privileged { return }
+        if msg.kind == "settings.form" && (try msg.data.get("value")) is .Ok(value) {
+            let was_busy = c.view.host.busy()
+            c.view.host.receive(tag, value.encode())
+            if was_busy && !c.view.host.busy() && (try value.get("model")) is .Ok(config) {
+                let next = loki.engine.field(config, "model")
+                if next != c.view.model { c.view.capabilities = "" }
+                c.view.model = move next
+                c.service = loki.engine.field(config, "base_url")
+            }
+        } else { c.view.host.failed(tag, loki.engine.field(msg.data, "code")) }
+        return
+    }
     if tag == "archive-remark" {
         if c.archiving.is_empty() { return }
         if msg.kind == "turn.status" {

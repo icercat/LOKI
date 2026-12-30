@@ -1,0 +1,228 @@
+namespace loki.host_panel
+
+@derive(Copy)
+priv struct Style {
+    title: ui.StyleId
+    heading: ui.StyleId
+    text: ui.StyleId
+    hint: ui.StyleId
+    warning: ui.StyleId
+    group: ui.StyleId
+    input: ui.StyleId
+    normal: ui.StyleId
+    muted: ui.StyleId
+    selected: ui.StyleId
+    primary: ui.StyleId
+    width: f32
+    locked: bool
+}
+
+priv fn styles<M>(mut v: ui.View<M>, width: f32, locked: bool) -> Style {
+    let ink = ui.Color.from_rgb(0xf3f4f6, 1.0)
+    let gold = ui.Color.from_rgb(0xffd84d, 1.0)
+    let grey = ui.Color.from_rgb(0xb6beca, 1.0)
+    let dark = ui.Color.from_rgb(0x15171b, 1.0)
+    let edge = ui.Color.from_rgb(0xffffff, 0.14)
+    let press = ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x343943, 1.0)), color: .Some(ink),
+        border: .Some(edge), border_w: 1.0, radius: 8.0,
+        font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center),
+        hover_bg: .Some(ui.Color.from_rgb(0x424853, 1.0)), pressed_border: .Some(gold)
+    }
+    Style {
+        title: v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD), color: .Some(ink) })
+        heading: v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(gold) })
+        text: v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(ink) })
+        hint: v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(grey) })
+        warning: v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(ui.Color.from_rgb(0xffb1b5, 1.0)) })
+        group: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x24272d, 1.0)), radius: 12.0,
+            pad: ui.Insets.all(if width < 370.0 { 11.0 } else { 16.0 }) })
+        input: v.style(ui.Style { color: .Some(ink), bg: .Some(dark), caret_ink: .Some(gold),
+            border_w: 1.0, border: .Some(edge), pad: ui.Insets.xy(10.0, 0.0), radius: 8.0,
+            font: ui.Font.sized(15.0, ui.FACE_REGULAR) })
+        normal: v.style(press)
+        selected: v.style(ui.Style { color: .Some(gold), bg: .Some(ui.Color.from_rgb(0x423c27, 1.0)),
+            border: .Some(gold), ..press })
+        muted: v.style(ui.Style { color: .Some(grey), bg: .Some(ui.Color.from_rgb(0x2a2e35, 1.0)),
+            hover_bg: .None, ..press })
+        primary: v.style(ui.Style { color: .Some(dark), bg: .Some(gold),
+            hover_bg: .Some(ui.Color.from_rgb(0xffe68c, 1.0)), ..press })
+        width, locked
+    }
+}
+
+priv fn section<M>(mut v: ui.View<M>, key: str, title: str, style: Style) -> ui.Group {
+    let group = v.open_col(key, ui.Box { style: style.group, gap: 11.0 })
+    v.text_box("title", title, .Fill, .Hug, style.heading)
+    v.describe_heading()
+    move group
+}
+
+priv fn split<M>(mut v: ui.View<M>, key: str, wide: bool) -> ui.Group {
+    if wide { v.open_row(key, ui.Box { gap: 8.0 }) }
+    else { v.open_col(key, ui.Box { gap: 8.0 }) }
+}
+
+priv fn button<M>(mut v: ui.View<M>, key: str, title: str, look: Style, style: ui.StyleId,
+    enabled: bool, move msg: M) {
+    v.button_box(key, title, .Fill, .Fixed(39.0), if enabled { style } else { look.muted }, move msg)
+    if !enabled { v.describe(ui.DISABLED, "") }
+}
+
+priv fn field<M>(mut v: ui.View<M>, key: str, label: str, value: str, look: Style,
+    wrap: fn(move Msg) -> M) {
+    let group = v.open_col("$key-row", ui.Box { w: .Fill, gap: 6.0 })
+    v.text_box("label", label, .Fill, .Hug, look.text)
+    if look.locked {
+        v.text_box("value", if value.is_empty() { "未設定" } else { value.clone() }, .Fill, .Hug, look.hint)
+    } else {
+        v.field(key, label, value, ui.FieldSpec { h: .Fixed(40.0), style: look.input }) { move text =>
+            wrap(.Edit { key: key.clone(), text: move text })
+        }
+    }
+    v.end(move group)
+}
+
+priv fn choice<M>(mut v: ui.View<M>, key: str, value: str, title: str, selected: bool,
+    look: Style, wrap: fn(move Msg) -> M) {
+    button(mut v, value, title, look, if selected { look.selected } else { look.normal },
+        !look.locked, wrap(.Edit { key: key.clone(), text: value.clone() }))
+    v.describe_radio(selected)
+}
+
+priv fn footer<M>(mut v: ui.View<M>, p: Panel, name: str, modified: bool, message: str,
+    move action: Action, look: Style, wrap: fn(move Msg) -> M) {
+    if !message.is_empty() { v.text_box("issue", message, .Fill, .Hug, look.warning) }
+    let row = split(mut v, "actions", look.width >= 300.0)
+    button(mut v, "reset", "還原修改", look, look.normal, modified && !look.locked, wrap(.Reset { section: name.clone() }))
+    let label = if name == "model" { "儲存模型" } else { "儲存記憶設定" }
+    button(mut v, "save", label, look, look.primary, !look.locked && ready(p, action),
+        wrap(.Request { action: move action }))
+    v.end(move row)
+}
+
+priv fn model_form<M>(mut v: ui.View<M>, p: Panel, look: Style, wrap: fn(move Msg) -> M) {
+    let card = section(mut v, "model", "對話模型", look)
+    if p.saved.model_json.is_empty() {
+        v.text_box("missing", "主機未提供可編輯的本機模型設定。", .Fill, .Hug, look.hint)
+    } else {
+        let row = split(mut v, "providers", look.width >= 450.0)
+        for (id, label) in [("openai_compatible", "OpenAI 相容"), ("anthropic_compatible", "Anthropic 相容"), ("ollama", "Ollama")] {
+            choice(mut v, "provider", id, label, p.model.kind == id, look, wrap)
+        }
+        v.end(move row)
+        let service = split(mut v, "service", look.width >= 480.0)
+        field(mut v, "model", "模型名稱", p.model.model, look, wrap)
+        field(mut v, "port", "主機連接埠", p.model.port, look, wrap)
+        v.end(move service)
+        let budget = split(mut v, "limits", look.width >= 380.0)
+        field(mut v, "context_tokens", "上下文長度", p.model.context, look, wrap)
+        field(mut v, "max_output_tokens", "輸出上限", p.model.output, look, wrap)
+        v.end(move budget)
+        v.text_box("hint", "額度單位為 token。輸出上限越高，可保留的對話內容越少。", .Fill, .Hug, look.hint)
+        footer(mut v, p, "model", p.model != p.saved.model, model_problem(p.model), .SaveModel, look, wrap)
+    }
+    v.end(move card)
+}
+
+priv fn memory_form<M>(mut v: ui.View<M>, p: Panel, look: Style, wrap: fn(move Msg) -> M) {
+    let group = section(mut v, "memory", "主機記憶", look)
+    if p.saved.memory_json.is_empty() {
+        v.text_box("missing", "主機未提供可編輯的記憶設定。", .Fill, .Hug, look.hint)
+    } else {
+        let row = split(mut v, "kinds", look.width >= 450.0)
+        for (id, label) in [("off", "關閉"), ("lexical", "關鍵字"), ("built_in", "主機內建"), ("openai_compatible", "向量模型")] {
+            if id == "built_in" && !p.saved.helper && p.memory.kind != id { continue }
+            choice(mut v, "memory", id, label, p.memory.kind == id, look, wrap)
+        }
+        v.end(move row)
+        if p.memory.kind == "openai_compatible" {
+            let service = split(mut v, "service", look.width >= 480.0)
+            field(mut v, "memory_model", "向量模型名稱", p.memory.model, look, wrap)
+            field(mut v, "memory_port", "主機連接埠", p.memory.port, look, wrap)
+            v.end(move service)
+            v.text_box("hint", "儲存時，主機可能用一小段測試文字確認向量服務。", .Fill, .Hug, look.hint)
+        } else if p.memory.kind == "lexical" {
+            v.text_box("hint", "用關鍵字找回相關記憶，不需要額外模型。", .Fill, .Hug, look.hint)
+        }
+        footer(mut v, p, "memory", dirty_memory(p), memory_problem(p.memory, p.saved.helper), .SaveMemory, look, wrap)
+    }
+    v.end(move group)
+}
+
+priv fn toggles<M>(mut v: ui.View<M>, p: Panel, look: Style, wrap: fn(move Msg) -> M) {
+    let dream = section(mut v, "dream", "閒置時整理記憶", look)
+    if p.saved.dream is .Some(d) {
+        v.text_box("idle", "主機閒置 ${d.idle_minutes} 分鐘後，會用對話模型整理記憶。", .Fill, .Hug, look.text)
+        let action = Action.SetDream { enabled: !d.enabled }
+        button(mut v, "toggle", if d.enabled { "已開啟整理" } else { "開啟整理" }, look,
+            if d.enabled { look.selected } else { look.normal }, !look.locked && ready(p, action),
+            wrap(.Request { action: move action }))
+        v.describe_switch(d.enabled)
+        if !memory_on(p) { v.text_box("hint", "請先在主機啟用記憶。", .Fill, .Hug, look.hint) }
+    } else { v.text_box("missing", "主機未提供閒置整理設定。", .Fill, .Hug, look.hint) }
+    v.end(move dream)
+}
+
+priv fn remarks<M>(mut v: ui.View<M>, p: Panel, look: Style, wrap: fn(move Msg) -> M) {
+    let card = section(mut v, "remarks", "記住畫面搭話", look)
+    v.text_box("hint", "開啟後，主機可以在之後的對話中參考 Loki 主動說過的話。", .Fill, .Hug, look.hint)
+    let row = split(mut v, "actions", look.width >= 320.0)
+    button(mut v, "read", "讀取搭話設定", look, look.normal, !look.locked, wrap(.Request { action: .ReadRemarks }))
+    if p.remarks is .Some(r) {
+        let action = Action.SetRemarks { enabled: !r.enabled }
+        button(mut v, "toggle", if r.enabled { "已開啟搭話記憶" } else { "開啟搭話記憶" }, look,
+            if r.enabled { look.selected } else { look.normal }, !look.locked && ready(p, action),
+            wrap(.Request { action: move action }))
+        v.describe_switch(r.enabled)
+    }
+    v.end(move row)
+    if p.remarks is .Some(r) && !r.available {
+        v.text_box("off", "目前無法使用主機記憶，請先啟用並重新讀取。", .Fill, .Hug, look.hint)
+    }
+    v.end(move card)
+}
+
+pub fn draw<M>(mut v: ui.View<M>, panel: Panel, width: f32, wrap: fn(move Msg) -> M) {
+    let locked = panel.busy() || panel.confirmation.is_some()
+    let look = styles(mut v, width, locked || panel.stale)
+    let root = v.open_col("host-panel", ui.Box { h: .Fill, gap: 10.0, align: .Center })
+    let header = v.open_row("header", ui.Box { gap: 8.0, max_w: 712.0, align: .Center })
+    v.text_box("title", "主機設定", .Fill, .Hug, look.title)
+    v.describe_heading()
+    let read = if panel.loaded { "重新讀取" } else { "讀取主機" }
+    v.button_box("read", read, .Fixed(100.0), .Fixed(40.0),
+        if locked { look.muted } else if panel.loaded { look.normal } else { look.primary },
+        wrap(.Request { action: .Read }))
+    if locked { v.describe(ui.DISABLED, "") }
+    v.end(move header)
+    if panel.confirmation is .Some(a) {
+        let ask = v.open_col("confirm", ui.Box { gap: 8.0, max_w: 712.0 })
+        v.text_box("question", prompt(panel, a), .Fill, .Hug, look.text)
+        let actions = v.open_row("actions", ui.Box { gap: 8.0 })
+        button(mut v, "cancel", "取消", look, look.normal, true, wrap(.Cancel))
+        button(mut v, "yes", "確認", look, look.primary, true, wrap(.Confirm))
+        v.end(move actions)
+        v.end(move ask)
+    } else if !panel.status.is_empty() {
+        let status = v.open_col("status", ui.Box { max_w: 712.0 })
+        v.text_box("notice", panel.status, .Fill, .Hug, if panel.error { look.warning } else { look.hint })
+        v.describe_live_polite()
+        v.end(move status)
+    }
+    let scroll = v.open_scroll("scroll", ui.Box { h: .Fill })
+    let gutter = std.num.max(0.0, (width - 712.0) / 2.0)
+    let content = v.open_col("content", ui.Box { gap: 14.0, pad: ui.Insets.xy(gutter, 4.0) })
+    v.text_box("scope", "變更會套用到已配對的主機。模型服務只連到主機自己的 127.0.0.1。", .Fill, .Hug, look.hint)
+    if panel.loaded {
+        model_form(mut v, panel, look, wrap)
+        memory_form(mut v, panel, look, wrap)
+        toggles(mut v, panel, look, wrap)
+    } else {
+        v.text_box("intro", "按「讀取主機」檢視對話模型、上下文額度和記憶設定。", .Fill, .Hug, look.text)
+    }
+    remarks(mut v, panel, Style { locked, ..look }, wrap)
+    v.end(move content)
+    v.end(move scroll)
+    v.end(move root)
+}

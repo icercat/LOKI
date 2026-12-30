@@ -1,0 +1,215 @@
+namespace loki.host_panel
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct Limits { context_tokens: u64, max_output_tokens: u64 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Defaults {
+    openai_compatible: Option<Limits> = .None
+    anthropic_compatible: Option<Limits> = .None
+    ollama: Option<Limits> = .None
+    codex: Option<Limits> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ModelRead {
+    kind: str
+    model: str
+    base_url: str
+    key_url: Option<str> = .None
+    limits: Option<Limits> = .None
+    token_defaults: Defaults = Defaults {}
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct MemoryRead {
+    kind: str
+    base_url: str = ""
+    model: str = ""
+    has_key: bool = false
+}
+
+// The client never accepts a URL as an editable field. The only supported
+// origin is the host's own IPv4 loopback, with a decimal port and fixed path.
+priv fn port_of(url: str) -> Option<str> {
+    let prefix = "http://127.0.0.1:"
+    if !url.starts_with(prefix) || !url.ends_with("/v1") || url.len() <= prefix.len() + 3 { return .None }
+    let port = url[prefix.len()..url.len() - 3].clone()
+    if !valid_port(port) { return .None }
+    .Some(move port)
+}
+
+priv fn read_model(text: str) -> Option<Model> {
+    let item = std.json.decode<ModelRead>(text) ?? return .None
+    if !provider(item.kind) || !model_name(item.model) { return .None }
+    let .Some(port) = port_of(item.base_url) else { return .None }
+    if item.key_url is .Some(url) && port_of(url).is_none() { return .None }
+    let fallback = match item.kind {
+        "anthropic_compatible" => item.token_defaults.anthropic_compatible
+        "ollama" => item.token_defaults.ollama
+        _ => item.token_defaults.openai_compatible
+    }
+    let limits = item.limits ?? (fallback ?? return .None)
+    if limits.context_tokens > std.u32.MAX.to_u64() || limits.max_output_tokens > std.u32.MAX.to_u64() {
+        return .None
+    }
+    .Some(Model { kind: item.kind, port, model: item.model,
+        context: "${limits.context_tokens}", output: "${limits.max_output_tokens}" })
+}
+
+priv fn read_memory(text: str) -> Option<Memory> {
+    let item = std.json.decode<MemoryRead>(text) ?? return .None
+    if !model_name(item.model) { return .None }
+    let m = Memory { kind: item.kind.clone() }
+    if !item.base_url.is_empty() {
+        let .Some(port) = port_of(item.base_url) else { return .None }
+        m.port = move port
+    }
+    match m.kind {
+        "off" | "lexical" | "built_in" => {}
+        "openai_compatible" if !item.base_url.is_empty() => m.model = item.model.clone()
+        _ => return .None
+    }
+    .Some(move m)
+}
+
+// Retain only validated sections, preserving missing vs null fields in the
+// previous object. Other forms (paths, tools, speech, etc.) never enter Panel.
+priv fn snapshot(result: str) -> Option<Saved> {
+    let root = std.json.Value.parse(result) ?? return .None
+    let saved = Saved {}
+    if (try root.get("model")) is .Ok(item) {
+        let data = item.encode()
+        if data.len() <= 4096 && read_model(data) is .Some(model) {
+            saved.model = move model
+            saved.model_json = move data
+        }
+    }
+    if (try root.get("memory")) is .Ok(item) {
+        let data = item.encode()
+        if data.len() <= 2048 && read_memory(data) is .Some(memory) {
+            saved.memory = move memory
+            saved.memory_json = move data
+        }
+    }
+    if (try root.get("helpers")) is .Ok(helpers) && (try helpers.get("memory")) is .Ok(installed) {
+        saved.helper = installed.as_bool() ?? false
+    }
+    if (try root.get("dream")) is .Ok(item) {
+        let data = item.encode()
+        if (try std.json.decode<Dream>(data)) is .Ok(d) && d.idle_minutes > 0 &&
+            d.idle_minutes <= std.u32.MAX.to_u64() {
+            saved.dream = .Some(d)
+            saved.dream_json = move data
+        }
+    }
+    if saved.model_json.is_empty() && saved.memory_json.is_empty() && saved.dream.is_none() { return .None }
+    .Some(move saved)
+}
+
+priv fn save(section: str, previous: str, change: str) -> str {
+    "{\"section\":\"$section\",\"previous\":$previous,\"change\":$change}"
+}
+
+priv fn model_change(m: Model) -> str {
+    let url = "http://127.0.0.1:${m.port}/v1"
+    let limits = Limits { context_tokens: digits(m.context), max_output_tokens: digits(m.output) }
+    "{\"kind\":\"${m.kind}\",\"base_url\":\"$url\",\"model\":${std.json.encode(m.model)},\"limits\":${std.json.encode(limits)}}"
+}
+
+priv fn memory_change(m: Memory) -> str {
+    let service = m.kind == "openai_compatible"
+    let url = if service { "http://127.0.0.1:${m.port}/v1" } else { "" }
+    let name = if service { m.model.clone() } else { "" }
+    "{\"kind\":\"${m.kind}\",\"base_url\":\"$url\",\"model\":${std.json.encode(name)}}"
+}
+
+priv fn accept(mut p: Panel, a: Action, result: str) -> bool {
+    if result.len() > 262144 { return false }
+    if a is .ReadRemarks || a is .SetRemarks { .. } {
+        let r = std.json.decode<Remarks>(result) ?? return false
+        if a is .SetRemarks { enabled } && (enabled != r.enabled || (enabled && !r.available)) { return false }
+        p.remarks = .Some(r)
+        return true
+    }
+    let .Some(data) = snapshot(result) else { return false }
+    // A save returns a new snapshot, but accepting unrelated sections would
+    // silently rebase another draft over a change made by a second administrator.
+    match a {
+        .Read => {
+            p.model = data.model.clone()
+            p.memory = data.memory.clone()
+            p.saved = move data
+            p.remarks = .None
+            p.loaded = true
+            p.stale = false
+        }
+        .SaveModel => {
+            if data.model_json.is_empty() || data.model != p.model { return false }
+            p.saved.model = data.model
+            p.saved.model_json = data.model_json
+        }
+        .SaveMemory => {
+            if data.memory_json.is_empty() || data.memory.kind != p.memory.kind ||
+                (p.memory.kind == "openai_compatible" && data.memory != p.memory) { return false }
+            p.memory = data.memory.clone()
+            p.saved.memory = data.memory
+            p.saved.memory_json = data.memory_json
+            p.remarks = .None
+        }
+        .SetDream { enabled } => {
+            let .Some(d) = data.dream else { return false }
+            if d.enabled != enabled { return false }
+            p.saved.dream = .Some(d)
+            p.saved.dream_json = data.dream_json
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn take(mut p: Panel, tag: str) -> Option<Action> {
+    if tag.is_empty() || tag != p.waiting { return .None }
+    p.waiting = ""
+    std.mem.replace(mut p.pending, .None)
+}
+
+priv fn fail_request(mut p: Panel, a: Action, detail: str) {
+    if a is .ReadRemarks || a is .SetRemarks { .. } { p.remarks = .None }
+    else { p.stale = true }
+    p.error = true
+    p.status = match detail {
+        "conflict" | "invalid_settings" => "主機設定已變更或欄位無效，請重新讀取後再修改。"
+        "forbidden" | "unauthorized" => "主機拒絕這項操作，請確認管理裝置設定。"
+        "invalid_reply" => "無法確認主機回覆，請重新讀取並確認版本。"
+        "busy" => "主機忙碌中，請稍後重新讀取。"
+        _ => "未能確認結果，請檢查主機連線並重新讀取。"
+    }
+}
+
+pub fn Panel.failed(mut p: Panel, tag: str, detail: str) {
+    let .Some(action) = take(mut p, tag) else { return }
+    fail_request(mut p, action, detail)
+}
+
+/// result is the JSON-encoded value of a settings.form reply, without its envelope.
+pub fn Panel.receive(mut p: Panel, tag: str, result: str) {
+    let .Some(action) = take(mut p, tag) else { return }
+    if !accept(mut p, action, result) {
+        fail_request(mut p, action, "invalid_reply")
+        return
+    }
+    p.error = false
+    p.status = match action {
+        .Read => "已讀取主機設定。"
+        .ReadRemarks => "已讀取搭話記憶設定。"
+        .SaveModel => "主機已儲存模型設定。"
+        .SaveMemory => "主機已儲存記憶設定，請重新讀取搭話記憶狀態。"
+        .SetDream { .. } => "已更新主機的閒置整理設定。"
+        .SetRemarks { .. } => "已更新搭話記憶設定。"
+    }
+}

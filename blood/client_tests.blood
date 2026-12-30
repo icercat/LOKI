@@ -1,5 +1,23 @@
 namespace loki.client
 
+test "remote host settings stay unavailable to a paired guest and separate from local preferences" {
+    let c = paired()
+    c.view.configuring = true
+    c.event(.SwitchHostSettings)
+    assert !c.view.host_open && c.outbox.is_empty()
+    c.privileged = true
+    c.event(.SwitchHostSettings)
+    assert c.view.host_open && c.view.host.busy() && c.outbox.len() == 1 && c.local.is_empty()
+    let cmd = std.json.decode<loki.engine.Request>(c.outbox[0])?
+    assert loki.engine.field(cmd.data, "action") == "read"
+    c.receive(loki.engine.envelope(cmd.request_id, "settings.form",
+        r#"{"value":{"model":{"kind":"openai_compatible","model":"server","base_url":"http://127.0.0.1:11434/v1","limits":{"context_tokens":8192,"max_output_tokens":512}},"memory":{"kind":"lexical"},"dream":{"enabled":false,"idle_minutes":30}}}"#))
+    assert !c.view.host.busy() && c.view.model == "server"
+    assert c.saved.model.is_empty() && !c.saved.microphone
+    c.event(.SwitchHostSettings)
+    assert !c.view.host_open && c.view.configuring
+}
+
 test "only a manager can request a synthetic model probe and only verified capabilities appear" {
     let c = paired()
     c.view.model = "alpha"

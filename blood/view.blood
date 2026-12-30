@@ -13,6 +13,8 @@ pub struct Line {
 }
 
 pub struct State {
+    pub host_open: bool = false
+    pub host: loki.host_panel.Panel = loki.host_panel.Panel.new()
     pub can_probe: bool = false
     pub capabilities: str = ""
     pub probing: str = ""
@@ -50,6 +52,8 @@ pub struct State {
 }
 
 pub enum Msg {
+    SwitchHostSettings
+    HostSettings { edit: loki.host_panel.Msg }
     Probe
     Archive { id: str }
     Advanced
@@ -474,6 +478,7 @@ priv fn advanced_action(move action: loki.controls.Msg) -> Msg { .Control { acti
 priv fn machine_action(move child: loki.machine.Msg) -> Msg { .System { child: move child } }
 
 priv fn diagnostic(move child: loki.diagnostics.Msg) -> Msg { .Diagnostic { child: move child } }
+priv fn host_edit(move edit: loki.host_panel.Msg) -> Msg { .HostSettings { edit: move edit } }
 
 priv fn approval(question: loki.tools.Question, mut v: ui.View<Msg>, p: Palette) {
     let text = type_style(mut v, 14.0, ui.FACE_REGULAR, p.ink)
@@ -531,6 +536,14 @@ pub fn draw(state: State, mut v: ui.View<Msg>) {
     let inset: f32 = if compact { 10.0 } else { 18.0 }
     let inner = width - 16.0 - 2.0 * inset - if compact { 0.0 } else { side + 8.0 }
     let canvas = v.style(ui.Style { bg: .Some(p.canvas) })
+    if state.host_open {
+        v.col("host-settings", ui.Box { h: .Fill, style: canvas, gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            let back = control(mut v, p.raised, p.ink)
+            v.button_box("back", "返回這台裝置", .Hug, .Fixed(36.0), back, .SwitchHostSettings)
+            loki.host_panel.draw(mut v, state.host, width - 32.0, host_edit)
+        }
+        return
+    }
     if state.machine_open {
         v.col("hardware", ui.Box { h: .Fill, style: canvas, gap: 8.0, pad: ui.Insets.all(14.0) }) { mut v =>
             loki.machine.draw(mut v, state.panel, width - 28.0, machine_action)
@@ -551,6 +564,9 @@ pub fn draw(state: State, mut v: ui.View<Msg>) {
             v.button_box("device", "桌面角色、看螢幕、喚醒與 OBS", .Fill, .Fixed(38.0), device,
                 .System { child: .Action { name: "open" } })
             v.button_box("advanced", "進階設定 · 顯存、記憶、工具與直播", .Fill, .Fixed(38.0), device, .Advanced)
+            if state.can_probe && state.panel.remote == .Some(true) {
+                v.button_box("host", "主機設定 · 模型、上下文與記憶", .Fill, .Fixed(38.0), device, .SwitchHostSettings)
+            }
             if !state.warning.is_empty() {
                 let ink = type_style(mut v, 14.0, ui.FACE_REGULAR, p.negative)
                 v.text_box("error", state.warning, .Fill, .Hug, ink)

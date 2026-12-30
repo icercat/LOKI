@@ -1,0 +1,239 @@
+namespace loki.host_panel
+
+// The parent dispatches commands using the existing authenticated settings.form
+// path. This view has no access to tokens, devices, storage or a transport.
+@derive(Copy)
+pub enum Action {
+    Read
+    SaveModel
+    SaveMemory
+    SetDream { enabled: bool }
+    ReadRemarks
+    SetRemarks { enabled: bool }
+}
+
+pub enum Msg {
+    Edit { key: str, text: str }
+    Reset { section: str }
+    Request { action: Action }
+    Confirm
+    Cancel
+}
+
+@derive(std.Eq)
+priv struct Model {
+    kind: str = "openai_compatible"
+    model: str = ""
+    port: str = ""
+    context: str = ""
+    output: str = ""
+}
+
+@derive(std.Eq)
+priv struct Memory {
+    kind: str = "off"
+    port: str = "11434"
+    model: str = ""
+}
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct Dream {
+    enabled: bool
+    idle_minutes: u64
+}
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct Remarks {
+    enabled: bool
+    available: bool
+}
+
+priv struct Saved {
+    model: Model = Model {}
+    model_json: str = ""
+    memory: Memory = Memory {}
+    memory_json: str = ""
+    helper: bool = false
+    dream: Option<Dream> = .None
+    dream_json: str = ""
+}
+
+pub struct Panel {
+    pub session: u64 = 0
+    pub status: str = ""
+    priv error: bool = false
+    priv saved: Saved = Saved {}
+    priv model: Model = Model {}
+    priv memory: Memory = Memory {}
+    priv remarks: Option<Remarks> = .None
+    priv loaded: bool = false
+    priv stale: bool = false
+    priv sequence: u64 = 0
+    priv waiting: str = ""
+    priv pending: Option<Action> = .None
+    priv confirmation: Option<Action> = .None
+}
+
+pub fn Panel.new() -> Panel { Panel {} }
+pub fn Panel.busy(p: Panel) -> bool { !p.waiting.is_empty() }
+
+priv fn digits(text: str) -> u64 {
+    if text.is_empty() || text.len() > 7 || text.starts_with("0") { return 0 }
+    for c in text.chars() { if c < 48 || c > 57 { return 0 } }
+    std.num.parse_u64(text) ?? 0
+}
+
+priv fn valid_port(text: str) -> bool {
+    let n = digits(text)
+    n > 0 && n <= 65535
+}
+
+priv fn provider(kind: str) -> bool {
+    kind == "openai_compatible" || kind == "anthropic_compatible" || kind == "ollama"
+}
+
+priv fn model_name(s: str) -> bool {
+    if s.len() > 256 || s.starts_with("sk-") || s.contains("://") { return false }
+    for c in s.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || (c >= 0x202a && c <= 0x202e) ||
+            (c >= 0x2066 && c <= 0x2069) || c == '?' || c == '@' || c == '\\' { return false }
+    }
+    true
+}
+
+priv fn model_problem(m: Model) -> str {
+    if !provider(m.kind) { return "請選擇主機支援的服務格式。" }
+    if !valid_port(m.port) { return "連接埠請填 1 到 65535 的整數。" }
+    if m.model.trim().is_empty() || !model_name(m.model) { return "請填寫主機的模型名稱，限單行 256 個位元組。" }
+    let context = digits(m.context)
+    if context < 1024 || context > 1048576 { return "上下文長度須為 1024 到 1048576 的整數。" }
+    let output = digits(m.output)
+    if output == 0 || output >= context - 256 { return "輸出上限請填 1 到 ${context - 257}，預留足夠的上下文。" }
+    ""
+}
+
+priv fn memory_problem(m: Memory, helper: bool) -> str {
+    match m.kind {
+        "off" | "lexical" => ""
+        "built_in" => if helper { "" } else { "主機尚未安裝內建記憶模型。" }
+        "openai_compatible" => {
+            if !valid_port(m.port) { return "記憶服務的連接埠請填 1 到 65535 的整數。" }
+            if m.model.trim().is_empty() || !model_name(m.model) { return "請填寫主機上的向量模型名稱。" }
+            ""
+        }
+        _ => "主機不支援這種記憶方式。"
+    }
+}
+
+priv fn dirty_memory(p: Panel) -> bool {
+    p.memory.kind != p.saved.memory.kind || (p.memory.kind == "openai_compatible" && p.memory != p.saved.memory)
+}
+
+priv fn memory_on(p: Panel) -> bool {
+    !p.saved.memory_json.is_empty() && p.saved.memory.kind != "off"
+}
+
+priv fn ready(p: Panel, a: Action) -> bool {
+    match a {
+        .Read | .ReadRemarks => true
+        .SetRemarks { enabled } => {
+            let .Some(old) = p.remarks else { return false }
+            old.enabled != enabled && (!enabled || old.available)
+        }
+        .SaveModel => !p.stale && !p.saved.model_json.is_empty() &&
+            p.model != p.saved.model && model_problem(p.model).is_empty()
+        .SaveMemory => !p.stale && !p.saved.memory_json.is_empty() && dirty_memory(p) &&
+            memory_problem(p.memory, p.saved.helper).is_empty()
+        .SetDream { enabled } => {
+            let .Some(old) = p.saved.dream else { return false }
+            !p.stale && old.enabled != enabled && (!enabled || memory_on(p))
+        }
+    }
+}
+
+priv fn prompt(p: Panel, a: Action) -> str {
+    match a {
+        .Read if p.model != p.saved.model || dirty_memory(p) => "重新讀取會捨棄尚未儲存的修改。要繼續嗎？"
+        .SetRemarks { enabled: true } => "允許主機把畫面搭話文字用作記憶參考嗎？"
+        .SaveMemory if p.memory.kind == "off" => "要關閉主機的記憶功能嗎？這會影響連線中的裝置。"
+        _ => ""
+    }
+}
+
+priv fn edit(mut p: Panel, key: str, text: str) {
+    if p.stale || !p.loaded { return }
+    if !p.saved.model_json.is_empty() {
+        match key {
+            "provider" if provider(text) => p.model.kind = text.clone()
+            "port" => p.model.port = if text.len() <= 8 { text.clone() } else { "" }
+            "model" => p.model.model = if model_name(text) { text.clone() } else { "" }
+            "context_tokens" => p.model.context = if text.len() <= 12 { text.clone() } else { "" }
+            "max_output_tokens" => p.model.output = if text.len() <= 12 { text.clone() } else { "" }
+            _ => {}
+        }
+    }
+    if !p.saved.memory_json.is_empty() {
+        match key {
+            "memory" if text == "off" || text == "lexical" || text == "openai_compatible" ||
+                (text == "built_in" && p.saved.helper) => p.memory.kind = text.clone()
+            "memory_port" if p.memory.kind == "openai_compatible" => {
+                p.memory.port = if text.len() <= 8 { text.clone() } else { "" }
+            }
+            "memory_model" if p.memory.kind == "openai_compatible" => {
+                p.memory.model = if model_name(text) { text.clone() } else { "" }
+            }
+            _ => {}
+        }
+    }
+    p.error = false
+    p.status = ""
+}
+
+priv fn issue(mut p: Panel, move a: Action) -> Option<loki.controls.Command> {
+    // The host trims these IDs. Compare its reply against the exact submitted form.
+    if a is .SaveModel { p.model.model = p.model.model.trim() }
+    if a is .SaveMemory { p.memory.model = p.memory.model.trim() }
+    if !ready(p, a) { return .None }
+    let (name, value) = match a {
+        .Read => ("read", "null")
+        .ReadRemarks => ("remark_memory", "null")
+        .SetRemarks { enabled } => ("remark_memory", "{\"previous\":${!enabled},\"enabled\":$enabled}")
+        .SaveModel => ("save", save("model", p.saved.model_json, model_change(p.model)))
+        .SaveMemory => ("save", save("memory", p.saved.memory_json, memory_change(p.memory)))
+        .SetDream { enabled } => {
+            ("save", save("dream", p.saved.dream_json, "$enabled"))
+        }
+    }
+    p.sequence += 1
+    let tag = "host-${std.text.fmt_hex_u64(p.session, 16)}-${p.sequence}"
+    p.waiting = tag.clone()
+    p.pending = .Some(move a)
+    p.error = false
+    p.status = "等待主機回覆…"
+    .Some(loki.controls.Command { tag, name, value, local: false })
+}
+
+pub fn Panel.event(mut p: Panel, move event: Msg) -> Option<loki.controls.Command> {
+    if p.busy() { return .None }
+    if p.confirmation.is_some() && !(event is .Confirm) && !(event is .Cancel) { return .None }
+    match move event {
+        .Edit { key, text } => edit(mut p, key, text)
+        .Reset { section } => {
+            if section == "model" { p.model = p.saved.model.clone() }
+            if section == "memory" { p.memory = p.saved.memory.clone() }
+        }
+        .Request { action } => {
+            if !ready(p, action) { return .None }
+            if prompt(p, action).is_empty() { return issue(mut p, move action) }
+            p.confirmation = .Some(move action)
+        }
+        .Confirm => {
+            let .Some(action) = std.mem.replace(mut p.confirmation, .None) else { return .None }
+            return issue(mut p, move action)
+        }
+        .Cancel => p.confirmation = .None
+    }
+    .None
+}
