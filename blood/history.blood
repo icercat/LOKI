@@ -28,7 +28,7 @@ pub struct Turn {
     pub device: str
     pub error: Option<Problem> = .None
     pub usage: Option<loki.model.Usage> = .None
-    pub pending: Option<str> = .None
+    pub pending: Option<std.json.Value> = .None
     pub created_at: u64
     pub finished_at: u64
 }

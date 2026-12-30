@@ -1,5 +1,30 @@
 namespace loki.engine
 
+test "a tool approval belongs to one connection and can be cancelled without saving tool authority" {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let h = test_host("pair")
+        h.journal.tools_enabled = true
+        let a = Peer.new()
+        let b = Peer.new()
+        let login = r#"{"v":1,"type":"hello","data":{"token":"pair","device_name":"identical"}}"#
+        let _ = h.exchange(mut a, login)
+        let _ = h.exchange(mut b, login)
+        let _ = h.exchange(mut a, r#"{"v":1,"type":"conversation.create"}"#)
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200,
+            r#"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"a","type":"function","function":{"name":"current_time","arguments":"{}"}}]}}]}"#)
+        let turn = r#"{"v":1,"type":"turn.start","data":{"conversation_id":"blood-1","turn_id":"t1","text":"現在幾點"}}"#
+        let reply = h.exchange(mut a, turn)
+        assert reply.contains("awaiting_approval")
+        assert !std.json.encode(h.journal).contains("awaiting_approval")
+        let cancel = r#"{"v":1,"type":"turn.cancel","data":{"turn_id":"t1"}}"#
+        assert h.exchange(mut b, cancel).contains("not_pending")
+        assert h.exchange(mut a, cancel).contains("\"ok\"")
+        let result = h.exchange(mut a, r#"{"v":1,"type":"conversation.open","data":{"id":"blood-1"}}"#)
+        assert result.contains("cancelled") && !result.contains("awaiting_approval")
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
 priv fn test_host(token: str) -> Host {
     Host {
         token: token.clone(), path: "",

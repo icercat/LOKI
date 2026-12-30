@@ -19,6 +19,7 @@ priv struct Journal {
     notes: loki.notes.Library
     devices: loki.devices.Registry = loki.devices.Registry.new()
     games_seeded: bool = false
+    tools_enabled: bool = false
     memories: bool = true
     dreams: bool = false
     idle_minutes: u64 = 30
@@ -37,6 +38,8 @@ pub struct Host {
     priv games: loki.notes.GamePacks = loki.notes.GamePacks.empty()
     priv current: Peer = Peer { socket: false }
     priv events: Vec<str> = []
+    priv calls: Calls = Calls {}
+    priv connection: u64 = 0
     priv meter: loki.vram.Meter = loki.vram.Meter.new()
     priv sample: Option<loki.vram.Sample> = .None
     priv stress: loki.vram.Stress = loki.vram.Stress.new()
@@ -159,8 +162,9 @@ pub fn clock_ms() -> u64 needs { std.sys.Clock } {
     if ns <= 0 { 0 } else { ns.to_u64() / 1000000 }
 }
 
-priv fn chat(mut journal: Journal, games: loki.notes.GamePacks, settings: loki.context.Settings, device: str, req: Request, now: u64) -> str
+priv fn chat(mut journal: Journal, games: loki.notes.GamePacks, settings: loki.context.Settings, who: Peer, mut calls: Calls, req: Request, now: u64) -> str
     needs { http.Client, std.sys.Clock } {
+    let device = who.device
     let id = field(req.data, "turn_id")
     let retry = req.kind == "turn.retry"
     let retry_of = field(req.data, "retry_of")
@@ -175,6 +179,13 @@ priv fn chat(mut journal: Journal, games: loki.notes.GamePacks, settings: loki.c
             return problem(req.request_id, "conflict", "重複使用的訊息識別碼")
         }
         return turn_reply(req.request_id, prior)
+    }
+    for pending in calls.waiting {
+        if pending.turn.id == id && pending.caller == who.caller && pending.turn.user_text == text &&
+            pending.turn.conversation_id == room_id { return status(pending, req.request_id) }
+        if pending.turn.id == id || pending.turn.conversation_id == room_id {
+            return problem(req.request_id, "busy", "請先處理待核准的工具")
+        }
     }
     let .Some(room) = journal.history.room(room_id) else {
         return problem(req.request_id, "not_found", "找不到對話")
@@ -193,7 +204,7 @@ priv fn chat(mut journal: Journal, games: loki.notes.GamePacks, settings: loki.c
     let refs = if journal.games_seeded { journal.notes.game_recall(games, text, journal.memories) }
         else if journal.memories { journal.notes.recall(text) } else { journal.notes.recall_knowledge(text) }
     let files = journal.attachments.context(room_id, text)
-    if !files.is_empty() {
+    if !files.is_empty() && !journal.tools_enabled {
         if files.len() + text.len() + settings.persona.len() + 512 > stat.budget {
             return problem(req.request_id, "message_too_long", "附件超出上下文預算，請縮小檔案或增加額度")
         }
@@ -212,6 +223,15 @@ priv fn chat(mut journal: Journal, games: loki.notes.GamePacks, settings: loki.c
         }
         stat.omitted = room.turns.len().saturating_sub(stat.included)
         stat.called = true
+        if journal.tools_enabled {
+            let step = calls.session.start(who.caller, room_id, id, !who.socket, files, settings, messages, now)
+            let task = Live {
+                caller: who.caller.clone(), question: .Null, stats: move stat,
+                turn: loki.history.Turn { id, conversation_id: room_id, position, device: device.clone(),
+                    user_text: text.clone(), created_at: now, finished_at: 0, status: "calling_model", reply_text: "", attempt }
+            }
+            return complete_step(mut journal, mut calls, move task, step, req)
+        }
         loki.model.measured(settings.port, settings.model, messages, settings.max_output, mut metrics)
     } else {
         .Err("訊息過長，請縮短內容或增加上下文")
@@ -292,6 +312,21 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
             }
         }
         "settings.form" if gpu_request(field(req.data, "action")) => video_settings(mut host, req, now)
+        "turn.cancel" | "trust.end" => resolve_call(mut host, req, now)
+        "turn.approve" if host.journal.tools_enabled => resolve_call(mut host, req, now)
+        "settings.form" if field(req.data, "action") == "builtin_tools" => {
+            if !owner(host) { return problem(id, "forbidden", "請從主機管理工具") }
+            let next = host.journal.clone()
+            let value = req.data.get("value") ?? return invalid(id)
+            if value.is_null() {
+                return envelope(id, "settings.form", "{\"value\":${next.tools_enabled}}")
+            }
+            if !host.calls.waiting.is_empty() { return problem(id, "busy", "請先處理待核准的工具") }
+            next.tools_enabled = value.as_bool() ?? return invalid(id)
+            let response = envelope(id, "settings.form", "{\"value\":${next.tools_enabled}}")
+            host.calls = Calls {}
+            host.commit(move next, response, id)
+        }
         "settings.get" | "settings.set" | "settings.restart" => configuration(mut host, req)
         "settings.form" if field(req.data, "action") == "blood_preferences" => preferences(mut host, req)
         "speech.get" | "transcript.get" | "speech.translate" => {
@@ -439,7 +474,16 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
                 return problem(id, "not_found", "找不到對話")
             }
             host.current.open = room.conversation.id.clone()
-            envelope(id, "conversation.snapshot", std.json.encode(room))
+            let snapshot = room.to_owned()
+            for waiting in host.calls.waiting {
+                if waiting.turn.conversation_id == host.current.open && waiting.caller == host.current.caller {
+                    let pending = waiting.turn.clone()
+                    pending.status = "awaiting_approval"
+                    pending.pending = .Some(waiting.question.clone())
+                    snapshot.turns.push(move pending)
+                }
+            }
+            envelope(id, "conversation.snapshot", std.json.encode(snapshot))
         }
         "settings.form" if field(req.data, "action") == "look" => {
             if !manager(host) { return problem(id, "forbidden", "這張圖片需要本機授權") }
@@ -477,13 +521,16 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
                     envelope(id, "conversation.changed", "{\"conversation\":$item}")
                 }
                 "conversation.delete" => {
-                    next.attachments.remove(field(req.data, "id"))
+                    let removed = field(req.data, "id")
+                    host.calls.session.remove_room(removed)
+                    host.calls.waiting.retain { task => task.turn.conversation_id != removed }
+                    next.attachments.remove(removed)
                     if !next.history.remove(field(req.data, "id")) {
                         return problem(id, "not_found", "找不到對話")
                     }
                     envelope(id, "ok", "")
                 }
-                "turn.start" | "turn.retry" => chat(mut next, host.games, host.settings, host.current.device, req, now)
+                "turn.start" | "turn.retry" => chat(mut next, host.games, host.settings, host.current, mut host.calls, req, now)
                 _ => {
                     if req.kind == "settings.form" && !manager(host) {
                         return problem(id, "forbidden", "只有本機可以管理資料")

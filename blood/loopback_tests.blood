@@ -156,7 +156,7 @@ test "idle websocket and waiting HTTP client do not block another health request
         }
         assert wires[0].session.phase is .Open
         assert wires[1].session.phase is .Head
-        let _ = prepare(mut poll, mut wires)
+        let _ = prepare(mut poll, mut wires, mut host)
         assert wires.len_linear() == 2
         let response = std.bytes.Bytes.new()
         while std.sys.Net.recv_upto(health, mut response, 1024)? > 0 {}

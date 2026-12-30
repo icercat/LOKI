@@ -4,6 +4,7 @@ namespace loki.engine
 // anonymous even if a caller accidentally passes an empty bootstrap token.
 pub struct Peer {
     priv socket: bool = true
+    priv caller: str = ""
     priv device: str = ""
     priv id: str = ""
     priv open: str = ""
@@ -33,6 +34,10 @@ pub fn Host.deliver(host: Host, peer: Peer, event: str) -> bool {
         "avatar.play" | "avatar.tool_finished" => peer.watch
         "turn.status" => {
             let item = packet.data.get("turn") ?? return false
+            if field(item, "status") == "awaiting_approval" {
+                let id = field(item, "id")
+                return host.calls.waiting.any { task => task.turn.id == id && task.caller == peer.caller }
+            }
             peer.watch || (!peer.open.is_empty() && peer.open == field(item, "conversation_id"))
         }
         "turn.delta" | "turn.step" | "trust.changed" => {
@@ -109,6 +114,8 @@ priv fn greet(mut host: Host, req: Request) -> str needs { std.sys.Fs, std.sys.C
     } else {
         return problem(req.request_id, "unauthorized", "無法配對這台裝置")
     }
+    host.connection += 1
+    host.current.caller = "peer-${host.connection}"
     let admin = host.journal.devices.admin(host.current.id)
     let label = std.json.encode(host.current.device)
     let extra = if host.current.id.is_empty() { "" } else { ",\"device_id\":${std.json.encode(host.current.id)}" }

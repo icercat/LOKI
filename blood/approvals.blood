@@ -1,0 +1,83 @@
+namespace loki.engine
+
+// Live approvals deliberately do not implement Json. Only an actual final
+// turn is committed, and only its origin may answer an outstanding question.
+priv struct Live {
+    caller: str
+    turn: loki.history.Turn
+    question: std.json.Value
+    stats: loki.history.Stats
+}
+
+priv struct Calls {
+    session: loki.tool_loop.Session = loki.tool_loop.Session.new()
+    waiting: Vec<Live> = []
+}
+
+priv fn status(live: Live, id: Option<str>) -> str {
+    let row = live.turn.clone()
+    row.status = "awaiting_approval"
+    row.pending = .Some(live.question.clone())
+    turn_reply(id, row)
+}
+
+priv fn complete_step(mut journal: Journal, mut calls: Calls, move task: Live,
+        step: Result<loki.tool_loop.Step, str>, req: Request) -> str needs { std.sys.Clock } {
+    match step {
+        .Ok(update) => {
+            if update.pending is .Some(q) {
+                let value = std.json.Value.parse(std.json.encode(q)) ?? return invalid(req.request_id)
+                task.question = move value
+                let reply = status(task, req.request_id)
+                calls.waiting.push(move task)
+                return reply
+            }
+            task.turn.status = update.status.clone()
+            task.turn.reply_text = update.reply_text.clone()
+        }
+        .Err(why) => {
+            task.turn.status = "failed"
+            task.turn.error = .Some(loki.history.Problem { kind: "invalid_response", stage: "tool", detail: why.clone() })
+        }
+    }
+    task.turn.finished_at = clock_ms()
+    let result = turn_reply(req.request_id, task.turn)
+    journal.history.record(move task.stats)
+    if !journal.history.append(move task.turn) { return invalid(req.request_id) }
+    result
+}
+
+priv fn resolve_call(mut host: Host, req: Request, now: u64) -> str needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    let caller = host.current.caller.clone()
+    if req.kind == "trust.end" {
+        let room = field(req.data, "conversation_id")
+        let payload = host.calls.session.end_trust(caller, room)
+        host.events.push(envelope(.None, "trust.changed", payload))
+        return envelope(req.request_id, "ok", "")
+    }
+    let id = field(req.data, "turn_id")
+    let .Some(index) = host.calls.waiting.find_index { item => item.turn.id == id && item.caller == caller } else {
+        return problem(req.request_id, "not_pending", "此回合已結束或不屬於這個連線")
+    }
+    let answer = if req.kind == "turn.cancel" { host.calls.session.cancel(caller, id) }
+        else { host.calls.session.approve(caller, req.data.encode(), now) }
+    if answer is .Err(code) && (code == "not_found" || code == "not_pending" || code == "forbidden" || code == "bad_message") {
+        return problem(req.request_id, code, "核准請求已失效或權限不足")
+    }
+    let task = host.calls.waiting.swap_remove(index) ?? return invalid(req.request_id)
+    let next = host.journal.clone()
+    let reply = complete_step(mut next, mut host.calls, move task, answer, req)
+    let saved = host.commit(move next, reply, req.request_id)
+    if !host.current.socket { return saved }
+    if (try std.json.decode<Request>(saved)) is .Ok(packet) && packet.kind == "turn.status" {
+        host.events.push(envelope(.None, "turn.status", packet.data.encode()))
+        return envelope(req.request_id, "ok", "")
+    }
+    saved
+}
+
+pub fn Host.disconnected(mut h: Host, peer: Peer) {
+    if peer.caller.is_empty() { return }
+    h.calls.session.disconnect(peer.caller)
+    h.calls.waiting.retain { item => item.caller != peer.caller }
+}
