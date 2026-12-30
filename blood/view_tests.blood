@@ -12,8 +12,31 @@ priv fn observe(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds
         .Confirm => s.status = "confirmed"
         .Cancel => s.confirm = ""
         .Refresh => s.status = "refreshed"
+        .Tick => {}
+        .CycleModel => s.status = "cycle"
     }
     move cmds
+}
+
+test "header only offers model cycling when a list is available" {
+    for width in [390.0f32, 800.0, 1200.0] {
+        let s = State { model: "測試模型" }
+        let w = ui.Scene.open<Msg>(128, width, 640.0)
+        let sh = ui.FakeShell {}
+        let main = ui.key("loki").child("layout").child("main")
+        let parent = if width < 640.0 { main.child("detail").child("connection") }
+            else if width < 900.0 { main.child("detail") } else { main.child("tabs") }
+        let button = parent.child("model")
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Activate { id: button }, draw, observe)
+        assert s.status.is_empty()
+        s.models = ["測試模型", "另一個模型"]
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert ui.lint_layout(w, ui.LayoutLintConfig {}).is_empty()
+        w.input_with(mut s, .Activate { id: button }, draw, observe)
+        assert s.status == "cycle" && s.model == "測試模型"
+    }
 }
 
 test "Chinese input and Enter are scoped to the composer and gated while busy" {

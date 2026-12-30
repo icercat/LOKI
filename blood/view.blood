@@ -19,6 +19,7 @@ pub struct State {
     pub draft: str = ""
     pub status: str = ""
     pub model: str = ""
+    pub models: Vec<str> = []
     pub busy: bool = false
     pub warning: str = ""
     /// ID of the fact awaiting removal on the current page.
@@ -37,6 +38,8 @@ pub enum Msg {
     Confirm
     Cancel
     Refresh
+    Tick
+    CycleModel
 }
 
 priv struct Palette {
@@ -122,14 +125,23 @@ priv fn history(s: State, mut v: ui.View<Msg>, p: Palette, cells: u64) {
 
 priv fn connection(s: State, mut v: ui.View<Msg>, p: Palette, cells: u64) {
     let status = if s.status.is_empty() { "尚未連線" } else { s.status.clone() }
-    let model = if s.model.is_empty() { "尚未選擇模型" } else { s.model.clone() }
-    let label = type_style(mut v, 13.0, ui.FACE_MEDIUM, p.ink)
+    if s.models.is_empty() {
+        let model = if s.model.is_empty() { "尚未選擇模型" } else { s.model.clone() }
+        let label = type_style(mut v, 13.0, ui.FACE_MEDIUM, p.ink)
+        v.text("model", preview(model, cells), label)
+        v.describe_label(model)
+    }
     let detail = type_style(mut v, 13.0, ui.FACE_REGULAR, p.muted)
-    v.text("model", preview(model, cells), label)
-    v.describe_label(model)
     v.text("status", preview(status, cells), detail)
     v.describe_label(status)
     v.describe_live_polite()
+}
+
+priv fn model_button(s: State, mut v: ui.View<Msg>, p: Palette, cells: u64) {
+    let label = if s.model.is_empty() { "切換模型" } else { "${preview(s.model, cells)}  ↻" }
+    let style = control(mut v, p.raised, p.ink)
+    v.button_box("model", label, .Hug, .Fixed(34.0), style, .CycleModel)
+    v.describe_label("切換模型，目前為${s.model}")
 }
 
 priv fn sidebar(s: State, mut v: ui.View<Msg>, p: Palette, width: f32, compact: bool) {
@@ -174,12 +186,15 @@ priv fn header(s: State, mut v: ui.View<Msg>, p: Palette, width: f32, compact: b
     let label = type_style(mut v, 17.0, ui.FACE_SEMIBOLD, p.ink)
     let on = control(mut v, p.hover, p.ink)
     let off = control(mut v, p.sheet, p.muted)
-    let stacked = width < 460.0 || compact
+    let can_cycle = !s.models.is_empty()
+    let reserved: f32 = if can_cycle { 520.0 } else { 290.0 }
+    let stacked = width < reserved + 170.0 || compact
     v.row("tabs", ui.Box { gap: 4.0, align: .Center }) { mut v =>
         if !stacked {
-            v.text_box("title", preview(title, ((width - 290.0) / 10.0).to_u64()), .Fill, .Hug, label)
+            v.text_box("title", preview(title, ((width - reserved) / 10.0).to_u64()), .Fill, .Hug, label)
             v.describe_heading()
             v.describe_label(title)
+            if can_cycle { model_button(s, mut v, p, 18) }
         }
         tab(mut v, s.page, "chat", "對話", on, off)
         tab(mut v, s.page, "memory", "記憶", on, off)
@@ -195,8 +210,11 @@ priv fn header(s: State, mut v: ui.View<Msg>, p: Palette, width: f32, compact: b
             v.describe_label(title)
             if compact {
                 v.col("connection", ui.Box { w: .Hug, align: .End, gap: 2.0 }) { mut v =>
+                    if can_cycle { model_button(s, mut v, p, 12) }
                     connection(s, mut v, p, 17)
                 }
+            } else if can_cycle {
+                model_button(s, mut v, p, 22)
             }
         }
     }
