@@ -29,6 +29,10 @@ export function recordLink(link: LinkState) {
   record(link === "offline" || link === "refused" ? "異常" : "連線", LINK_LABELS[link]);
 }
 
+export function recordAnimationStall() {
+  record("異常", "逐字動畫停滯，這則回覆已切換為直接顯示");
+}
+
 // Count code points as the CLI does, without allocating an array of characters.
 function size(text: string) {
   let total = 0;

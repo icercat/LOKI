@@ -1,12 +1,15 @@
 import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { sendMessage } from "../../state/store";
+import { clearDiagnostics, useDiagnostics } from "../../state/diagnostics";
 import { Reply } from "./Reply";
 
 vi.mock("../../state/store", () => ({ sendMessage: vi.fn(async () => true) }));
 
 afterEach(() => {
   cleanup();
+  clearDiagnostics();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
@@ -48,4 +51,33 @@ it("shows each update immediately with reduced motion", () => {
     rerender(show(text, false));
     expect(container.querySelector(".prose")?.textContent).toBe(text);
   }
+});
+
+it("keeps showing incoming words if the WebView suspends animation frames", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("requestAnimationFrame", () => 1);
+  const { container, rerender } = render(show("今晚", false));
+  rerender(show("今晚來做飯", false));
+  await act(() => vi.advanceTimersByTimeAsync(550));
+  expect(container.querySelector(".prose")?.textContent).toBe("今晚來做飯");
+  rerender(show("今晚來做飯吧。", false));
+  expect(container.querySelector(".prose")?.textContent).toBe("今晚來做飯吧。");
+  expect(useDiagnostics.getState().filter(e => e.summary.includes("動畫停滯"))).toHaveLength(1);
+});
+
+it("handles a live change of the Windows animation preference without rewinding", () => {
+  const media = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal("matchMedia", () => media);
+  const { container, rerender } = render(show("今晚", false));
+  rerender(show("今晚來做飯", false));
+  const change = (matches: boolean) => act(() => {
+    media.matches = matches;
+    media.dispatchEvent(new Event("change"));
+  });
+  change(true);
+  expect(container.querySelector(".prose")?.textContent).toBe("今晚來做飯");
+  change(false);
+  expect(container.querySelector(".prose")?.textContent).toBe("今晚來做飯");
+  rerender(show("今晚來做飯吧。", true));
+  expect(container.querySelector(".prose")?.textContent).toBe("今晚來做飯吧。");
 });
