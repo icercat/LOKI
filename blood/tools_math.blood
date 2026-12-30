@@ -1,0 +1,108 @@
+namespace loki.tools
+
+// A deliberately small grammar. There are no identifiers, functions, powers,
+// interpolation, implicit multiplication or calls into a language runtime.
+priv fn space(s: str, mut at: u64) {
+    while at < s.len() && std.text.is_ascii_space(s.byte(at)) { at += 1 }
+}
+
+priv fn digits(s: str, mut at: u64) -> u64 {
+    let start = at
+    while at < s.len() && std.text.is_ascii_digit(s.byte(at)) { at += 1 }
+    at - start
+}
+
+priv fn decimal(s: str, mut at: u64) -> Option<f64> {
+    let start = at
+    let count = digits(s, mut at)
+    if at < s.len() && s.byte(at) == 46 {
+        at += 1
+        count += digits(s, mut at)
+    }
+    if count == 0 { return .None }
+    if at < s.len() && (s.byte(at) == 101 || s.byte(at) == 69) {
+        at += 1
+        if at < s.len() && (s.byte(at) == 43 || s.byte(at) == 45) { at += 1 }
+        let n = digits(s, mut at)
+        if n == 0 || n > 3 { return .None }
+    }
+    if at - start > 40 { return .None }
+    let x = std.num.parse_f64(s[start..at]) ?? return .None
+    if x.is_finite() { .Some(x) } else { .None }
+}
+
+priv fn factor(s: str, mut at: u64, depth: u64) -> Option<f64> {
+    space(s, mut at)
+    if at >= s.len() || depth > 16 { return .None }
+    let negative = s.byte(at) == 45
+    if negative || s.byte(at) == 43 {
+        at += 1
+        space(s, mut at)
+    }
+    if at >= s.len() { return .None }
+    let n = if s.byte(at) == 40 {
+        at += 1
+        let .Some(inner) = sum(s, mut at, depth + 1) else { return .None }
+        space(s, mut at)
+        if at == s.len() || s.byte(at) != 41 { return .None }
+        at += 1
+        inner
+    } else {
+        let .Some(x) = decimal(s, mut at) else { return .None }
+        x
+    }
+    .Some(if negative { -n } else { n })
+}
+
+priv fn product(s: str, mut at: u64, depth: u64) -> Option<f64> {
+    let .Some(value) = factor(s, mut at, depth) else { return .None }
+    loop {
+        space(s, mut at)
+        if at == s.len() || (s.byte(at) != 42 && s.byte(at) != 47) { return .Some(value) }
+        let divide = s.byte(at) == 47
+        at += 1
+        let .Some(rhs) = factor(s, mut at, depth) else { return .None }
+        if divide && rhs == 0.0 { return .None }
+        value = if divide { value / rhs } else { value * rhs }
+        if !value.is_finite() { return .None }
+    }
+}
+
+priv fn sum(s: str, mut at: u64, depth: u64) -> Option<f64> {
+    let .Some(value) = product(s, mut at, depth) else { return .None }
+    loop {
+        space(s, mut at)
+        if at == s.len() || (s.byte(at) != 43 && s.byte(at) != 45) { return .Some(value) }
+        let subtract = s.byte(at) == 45
+        at += 1
+        let .Some(rhs) = product(s, mut at, depth) else { return .None }
+        value = if subtract { value - rhs } else { value + rhs }
+        if !value.is_finite() { return .None }
+    }
+}
+
+priv fn calculate(expression: str) -> Option<str> {
+    if expression.is_empty() || expression.len() > 256 { return .None }
+    let at: u64 = 0
+    let .Some(x) = sum(expression, mut at, 0) else { return .None }
+    if at != expression.len() { return .None }
+    let out = ""
+    std.text.push_f64_shortest_compact(mut out, if x == 0.0 { 0.0 } else { x })
+    .Some(move out)
+}
+
+// The caller supplies both wall time and UTC offset. Never consult the OS,
+// a model-provided timestamp or a named time zone.
+priv fn current_time(ms: u64, minutes: i64) -> Option<str> {
+    if ms > 9223372036854 || minutes < -840 || minutes > 840 { return .None }
+    let local = ms.to_i64() + minutes * 60000
+    if local > 9223372036854 { return .None }
+    let t = std.time.Timestamp { ns: local * 1000000 }
+    let iso = std.time.format_rfc3339(t)
+    let weekday = std.time.weekday_long(std.time.weekday(std.time.utc(t).date))
+    let sign = if minutes < 0 { "-" } else { "+" }
+    let m = if minutes < 0 { -minutes } else { minutes }
+    let hh = if m / 60 < 10 { "0${m / 60}" } else { "${m / 60}" }
+    let mm = if m % 60 < 10 { "0${m % 60}" } else { "${m % 60}" }
+    .Some("${iso[0..10]} $weekday ${iso[11..16]} (UTC$sign$hh:$mm)")
+}

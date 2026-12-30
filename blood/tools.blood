@@ -1,0 +1,280 @@
+namespace loki.tools
+
+priv const TRUST_MS: u64 = 900000
+priv const CAPACITY: u64 = 64
+priv const ROUNDS: u64 = 8
+
+// Only this public projection belongs in the live TurnView. Never persist a
+// question, the caller identifier, a grant or a model continuation.
+@derive(std.Json)
+pub struct Question {
+    pub call_id: str
+    pub name: str
+    pub arguments: std.json.Value
+    pub risk: Option<str> = .None
+    pub doubt: Option<str> = .None
+    pub may_last: bool
+}
+
+// Host-private transition. Copy only status and pending into turn.status.
+// The two follow_up messages go to the model, not the event fan-out.
+@derive(std.Json)
+pub struct Update {
+    pub turn_id: str
+    pub status: str
+    pub pending: Option<Question> = .None
+    pub call_id: Option<str> = .None
+    pub answer: Option<str> = .None
+    pub outcome: Option<str> = .None
+    pub follow_up: Vec<std.json.Value> = []
+}
+
+priv struct Waiting {
+    question: Question
+    call: Call
+}
+
+priv struct Active {
+    caller: str
+    room: str
+    turn: str
+    owner: bool
+    files: Vec<Attachment>
+    pending: Option<Waiting> = .None
+    seen: Vec<str> = []
+}
+
+priv struct Grant {
+    caller: str
+    room: str
+    name: str
+    until: u64
+}
+
+// This type intentionally does not implement Json. Use one instance per
+// running host, and a new epoch per start. Identity is assigned by the host.
+pub struct State {
+    priv epoch: u64
+    priv offset: i64
+    priv serial: u64 = 0
+    priv last: u64 = 0
+    priv active: Vec<Active> = []
+    priv grants: Vec<Grant> = []
+}
+
+pub fn State.new(epoch: u64, offset_minutes: i64 = 0) -> State {
+    State { epoch, offset: offset_minutes }
+}
+
+priv fn index(s: State, caller: str, turn: str) -> Option<u64> {
+    for i in 0..s.active.len() {
+        if s.active[i].turn == turn && s.active[i].caller == caller { return .Some(i) }
+    }
+    .None
+}
+
+/// Register a newly accepted turn with an immutable, host-selected snapshot.
+/// Success is the OpenAI tools array. Provide [] when nothing was attached.
+pub fn State.begin(mut s: State, caller: str, room: str, turn: str, owner: bool, files: str = "[]")
+    -> Result<str, str> {
+    if caller.is_empty() || caller.len() > 256 || turn.trim().is_empty() || turn.len() > 256 ||
+        room.is_empty() || room.len() > 128 { return .Err("bad_message") }
+    for i in 0..room.len() {
+        if !std.text.is_ascii_alnum(room.byte(i)) && room.byte(i) != 45 { return .Err("bad_message") }
+    }
+    for a in s.active {
+        if a.turn == turn { return .Err("busy") }
+    }
+    if s.active.len() >= CAPACITY { return .Err("busy") }
+    let .Some(items) = selected(room, files) else { return .Err("bad_message") }
+    let tools = declarations(room, !items.is_empty())
+    s.active.push(Active {
+        caller: caller.clone(), room: room.clone(), turn: turn.clone(), owner, files: move items
+    })
+    .Ok(move tools)
+}
+
+priv fn expire(mut s: State, now: u64) {
+    if now < s.last { s.grants.clear() }
+    s.last = now
+    let i = s.grants.len()
+    while i > 0 {
+        i -= 1
+        if s.grants[i].until <= now { let _ = s.grants.swap_remove(i) ?? return }
+    }
+}
+
+priv fn forget(mut s: State, caller: str, room: str) {
+    let i = s.grants.len()
+    while i > 0 {
+        i -= 1
+        let session = caller.is_empty() || caller == s.grants[i].caller
+        let conversation = room.is_empty() || room == s.grants[i].room
+        if session && conversation { let _ = s.grants.swap_remove(i) ?? return }
+    }
+}
+
+priv fn standing(s: State, caller: str, room: str, tool: str) -> bool {
+    for grant in s.grants {
+        if grant.caller == caller && grant.room == room && grant.name == tool { return true }
+    }
+    false
+}
+
+priv fn trust_data(room: str, ms: Option<u64>) -> str {
+    "{\"conversation_id\":${std.json.encode(room)},\"trusted_ms\":${std.json.encode(ms)},\"files_ms\":null}"
+}
+
+/// Data for trust.changed. There is no file or command execution grant.
+pub fn State.trust(mut s: State, caller: str, room: str, now_ms: u64) -> str {
+    expire(mut s, now_ms)
+    for grant in s.grants {
+        if grant.caller == caller && grant.room == room {
+            return trust_data(room, .Some(grant.until - now_ms))
+        }
+    }
+    trust_data(room, .None)
+}
+
+pub fn State.end_trust(mut s: State, caller: str, room: str) -> str {
+    if !caller.is_empty() && !room.is_empty() { forget(mut s, caller, room) }
+    trust_data(room, .None)
+}
+
+priv fn awaiting(turn: str, q: Question) -> str {
+    std.json.encode(Update {
+        turn_id: turn.clone(), status: "awaiting_approval",
+        call_id: .Some(q.call_id.clone()), pending: .Some(q.clone())
+    })
+}
+
+/// Return the pending projection only to the originating authenticated session.
+pub fn State.pending(s: State, caller: str, turn: str) -> Option<str> {
+    let .Some(i) = index(s, caller, turn) else { return .None }
+    let .Some(wait) = s.active[i].pending else { return .None }
+    .Some(awaiting(turn, wait.question))
+}
+
+priv fn complete(active: Active, wait: Waiting, answer: str, now: u64, offset: i64) -> Result<str, str> {
+    let call = wait.call
+    let outcome = "denied"
+    let output = "使用者拒絕這項工具請求，請勿再次要求相同操作。"
+    if answer != "no" {
+        if execute(call, active.files, now, offset) is .Some(result) {
+            outcome = "done"
+            output = move result
+        } else {
+            outcome = "failed"
+            output = "工具無法完成這項操作，請檢查輸入的範圍或算式。"
+        }
+    }
+    // Preserve the provider id only inside the OpenAI message pair. The
+    // model never chooses the id the user must approve. Rebuild all fields
+    // with JSON encoding, including user-controlled attachment contents.
+    let id = std.json.encode(call.id)
+    let name = std.json.encode(call.name)
+    let args = std.json.encode(call.args.encode())
+    let fn_call = "{\"id\":$id,\"type\":\"function\",\"function\":{\"name\":$name,\"arguments\":$args}}"
+    let assistant = std.json.Value.parse("{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[$fn_call]}") ?? return .Err("internal")
+    let tool = std.json.Value.parse("{\"role\":\"tool\",\"tool_call_id\":$id,\"content\":${std.json.encode(output)}}") ?? return .Err("internal")
+    .Ok(std.json.encode(Update {
+        turn_id: active.turn.clone(), status: "calling_model", call_id: .Some(wait.question.call_id.clone()),
+        answer: .Some(answer.clone()), outcome: .Some(move outcome), follow_up: [move assistant, move tool]
+    }))
+}
+
+/// Supply the raw JSON object choices[i].message, never message.content.
+/// A grant can cover exactly one eligible tool on the same local session
+/// and conversation. It cannot cover listing, reading, or a future tool.
+pub fn State.request(mut s: State, caller: str, turn: str, message: str, now_ms: u64) -> Result<str, str> {
+    expire(mut s, now_ms)
+    let .Some(i) = index(s, caller, turn) else { return .Err("not_found") }
+    if s.active[i].pending.is_some() { return .Err("busy") }
+    if s.active[i].seen.len() >= ROUNDS || s.serial == std.u64.MAX { return .Err("too_many") }
+    let call = match parse_call(message, s.active[i].room, s.active[i].files) {
+        .Err(code) => return .Err(move code)
+        .Ok(parsed) => move parsed
+    }
+    if s.active[i].seen.contains(call.id) { return .Err("duplicate_call") }
+    s.active[i].seen.push(call.id.clone())
+    s.serial += 1
+    let eligible = s.active[i].owner && (call.name == "calculator" || call.name == "current_time")
+    let question = Question {
+        call_id: "tool-${s.epoch}-${s.serial}", name: call.name.clone(), arguments: call.args.clone(),
+        may_last: eligible
+    }
+    let wait = Waiting { question: move question, call: move call }
+    if eligible && standing(s, caller, s.active[i].room, wait.call.name) {
+        return complete(s.active[i], wait, "standing", now_ms, s.offset)
+    }
+    let update = awaiting(turn, wait.question)
+    s.active[i].pending = .Some(move wait)
+    .Ok(move update)
+}
+
+/// Only the authenticated turn.approve handler may supply this data object.
+/// Late, mismatched, malformed and ineligible replies cannot consume a question.
+pub fn State.approve(mut s: State, caller: str, data: str, now_ms: u64) -> Result<str, str> {
+    expire(mut s, now_ms)
+    if data.len() > 4096 { return .Err("too_large") }
+    let v = std.json.Value.parse(data) ?? return .Err("bad_message")
+    if !only(v, ["turn_id","call_id","allow","lasting","picture"]) { return .Err("bad_message") }
+    if v.get_view("picture") is .Some(pic) {
+        if !pic.is_null() { return .Err("bad_message") }
+    }
+    let turn = string(v, "turn_id")
+    let id = string(v, "call_id")
+    let .Some(flag) = v.get_view("allow") else { return .Err("bad_message") }
+    let .Some(allow) = flag.as_bool() else { return .Err("bad_message") }
+    let lasting = if v.get_view("lasting") is .Some(value) {
+        value.as_bool() ?? return .Err("bad_message")
+    } else { false }
+    if turn.is_empty() || id.is_empty() { return .Err("bad_message") }
+    let .Some(i) = index(s, caller, turn) else { return .Err("not_pending") }
+    let .Some(wait) = s.active[i].pending.clone() else { return .Err("not_pending") }
+    if wait.question.call_id != id { return .Err("not_pending") }
+    if lasting && (!allow || !wait.question.may_last) { return .Err("forbidden") }
+    if lasting {
+        if now_ms > std.u64.MAX - TRUST_MS { return .Err("bad_message") }
+        let room = s.active[i].room.clone()
+        forget(mut s, caller, room)
+        if s.grants.len() >= CAPACITY { return .Err("busy") }
+        s.grants.push(Grant {
+            caller: caller.clone(), room: move room, name: wait.call.name.clone(), until: now_ms + TRUST_MS
+        })
+    }
+    let answer = if !allow { "no" } else if lasting { "lasting" } else { "once" }
+    s.active[i].pending = .None
+    complete(s.active[i], wait, answer, now_ms, s.offset)
+}
+
+pub fn State.finish(mut s: State, caller: str, turn: str) -> bool {
+    let .Some(i) = index(s, caller, turn) else { return false }
+    let _ = s.active.swap_remove(i) ?? return false
+    true
+}
+
+pub fn State.cancel(mut s: State, caller: str, turn: str) -> Result<str, str> {
+    if !s.finish(caller, turn) { return .Err("not_found") }
+    .Ok(std.json.encode(Update { turn_id: turn.clone(), status: "cancelled" }))
+}
+
+pub fn State.disconnect(mut s: State, caller: str) {
+    if caller.is_empty() { return }
+    forget(mut s, caller, "")
+    let i = s.active.len()
+    while i > 0 {
+        i -= 1
+        if s.active[i].caller == caller { let _ = s.active.swap_remove(i) ?? return }
+    }
+}
+
+pub fn State.remove_room(mut s: State, room: str) {
+    if room.is_empty() { return }
+    forget(mut s, "", room)
+    let i = s.active.len()
+    while i > 0 {
+        i -= 1
+        if s.active[i].room == room { let _ = s.active.swap_remove(i) ?? return }
+    }
+}
