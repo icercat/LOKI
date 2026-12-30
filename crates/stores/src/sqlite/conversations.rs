@@ -21,6 +21,7 @@ impl Sqlite {
             .query_row(
                 "SELECT id, title, created_at, updated_at FROM conversations c
                  WHERE NOT EXISTS (SELECT 1 FROM turns WHERE conversation_id = c.id)
+                 AND NOT EXISTS (SELECT 1 FROM main.turns WHERE conversation_id = c.id)
                  LIMIT 1",
                 [],
                 read,
@@ -65,10 +66,12 @@ impl Sqlite {
     }
 
     pub(super) fn delete_conversation(&self, id: &str) -> Result<(), Fail> {
-        match self
-            .lock()
-            .execute("DELETE FROM conversations WHERE id = ?", [id])?
-        {
+        match self.lock().execute(
+            "DELETE FROM conversations WHERE id = ?1 AND (?2 OR NOT EXISTS (
+                SELECT 1 FROM main.turns WHERE conversation_id = ?1 AND finished_at IS NULL
+            ))",
+            params![id, self.profile.is_none()],
+        )? {
             0 => Err(StoreError::NotFound.into()),
             _ => Ok(()),
         }

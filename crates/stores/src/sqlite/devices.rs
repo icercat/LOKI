@@ -18,7 +18,7 @@ impl Sqlite {
             last_seen_at: None,
             online: false,
         };
-        self.lock().execute(
+        self.identities().execute(
             "INSERT INTO devices (id, name, token_hash, created_at) VALUES (?, ?, ?, ?)",
             params![
                 device.id,
@@ -31,7 +31,7 @@ impl Sqlite {
     }
 
     pub(super) fn devices(&self) -> Result<Vec<Device>, Fail> {
-        let connection = self.lock();
+        let connection = self.identities();
         let mut statement = connection.prepare_cached(
             "SELECT id, name, created_at, last_seen_at FROM devices
              WHERE revoked_at IS NULL ORDER BY id",
@@ -49,7 +49,7 @@ impl Sqlite {
     }
 
     pub(super) fn authenticate(&self, token: &str) -> Result<Option<Device>, Fail> {
-        let connection = self.lock();
+        let connection = self.identities();
         let now = now_ms();
         Ok(connection
             .query_row(
@@ -71,7 +71,7 @@ impl Sqlite {
     }
 
     pub(super) fn device_is_active(&self, id: &str) -> Result<bool, Fail> {
-        Ok(self.lock().query_row(
+        Ok(self.identities().query_row(
             "SELECT EXISTS (SELECT 1 FROM devices WHERE id = ? AND revoked_at IS NULL)",
             [id],
             |row| row.get(0),
@@ -79,7 +79,7 @@ impl Sqlite {
     }
 
     pub(super) fn revoke_device(&self, id: &str) -> Result<(), Fail> {
-        match self.lock().execute(
+        match self.identities().execute(
             "UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
             params![now_ms(), id],
         )? {

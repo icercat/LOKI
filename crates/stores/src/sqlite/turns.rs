@@ -83,17 +83,65 @@ fn save_reply(
     turn_id: &str,
     text: &str,
     complete: bool,
+    staged: bool,
 ) -> Result<(), Fail> {
+    // The lab view performs the same upsert in its INSTEAD OF trigger.
+    let insert = "INSERT INTO messages (id, conversation_id, turn_id, position, role, content, complete, created_at)
+         SELECT ?, conversation_id, id, position, 'assistant', ?, ?, ? FROM turns WHERE id = ?";
+    let update = if staged {
+        ""
+    } else {
+        " ON CONFLICT (turn_id, role) DO UPDATE SET content = excluded.content, complete = excluded.complete"
+    };
     transaction.execute(
-        "INSERT INTO messages (id, conversation_id, turn_id, position, role, content, complete, created_at)
-         SELECT ?, conversation_id, id, position, 'assistant', ?, ?, ? FROM turns WHERE id = ?
-         ON CONFLICT (turn_id, role) DO UPDATE SET content = excluded.content, complete = excluded.complete",
+        &format!("{insert}{update}"),
         params![new_id(), text, complete, now_ms(), turn_id],
     )?;
     Ok(())
 }
 
 impl Sqlite {
+    fn publish(&self, tx: &Transaction<'_>, id: &str) -> Result<(), Fail> {
+        if self.profile.is_none() {
+            return Ok(());
+        }
+        if tx.execute(
+            "INSERT INTO main.turns SELECT * FROM temp.turns WHERE id=?1
+             AND finished_at IS NOT NULL AND EXISTS (SELECT 1 FROM lab.q_turns WHERE id=?1)",
+            [id],
+        )? != 1
+        {
+            return Err(StoreError::NotFound.into());
+        }
+        tx.execute(
+            "INSERT INTO main.messages
+             SELECT m.id, m.conversation_id, m.turn_id, t.position, m.role, m.content, m.complete, m.created_at
+             FROM lab.q_messages m JOIN main.turns t ON t.id=m.turn_id WHERE m.turn_id=?",
+            [id],
+        )?;
+        tx.execute(
+            "INSERT INTO main.trace_steps SELECT * FROM lab.q_steps WHERE turn_id=?",
+            [id],
+        )?;
+        tx.execute(
+            "UPDATE main.conversations SET updated_at=max(updated_at,?1)
+            WHERE id=(SELECT conversation_id FROM main.turns WHERE id=?2)",
+            params![now_ms(), id],
+        )?;
+        Ok(())
+    }
+
+    fn discard_published(&self, connection: &Connection, id: &str) {
+        // Only remove the recovery copy after the shared transaction commits.
+        if self.profile.is_some()
+            && connection
+                .execute("DELETE FROM lab.q_turns WHERE id=?", [id])
+                .is_err()
+        {
+            tracing::warn!("queued copy will be cleaned at next startup");
+        }
+    }
+
     pub(super) fn append_remark(
         &self,
         id: &str,
@@ -101,7 +149,7 @@ impl Sqlite {
         line: &str,
     ) -> Result<Accepted, Fail> {
         let mut connection = self.lock();
-        let tx = connection.transaction()?;
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some(turn) = find_turn(&tx, id)? {
             return Ok(Accepted {
                 turn,
@@ -135,15 +183,18 @@ impl Sqlite {
              SELECT ?, conversation_id, id, position, 'user', '', 1, ? FROM turns WHERE id = ?",
             params![new_id(), now, id],
         )?;
-        save_reply(&tx, id, line, true)?;
+        save_reply(&tx, id, line, true, self.profile.is_some())?;
+        self.publish(&tx, id)?;
         let turn = find_turn(&tx, id)?.ok_or(StoreError::NotFound)?;
         tx.commit()?;
+        self.discard_published(&connection, id);
         Ok(Accepted { turn, is_new: true })
     }
 
     pub(super) fn accept_turn(&self, new: &NewTurn<'_>) -> Result<Accepted, Fail> {
         let mut connection = self.lock();
-        let transaction = connection.transaction()?;
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some(turn) = find_turn(&transaction, new.turn_id)? {
             return Ok(Accepted {
                 turn,
@@ -180,7 +231,8 @@ impl Sqlite {
         device: &str,
     ) -> Result<Accepted, Fail> {
         let mut connection = self.lock();
-        let transaction = connection.transaction()?;
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some(turn) = find_turn(&transaction, turn_id)? {
             return Ok(Accepted {
                 turn,
@@ -272,8 +324,9 @@ impl Sqlite {
 
     pub(super) fn save_partial(&self, turn_id: &str, text: &str) -> Result<(), Fail> {
         let mut connection = self.lock();
-        let transaction = connection.transaction()?;
-        save_reply(&transaction, turn_id, text, false)?;
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        save_reply(&transaction, turn_id, text, false, self.profile.is_some())?;
         Ok(transaction.commit()?)
     }
 
@@ -284,7 +337,8 @@ impl Sqlite {
         last_step: StepDetail,
     ) -> Result<(TurnView, TraceStep), Fail> {
         let mut connection = self.lock();
-        let transaction = connection.transaction()?;
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let error = outcome.error.map(serde_json::to_string).transpose()?;
         let usage = outcome
             .usage
@@ -296,11 +350,19 @@ impl Sqlite {
         )?;
         if !outcome.reply.is_empty() {
             let complete = outcome.status == TurnStatus::Completed;
-            save_reply(&transaction, turn_id, outcome.reply, complete)?;
+            save_reply(
+                &transaction,
+                turn_id,
+                outcome.reply,
+                complete,
+                self.profile.is_some(),
+            )?;
         }
         let turn = find_turn(&transaction, turn_id)?.ok_or(StoreError::NotFound)?;
         let step = insert_step(&transaction, turn_id, turn.created_at, last_step)?;
+        self.publish(&transaction, turn_id)?;
         transaction.commit()?;
+        self.discard_published(&connection, turn_id);
         Ok((turn, step))
     }
 

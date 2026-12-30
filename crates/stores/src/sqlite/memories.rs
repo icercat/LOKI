@@ -14,6 +14,23 @@ use crate::error::Fail;
 const SELECT: &str = "SELECT m.id, m.text, t.conversation_id, t.position, m.created_at,
         m.embedder, m.vector
     FROM memories m LEFT JOIN turns t ON t.id = m.turn_id";
+const PREVIEW_SELECT: &str = "SELECT m.id, m.text, t.conversation_id, t.position, m.created_at,
+        coalesce(q.embedder, ''), q.vector
+    FROM main.memories m LEFT JOIN main.turns t ON t.id = m.turn_id
+    LEFT JOIN lab.q_vectors q ON q.id=m.id";
+
+fn index_preview(
+    connection: &rusqlite::Connection,
+    id: &str,
+    vector: Vector<'_>,
+) -> Result<(), Fail> {
+    connection.execute(
+        "INSERT OR REPLACE INTO lab.q_vectors(id, embedder, vector)
+         SELECT id, ?2, ?3 FROM main.memories WHERE id=?1",
+        params![id, vector.embedder, vector_to_bytes(vector.values)],
+    )?;
+    Ok(())
+}
 
 fn read(row: &Row<'_>) -> rusqlite::Result<StoredMemory> {
     let conversation: Option<String> = row.get(2)?;
@@ -30,10 +47,20 @@ fn read(row: &Row<'_>) -> rusqlite::Result<StoredMemory> {
 }
 
 impl Sqlite {
+    fn memory_selection(&self) -> &'static str {
+        if self.profile.is_some() {
+            PREVIEW_SELECT
+        } else {
+            SELECT
+        }
+    }
+
     pub(super) fn add_memory(&self, new: &NewMemory<'_>) -> Result<Option<StoredMemory>, Fail> {
-        let connection = self.lock();
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
         let id = new_id();
-        let added = connection.execute(
+        let native = new.vector.filter(|_| self.profile.is_none());
+        let added = tx.execute(
             "INSERT INTO memories (id, text, turn_id, created_at, embedder, vector)
              SELECT ?1, ?2, ?3, coalesce((SELECT created_at FROM turns WHERE id = ?3), ?4), ?5, ?6
              WHERE ?3 IS NULL OR EXISTS (SELECT 1 FROM turns WHERE id = ?3)
@@ -43,28 +70,43 @@ impl Sqlite {
                 new.text,
                 new.turn_id,
                 now_ms(),
-                new.vector.map_or("", |vector| vector.embedder),
-                new.vector.map(|vector| vector_to_bytes(vector.values)),
+                native.map_or("", |vector| vector.embedder),
+                native.map(|vector| vector_to_bytes(vector.values)),
             ],
         )?;
         if added == 0 {
             return Ok(None);
         }
-        Ok(connection
-            .query_row(&format!("{SELECT} WHERE m.id = ?"), [id], read)
-            .optional()?)
+        if self.profile.is_some()
+            && let Some(vector) = new.vector
+        {
+            index_preview(&tx, &id, vector)?;
+        }
+        let result = tx
+            .query_row(
+                &format!("{} WHERE m.id = ?", self.memory_selection()),
+                [id],
+                read,
+            )
+            .optional()?;
+        tx.commit()?;
+        Ok(result)
     }
 
     pub(super) fn memories(&self) -> Result<Vec<StoredMemory>, Fail> {
         let connection = self.lock();
         let mut statement = connection.prepare(&format!(
-            "{SELECT} WHERE m.replaced_by IS NULL ORDER BY m.created_at, m.id"
+            "{} WHERE m.replaced_by IS NULL ORDER BY m.created_at, m.id",
+            self.memory_selection()
         ))?;
         let rows = statement.query_map([], read)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub(super) fn set_vector(&self, id: &str, vector: Vector<'_>) -> Result<(), Fail> {
+        if self.profile.is_some() {
+            return index_preview(&self.lock(), id, vector);
+        }
         self.lock().execute(
             "UPDATE memories SET embedder = ?, vector = ? WHERE id = ?",
             params![vector.embedder, vector_to_bytes(vector.values), id],

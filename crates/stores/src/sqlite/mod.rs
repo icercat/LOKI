@@ -66,9 +66,50 @@ fn migrate(connection: &mut Connection) -> Result<(), Fail> {
 
 pub struct Sqlite {
     connection: Mutex<Connection>,
+    // Only this profile's devices can authenticate at its host.
+    profile: Option<Box<Sqlite>>,
 }
 
 impl Sqlite {
+    /// Both hosts can be open. Stable owns the canonical v4 user data, and
+    /// must never see the lab's queue, credentials or vector representation.
+    pub fn shared(library: &Path, profile: &Path) -> Result<Self, StoreError> {
+        if library == profile
+            || library.exists()
+                && profile.exists()
+                && library.canonicalize().ok() == profile.canonicalize().ok()
+        {
+            return Err(StoreError::Config("兩個版本的資料目錄必須分開".into()));
+        }
+        let main = Connection::open(library).map_err(Fail::from)?;
+        let version = version_of(&main).map_err(Fail::from)?;
+        if version != 0 && version != MIGRATIONS.len() {
+            return Err(StoreError::Config(
+                "請先用相容的穩定版開啟資料庫，預覽版不會遷移共用資料".into(),
+            ));
+        }
+        let mut store = Self::prepare(main)?;
+        let local = Self::open(profile)?;
+        {
+            let connection = store.lock();
+            let file = profile
+                .to_str()
+                .ok_or_else(|| StoreError::Config("無法讀取預覽版目錄".into()))?;
+            connection
+                .execute("ATTACH DATABASE ?1 AS lab", [file])
+                .map_err(Fail::from)?;
+            connection
+                .execute_batch(include_str!("preview.sql"))
+                .map_err(Fail::from)?;
+        }
+        store.profile = Some(Box::new(local));
+        Ok(store)
+    }
+
+    fn identities(&self) -> MutexGuard<'_, Connection> {
+        self.profile.as_deref().unwrap_or(self).lock()
+    }
+
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         Ok(Self::prepare(Connection::open(path).map_err(Fail::from)?)?)
     }
@@ -90,6 +131,7 @@ impl Sqlite {
         }
         Ok(Self {
             connection: Mutex::new(connection),
+            profile: None,
         })
     }
 
