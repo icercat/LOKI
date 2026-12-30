@@ -5,6 +5,7 @@ import { loadSession } from "../lib/platform";
 import {
   connect,
   newConversation,
+  type OmniMedia,
   openConversation,
   request,
   sendMessage,
@@ -68,13 +69,16 @@ export async function resumeQuick(now = Date.now(), isStale = false): Promise<vo
   else if (useLoki.getState().openId !== kept.id || isStale) await reopen(kept.id);
 }
 
-export async function sendQuick(text: string): Promise<boolean> {
+export async function sendQuick(text: string, media?: OmniMedia): Promise<boolean> {
+  const session = useLoki.getState().session;
   await resumeQuick();
+  if (media && (session !== useLoki.getState().session || media.isCurrent?.() === false)) return false;
   if (!useLoki.getState().openId && !(await newConversation())) return false;
   const id = useLoki.getState().openId;
   if (!id) return false;
   keep(id);
-  return sendMessage(text);
+  if (media && session !== useLoki.getState().session) return false;
+  return media ? sendMessage(text, media) : sendMessage(text);
 }
 
 export function claimQuickHome(): void {

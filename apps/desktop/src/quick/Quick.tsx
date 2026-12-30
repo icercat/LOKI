@@ -14,9 +14,9 @@ import {
 } from "../lib/platform";
 import { useTheme } from "../lib/theme";
 import { wakeReplies } from "../lib/wakeReplies";
-import { useHearing } from "../state/hearing";
+import { useHearing, type VoiceClip } from "../state/hearing";
 import { useNotice } from "../state/notice";
-import { retryTurn, stopTurn, useLoki } from "../state/store";
+import { retryTurn, stopTurn, useDirectOmni, useLoki } from "../state/store";
 import { Icon } from "../ui/Icon";
 import { SendKeys } from "../ui/SendKeys";
 import { Sprite } from "../ui/Sprite";
@@ -60,13 +60,15 @@ function useWindowHeight() {
 /** Says what the microphone is doing, where the words will appear. */
 function usePlaceholder(name: string, isOnline: boolean, isRunning: boolean): string {
   const phase = useHearing((state) => state.phase);
+  const direct = useDirectOmni();
   if (phase === "listening") return "正在聽";
-  if (phase === "writing") return "正在聽寫";
+  if (phase === "writing") return direct ? "正在傳送錄音" : "正在聽寫";
   if (!isOnline) return "等待連線";
   return isRunning ? "補充或改方向" : `問 ${name}`;
 }
 
 export function Quick() {
+  const direct = useDirectOmni();
   const { card, measureAgain } = useWindowHeight();
   const field = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState("");
@@ -151,11 +153,12 @@ export function Quick() {
     element.style.height = `${element.scrollHeight}px`;
   }, [text]);
 
-  const send = async (sent: string) => {
-    if (!sent.trim() || !isOnline) return;
+  const send = async (sent: string, clip?: VoiceClip) => {
+    if ((!sent.trim() && !clip) || !isOnline) return;
     dismissWake();
-    setText("");
-    if (!(await sendQuick(sent))) setText((typed) => typed || sent);
+    if (!clip?.wake) setText("");
+    const accepted = clip ? await sendQuick(sent, clip) : await sendQuick(sent);
+    if (!accepted && !clip?.wake) setText((typed) => typed || sent);
   };
   const onText = useHeard({ text, setText, send, canSend: isOnline });
   useQuickMic(onText);
@@ -179,7 +182,8 @@ export function Quick() {
       {(wakeReply || autoListening) && (
         <p className="quick-wake" role="status">
           {autoListening
-            ? (text.trim() || !isOnline ? "正在聽，停頓後加入草稿 · Esc 取消" : "正在聽，停頓後送出 · Esc 取消")
+            ? direct ? "停頓後只送出這段錄音給 Omni，保留草稿 · Esc 取消"
+              : (text.trim() || !isOnline ? "正在聽，停頓後加入草稿 · Esc 取消" : "正在聽，停頓後送出 · Esc 取消")
             : wakeReply}
         </p>
       )}

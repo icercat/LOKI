@@ -160,6 +160,26 @@ it("keeps a pre-existing draft, and a manual shortcut still waits for key-up", a
   expect(sendQuick).not.toHaveBeenCalled();
 });
 
+it("sends fresh wake audio without the draft, then a manual clip with the draft, without ASR", async () => {
+  act(() => useLoki.setState({ status: { model: "Qwen/Qwen2.5-Omni-3B", can_hear: false } as never }));
+  await advance(0);
+  fireEvent.change(field(), { target: { value: "草稿" } });
+  await signal("quick-shown");
+  authorized = true;
+  await signal("quick-listen-ready");
+  volume = 0.1;
+  await advance(400);
+  volume = 0;
+  await advance(1200);
+  expect(sendQuick).toHaveBeenCalledExactlyOnceWith("", expect.objectContaining({ wake: true, audio: expect.stringMatching(/^UklG/) }));
+  expect(field().value).toBe("草稿");
+  await signal("quick-talk", true);
+  await signal("quick-talk", false);
+  expect(sendQuick).toHaveBeenLastCalledWith("草稿", expect.objectContaining({ wake: false, audio: expect.stringMatching(/^UklG/) }));
+  expect(store.request).not.toHaveBeenCalled();
+  expect(field().value).toBe("");
+});
+
 it("does not open a microphone for missing host ASR even with an old local preference", async () => {
   act(() => useLoki.setState({ status: { can_hear: false } as never }));
   await advance(0);

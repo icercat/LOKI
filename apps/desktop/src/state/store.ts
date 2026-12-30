@@ -6,7 +6,9 @@ import type { ServerMessage } from "../protocol/ServerMessage";
 import type { TurnView } from "../protocol/TurnView";
 import { EMPTY, NO_TRUST, isFinished, patchyTurns, reduce, type Timeline } from "./reduce";
 import { syncPrompts } from "./promptSync";
-import { clearDiagnostics, recordLink, recordMessage } from "./diagnostics";
+import { clearDiagnostics, recordLink, recordMessage, recordOmni } from "./diagnostics";
+import { OMNI_MODEL, useAudio, useSpeech, type SpeechLanguage } from "./audioOptions";
+import { usePrivacy } from "./privacy";
 
 const LAST_OPEN = "loki.last-open";
 const DRAFT = "loki.draft.";
@@ -36,6 +38,26 @@ export const useLoki = create<LokiState>(() => ({
 }));
 
 const { getState: get, setState: set } = useLoki;
+
+export function useDirectOmni(): boolean {
+  const selected = useAudio(state => state.omniDirect);
+  const supported = useLoki(state => state.status?.model === OMNI_MODEL);
+  return selected && supported;
+}
+
+export function directOmni(): boolean {
+  return useAudio.getState().omniDirect && get().status?.model === OMNI_MODEL;
+}
+
+/** Only this window can authorize playback for the turn it submitted. */
+export let omniReply: { id: string; language: SpeechLanguage | null } | null = null;
+
+export interface OmniMedia {
+  audio?: string;
+  image?: string;
+  /** Check again after opening Quick or synchronizing prompts. */
+  isCurrent?: () => boolean;
+}
 
 /** How a window picks its conversation. The quick window has its own way. */
 export interface Home {
@@ -134,6 +156,7 @@ async function offerScreen(): Promise<void> {
 }
 
 export function connect(session: Session): void {
+  omniReply = null;
   if (get().session?.url !== session.url) clearDiagnostics();
   recordLink(session.error ? "refused" : "connecting");
   link?.close();
@@ -245,20 +268,24 @@ function reconnected(): Promise<void> {
  * the message, so the same message is sent again. The host knows its id and
  * never takes it twice.
  */
-async function delivered(message: Parameters<typeof ask>[0]): Promise<ServerMessage> {
+async function delivered(message: Parameters<typeof ask>[0], allowed?: () => boolean): Promise<ServerMessage> {
   const owner = link;
+  const send = () => {
+    if (link !== owner) throw new RequestError("offline", "host changed");
+    if (allowed && !allowed()) throw new RequestError("cancelled", "");
+    return ask(message);
+  };
   await syncPrompts("turn");
   if (link !== owner) throw new RequestError("offline", "host changed");
   try {
-    return await ask(message);
+    return await send();
   } catch (error) {
     const isLost = error instanceof RequestError && ["offline", "timeout"].includes(error.code);
     if (!isLost) throw error;
     await reconnected();
     if (link !== owner) throw error;
     await syncPrompts("turn");
-    if (link !== owner) throw error;
-    return ask(message);
+    return send();
   }
 }
 
@@ -283,15 +310,40 @@ function placeholder(id: string, conversationId: string, text: string): TurnView
 }
 
 /** Returns false when the message was not accepted, so the text can be kept. */
-export async function sendMessage(text: string): Promise<boolean> {
+export async function sendMessage(text: string, media?: OmniMedia): Promise<boolean> {
   const conversationId = get().openId;
+  if (media && !text.trim()) text = media.audio ? "🎙️ 語音訊息" : "看看這張圖片";
   if (!conversationId || !text.trim()) return false;
+  const direct = directOmni();
+  const automatic = useSpeech.getState().automatic && !usePrivacy.getState().paused;
+  const { language } = useAudio.getState();
+  const { epoch } = usePrivacy.getState();
+  const allowed = () => directOmni() && get().openId === conversationId &&
+    (!media || (!usePrivacy.getState().paused && usePrivacy.getState().epoch === epoch && (media.isCurrent?.() ?? true)));
+  if (media && !allowed()) {
+    notify("錄音或圖片未送出。請確認隱私暫停已解除，並連線到原本的 Omni 主機。");
+    return false;
+  }
   const id = crypto.randomUUID();
   const turn = placeholder(id, conversationId, text.trim());
+  const data = { turn_id: id, conversation_id: conversationId, text };
+  const viaOmni = direct && (!!media || automatic);
+  const speak = automatic && language === "zh";
+  omniReply = viaOmni ? { id, language: automatic ? language : null } : null;
   set((state) => ({ turns: [...state.turns, turn] }));
-  const accepted = await attempt(() =>
-    delivered({ type: "turn.start", data: { turn_id: id, conversation_id: conversationId, text } }),
-  );
+  const accepted = viaOmni ? await delivered({
+    type: "omni.start",
+    data: { ...data, speak, ...(media?.audio && { audio: media.audio }), ...(media?.image && { image: media.image }) },
+  }, allowed).then(result => {
+    recordOmni(!!media?.audio, !!media?.image, speak);
+    return result;
+  }).catch(error => {
+    if (omniReply?.id === id) omniReply = null;
+    notify(error instanceof RequestError && error.code === "omni_too_large" ? "訊息編碼後超過 6 MiB，請縮短文字、錄音或縮小圖片再送出。" :
+      error instanceof RequestError && error.code === "cancelled" ? "已取消傳送至 Omni。" :
+      "Omni 無法接收訊息。請確認主機上的 Qwen2.5-Omni 服務與連線，或稍後再試。");
+    return null;
+  }) : await attempt(() => delivered({ type: "turn.start", data }));
   if (!accepted) set((state) => ({ turns: state.turns.filter((item) => item.id !== id) }));
   return accepted !== null;
 }

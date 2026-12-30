@@ -18,7 +18,7 @@ export function Attachments({ conversationId }: { conversationId: string }) {
 
 function Chip({ file, onRemove }: { file: Attachment; onRemove(): void }) {
   const { name, size, sent, path, problem } = file;
-  const isSending = path === null && problem === null;
+  const isSending = !file.image && path === null && problem === null;
   return (
     <li className={problem ? "chip is-bad" : "chip"} title={name}>
       <Icon name={problem ? "alert" : "file"} size={16} />
@@ -28,7 +28,7 @@ function Chip({ file, onRemove }: { file: Attachment; onRemove(): void }) {
           {problem}
         </span>
       ) : (
-        <span className="chip-note">{fileSize(size)}</span>
+        <span className="chip-note">{file.image && "Omni · 送出時附上 · "}{fileSize(size)}</span>
       )}
       <button
         type="button"

@@ -1,4 +1,5 @@
 import { useReplay, eraseReplay } from "../../state/hearing";
+import { useDirectOmni } from "../../state/store";
 import { synthesisMs } from "../../state/speech";
 import { useEffect, useState } from "react";
 import { audioOptions, useAudio } from "../../state/audioOptions";
@@ -10,6 +11,7 @@ import { WakeOptions } from "./WakeOptions";
 
 export function DeviceAudio({ microphone = false, hasInstaller = false }: { microphone?: boolean; hasInstaller?: boolean }) {
   const recent = useReplay();
+  const direct = useDirectOmni();
   const [recording, setRecording] = useState("");
   const [bench, setBench] = useState("");
   useEffect(() => {
@@ -56,11 +58,11 @@ export function DeviceAudio({ microphone = false, hasInstaller = false }: { micr
               {["麥克風", "Discord", "媒體", "系統音訊"].map((name) => <option key={name}>{name}</option>)}
             </select>
           </label>
-          <SwitchRow name="保留最近一段聽寫供核對" note="只暫存手動錄音的最後 20 秒，30 秒後從本機記憶體清除。"
+          {!direct && <SwitchRow name="保留最近一段聽寫供核對" note="只暫存手動錄音的最後 20 秒，30 秒後從本機記憶體清除。"
             isOn={audio.replay} isDisabled={false} onToggle={() => {
               eraseReplay();
               audioOptions({ replay: !audio.replay });
-            }} />
+            }} />}
           {recording && (
             <div className="field">
               <span className="setting-note">{recent.source} · {recent.text || "尚未辨識出文字"}</span>
@@ -77,7 +79,7 @@ export function DeviceAudio({ microphone = false, hasInstaller = false }: { micr
             <button type="button" className="button button-small" onClick={retryWake}>重新啟動語音喚醒</button>
           )}
           <WakeOptions />
-          <p className="setting-note">手動聽寫的操作不變，仍可使用麥克風按鈕或按住快捷鍵說話。</p>
+          <p className="setting-note">{direct ? "直接傳給 Omni 的錄音不會保留供回放。" : "手動聽寫的操作不變，仍可使用麥克風按鈕或按住快捷鍵說話。"}</p>
           <label className="field">
             <span className="field-label">語音偵測門檻 · {Math.round(audio.threshold * 1000) / 10}%</span>
             <input type="range" min="0.005" max="0.12" step="0.005" value={audio.threshold}
@@ -106,7 +108,7 @@ export function DeviceAudio({ microphone = false, hasInstaller = false }: { micr
             const middle = sorted[Math.floor(sorted.length / 2)];
             setBench(middle === undefined ? "請先朗讀一段文字" :
               "最近 " + sorted.length + " 句 · 首句 " + synthesisMs[0] + " ms · 中位數 " + middle + " ms · 最慢 " + sorted.at(-1) + " ms");
-          }}>查看主機合成往返時間</button>
+          }}>{direct ? "查看主機語音傳輸往返時間" : "查看主機合成往返時間"}</button>
           {bench && <p className="setting-note">{bench}</p>}
         </>
       )}

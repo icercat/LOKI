@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useLoki } from "../../state/store";
+import { useDirectOmni, useLoki } from "../../state/store";
 import { audioOptions, audioOutput, type SpeechLanguage, useAudio } from "../../state/audioOptions";
 import { fetchSpeech, speechProblem, stopReading } from "../../state/speech";
 import { Segments } from "../../ui/Segments";
@@ -7,13 +7,16 @@ import { Segments } from "../../ui/Segments";
 const languages = [{ value: "zh", label: "中文" }, { value: "ja", label: "日文" }] as const;
 
 export function ReadingLanguage() {
+  const direct = useDirectOmni();
   const language = useAudio(state => state.language);
   return (
     <div className="field">
       <span className="field-label">朗讀語言</span>
       <Segments<SpeechLanguage> label="朗讀語言" role="radio" options={languages} value={language}
         onChange={language => audioOptions({ language })} />
-      <p className="field-note">中文會直接朗讀原文。日文會把完成的回覆與主動搭話文字交給目前的聊天模型翻譯，由主機合成語音後在這台裝置播放。聊天和氣泡保留原文。</p>
+      <p className="field-note">{direct
+        ? "選日文可沿用原本的 Qwen TTS 聲音（主機連接埠 18093）。聊天模型先翻譯完整回覆，再把譯文交給 TTS 朗讀。對話和氣泡保留中文原文。"
+        : "中文會直接朗讀原文。日文會把完成的回覆與主動搭話文字交給目前的聊天模型翻譯，由主機合成語音後在這台裝置播放。聊天和氣泡保留原文。"}</p>
     </div>
   );
 }
@@ -21,6 +24,7 @@ export function ReadingLanguage() {
 /** Samples are fixed, independent of the language selected for live replies.
  * Each new request invalidates all earlier callbacks, including a slow model load. */
 export function VoiceSamples({ disabled }: { disabled?: boolean }) {
+  const direct = useDirectOmni();
   const [playing, setPlaying] = useState<SpeechLanguage | null>(null);
   const [error, setError] = useState("");
   const attempt = useRef(0);
@@ -34,7 +38,7 @@ export function VoiceSamples({ disabled }: { disabled?: boolean }) {
       attempt.current++;
       stop.current();
     };
-  }, [session, language, disabled]);
+  }, [session, language, disabled, direct]);
 
   async function preview(sample: SpeechLanguage) {
     const id = ++attempt.current;
@@ -54,7 +58,7 @@ export function VoiceSamples({ disabled }: { disabled?: boolean }) {
       setPlaying(null);
     };
     try {
-      const sound = await fetchSpeech(sample === "ja" ? "やっほー、ロキだよ。今日は何の話をしようか？" : "嗨，我是洛基。今天想跟我聊點什麼呢？");
+      const sound = await fetchSpeech(sample === "ja" ? "やっほー、ロキだよ。今日は何の話をしようか？" : "嗨，我是洛基。今天想跟我聊點什麼呢？", direct && sample === "ja");
       if (id !== attempt.current) return;
       const url = URL.createObjectURL(sound);
       const audio = new Audio(url);

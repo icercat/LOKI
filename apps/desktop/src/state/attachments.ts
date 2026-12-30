@@ -4,9 +4,10 @@ import { create } from "zustand";
 import { explainFileProblem } from "../lib/explain";
 import { RequestError } from "../lib/socket";
 import { toBase64 } from "../lib/wav";
-import { request } from "./store";
+import { directOmni, request, useLoki } from "./store";
 
 const MAX_BYTES = 20 * 1024 * 1024;
+const OMNI_IMAGE_BYTES = 2 * 1024 * 1024;
 /** The host takes 1 MB at a time. This is that much even as Base64. */
 const PART_BYTES = 720 * 1024;
 const PART_TIMEOUT_MS = 60_000;
@@ -18,6 +19,9 @@ export interface Attachment {
   sent: number;
   /** Where the host keeps it, once all of it is there. */
   path: string | null;
+  /** Explicit selection only. Never put this in the host inbox or a draft. */
+  image?: string;
+  imageFile?: boolean;
   problem: string | null;
 }
 
@@ -44,12 +48,16 @@ export const removeAttachment = (conversationId: string, id: string) =>
   keep(conversationId, listOf(conversationId).filter((item) => item.id !== id));
 
 /** Hands them to a message. They come back when it could not be sent. */
-export function takeAttachments(conversationId: string): { paths: string[]; giveBack(): void } {
+export function takeAttachments(conversationId: string) {
   const taken = listOf(conversationId);
+  const session = useLoki.getState().session;
   keep(conversationId, NONE);
   return {
     paths: taken.flatMap(({ path }) => path ?? []),
-    giveBack: () => keep(conversationId, [...taken, ...listOf(conversationId)]),
+    image: taken.find(item => item.image)?.image,
+    giveBack: () => {
+      if (session === useLoki.getState().session) keep(conversationId, [...taken, ...listOf(conversationId)]);
+    },
   };
 }
 
@@ -77,23 +85,46 @@ async function upload(conversationId: string, id: string, file: File): Promise<v
   change(conversationId, id, { path });
 }
 
+async function prepareImage(conversationId: string, id: string, file: File) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const starts = (signature: number[]) => signature.every((value, index) => bytes[index] === value);
+  if (!starts([0xff, 0xd8, 0xff]) && !starts([137, 80, 78, 71, 13, 10, 26, 10])) {
+    return change(conversationId, id, { problem: "Omni 只接受 JPEG 或 PNG" });
+  }
+  change(conversationId, id, { sent: file.size, image: toBase64(bytes) });
+}
+
+// A selection for one host must never become an upload to another.
+useLoki.subscribe((state, before) => {
+  if (state.session !== before.session) useAttachments.setState({}, true);
+});
+
 export async function attach(conversationId: string, files: readonly File[]): Promise<void> {
-  const added = files.map((file) => ({
-    file,
-    item: {
+  const direct = directOmni();
+  let hasImage = listOf(conversationId).some(item => item.imageFile);
+  const added = files.map(file => {
+    const imageFile = file.type.startsWith("image/") || /\.(png|jpe?g|gif|webp|heic|bmp|avif|svg)$/i.test(file.name);
+    const local = direct && imageFile;
+    const problem = local
+      ? hasImage ? "Omni 每次只能附一張圖" : file.size > OMNI_IMAGE_BYTES ? "Omni 圖片上限為 2 MiB" : null
+      : file.size > MAX_BYTES ? "超過 20 MB" : null;
+    if (local && !problem) hasImage = true;
+    return { file, local, item: {
       id: crypto.randomUUID(),
       name: file.name,
       size: file.size,
       sent: 0,
       path: null,
-      problem: file.size > MAX_BYTES ? "超過 20 MB" : null,
-    },
-  }));
+      imageFile,
+      problem,
+    } };
+  });
   keep(conversationId, [...listOf(conversationId), ...added.map(({ item }) => item)]);
-  for (const { file, item } of added) {
+  for (const { file, item, local } of added) {
     if (item.problem) continue;
     try {
-      await upload(conversationId, item.id, file);
+      if (local) await prepareImage(conversationId, item.id, file);
+      else await upload(conversationId, item.id, file);
     } catch (error) {
       const code = error instanceof RequestError ? error.code : "";
       change(conversationId, item.id, { problem: explainFileProblem(code) });

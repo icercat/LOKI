@@ -3,14 +3,16 @@ import {
   claimQuickListen, onQuickHidden, onQuickListenDisabled, onQuickListenReady, onQuickShown, onQuickTalk,
 } from "../lib/platform";
 import { useAudio } from "../state/audioOptions";
-import { cancelListening, startListening, stopListening, useHearing } from "../state/hearing";
+import { cancelListening, type Deliver, startListening, stopListening, useHearing } from "../state/hearing";
+import { useDirectOmni } from "../state/store";
 import { usePrivacy } from "../state/privacy";
 import { useCanDictate } from "../ui/TalkButton";
 
 /** Only a one-use permission from the native wake handler starts hands-free
  * recording. A normal opening, greeting preview or event alone cannot do it. */
-export function useQuickMic(onText: (text: string) => void) {
+export function useQuickMic(onText: Deliver) {
   const canHear = useCanDictate();
+  const direct = useDirectOmni();
   const needsOpening = useRef(false);
   const holding = useRef(false);
   useEffect(() => {
@@ -37,7 +39,7 @@ export function useQuickMic(onText: (text: string) => void) {
       if (!active || !allowed || at !== revision || usePrivacy.getState().paused || !document.hasFocus() || document.hidden ||
           !useAudio.getState().wake || useHearing.getState().phase !== "idle") return;
       allowed = false;
-      void startListening(onText, "wake");
+      void startListening(onText, "wake", direct);
     }
     const off = useAudio.subscribe((next, prev) => {
       if (!next.wake || next.input !== prev.input) invalidate();
@@ -74,7 +76,7 @@ export function useQuickMic(onText: (text: string) => void) {
         invalidate();
         if (canHear && useHearing.getState().phase === "idle") {
           holding.current = true;
-          void startListening(onText);
+          void startListening(onText, "manual", direct);
         }
       }),
     ];
@@ -103,7 +105,7 @@ export function useQuickMic(onText: (text: string) => void) {
       window.removeEventListener("pointerdown", invalidatePending);
       for (const subscription of subscriptions) void subscription.then(stop => stop());
     };
-  }, [canHear, onText]);
+  }, [canHear, direct, onText]);
 
   useEffect(() => {
     if (typeof BroadcastChannel === "undefined") return;

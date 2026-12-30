@@ -5,6 +5,8 @@ import type { ServerMessage } from "../protocol/ServerMessage";
 const PROTOCOL_VERSION = 1;
 const RETRY_MS = [400, 1_000, 2_000, 4_000, 8_000];
 const REQUEST_TIMEOUT_MS = 15_000;
+// The authenticated omni.start envelope alone has room for both base64 parts.
+const MAX_OMNI_MESSAGE_BYTES = 6 * 1024 * 1024;
 
 export type LinkState = "connecting" | "online" | "offline" | "refused";
 export type Welcome = Extract<ServerMessage, { type: "welcome" }>["data"];
@@ -60,12 +62,17 @@ export class HostLink {
         return;
       }
       const id = crypto.randomUUID();
+      const payload = JSON.stringify({ v: PROTOCOL_VERSION, request_id: id, ...message });
+      if (message.type === "omni.start" && new TextEncoder().encode(payload).byteLength > MAX_OMNI_MESSAGE_BYTES) {
+        reject(new RequestError("omni_too_large", ""));
+        return;
+      }
       const timer = setTimeout(() => {
         this.waiting.delete(id);
         reject(new RequestError("timeout", "the host did not answer"));
       }, timeoutMs);
       this.waiting.set(id, { resolve, reject, timer });
-      socket.send(JSON.stringify({ v: PROTOCOL_VERSION, request_id: id, ...message }));
+      socket.send(payload);
     });
   }
 

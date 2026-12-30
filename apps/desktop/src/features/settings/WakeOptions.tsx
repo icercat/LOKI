@@ -3,6 +3,7 @@ import { wakeListenSetting } from "../../lib/platform";
 import { japaneseWakeReplies, wakeReplies } from "../../lib/wakeReplies";
 import { audioOptions, useAudio } from "../../state/audioOptions";
 import { useHearing } from "../../state/hearing";
+import { useDirectOmni } from "../../state/store";
 import { useSpeech } from "../../state/speech";
 import { previewWake, useWake } from "../../state/wake";
 import { parseWakeAliases, wakeMatch, wakeMishearings, wakeNames } from "../../state/wakePhrases";
@@ -16,6 +17,7 @@ const matchNotes = {
 };
 
 function WakeDictation() {
+  const direct = useDirectOmni();
   const { wake } = useAudio();
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
@@ -45,15 +47,16 @@ function WakeDictation() {
     }
   };
 
-  let note = "Loki 打完招呼後，只聽寫下一句。";
+  const action = direct ? "錄下並傳送" : "聽寫";
+  let note = `Loki 打完招呼後，只${action}下一句。`;
   if (enabled === null) note = error ? "目前無法使用。" : "正在讀取設定…";
   else if (saving) note = "正在儲存設定…";
-  else if (!wake) note = enabled ? "「喂 Loki」已關閉，重新開啟後才會自動聽寫。" : "請先開啟「喂 Loki」。";
-  else if (!enabled) note = "目前喚醒只會開啟快速對話。啟用後，Loki 打完招呼就會聽寫下一句。";
+  else if (!wake) note = enabled ? `「喂 Loki」已關閉，重新開啟後才會自動${action}。` : "請先開啟「喂 Loki」。";
+  else if (!enabled) note = `目前喚醒只會開啟快速對話。啟用後，Loki 打完招呼就會${action}下一句。`;
 
   return (
     <>
-      <SwitchRow name="喚醒後自動聽寫" note={note} isOn={enabled === true}
+      <SwitchRow name={direct ? "喚醒後直接傳送下一句" : "喚醒後自動聽寫"} note={note} isOn={enabled === true}
         isDisabled={disabled} onToggle={() => void toggle()} />
       {error && (
         <div className="settings-actions settings-error" role="alert">
@@ -66,9 +69,11 @@ function WakeDictation() {
       )}
       {enabled !== null && (wake || enabled) && (
         <div className="field">
-          {enabled && <p className="setting-note">停頓 1.2 秒就結束聽寫。6 秒內沒開口會自動取消，也可以按 Esc 取消。</p>}
-          <p className="setting-note">只有喚醒後新錄的這句話會送到主機聽寫，待機錄音留在本機。</p>
-          <p className="setting-note">自動聽寫完成後，若已連線且輸入框空白，就會送出文字。已有草稿時只會附加文字，不會自動送出。</p>
+          {enabled && <p className="setting-note">停頓 1.2 秒就結束{direct ? "錄音" : "聽寫"}。6 秒內沒開口會自動取消，也可以按 Esc 取消。</p>}
+          {direct ? <p className="setting-note">只將新錄的下一句送給主機 Omni。待機錄音和快速對話裡的草稿都留在本機。</p> : <>
+            <p className="setting-note">只有喚醒後新錄的這句話會送到主機聽寫，待機錄音留在本機。</p>
+            <p className="setting-note">自動聽寫完成後，若已連線且輸入框空白，就會送出文字。已有草稿時只會附加文字，不會自動送出。</p>
+          </>}
         </div>
       )}
     </>

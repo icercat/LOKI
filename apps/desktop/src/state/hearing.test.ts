@@ -133,6 +133,25 @@ it("checks decoded audio before sending even if the input meter had activity", a
   expect(deliver).not.toHaveBeenCalled();
 });
 
+it("hands off only a capped mono PCM16 WAV in direct mode, without ASR or replay", async () => {
+  const deliver = vi.fn();
+  useAudio.setState({ replay: true });
+  vi.mocked(samplesOf).mockResolvedValueOnce(new Float32Array(61 * 16000).fill(0.1));
+  await startListening(deliver, "manual", true);
+  stopListening();
+  await isIdle();
+  expect(asked.request).not.toHaveBeenCalled();
+  expect(useReplay.getState().clip).toBeNull();
+  expect(deliver).toHaveBeenCalledExactlyOnceWith("", expect.objectContaining({ wake: false }));
+  const wav = atob(deliver.mock.calls[0]![1].audio);
+  expect(wav.length).toBe(44 + 16000 * 60 * 2);
+  expect(wav.slice(0, 4)).toBe("RIFF");
+  const header = new DataView(Uint8Array.from(wav.slice(0, 44), c => c.charCodeAt(0)).buffer);
+  expect(header.getUint16(22, true)).toBe(1);
+  expect(header.getUint32(24, true)).toBe(16000);
+  expect(header.getUint16(34, true)).toBe(16);
+});
+
 it("hands over what was said after letting go, and closes the microphone", async () => {
   const deliver = vi.fn();
   await startListening(deliver);

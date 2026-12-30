@@ -22,6 +22,11 @@ export function clearDiagnostics() {
   useDiagnostics.setState([], true);
 }
 
+export function recordOmni(audio: boolean, image: boolean, speak: boolean) {
+  const input = ["文字", audio && "錄音", image && "圖片"].filter(Boolean).join("、");
+  record("主機", `Omni 已接收${input} · ${speak ? "一併產生語音" : "只產生文字"}`);
+}
+
 export const LINK_LABELS: Record<LinkState, string> = {
   connecting: "連線中", online: "已連線", offline: "連線中斷", refused: "主機拒絕連線",
 };

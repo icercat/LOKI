@@ -1,4 +1,4 @@
-// Only the fresh dictation clip is sent to the paired host. Standby lives in wake.ts.
+// Only the fresh utterance is sent to the paired host. Standby lives in wake.ts.
 import { announceCharacter } from "../lib/companion";
 import { useAudio } from "./audioOptions";
 import { create } from "zustand";
@@ -25,6 +25,7 @@ const enter = (phase: Phase, automatic = useHearing.getState().automatic) => {
 };
 
 interface Session {
+  direct: boolean;
   /** Present only for the single utterance after an acknowledged wake. */
   threshold?: number;
   silenceTimer?: number;
@@ -171,7 +172,15 @@ async function transcribe(audio: string): Promise<string> {
   return answer.type === "transcript" ? answer.data.text.trim() : "";
 }
 
-async function write(recorded: Blob, owner: Session, deliver: (text: string) => unknown) {
+export interface VoiceClip {
+  audio: string;
+  wake: boolean;
+  isCurrent(): boolean;
+}
+
+export type Deliver = (text: string, clip?: VoiceClip) => unknown;
+
+async function write(recorded: Blob, owner: Session, deliver: Deliver) {
   let decoding = true;
   try {
     if (owner.isOver) return;
@@ -180,10 +189,17 @@ async function write(recorded: Blob, owner: Session, deliver: (text: string) => 
     if (owner.isOver) return;
     const samples = owner.threshold === undefined ? decoded : spokenPart(decoded, owner.threshold);
     if (samples.length < SHORTEST_S * SAMPLE_RATE) return notify(NO_SPEECH);
-    if (owner.threshold === undefined && useAudio.getState().replay) keepTail(samples);
+    if (!owner.direct && owner.threshold === undefined && useAudio.getState().replay) keepTail(samples);
     if (owner.isOver || usePrivacy.getState().paused) return;
     const audio = toBase64(encodeWav(samples.subarray(0, (LONGEST_MS / 1000) * SAMPLE_RATE)));
     decoding = false;
+    if (owner.direct) {
+      await deliver("", {
+        audio, wake: owner.threshold !== undefined,
+        isCurrent: () => !owner.isOver && !usePrivacy.getState().paused,
+      });
+      return;
+    }
     const text = await transcribe(audio);
     if (owner.isOver) return;
     if (useReplay.getState().clip) useReplay.setState({ text });
@@ -191,7 +207,8 @@ async function write(recorded: Blob, owner: Session, deliver: (text: string) => 
     if (text) deliver(text);
     else notify(NO_SPEECH);
   } catch (error) {
-    if (!owner.isOver) reportFailure(decoding ? "無法解碼錄音，請重新錄音" : transcriptProblem(error));
+    if (!owner.isOver) reportFailure(decoding ? "無法解碼錄音，請重新錄音" :
+      owner.direct ? "無法送出 Omni 錄音，請確認主機連線。" : transcriptProblem(error));
   } finally {
     clearTimeout(owner.limit);
     if (unwritten === owner) {
@@ -202,12 +219,13 @@ async function write(recorded: Blob, owner: Session, deliver: (text: string) => 
 }
 
 /** Records until `stopListening`, then hands over the words, if there are any. */
-export async function startListening(deliver: (text: string) => unknown, mode: "manual" | "wake" = "manual"): Promise<void> {
+export async function startListening(deliver: Deliver, mode: "manual" | "wake" = "manual", direct = false): Promise<void> {
   if (usePrivacy.getState().paused || useHearing.getState().phase !== "idle") return;
   eraseReplay();
   stopReading();
   const automatic = mode === "wake";
   const current: Session = {
+    direct,
     threshold: automatic ? useAudio.getState().threshold : undefined,
     isOver: false,
     stream: null,
@@ -286,11 +304,12 @@ export function stopListening(): void {
 export function cancelListening(): void {
   eraseReplay();
   if (unwritten) {
+    const { direct } = unwritten;
     clearTimeout(unwritten.limit);
     unwritten.isOver = true;
     unwritten = null;
     enter("idle");
-    notify("已取消聽寫");
+    notify(direct ? "已取消語音訊息" : "已取消聽寫");
   }
   if (!session) return;
   const dropped = session;

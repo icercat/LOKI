@@ -1,8 +1,10 @@
 import { create } from "zustand";
 
 export type SpeechLanguage = "zh" | "ja";
+export const OMNI_MODEL = "Qwen/Qwen2.5-Omni-3B";
 
 export interface AudioOptions {
+  omniDirect: boolean;
   input: string;
   output: string;
   system: boolean;
@@ -23,6 +25,7 @@ export interface AudioOptions {
   source: "麥克風" | "Discord" | "媒體" | "系統音訊";
 }
 const defaults: AudioOptions = {
+  omniDirect: true,
   replay: false, input: "", output: "", system: false, voice: "", language: "zh", japaneseVoice: "", rate: 1, volume: 1,
   pitch: 1, mood: "normal", local: false, wake: false, wakeAliases: [], wakeFeedback: "voice", wakeReply: -1,
   threshold: 0.025, source: "麥克風",
@@ -31,6 +34,7 @@ const KEY = "loki.device-audio";
 function saved(): AudioOptions {
   try {
     const value = { ...defaults, ...JSON.parse(localStorage.getItem(KEY) ?? "{}") };
+    value.omniDirect = value.omniDirect !== false;
     if (value.language !== "ja") value.language = "zh";
     if (typeof value.japaneseVoice !== "string") value.japaneseVoice = "";
     if (!Array.isArray(value.wakeAliases) || !value.wakeAliases.every((s: unknown) => typeof s === "string")) value.wakeAliases = [];
@@ -41,6 +45,19 @@ function saved(): AudioOptions {
   }
 }
 export const useAudio = create<AudioOptions>(() => saved());
+
+// The sender needs the reading preference before submitting a turn. Playback
+// subscribes separately so the store never has to import the player.
+export const READ_ALOUD = "loki.read-aloud";
+export const useSpeech = create<{
+  automatic: boolean;
+  turnId: string | null;
+  canSpeak: boolean;
+}>(() => ({
+  automatic: localStorage.getItem(READ_ALOUD) === "yes",
+  turnId: null,
+  canSpeak: false,
+}));
 export function audioOptions(change: Partial<AudioOptions>) {
   useAudio.setState(change);
   localStorage.setItem(KEY, JSON.stringify(useAudio.getState()));

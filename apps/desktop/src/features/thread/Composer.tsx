@@ -19,7 +19,8 @@ import {
   takeAttachments,
   useAttachments,
 } from "../../state/attachments";
-import { readDraft, saveDraft, sendMessage, stopTurn, useLoki } from "../../state/store";
+import { readDraft, saveDraft, sendMessage, stopTurn, useDirectOmni, useLoki } from "../../state/store";
+import type { VoiceClip } from "../../state/hearing";
 import { Icon } from "../../ui/Icon";
 import { SendKeys } from "../../ui/SendKeys";
 import { TalkButton } from "../../ui/TalkButton";
@@ -31,9 +32,11 @@ import { activeTurn } from "./useTurnActivity";
 const IME_KEY = 229;
 
 /** A message never leaves without a file the user sees beside it. */
-function waitFor(files: readonly Attachment[]): string | null {
+function waitFor(files: readonly Attachment[], direct: boolean): string | null {
   if (files.some(({ problem }) => problem)) return "先移除沒有加入的檔案";
-  return files.some(({ path }) => path === null) ? "檔案傳送中" : null;
+  if (files.some(file => file.imageFile && (file.image || file.path) && direct !== !!file.image)) return "模式已變更，請重新加入圖片";
+  if (files.filter(file => file.image).length > 1) return "Omni 每次只能附一張圖";
+  return files.some(({ path, image }) => !image && path === null) ? "檔案傳送中" : null;
 }
 
 interface Props {
@@ -61,22 +64,27 @@ export function Composer({ conversationId, isCatching = false }: Props) {
   }, [text]);
   useEffect(() => saveDraft(conversationId, text), [conversationId, text]);
 
-  const waitsFor = waitFor(files);
+  const direct = useDirectOmni();
+  const waitsFor = waitFor(files, direct);
   const hasContent = text.trim() !== "" || files.length > 0;
 
-  const send = async (sent: string) => {
-    const result = files.length === 0 ? audioCommand(sent) : null;
+  const send = async (sent: string, clip?: VoiceClip) => {
+    const result = !clip && files.length === 0 ? audioCommand(sent) : null;
     if (result !== null) {
       interruptSpeech();
       localNotice(result);
       setText("");
       return;
     }
-    if ((!sent.trim() && files.length === 0) || waitsFor || !isOnline) return;
+    if ((!clip && !sent.trim() && files.length === 0) || waitsFor || !isOnline) return;
     setText("");
-    const { paths, giveBack } = takeAttachments(conversationId);
+    const { paths, image, giveBack } = takeAttachments(conversationId);
+    const message = withFiles(sent, paths);
     // Give everything back if the host did not take it.
-    if (await sendMessage(withFiles(sent, paths))) return;
+    const accepted = clip || image
+      ? await sendMessage(message, { audio: clip?.audio, isCurrent: clip?.isCurrent, image })
+      : await sendMessage(message);
+    if (accepted) return;
     giveBack();
     if (!readDraft(conversationId)) saveDraft(conversationId, sent);
     setText((typed) => typed || sent);

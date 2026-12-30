@@ -37,6 +37,20 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it("holds an explicit Omni image locally until send and blocks oversized files", async () => {
+  useLoki.setState({ status: { model: "Qwen/Qwen2.5-Omni-3B" } as never });
+  render(<Composer conversationId="c1" />);
+  await choose([new File([new Uint8Array(2 * 1024 * 1024 + 1)], "large.png")]);
+  expect(screen.getByRole("alert").textContent).toContain("2 MiB");
+  fireEvent.click(screen.getByRole("button", { name: "移除檔案：large.png" }));
+  const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1]);
+  await choose([new File([png], "one.png", { type: "image/png" })]);
+  expect(store.request).not.toHaveBeenCalled();
+  type("文字");
+  fireEvent.click(sendKey());
+  expect(store.sendMessage).toHaveBeenCalledExactlyOnceWith("文字", expect.objectContaining({ image: btoa(String.fromCharCode(...png)) }));
+});
+
 it("sends a file with a last line of its own", async () => {
   arrive();
   render(<Composer conversationId="c1" />);

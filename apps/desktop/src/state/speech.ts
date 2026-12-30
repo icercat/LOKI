@@ -1,6 +1,6 @@
 import { announceCharacter, expressionOf, type CompanionEvent, type Expression } from "../lib/companion";
-import { audioOutput, type SpeechLanguage, useAudio } from "./audioOptions";
-import { create } from "zustand";
+import { audioOutput, READ_ALOUD, type SpeechLanguage, useAudio, useSpeech } from "./audioOptions";
+export { useSpeech } from "./audioOptions";
 import { usePrivacy } from "./privacy";
 import { plainText } from "../genui/parse";
 import { isDesktop, onLooked, type VoiceSettings } from "../lib/platform";
@@ -8,27 +8,12 @@ import { RequestError } from "../lib/socket";
 import { cutSentences } from "../lib/sentences";
 import type { TurnView } from "../protocol/TurnView";
 import { isFinished } from "./reduce";
-import { japaneseSpeech, notify, request, useLoki } from "./store";
+import { directOmni, japaneseSpeech, notify, omniReply, request, useLoki } from "./store";
 import { isViewerScript, japaneseViewerAnswer } from "./viewerQuestions";
 import { japaneseWakeReplies, wakeReplies } from "../lib/wakeReplies";
 
 /** In place of a turn, for a remark about the screen. */
 const REMARK = "remark";
-const READ_ALOUD = "loki.read-aloud";
-
-interface SpeechState {
-  canSpeak: boolean;
-  /** Read every new reply without being asked. */
-  automatic: boolean;
-  /** The turn being read. */
-  turnId: string | null;
-}
-
-export const useSpeech = create<SpeechState>(() => ({
-  automatic: localStorage.getItem(READ_ALOUD) === "yes",
-  turnId: null,
-  canSpeak: false,
-}));
 
 // Local helper changes cannot override the paired host's capabilities.
 export function localVoiceChanged(_voice: VoiceSettings): void {
@@ -38,6 +23,8 @@ export function localVoiceChanged(_voice: VoiceSettings): void {
 interface Reading {
   turnId: string;
   language: SpeechLanguage;
+  omni: boolean;
+  samePass: boolean;
   expression?: Expression;
   next: number;
   /** Sentences are fetched one at a time, in order, ahead of the playing. */
@@ -68,7 +55,10 @@ export function soundOf({ audio, media_type }: { audio: string; media_type: stri
 
 export const synthesisMs: number[] = [];
 useAudio.subscribe((next, before) => {
-  if (next.language !== before.language) stopReading();
+  if (next.language !== before.language || next.omniDirect !== before.omniDirect) {
+    stopReading();
+    refreshSpeaker();
+  }
 });
 
 export function speechProblem(error: unknown): string {
@@ -81,13 +71,17 @@ export function speechProblem(error: unknown): string {
   return "無法朗讀，請確認主機的 Qwen TTS 服務正在執行。";
 }
 
-export async function fetchSpeech(text: string): Promise<Blob> {
+export async function fetchSpeech(text: string, japanese = false, turnId?: string): Promise<Blob> {
   const begun = performance.now();
-  const answer = await request({ type: "speech.get", data: { text } }, 70_000);
-  if (answer.type !== "speech" || !answer.data.audio || !answer.data.media_type.startsWith("audio/")) {
+  const answer = await request(turnId
+    ? { type: "omni.audio", data: { turn_id: turnId } }
+    : { type: japanese ? "omni.japanese" : "speech.get", data: { text } }, 70_000);
+  if (answer.type !== "speech" || !answer.data.audio || !answer.data.media_type.startsWith("audio/") ||
+      (turnId && answer.data.audio.length > 4 * Math.ceil(2 * 1024 * 1024 / 3))) {
     throw new Error("invalid speech");
   }
   const blob = soundOf(answer.data);
+  if (turnId && blob.size > 2 * 1024 * 1024) throw new Error("oversized speech");
   synthesisMs.push(Math.round(performance.now() - begun));
   if (synthesisMs.length > 30) synthesisMs.shift();
   return blob;
@@ -148,8 +142,9 @@ async function play(current: Reading, sound: Blob, text: string): Promise<void> 
 
 function say(current: Reading, sentence: string, caption = sentence): void {
   current.expression = expressionOf(caption);
+  const japanese = current.omni && current.language === "ja";
   const sound = current.fetched.then(() =>
-    current.isStopped ? null : fetchSpeech(sentence),
+    current.isStopped ? null : fetchSpeech(sentence, japanese, current.samePass ? current.turnId : undefined),
   );
   current.fetched = sound;
   // Both chains end in the same failure; it is reported by the playing one.
@@ -161,7 +156,13 @@ function say(current: Reading, sentence: string, caption = sentence): void {
   current.played.catch((error) => {
     if (current.isStopped) return;
     stopReading();
-    notify(speechProblem(error));
+    if (current.samePass) {
+      notify(error instanceof RequestError && error.code === "omni_audio_missing"
+        ? "這次的 Omni 語音已過期或不存在。文字回覆已保留。"
+        : "無法取得 Omni 語音，請確認主機服務。文字回覆已保留。");
+    } else {
+      notify(japanese ? "日文朗讀失敗，請確認主機的 Qwen TTS（18093）正在執行。" : speechProblem(error));
+    }
   });
 }
 
@@ -193,6 +194,14 @@ async function inJapanese(current: Reading, sentences: string[]): Promise<void> 
 function feed(current: Reading, turn: TurnView): void {
   if (current.isWhole) return;
   const isDone = isFinished(turn.status);
+  if (current.samePass) {
+    if (!isDone) return;
+    if (turn.status !== "completed") return stopReading();
+    current.isWhole = true;
+    say(current, "", plainText(turn.reply_text));
+    finishAfter(current);
+    return;
+  }
   if (current.language === "ja") {
     if (!isDone) return;
     if (turn.status !== "completed") return stopReading();
@@ -210,9 +219,13 @@ function feed(current: Reading, turn: TurnView): void {
 
 function begin(turnId: string): Reading {
   stopReading();
+  const omni = directOmni();
+  const { language } = useAudio.getState();
   const begun: Reading = {
     turnId,
-    language: useAudio.getState().language,
+    language,
+    omni,
+    samePass: omni && language === "zh" && omniReply?.id === turnId && omniReply.language === "zh",
     next: 0,
     fetched: Promise.resolve(),
     played: Promise.resolve(),
@@ -292,7 +305,7 @@ export async function acknowledgeWake(index: number, tone: () => void): Promise<
   let timeout = 0;
   try {
     const playback = (async () => {
-      const sound = await fetchSpeech(text);
+      const sound = await fetchSpeech(text, current.omni && language === "ja");
       if (current.isStopped) return false;
       await play(current, sound, caption);
       return !current.isStopped;
@@ -311,13 +324,16 @@ export async function acknowledgeWake(index: number, tone: () => void): Promise<
 /** Main and Quick each follow their own authenticated connection. */
 export function refreshSpeaker(): void {
   const { link, status } = useLoki.getState();
-  const canSpeak = link === "online" && status?.can_speak === true;
-  if (!canSpeak) stopReading();
-  useSpeech.setState({ canSpeak });
+  const canSpeak = link === "online" && (directOmni() || status?.can_speak === true);
+  if (!canSpeak || (reading && reading.omni !== directOmni())) stopReading();
+  // A fresh Omni installation should demonstrate a spoken answer immediately.
+  // An explicit choice (including turning it off) always takes precedence.
+  const firstUse = localStorage.getItem(READ_ALOUD) === null && status != null;
+  useSpeech.setState({ canSpeak, ...(firstUse ? { automatic: directOmni() } : {}) });
 }
 
 usePrivacy.subscribe(({ paused }) => {
-  if (paused && reading?.turnId === REMARK) stopReading();
+  if (paused && (reading?.turnId === REMARK || reading?.omni)) stopReading();
 });
 
 export async function followRemarks(): Promise<void> {
@@ -362,6 +378,11 @@ useLoki.subscribe((state, before) => {
   const isMine = turn.device === state.welcome?.device_name;
   const justCompleted = turn.status === "completed" && !isNew && !isFinished(before.turns.at(-1)!.status);
   if (!useSpeech.getState().canSpeak || !isMine || (turn.status !== "streaming" && !justCompleted)) return;
+  // Neither snapshots from the other window nor viewer events authorize speech.
+  if (directOmni() || omniReply?.id === turn.id) {
+    if (!directOmni() || usePrivacy.getState().paused || omniReply?.id !== turn.id ||
+        omniReply.language !== useAudio.getState().language) return;
+  }
   // Once per reply: after a failure, or when another one was picked by hand,
   // the next word must not start it again.
   if (turn.id === begunId) return;

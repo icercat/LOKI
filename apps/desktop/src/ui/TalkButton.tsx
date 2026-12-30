@@ -1,12 +1,13 @@
 import { type MouseEvent, type PointerEvent, useEffect, useRef } from "react";
 import {
   cancelListening,
+  type Deliver,
   loudness,
   startListening,
   stopListening,
   useHearing,
 } from "../state/hearing";
-import { useLoki } from "../state/store";
+import { useDirectOmni, useLoki } from "../state/store";
 import { usePrivacy } from "../state/privacy";
 import { Icon } from "./Icon";
 
@@ -15,16 +16,18 @@ const HOLD_MS = 350;
 const BARS = [0.55, 1, 0.7] as const;
 
 interface Props {
-  onText(text: string): unknown;
+  onText: Deliver;
 }
 
 export function useCanDictate() {
-  return useLoki(state => state.link === "online" && state.status?.can_hear === true);
+  const direct = useDirectOmni();
+  return useLoki(state => state.link === "online" && (direct || state.status?.can_hear === true));
 }
 
 /** Hold to talk, or press once to start and once more to finish. */
 export function TalkButton({ onText }: Props) {
   const canHear = useCanDictate();
+  const direct = useDirectOmni();
   const session = useLoki(state => state.session);
   const paused = usePrivacy(state => state.paused);
   const phase = useHearing((state) => state.phase);
@@ -34,7 +37,7 @@ export function TalkButton({ onText }: Props) {
 
   // Nothing may listen without this button to show it.
   // A recording must never follow a reconnect to another host.
-  useEffect(() => cancelListening, [session, canHear]);
+  useEffect(() => cancelListening, [session, canHear, direct]);
   useEffect(() => {
     if (!isBusy) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -54,7 +57,7 @@ export function TalkButton({ onText }: Props) {
     if (event.button !== 0 || phase !== "idle") return;
     event.currentTarget.setPointerCapture(event.pointerId);
     pressedAt.current = event.timeStamp;
-    void startListening(onText);
+    void startListening(onText, "manual", direct);
   };
   const onPointerUp = (event: PointerEvent) => {
     const start = pressedAt.current;
@@ -64,16 +67,17 @@ export function TalkButton({ onText }: Props) {
   const onClick = (event: MouseEvent) => {
     if (event.detail !== 0) return; // The pointer was handled above; this is the keyboard.
     if (isOn) stopListening();
-    else void startListening(onText);
+    else void startListening(onText, "manual", direct);
   };
 
-  const label = paused ? "隱私暫停中" : phase === "writing" ? "正在聽寫" : isOn ? "完成" : "按住說話";
+  const label = paused ? "隱私暫停中" : phase === "writing" ? (direct ? "正在傳送錄音" : "正在聽寫") : isOn ? "完成" : "按住說話";
+  const hint = direct ? "放開後將錄音和輸入框內容直接送至主機 Omni，按 Esc 取消" : "按住說話，錄音將送至主機聽寫";
   return (
     <button
       type="button"
       className="icon-button talk"
       aria-label={label}
-      title={canHear && !isBusy && !paused ? "按住說話，錄音將送至主機聽寫" : label}
+      title={canHear && !isBusy && !paused ? hint : label}
       aria-pressed={isOn}
       disabled={paused || phase === "writing"}
       onPointerDown={onPointerDown}
