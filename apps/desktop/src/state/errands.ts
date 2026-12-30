@@ -32,7 +32,9 @@ export async function followErrands(): Promise<void> {
     void lookThrough(errand)
       .then(
         (report) => answerLook(errand.id, report, null),
-        (error) => answerLook(errand.id, null, explain(error)),
+        (error) => error instanceof RequestError && error.code === "busy" && errand.service !== null
+          ? answerLook(errand.id, null, explain(error), true)
+          : answerLook(errand.id, null, explain(error)),
       )
       .catch(console.error);
   });

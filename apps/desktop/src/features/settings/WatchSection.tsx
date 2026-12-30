@@ -71,6 +71,7 @@ function Rating({ look }: { look: Look }) {
   if (!debug) return null;
   const { score, threshold, decision } = debug.report;
   if (debug.manual) return <p className="look-rating">手動查看 · 直接回覆，不評分</p>;
+  if (look.outcome.kind === "deferred") return <p className="look-rating">背景查看已延後，未評分</p>;
   if (score == null) {
     const why = look.outcome.kind === "unchanged" ? "畫面相似，未送出"
       : !debug.frames ? "未取得畫面"
@@ -112,7 +113,7 @@ function Diagnostics({ look }: { look: Look }) {
       )}
       <div>正文　{report.characters == null ? "長度未知" : `${report.characters} 字`}</div>
       {report.threshold != null && <div>評分　{report.score ?? "無"} / 10　搭話門檻 {report.threshold}</div>}
-      <div>判定　{filtered(debug) ?? reasons[report.decision ?? "legacy"] ?? "未提供"}</div>
+      <div>判定　{look.outcome.kind === "deferred" ? "背景查看已延後" : filtered(debug) ?? reasons[report.decision ?? "legacy"] ?? "未提供"}</div>
       <p className="setting-note">收到服務回應不代表模型看懂圖片。此處只顯示最近一次結果，不記錄思考內容或被過濾的文字。</p>
     </details>
   );
@@ -214,6 +215,7 @@ function titleFrom(name: string) {
 function outcomeOf({ outcome, debug }: Look): string {
   switch (outcome.kind) {
     case "said":
+    case "deferred":
     case "failed":
       return outcome.text;
     case "quiet":

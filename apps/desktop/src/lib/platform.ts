@@ -182,7 +182,7 @@ export interface Look {
   at: number;
   took_ms: number;
   picture: string | null;
-  outcome: { kind: "said" | "failed"; text: string } | { kind: "quiet" | "unchanged" };
+  outcome: { kind: "said" | "failed" | "deferred"; text: string } | { kind: "quiet" | "unchanged" };
 }
 
 export interface ModelChange {
@@ -342,8 +342,8 @@ export interface LookErrand {
 export const onLookErrand = (follow: (errand: LookErrand) => void) =>
   listen<LookErrand>("watch-errand", ({ payload }) => follow(payload));
 /** What the model said, if anything, or why it could not look. */
-export const answerLook = (id: string, report: ScreenReport | null, problem: string | null) =>
-  invoke<void>("answer_look", { id, report, problem });
+export const answerLook = (id: string, report: ScreenReport | null, problem: string | null, deferred = false) =>
+  invoke<void>("answer_look", { id, report, problem, deferred });
 /** Whether this app can take pictures of the screen. */
 export const canShowScreen = () =>
   isDesktop ? invoke<boolean>("can_show_screen") : Promise.resolve(false);

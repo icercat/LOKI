@@ -111,6 +111,7 @@ pub enum Outcome {
     Quiet,
     /// Nothing moved since the last time, so the model was not asked.
     Unchanged,
+    Deferred(String),
     Failed(String),
 }
 
@@ -158,7 +159,7 @@ pub struct DebugLook {
 }
 
 /// The remark, if there is one, or why nobody could look.
-type Answer = Result<ScreenReport, String>;
+type Answer = Result<ScreenReport, Outcome>;
 
 /// A picture for the model of a remote host. The main window hands it over,
 /// because it is the one with a connection.
@@ -362,13 +363,16 @@ pub fn announce(app: &AppHandle, watch: &WatchPrefs) {
 }
 
 fn next_delay(game: bool, cooldown: Duration, last: Option<&Outcome>) -> Duration {
+    if game && matches!(last, Some(Outcome::Deferred(_))) {
+        return Duration::from_secs(30);
+    }
     if game && !matches!(last, Some(Outcome::Said(_) | Outcome::Failed(_))) {
         return Duration::from_secs(15);
     }
     cooldown
 }
 
-type Buffered = (WatchPrefs, Result<Option<screen::Shot>, String>);
+type Buffered = (WatchPrefs, Result<Option<screen::Shot>, Outcome>);
 
 /// A cue is only a timestamp. No audio crosses the webview boundary.
 #[tauri::command]
@@ -432,6 +436,23 @@ async fn follow_game(app: &AppHandle, prefs: WatchPrefs, target: [u32; 2], cycle
             frames.clear();
             cue = None;
         }
+        if let Err(reason) = crate::commands::background_vram(app).await {
+            frames.clear();
+            cue = None;
+            if listening {
+                listen(app, false);
+                listening = false;
+            }
+            let buffered = (prefs.clone(), Err(Outcome::Deferred(reason)));
+            if look(app, false, Some(buffered), cycle).await.is_none() {
+                break;
+            }
+            ready = Instant::now() + Duration::from_secs(30);
+            continue;
+        }
+        if !cycle.current() {
+            break;
+        }
         last = now;
         let frame = cycle.capture(move || screen::game_frame(target)).await;
         if !cycle.current() {
@@ -492,12 +513,13 @@ async fn follow_game(app: &AppHandle, prefs: WatchPrefs, target: [u32; 2], cycle
         {
             break;
         }
-        let Some(result) = look(app, false, Some((prefs.clone(), supplied)), cycle).await else {
+        let buffered = (prefs.clone(), supplied.map_err(Outcome::Failed));
+        let Some(result) = look(app, false, Some(buffered), cycle).await else {
             break;
         };
         let rest = match result.outcome {
             Outcome::Said(_) => prefs.game_cooldown,
-            Outcome::Failed(_) => 30,
+            Outcome::Failed(_) | Outcome::Deferred(_) => 30,
             _ => 3,
         };
         ready = Instant::now() + Duration::from_secs(u64::from(rest));
@@ -677,7 +699,10 @@ async fn look(
             seen.attention.reacted(Instant::now());
         }
     }
-    if !is_asked_for && let Some(at) = debug.captured_at {
+    if !is_asked_for
+        && !matches!(outcome, Outcome::Deferred(_))
+        && let Some(at) = debug.captured_at
+    {
         seen.ratings.push_front(Rating {
             filtered: debug.filtered,
             at,
@@ -788,16 +813,17 @@ async fn ask_host(app: &AppHandle, errand: Errand, cycle: Cycle) -> Answer {
         id: &errand.id,
     };
     {
-        let _permit = screen::finish_if_current(cycle.generation).ok_or(INTERRUPTED)?;
+        let _permit = screen::finish_if_current(cycle.generation)
+            .ok_or_else(|| Outcome::Failed(INTERRUPTED.into()))?;
         if !cycle.current() {
-            return Err(INTERRUPTED.into());
+            return Err(Outcome::Failed(INTERRUPTED.into()));
         }
         app.emit_to("main", ERRAND, &errand)
-            .map_err(|error| format!("無法把截圖交給主視窗：{error}"))?;
+            .map_err(|error| Outcome::Failed(format!("無法把截圖交給主視窗：{error}")))?;
     }
     match tokio::time::timeout(HOST_TIMEOUT, answered).await {
         Ok(Ok(answer)) => answer,
-        _ => Err("伺服器太久沒有回應".into()),
+        _ => Err(Outcome::Failed("伺服器太久沒有回應".into())),
     }
 }
 
@@ -886,6 +912,18 @@ async fn glance(
             ..Seen::default()
         };
     }
+    let buffered = match buffered {
+        Some((source, _)) if source != prefs => return (None, Outcome::Quiet),
+        Some((_, Err(reason))) => return (None, reason),
+        Some((_, Ok(picture))) => Some(picture),
+        None => None,
+    };
+    if !is_asked_for && let Err(reason) = crate::commands::background_vram(app).await {
+        return (None, Outcome::Deferred(reason));
+    }
+    if !cycle.current() || !is_allowed(app, is_asked_for).await {
+        return (None, Outcome::Quiet);
+    }
     let (spot, shade) = (avatar::spot(app), avatar::shade(app));
     if is_asked_for && prefs.game {
         return (None, Outcome::Failed("請切回已指定的遊戲視窗".into()));
@@ -899,11 +937,8 @@ async fn glance(
     if !cycle.current() {
         return (None, Outcome::Quiet);
     }
-    let shot = if let Some((source, shot)) = buffered {
-        if source != prefs {
-            return (None, Outcome::Quiet);
-        }
-        shot
+    let shot = if let Some(shot) = buffered {
+        Ok(shot)
     } else if prefs.game {
         let Some(target) = prefs.target else {
             return (None, Outcome::Failed("請先選擇遊戲視窗".into()));
@@ -1019,7 +1054,14 @@ async fn glance(
                 model,
                 service: (!is_asked_for).then_some(service),
             };
-            ask_host(app, errand, cycle).await
+            match ask_host(app, errand, cycle).await {
+                Ok(report) => Ok(report),
+                Err(Outcome::Failed(problem)) => Err(problem),
+                Err(outcome) => {
+                    debug.request_ms = Some(started_waiting.elapsed().as_millis() as u64);
+                    return (None, outcome);
+                }
+            }
         }
     };
     debug.request_ms = Some(started_waiting.elapsed().as_millis() as u64);
@@ -1271,13 +1313,17 @@ pub fn answer_look(
     id: String,
     report: Option<ScreenReport>,
     problem: Option<String>,
+    deferred: Option<bool>,
 ) {
     if let Some(pending) = watch.take_errand(&id)
         && pending.cycle.current()
     {
-        let _ = pending
-            .send
-            .send(problem.map_or_else(|| Ok(report.unwrap_or_default()), Err));
+        let answer = match problem {
+            Some(reason) if deferred == Some(true) => Err(Outcome::Deferred(reason)),
+            Some(reason) => Err(Outcome::Failed(reason)),
+            None => Ok(report.unwrap_or_default()),
+        };
+        let _ = pending.send.send(answer);
     }
 }
 
@@ -1456,6 +1502,12 @@ mod tests {
     #[test]
     fn game_checks_slow_down_after_remarks_and_errors() {
         let delay = Duration::from_secs(120);
+        let deferred = Outcome::Deferred("VRAM".into());
+        assert_eq!(
+            next_delay(true, delay, Some(&deferred)),
+            Duration::from_secs(30)
+        );
+        assert_eq!(next_delay(false, delay, Some(&deferred)), delay);
         for outcome in [Outcome::Quiet, Outcome::Unchanged] {
             assert_eq!(
                 next_delay(true, delay, Some(&outcome)),

@@ -60,6 +60,12 @@ it("says why nobody could look", async () => {
   );
 });
 
+it("distinguishes a deferred server look from an empty or failed answer", async () => {
+  request.mockRejectedValueOnce(new RequestError("busy", "伺服器可用 VRAM 低於預留量"));
+  send(errand);
+  await vi.waitFor(() => expect(answerLook).toHaveBeenCalledWith("e1", null, "伺服器可用 VRAM 低於預留量", true));
+});
+
 it("propagates the reason a host decided to stay quiet", async () => {
   const report = { remark: null, decision: "below_threshold", score: 3, threshold: 7, characters: 14 };
   request.mockResolvedValue({ type: "settings.form", data: { value: report } });
