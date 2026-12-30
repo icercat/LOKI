@@ -10,13 +10,15 @@ const platform = vi.hoisted(() => ({
   applyVoice: vi.fn(),
   applyHearing: vi.fn(),
   codexStatus: vi.fn(),
-  previewLocalVoice: vi.fn(),
   loadSettings: vi.fn(),
 }));
 vi.mock("../../lib/platform", async (original) => ({
   ...(await original<typeof import("../../lib/platform")>()),
   ...platform,
+  isDesktop: true,
 }));
+const { HelperInstall } = await import("./HelperInstall");
+const store = await import("../../state/store");
 const { VoiceSection } = await import("./VoiceSection");
 const { HearingSection } = await import("./HearingSection");
 const { HostForms } = await import("./HostForms");
@@ -40,8 +42,7 @@ const session = { mode: "embedded", url: "", token: "", device_name: "", error: 
 const vram = (used_mb: number) =>
   useLoki.setState({ status: { vram: { card: "card", used_mb, total_mb: 32_768 } } as never });
 const show = async () => {
-  render(<VoiceSection saved={{ kind: "off", base_url: "" }} onSaved={vi.fn()} />);
-  fireEvent.click(screen.getByRole("radio", { name: "內建" }));
+  render(<HelperInstall job="voice">語音</HelperInstall>);
   await act(() => vi.advanceTimersByTimeAsync(0));
 };
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -55,9 +56,10 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.resetAllMocks();
   useHelpers.setState({}, true);
-  useSpeech.setState({ voice: null, canSpeak: false });
+  useSpeech.setState({ canSpeak: false });
   useLoki.setState({ turns: [], status: null });
 });
 
@@ -93,7 +95,8 @@ it("does not cut off a reply that is being written", async () => {
 
 it("plays a preview from the only kind of address the app lets through", async () => {
   platform.helperStatus.mockResolvedValue(view({ installed: true }));
-  platform.previewLocalVoice.mockResolvedValue({ audio: btoa("RIFF"), media_type: "audio/wav" });
+  useLoki.setState({ link: "online", status: { can_speak: true } as never });
+  vi.spyOn(store, "request").mockResolvedValue({ type: "speech", data: { audio: btoa("RIFF"), media_type: "audio/wav" } });
   const addresses: string[] = [];
   const play = vi.fn(async () => undefined);
   const sounds: { onended?: () => void }[] = [];
@@ -106,7 +109,7 @@ it("plays a preview from the only kind of address the app lets through", async (
       sounds.push(this);
     }
   });
-  await show();
+  render(<VoiceSection />);
   fireEvent.click(screen.getByRole("button", { name: "試聽中文" }));
   await wait(0);
   expect(addresses[0]).toMatch(/^blob:/);
@@ -123,13 +126,14 @@ it("plays a preview from the only kind of address the app lets through", async (
 it("switches previews without changing the saved narration language or playing a late result", async () => {
   platform.helperStatus.mockResolvedValue(view({ installed: true }));
   let release!: () => void;
-  const sound = { audio: btoa("RIFF"), media_type: "audio/wav" };
-  platform.previewLocalVoice.mockReturnValueOnce(new Promise(resolve => { release = () => resolve(sound); }))
+  useLoki.setState({ link: "online", status: { can_speak: true } as never });
+  const sound = { type: "speech" as const, data: { audio: btoa("RIFF"), media_type: "audio/wav" } };
+  const request = vi.spyOn(store, "request").mockReturnValueOnce(new Promise(resolve => { release = () => resolve(sound); }))
     .mockResolvedValue(sound);
   const play = vi.fn(async () => undefined);
   const pause = vi.fn();
   vi.stubGlobal("Audio", class { play = play; pause = pause; });
-  await show();
+  render(<VoiceSection />);
   fireEvent.click(screen.getByRole("radio", { name: "日文" }));
   expect(useAudio.getState().language).toBe("ja");
   expect(JSON.parse(localStorage.getItem("loki.device-audio")!).language).toBe("ja");
@@ -139,7 +143,10 @@ it("switches previews without changing the saved narration language or playing a
   release();
   await wait(0);
   expect(play).toHaveBeenCalledOnce();
-  expect(platform.previewLocalVoice.mock.calls.map(c => c[1])).toEqual(["ja", "zh"]);
+  expect(request.mock.calls.map(c => c[0])).toEqual([
+    { type: "speech.get", data: { text: expect.stringContaining("ロキ") } },
+    { type: "speech.get", data: { text: expect.stringContaining("洛基") } },
+  ]);
   expect(useAudio.getState().language).toBe("ja");
   fireEvent.click(screen.getByRole("button", { name: "試聽日文" }));
   await wait(0);
@@ -149,68 +156,17 @@ it("switches previews without changing the saved narration language or playing a
   expect(platform.applyVoice).not.toHaveBeenCalled();
 });
 
-it("defaults VoxCPM2 to standard and stops playback when denoising changes", async () => {
-  platform.helperStatus.mockResolvedValue(view({ installed: true }));
-  platform.previewLocalVoice.mockResolvedValue({ audio: btoa("RIFF"), media_type: "audio/wav" });
-  const pause = vi.fn();
-  const play = vi.fn(async () => undefined);
-  vi.stubGlobal("Audio", class { pause = pause; play = play; });
-  await show();
-  screen.getByRole("radiogroup", { name: "背景降噪" });
-  screen.getByRole("radio", { name: "標準", checked: true });
-  fireEvent.click(screen.getByRole("button", { name: "試聽中文" }));
+it("shows missing host capabilities and never offers local synthesis or dictation", async () => {
+  useLoki.setState({ link: "online", status: { can_speak: false, can_hear: false } as never });
+  platform.helperStatus.mockResolvedValue(view());
+  render(<><VoiceSection /><HearingSection /></>);
   await wait(0);
-  expect(play).toHaveBeenCalledOnce();
-  expect(platform.previewLocalVoice.mock.calls[0]?.[0]).toStrictEqual({ kind: "built_in", base_url: "" });
-  fireEvent.click(screen.getByRole("radio", { name: "強力" }));
-  expect(pause).toHaveBeenCalledOnce();
-  screen.getByRole("button", { name: "試聽中文" });
+  screen.getByText(/主機未啟用朗讀/);
+  screen.getByText(/主機未啟用聽寫/);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "試聽中文" }).disabled).toBe(true);
+  expect(screen.queryByRole("switch", { name: "優先使用系統語音" })).toBeNull();
+  expect(screen.queryByRole("switch", { name: "在這台電腦聽寫" })).toBeNull();
   expect(platform.applyVoice).not.toHaveBeenCalled();
-});
-
-it.each([
-  ["原音", "off"],
-  ["強力", "strong"],
-  ["標準", undefined],
-] as const)("previews and applies the same built-in settings for %s", async (label, denoise) => {
-  platform.helperStatus.mockResolvedValue(view({ installed: true }));
-  platform.previewLocalVoice.mockReturnValue(new Promise(() => {}));
-  const voice = { kind: "built_in", base_url: "", voice: "輕柔" } as const;
-  const saved = label === "標準" ? { ...voice, denoise: "strong" as const } : voice;
-  const expected = denoise ? { ...voice, denoise } : voice;
-  const onSaved = vi.fn();
-  render(<VoiceSection saved={saved} onSaved={onSaved} />);
-  await wait(0);
-  fireEvent.click(screen.getByRole("radio", { name: label }));
-  fireEvent.click(screen.getByRole("button", { name: "試聽中文" }));
-  expect(platform.previewLocalVoice.mock.calls[0]?.[0]).toStrictEqual(expected);
-  expect(platform.applyVoice).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "停止試聽" }));
-  fireEvent.click(screen.getByRole("button", { name: "套用" }));
-  await wait(0);
-  expect(platform.applyVoice.mock.calls[0]?.[0]).toStrictEqual(expected);
-  expect(onSaved).toHaveBeenCalledOnce();
-});
-
-it("reloads the active denoising level and leaves it out of other services", async () => {
-  platform.helperStatus.mockResolvedValue(view({ installed: true }));
-  const voice = { kind: "built_in", base_url: "" } as const;
-  render(<VoiceSection saved={{ ...voice, denoise: "strong" }} onSaved={vi.fn()} />);
-  await wait(0);
-  screen.getByRole("radio", { name: "強力", checked: true });
-  act(() => useSpeech.setState({ voice: { ...voice, denoise: "off" } }));
-  screen.getByRole("radio", { name: "原音", checked: true });
-  act(() => useSpeech.setState({ voice }));
-  screen.getByRole("radio", { name: "標準", checked: true });
-
-  fireEvent.click(screen.getByRole("radio", { name: "強力" }));
-  fireEvent.click(screen.getByRole("radio", { name: "自己的服務" }));
-  expect(screen.queryByRole("radiogroup", { name: "背景降噪" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "套用" }));
-  await wait(0);
-  expect(platform.applyVoice.mock.calls[0]?.[0]).toStrictEqual({
-    kind: "llama_cpp", base_url: "http://127.0.0.1:8091/v1",
-  });
 });
 
 it("tells whether it fits, and why a download ended", async () => {
@@ -222,7 +178,7 @@ it("tells whether it fits, and why a download ended", async () => {
   screen.getByRole("button", { name: "繼續下載" });
 });
 
-it.each(["embedded", "remote"])("installs wake detection on the %s client without switching ChatGPT dictation", async (mode) => {
+it.each(["embedded", "remote"])("installs wake detection on the %s client without switching host dictation", async (mode) => {
   const hearing = { kind: "codex" as const, base_url: "" };
   const remoteInstall = vi.fn();
   const applied = vi.fn();
@@ -238,7 +194,7 @@ it.each(["embedded", "remote"])("installs wake detection on the %s client withou
   platform.loadSettings.mockResolvedValue({ hearing });
   render(
     <HostForms.Provider value={remote as React.ContextType<typeof HostForms>}>
-      <HearingSection saved={hearing} onApplied={applied} />
+      <HearingSection />
     </HostForms.Provider>
   );
   await wait(0);
@@ -254,7 +210,7 @@ it.each(["embedded", "remote"])("installs wake detection on the %s client withou
   await wait(600);
   expect(wake.disabled).toBe(false);
   screen.getByText("本機語音辨識已就緒");
-  expect(screen.getByRole("radio", { name: "ChatGPT" }).getAttribute("aria-checked")).toBe("true");
+  screen.getByText(/聽寫 · 主機 Qwen ASR/);
   expect(useAudio.getState().wake).toBe(false);
   expect(useAudio.getState().local).toBe(false);
   expect(platform.applyHearing).not.toHaveBeenCalled();

@@ -661,6 +661,47 @@ async fn a_minute_of_talking_fits_and_a_host_that_cannot_hear_says_so() {
 }
 
 #[tokio::test]
+async fn only_authenticated_short_requests_reach_the_configured_speaker() {
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{body_partial_json, method, path},
+    };
+
+    let api = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/audio/speech"))
+        .and(body_partial_json(json!({"input":"你好", "voice":"Vivian"})))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"RIFF".to_vec()))
+        .expect(1)
+        .mount(&api)
+        .await;
+    let folder = TempDir::new().unwrap();
+    HostConfig::load(folder.path()).unwrap();
+    let voice = format!(
+        "{{kind='openai_compatible',base_url='{}/v1',model='qwen',voice='Vivian',format='wav'}}",
+        api.uri()
+    );
+    loki_server::set_setting(folder.path(), "voice", &voice).unwrap();
+    let host = start(folder.path()).await.unwrap();
+    let mut unknown = Client::raw(&host).await;
+    let refused = unknown.ask("speech.get", json!({"text":"你好"})).await;
+    assert_eq!(refused["data"]["code"], "hello_expected");
+
+    let (mut client, _) = Client::connect(&host, OWNER).await;
+    let status = client.ask("status.get", Value::Null).await;
+    assert_eq!(status["data"]["status"]["can_speak"], true);
+    for text in [" ".to_owned(), "字".repeat(601)] {
+        let invalid = client.ask("speech.get", json!({"text":text})).await;
+        assert_eq!(invalid["data"]["code"], "bad_message");
+    }
+    let answer = client.ask("speech.get", json!({"text":" 你好 "})).await;
+    assert_eq!(answer["type"], "speech");
+    assert_eq!(answer["data"]["media_type"], "audio/wav");
+    assert_eq!(answer["data"]["audio"], "UklGRg==");
+    host.stop().await;
+}
+
+#[tokio::test]
 async fn translation_is_a_direct_request_and_does_not_create_a_chat_or_audio() {
     let folder = tempfile::tempdir().unwrap();
     let host = start(folder.path()).await.unwrap();

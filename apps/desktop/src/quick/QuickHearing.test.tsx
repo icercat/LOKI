@@ -7,6 +7,7 @@ import { useAudio } from "../state/audioOptions";
 import { useHearing } from "../state/hearing";
 import { usePrivacy } from "../state/privacy";
 import { useLoki } from "../state/store";
+import * as store from "../state/store";
 import { Quick } from "./Quick";
 import { sendQuick } from "./session";
 
@@ -55,7 +56,8 @@ beforeEach(async () => {
   });
   authorized = false;
   volume = 0;
-  useLoki.setState({ link: "online", status: { can_hear: false } as never, notice: null });
+  vi.spyOn(store, "request").mockResolvedValue({ type: "transcript", data: { text: "早安" } });
+  useLoki.setState({ link: "online", status: { can_hear: true } as never, notice: null });
   useAudio.setState({ local: true, wake: true });
   mockIPC(command => {
     if (command === "get_quick_wake") return 0;
@@ -116,10 +118,11 @@ it("requires a fresh opening after a real pause and ignores shortcut presses whi
   act(() => usePrivacy.setState({ paused: true, epoch: 3 }));
   expect(stop).toHaveBeenCalledOnce();
   expect(local).not.toHaveBeenCalled();
+  expect(store.request).not.toHaveBeenCalled();
   expect(sendQuick).not.toHaveBeenCalled();
 });
 
-it("uses a fresh acknowledgement once and finishes a local follow-up without host dictation", async () => {
+it("uses a fresh acknowledgement once and finishes the follow-up with host dictation", async () => {
   await signal("quick-shown");
   await signal("quick-listen-ready");
   expect(mic).not.toHaveBeenCalled();
@@ -133,7 +136,8 @@ it("uses a fresh acknowledgement once and finishes a local follow-up without hos
   volume = 0;
   await advance(1200);
   expect(stop).toHaveBeenCalledOnce();
-  expect(local).toHaveBeenCalledOnce();
+  expect(local).not.toHaveBeenCalled();
+  expect(store.request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: "transcript.get" }), 70_000);
   expect(sendQuick).toHaveBeenCalledExactlyOnceWith("早安");
   expect(useHearing.getState().phase).toBe("idle");
 });
@@ -154,6 +158,16 @@ it("keeps a pre-existing draft, and a manual shortcut still waits for key-up", a
   await signal("quick-talk", false);
   expect(field().value).toBe("草稿 早安 早安");
   expect(sendQuick).not.toHaveBeenCalled();
+});
+
+it("does not open a microphone for missing host ASR even with an old local preference", async () => {
+  act(() => useLoki.setState({ status: { can_hear: false } as never }));
+  await advance(0);
+  authorized = true;
+  await signal("quick-listen-ready");
+  await signal("quick-talk", true);
+  expect(mic).not.toHaveBeenCalled();
+  expect(store.request).not.toHaveBeenCalled();
 });
 
 it.each(["blur", "quick-hidden", "quick-listen-disabled", "Escape"])("cancels on %s before sending audio", async event => {

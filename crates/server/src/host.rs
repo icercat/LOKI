@@ -134,6 +134,8 @@ pub(crate) struct HostState {
     pub stage: Arc<AvatarStage>,
     pub screens: Arc<Screens>,
     pub transcriber: Option<Arc<dyn Transcriber>>,
+    pub speaker: Option<Arc<dyn loki_core::slots::Speaker>>,
+    pub speaking: Semaphore,
     /// One model on one processor: more at a time only makes everyone wait.
     pub transcribing: Semaphore,
     pub pictures: Pictures,
@@ -277,6 +279,14 @@ impl Host {
         let secrets = load_secrets(&data_dir)?;
         let secret = |name: &str| secret_from(&secrets, name);
         let transcriber = build_hearing(&config.hearing, &secret)?;
+        let speaker = loki_providers::build_voice(
+            &config.voice,
+            &loki_providers::VoiceSetting {
+                character: None,
+                data_dir: &data_dir,
+                secret: &secret,
+            },
+        )?;
         let searcher = build_search(&config.search, &secret)?;
         let slots = build_slots(&config.model, &config.context, &config.memory, &secret)?;
         let original = load_personality(&data_dir, personality.as_deref())?;
@@ -375,6 +385,8 @@ impl Host {
             engine,
             stage,
             screens,
+            speaker,
+            speaking: Semaphore::new(2),
             transcriber,
             transcribing: Semaphore::new(MAX_TRANSCRIBING),
             pictures,
@@ -480,6 +492,9 @@ impl Host {
         }
         if let Some(transcriber) = &self.state.transcriber {
             transcriber.rest().await;
+        }
+        if let Some(speaker) = &self.state.speaker {
+            speaker.rest().await;
         }
         if let Some(memories) = self.state.engine.memories() {
             memories.rest().await;

@@ -1,9 +1,7 @@
+// Only the fresh dictation clip is sent to the paired host. Standby lives in wake.ts.
 import { announceCharacter } from "../lib/companion";
-// Hold to talk. The choice of local or host dictation belongs to the recording.
-import { invoke } from "@tauri-apps/api/core";
 import { useAudio } from "./audioOptions";
 import { create } from "zustand";
-import { helperStatus } from "../lib/platform";
 import { RequestError } from "../lib/socket";
 import { encodeWav, SAMPLE_RATE, samplesOf, toBase64 } from "../lib/wav";
 import { usePrivacy } from "./privacy";
@@ -15,8 +13,6 @@ export const LONGEST_MS = 60_000;
 /** Shorter than this is a slip of the finger. */
 const SHORTEST_S = 0.3;
 const TRANSCRIPT_TIMEOUT_MS = 70_000;
-const MISSING_LOCAL = "請先下載本機語音辨識元件";
-const LOCAL_TIMEOUT = "本機聽寫逾時，請稍後再試";
 const RECORDING_FAILED = "錄音失敗，請檢查麥克風後再試";
 const NO_SPEECH = "沒有聽到說話的聲音";
 
@@ -29,7 +25,6 @@ const enter = (phase: Phase, automatic = useHearing.getState().automatic) => {
 };
 
 interface Session {
-  local: boolean;
   /** Present only for the single utterance after an acknowledged wake. */
   threshold?: number;
   silenceTimer?: number;
@@ -52,18 +47,10 @@ function microphoneProblem(error: unknown): string {
   return "無法開啟麥克風，請檢查錄音裝置";
 }
 
-function transcriptProblem(error: unknown, local: boolean): string {
-  if (local) {
-    // The command can also reject with private provider diagnostics.
-    const detail = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-    if (detail === "這個視窗無法使用本機聽寫" || detail === "錄音過長，請分段聽寫") return detail;
-    if (detail.includes("not downloaded yet") || detail === "請先安裝內建聽寫") return MISSING_LOCAL;
-    if (/timed? out|timeout|took too long|逾時/i.test(detail)) return LOCAL_TIMEOUT;
-    return "本機聽寫失敗，請稍後再試";
-  }
+function transcriptProblem(error: unknown): string {
   if (error instanceof RequestError) {
-    if (error.code === "hearing_failed") return "聽寫服務沒有回應，確認它正在執行";
-    if (error.code === "no_hearing") return "先在設定開啟聽寫";
+    if (error.code === "hearing_failed") return "主機聽寫服務沒有回應，請確認 Qwen ASR 正在執行";
+    if (error.code === "no_hearing") return "主機未啟用聽寫，請確認主機的 Qwen ASR 設定";
     if (error.code === "busy") return "上一段還在聽寫，稍候再試";
     if (error.code === "offline") return "目前沒有連線，稍候再試";
     if (error.code === "timeout") return "聽寫服務回應逾時，請稍後再試";
@@ -176,14 +163,7 @@ export function keepTail(samples: Float32Array) {
   expires = window.setTimeout(eraseReplay, 30_000);
 }
 
-async function transcribe(audio: string, owner: Session): Promise<string> {
-  if (owner.local) {
-    // Unlike request(), Tauri IPC has no deadline. A late result must not be delivered.
-    const timeout = new Promise<never>((_, reject) => {
-      owner.limit = setTimeout(() => reject(LOCAL_TIMEOUT), TRANSCRIPT_TIMEOUT_MS);
-    });
-    return (await Promise.race([invoke<string>("local_transcript", { audio }), timeout])).trim();
-  }
+async function transcribe(audio: string): Promise<string> {
   const answer = await request(
     { type: "transcript.get", data: { audio, media_type: "audio/wav" } },
     TRANSCRIPT_TIMEOUT_MS,
@@ -204,14 +184,14 @@ async function write(recorded: Blob, owner: Session, deliver: (text: string) => 
     if (owner.isOver || usePrivacy.getState().paused) return;
     const audio = toBase64(encodeWav(samples.subarray(0, (LONGEST_MS / 1000) * SAMPLE_RATE)));
     decoding = false;
-    const text = await transcribe(audio, owner);
+    const text = await transcribe(audio);
     if (owner.isOver) return;
     if (useReplay.getState().clip) useReplay.setState({ text });
     if (owner.isOver || usePrivacy.getState().paused) return;
     if (text) deliver(text);
     else notify(NO_SPEECH);
   } catch (error) {
-    if (!owner.isOver) reportFailure(decoding ? "無法解碼錄音，請重新錄音" : transcriptProblem(error, owner.local));
+    if (!owner.isOver) reportFailure(decoding ? "無法解碼錄音，請重新錄音" : transcriptProblem(error));
   } finally {
     clearTimeout(owner.limit);
     if (unwritten === owner) {
@@ -228,7 +208,6 @@ export async function startListening(deliver: (text: string) => unknown, mode: "
   stopReading();
   const automatic = mode === "wake";
   const current: Session = {
-    local: useAudio.getState().local,
     threshold: automatic ? useAudio.getState().threshold : undefined,
     isOver: false,
     stream: null,
@@ -239,17 +218,10 @@ export async function startListening(deliver: (text: string) => unknown, mode: "
   session = current;
   enter("opening", automatic);
   if (current.isOver) return;
-  // A delayed device permission or helper lookup must not start a stale recording.
+  // A delayed device permission must not start a stale recording.
   if (automatic) current.limit = setTimeout(() => {
     if (session === current) cancelListening();
   }, 6_000);
-  if (current.local) {
-    const ear = await helperStatus("hearing").catch(() => null);
-    if (current.isOver) return;
-    if (!ear) return failInput(current, "無法確認本機語音辨識元件的狀態，請稍後再試");
-    if (ear.offered === false) return failInput(current, "這台電腦不支援本機聽寫");
-    if (!ear.installed) return failInput(current, MISSING_LOCAL);
-  }
   try {
     if (!navigator.mediaDevices) throw new DOMException("", "NotFoundError");
     current.stream = await navigator.mediaDevices.getUserMedia({

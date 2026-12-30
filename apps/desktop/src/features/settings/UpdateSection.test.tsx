@@ -7,6 +7,7 @@ import type { TurnView } from "../../protocol/TurnView";
 import { useHearing } from "../../state/hearing";
 import { useSpeech } from "../../state/speech";
 import { useLoki } from "../../state/store";
+import * as store from "../../state/store";
 import { followUpdateActivity, UpdateActivity } from "../../state/updateActivity";
 import { VoiceSamples } from "./ReadingLanguage";
 import { SearchSection } from "./SearchSection";
@@ -28,7 +29,6 @@ vi.mock("../../lib/platform", async original => ({
   get isDesktop() { return shell.desktop; },
   loadSettings: shell.settings,
   findHosts: async () => [],
-  previewLocalVoice: () => new Promise(() => {}),
   onAvatarChanged: async () => () => {},
   onWatchChanged: async () => () => {},
 }));
@@ -480,10 +480,11 @@ describe("update activity in each webview", () => {
     expect(lastReport().busy).toBe(false);
   });
 
-  it("holds updates while VoiceSamples is waiting for local audio and releases on stop", async () => {
+  it("holds updates while VoiceSamples is waiting for host audio and releases on stop", async () => {
+    vi.spyOn(store, "request").mockReturnValue(new Promise(() => {}));
     render(<div className="settings-body" data-page="voice">
       <input defaultValue="已儲存的設定" />
-      <VoiceSamples change={{ kind: "built_in", base_url: "" }} />
+      <VoiceSamples />
     </div>);
     stopActivity = followUpdateActivity();
     expect(lastReport().busy).toBe(false);

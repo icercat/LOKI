@@ -24,7 +24,6 @@ import { DeviceSection } from "./DeviceSection";
 import { DebugConsole } from "./DebugConsole";
 import { FileSection } from "./FileSection";
 import { HearingSection } from "./HearingSection";
-import { DeviceAudio } from "./DeviceAudio";
 import { ServerConsole } from "./ServerConsole";
 import { ServerGrant } from "./ServerGrant";
 import { HostSection } from "./HostSection";
@@ -40,7 +39,6 @@ import { ThemeSection } from "./ThemeSection";
 import { ToolsSection } from "./ToolsSection";
 import { UpdateCountdown, UpdateSection } from "./UpdateSection";
 import { VoiceSection } from "./VoiceSection";
-import { ReadingLanguage, VoiceSamples } from "./ReadingLanguage";
 import { WatchSection } from "./WatchSection";
 
 type Page =
@@ -253,7 +251,7 @@ export function Settings() {
               {isDesktop && (values ? <StressSection watch={values.watch} />
                 : <p className="setting-note" role="status">正在讀取本機的看圖設定…</p>)}
             </>
-          ) : page && (page.id === "update" || values || !isDesktop || saved) && !needsLoad && (
+          ) : page && (page.id === "update" || page.id === "voice" || values || !isDesktop || saved) && !needsLoad && (
             <HostForms.Provider value={useServer ? context : null}>
               <PageBody page={page.id} values={useServer && page.id !== "host" ? shown : values}
                 saveAvatar={saveAvatar}
@@ -295,33 +293,11 @@ function PageBody({
   if (values && page === "theme") {
     return <ThemeSection avatar={values.avatar} saveAvatar={saveAvatar} onApplied={adopt} />;
   }
-  if (page === "voice" && !isDesktop) {
-    return (
-      <section className="settings-section">
-        <h3 className="settings-heading">朗讀 · 這台裝置</h3>
-        <ReadingLanguage />
-        <VoiceSamples />
-        <p className="setting-note">請用對話頁的朗讀按鈕開啟自動朗讀。</p>
-      </section>
-    );
-  }
-  if (values && page === "voice") {
-    return (
-      <>
-        <VoiceSection saved={values.voice} onSaved={reload} />
-        {values.mode === "remote" && <p className="setting-note">{manages
-          ? "以下聽寫設定由伺服器負責，儲存後需重啟伺服器。"
-          : "聽寫由伺服器處理，需管理權限才能修改。"}</p>}
-        {values.mode === "embedded" || (manages && "helpers" in values) ? (
-          <HearingSection saved={values.hearing} onApplied={adopt} />
-        ) : (
-          <section className="settings-section">
-            <h3 className="settings-heading">麥克風與喚醒 · 這台電腦</h3>
-            <DeviceAudio microphone />
-          </section>
-        )}
-      </>
-    );
+  if (page === "voice") {
+    return <>
+      <VoiceSection />
+      <HearingSection />
+    </>;
   }
   if (values && page === "search") return <SearchSection saved={values.search} onApplied={adopt} />;
   if (values && page === "files") return <FileSection saved={values.files} onApplied={adopt} />;

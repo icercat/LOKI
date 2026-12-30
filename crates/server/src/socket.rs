@@ -35,6 +35,10 @@ use crate::{
 /// Room for a minute of talking, 16 kHz with 16 bits, or a part of a file, in
 /// Base64.
 const MAX_MESSAGE_BYTES: usize = 3 * 1024 * 1024;
+const MAX_SPEECH_CHARS: usize = 600;
+// Leave room for Base64 and the envelope.
+const MAX_SPEECH_BYTES: usize = 2 * 1024 * 1024;
+const SPEECH_TIMEOUT: Duration = Duration::from_secs(65);
 const MAX_NAME_CHARS: usize = 40;
 /// Parts of files that one connection may have in memory at the same time.
 const MAX_PARTS: usize = 2;
@@ -214,6 +218,8 @@ impl Connection {
         // the model future, and it cannot block delivery of normal chat.
         let mut translations = FuturesUnordered::new();
         let mut translating_id = None;
+        let mut speeches = FuturesUnordered::new();
+        let mut speaking_id = None;
         let parts = Arc::new(Semaphore::new(MAX_PARTS));
         let stopping = self.state.stopping.clone();
         let mut check = interval(CHECK_EVERY);
@@ -265,6 +271,16 @@ impl Connection {
                                     };
                                     (answer, busy)
                                 });
+                                continue;
+                            }
+                            if let ClientMessage::SpeechGet { text } = envelope.message {
+                                if !speeches.is_empty() {
+                                    speeches.clear();
+                                    self.send(speaking_id.take(), error("speech_replaced", "new narration selected")).await?;
+                                }
+                                speaking_id = id;
+                                let state = Arc::clone(&self.state);
+                                speeches.push(async move { (speech(&state, &text).await, busy) });
                                 continue;
                             }
                             if let ClientMessage::TranscriptGet { audio, media_type } = envelope.message {
@@ -342,6 +358,9 @@ impl Connection {
                 Some((id, answer, _busy)) = slow_answers.recv() => self.send(id, answer).await?,
                 Some((answer, _busy)) = translations.next(), if !translations.is_empty() => {
                     self.send(translating_id.take(), answer).await?;
+                }
+                Some((answer, _busy)) = speeches.next(), if !speeches.is_empty() => {
+                    self.send(speaking_id.take(), answer).await?;
                 }
                 event = events.recv() => match event {
                     Ok(event) => {
@@ -731,8 +750,8 @@ async fn handle(
         // The connection itself takes note of these.
         ClientMessage::ActivityWatch { .. } | ClientMessage::ScreenOffer => ServerMessage::Ok,
         // Answered separately because it waits for the model service.
-        ClientMessage::SpeechGet { .. } => error("no_voice", "speech runs on the client"),
         ClientMessage::StatusGet
+        | ClientMessage::SpeechGet { .. }
         | ClientMessage::SpeechTranslate { .. }
         | ClientMessage::PictureGet { .. }
         | ClientMessage::FileAdd { .. }
@@ -762,6 +781,28 @@ async fn handle(
     })
 }
 
+async fn speech(state: &HostState, text: &str) -> ServerMessage {
+    let Some(speaker) = &state.speaker else {
+        return error("no_voice", "this host has no voice");
+    };
+    if text.chars().count() > MAX_SPEECH_CHARS || text.trim().is_empty() {
+        return error("bad_message", "expected a short sentence");
+    }
+    let Ok(_turn) = state.speaking.try_acquire() else {
+        return error("busy", "still reading earlier sentences");
+    };
+    match timeout(SPEECH_TIMEOUT, speaker.speak(text.trim())).await {
+        Ok(Ok(sound)) if (1..=MAX_SPEECH_BYTES).contains(&sound.audio.len()) => {
+            ServerMessage::Speech {
+                audio: STANDARD.encode(sound.audio),
+                media_type: sound.media_type,
+            }
+        }
+        // Provider errors may include request text or private service details.
+        _ => error("speech_failed", "host speech unavailable"),
+    }
+}
+
 async fn transcript(state: &HostState, audio: &str, media_type: String) -> ServerMessage {
     let Some(transcriber) = &state.transcriber else {
         return error("no_hearing", "this host cannot hear");
@@ -780,7 +821,7 @@ async fn transcript(state: &HostState, audio: &str, media_type: String) -> Serve
         Ok(text) => ServerMessage::Transcript { text },
         Err(problem) => {
             tracing::warn!(%problem, "could not hear");
-            error("hearing_failed", &problem.to_string())
+            error("hearing_failed", "host dictation unavailable")
         }
     }
 }
@@ -804,7 +845,7 @@ async fn status(state: &HostState) -> ServerMessage {
             model: descriptor.model,
             model_state,
             context_tokens: descriptor.context_tokens,
-            can_speak: false,
+            can_speak: state.speaker.is_some(),
             can_hear: state.transcriber.is_some(),
             vram: vram.ok().flatten().map(|vram| Vram {
                 card: vram.card,
@@ -832,6 +873,9 @@ mod tests {
         for message in [
             ClientMessage::ConversationCreate,
             ClientMessage::DreamStart,
+            ClientMessage::SpeechGet {
+                text: "朗讀".into(),
+            },
             ClientMessage::SpeechTranslate {
                 text: "朗讀".into(),
             },

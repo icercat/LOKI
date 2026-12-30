@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { audioOptions, useAudio } from "./audioOptions";
+import * as store from "./store";
 import { usePrivacy } from "./privacy";
 import { followWake, retryWake, useWake } from "./wake";
 import { beginTraining, cancelTraining, useWakeTraining } from "./wakeTraining";
@@ -21,9 +22,11 @@ beforeEach(() => {
 });
 afterEach(() => {
   stop();
+  store.useLoki.setState({ link: "offline", status: null });
   usePrivacy.setState({ paused: false, epoch: -1 });
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -123,17 +126,23 @@ it("stops standby immediately, drops stale matches and resumes only while wake i
 
 it("requests follow-up only once after the actual greeting ends, without forwarding standby audio", async () => {
   const { say } = await listening();
-  const speak = vi.fn();
-  vi.stubGlobal("SpeechSynthesisUtterance", class {});
-  vi.stubGlobal("speechSynthesis", {
-    getVoices: () => [{ localService: true, lang: "zh-TW", voiceURI: "local" }],
-    speak, cancel: vi.fn(),
+  const speak = vi.spyOn(store, "request").mockResolvedValue({
+    type: "speech", data: { media_type: "audio/wav", audio: btoa("RIFF") },
+  });
+  store.useLoki.setState({ link: "online", status: { can_speak: true } as never });
+  const sound = new EventTarget();
+  vi.stubGlobal("Audio", class {
+    addEventListener = sound.addEventListener.bind(sound);
+    dispatchEvent = sound.dispatchEvent.bind(sound);
+    async play() {}
+    pause() {}
   });
   mocks.invoke.mockImplementation(async cmd => cmd === "local_transcript" ? "Hey Loki" : cmd === "open_quick" ? "opening-a" : null);
   await say();
   expect(speak).toHaveBeenCalledOnce();
   expect(mocks.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(["local_transcript", "open_quick"]);
-  speak.mock.calls[0]![0].onend();
+  expect(speak).toHaveBeenCalledWith({ type: "speech.get", data: { text: expect.any(String) } }, 70_000);
+  sound.dispatchEvent(new Event("ended"));
   await vi.advanceTimersByTimeAsync(250);
   expect(mocks.invoke).toHaveBeenCalledTimes(2);
   await vi.advanceTimersByTimeAsync(100);

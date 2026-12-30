@@ -1,13 +1,14 @@
 import { announceCharacter, expressionOf, type CompanionEvent, type Expression } from "../lib/companion";
-import { audioOutput, deviceVoiceList, type SpeechLanguage, useAudio } from "./audioOptions";
+import { audioOutput, type SpeechLanguage, useAudio } from "./audioOptions";
 import { create } from "zustand";
 import { usePrivacy } from "./privacy";
 import { plainText } from "../genui/parse";
-import { isDesktop, loadSettings, onLooked, speakLocal, type VoiceSettings } from "../lib/platform";
+import { isDesktop, onLooked, type VoiceSettings } from "../lib/platform";
+import { RequestError } from "../lib/socket";
 import { cutSentences } from "../lib/sentences";
 import type { TurnView } from "../protocol/TurnView";
 import { isFinished } from "./reduce";
-import { japaneseSpeech, notify, useLoki } from "./store";
+import { japaneseSpeech, notify, request, useLoki } from "./store";
 import { isViewerScript, japaneseViewerAnswer } from "./viewerQuestions";
 import { japaneseWakeReplies, wakeReplies } from "../lib/wakeReplies";
 
@@ -16,8 +17,6 @@ const REMARK = "remark";
 const READ_ALOUD = "loki.read-aloud";
 
 interface SpeechState {
-  /** A host status describes the server, never the speaker on this device. */
-  voice: VoiceSettings | null;
   canSpeak: boolean;
   /** Read every new reply without being asked. */
   automatic: boolean;
@@ -28,14 +27,12 @@ interface SpeechState {
 export const useSpeech = create<SpeechState>(() => ({
   automatic: localStorage.getItem(READ_ALOUD) === "yes",
   turnId: null,
-  voice: null,
   canSpeak: false,
 }));
 
-export function localVoiceChanged(voice: VoiceSettings): void {
-  stopReading();
-  clips.clear();
-  useSpeech.setState({ voice, canSpeak: voice.kind !== "off" || useAudio.getState().system });
+// Local helper changes cannot override the paired host's capabilities.
+export function localVoiceChanged(_voice: VoiceSettings): void {
+  refreshSpeaker();
 }
 
 interface Reading {
@@ -47,7 +44,6 @@ interface Reading {
   fetched: Promise<unknown>;
   played: Promise<void>;
   audio: HTMLAudioElement | null;
-  cancelSystem?: () => void;
   isStopped: boolean;
   isWhole: boolean;
 }
@@ -57,22 +53,11 @@ let reading: Reading | null = null;
 export function stopReading(): void {
   if (!reading) return;
   reading.isStopped = true;
-  reading.cancelSystem?.();
   reading.audio?.pause();
   // An audio element that never ends would keep its promise waiting.
   reading.audio?.dispatchEvent(new Event("ended"));
   reading = null;
   useSpeech.setState({ turnId: null });
-}
-
-/** A browser tab uses only voices the operating system marks as local. */
-function browserVoice(language: SpeechLanguage = useAudio.getState().language): SpeechSynthesisVoice | undefined {
-  if (!window.speechSynthesis) return undefined;
-  const voices = deviceVoiceList(language);
-  const audio = useAudio.getState();
-  const preferred = language === "ja" ? audio.japaneseVoice : audio.voice;
-  return voices.find(v => v.voiceURI === preferred) ??
-    voices.find(v => /^(zh[-_]TW|ja[-_]JP)$/i.test(v.lang)) ?? voices[0];
 }
 
 /** To be played from a blob address, the only kind the app's own policy allows. */
@@ -81,57 +66,31 @@ export function soundOf({ audio, media_type }: { audio: string; media_type: stri
   return new Blob([bytes], { type: media_type });
 }
 
-const clips = new Map<string, Blob>();
 export const synthesisMs: number[] = [];
 useAudio.subscribe((next, before) => {
-  if (next.system === before.system && next.voice === before.voice &&
-      next.japaneseVoice === before.japaneseVoice && next.language === before.language) return;
-  stopReading();
-  const voice = useSpeech.getState().voice;
-  useSpeech.setState({ canSpeak: isDesktop ? next.system || (!!voice && voice.kind !== "off") : !!browserVoice() });
+  if (next.language !== before.language) stopReading();
 });
 
-function systemPhrase(text: string, voice = browserVoice()): SpeechSynthesisUtterance {
-  if (!voice) throw new Error("沒有本機語音");
-  const phrase = new SpeechSynthesisUtterance(text);
-  const { rate, volume, pitch, mood } = useAudio.getState();
-  phrase.voice = voice;
-  phrase.lang = voice.lang;
-  phrase.rate = rate * (mood === "calm" ? 0.9 : mood === "bright" ? 1.1 : 1);
-  phrase.volume = volume;
-  phrase.pitch = Math.min(2, pitch * (mood === "emphatic" ? 1.15 : mood === "calm" ? 0.9 : 1));
-  return phrase;
-}
-
-export function systemSample(language: SpeechLanguage): SpeechSynthesisUtterance {
-  const voice = browserVoice(language);
-  if (!voice) throw new Error(language === "ja" ? "找不到本機日文語音" : "找不到本機中文語音");
-  return systemPhrase(language === "ja" ? "やっほー、ロキだよ。今日は何の話をしようか？" :
-    "嗨，我是洛基。今天想跟我聊點什麼呢？", voice);
-}
-
-async function fetchSpeech(text: string): Promise<Blob | SpeechSynthesisUtterance> {
-  if (!isDesktop || useAudio.getState().system) return systemPhrase(text);
-  const source = useSpeech.getState().voice;
-  const cacheable = text.length <= 40 && useSpeech.getState().voice?.kind === "built_in";
-  const cached = cacheable && clips.get(text);
-  if (cached) return cached;
-  const begun = performance.now();
-  try {
-    const answer = await speakLocal(text);
-    const ms = Math.round(performance.now() - begun);
-    synthesisMs.push(ms);
-    if (synthesisMs.length > 30) synthesisMs.shift();
-    const blob = soundOf(answer);
-    if (cacheable && source === useSpeech.getState().voice && blob.size <= 512_000) {
-      if (clips.size >= 20) clips.delete(clips.keys().next().value!);
-      clips.set(text, blob);
-    }
-    return blob;
-  } catch (error) {
-    if (!browserVoice()) throw error;
-    return systemPhrase(text);
+export function speechProblem(error: unknown): string {
+  if (error instanceof RequestError) {
+    if (error.code === "no_voice") return "主機未啟用朗讀，請確認主機的 Qwen TTS 設定。";
+    if (error.code === "offline") return "未連線到主機，無法朗讀。";
+    if (error.code === "busy") return "主機正在朗讀，請稍後再試。";
+    if (error.code === "timeout") return "主機朗讀逾時，請稍後再試。";
   }
+  return "無法朗讀，請確認主機的 Qwen TTS 服務正在執行。";
+}
+
+export async function fetchSpeech(text: string): Promise<Blob> {
+  const begun = performance.now();
+  const answer = await request({ type: "speech.get", data: { text } }, 70_000);
+  if (answer.type !== "speech" || !answer.data.audio || !answer.data.media_type.startsWith("audio/")) {
+    throw new Error("invalid speech");
+  }
+  const blob = soundOf(answer.data);
+  synthesisMs.push(Math.round(performance.now() - begun));
+  if (synthesisMs.length > 30) synthesisMs.shift();
+  return blob;
 }
 
 let bus: BroadcastChannel | undefined;
@@ -167,25 +126,7 @@ function animate(sound: HTMLAudioElement | undefined, text: string) {
   };
 }
 
-async function play(current: Reading, sound: Blob | SpeechSynthesisUtterance, text: string): Promise<void> {
-  if (!(sound instanceof Blob)) {
-    const finish = animate(undefined, text);
-    try {
-      await new Promise<void>((resolve, reject) => {
-        current.cancelSystem = () => {
-          window.speechSynthesis.cancel();
-          resolve();
-        };
-        sound.onend = () => resolve();
-        sound.onerror = () => reject(new Error("無法播放系統語音"));
-        window.speechSynthesis.speak(sound);
-      });
-    } finally {
-      finish();
-      delete current.cancelSystem;
-    }
-    return;
-  }
+async function play(current: Reading, sound: Blob, text: string): Promise<void> {
   const url = URL.createObjectURL(sound);
   const audio = new Audio(url);
   current.audio = audio;
@@ -217,10 +158,10 @@ function say(current: Reading, sentence: string, caption = sentence): void {
     const ready = await sound;
     if (ready && !current.isStopped) await play(current, ready, caption);
   });
-  current.played.catch(() => {
+  current.played.catch((error) => {
     if (current.isStopped) return;
     stopReading();
-    notify("無法朗讀，請檢查語音服務");
+    notify(speechProblem(error));
   });
 }
 
@@ -323,17 +264,17 @@ function readRemark(text: string, fixedJapanese?: string): void {
 /** Only an explicit local click can reach here. Check the fixed script
  * again at the speech boundary. No viewer text is accepted for synthesis. */
 export function readViewerAnswer(answer: string): void {
-  const { canSpeak, voice } = useSpeech.getState();
+  const { canSpeak } = useSpeech.getState();
   const fixed = japaneseViewerAnswer(answer);
-  if (fixed && isViewerScript(answer) && canSpeak && (useAudio.getState().system || voice?.kind === "built_in")) {
+  if (fixed && isViewerScript(answer) && canSpeak) {
     readRemark(answer, fixed);
   }
 }
 
-/** Only a completed local acknowledgement can start a follow-up recording. */
+/** Only a completed acknowledgement can start a follow-up recording. */
 export async function acknowledgeWake(index: number, tone: () => void): Promise<boolean> {
   if (usePrivacy.getState().paused) return false;
-  const { wakeFeedback, system, volume, language } = useAudio.getState();
+  const { wakeFeedback, volume, language } = useAudio.getState();
   const caption = wakeReplies[index];
   const text = language === "ja" ? japaneseWakeReplies[index] : caption;
   if (!caption || !text || reading) return false;
@@ -343,26 +284,21 @@ export async function acknowledgeWake(index: number, tone: () => void): Promise<
     return true;
   };
   if (wakeFeedback === "tone") return signal();
-  const character = wakeFeedback === "character" && !system && useSpeech.getState().voice?.kind === "built_in";
-  let phrase: SpeechSynthesisUtterance | undefined;
-  if (!character) {
-    const speaker = browserVoice(language);
-    if (!speaker || typeof SpeechSynthesisUtterance === "undefined") return signal();
-    phrase = systemPhrase(text, speaker);
-  }
+  // Only this fixed greeting goes to the host, never the wake microphone buffer.
+  if (!useSpeech.getState().canSpeak) return signal();
   const current = begin(REMARK);
   current.isWhole = true;
   // A late model load must not play over the recording or open a mic long after a wake.
   let timeout = 0;
   try {
     const playback = (async () => {
-      const sound = phrase ?? await fetchSpeech(text);
+      const sound = await fetchSpeech(text);
       if (current.isStopped) return false;
       await play(current, sound, caption);
       return !current.isStopped;
     })();
     return await Promise.race([playback, new Promise<false>(resolve => {
-      timeout = window.setTimeout(() => resolve(false), character ? 10_000 : 5_000);
+      timeout = window.setTimeout(() => resolve(false), 10_000);
     })]);
   } catch {
     return !current.isStopped && signal();
@@ -372,14 +308,12 @@ export async function acknowledgeWake(index: number, tone: () => void): Promise<
   }
 }
 
-/** Main and Quick share device preferences. Only Main subscribes to remarks. */
-export async function refreshSpeaker(): Promise<void> {
-  try {
-    const voice = (await loadSettings()).voice;
-    if (JSON.stringify(voice) !== JSON.stringify(useSpeech.getState().voice)) localVoiceChanged(voice);
-  } catch (error) {
-    console.warn("Cannot read local speech settings", error);
-  }
+/** Main and Quick each follow their own authenticated connection. */
+export function refreshSpeaker(): void {
+  const { link, status } = useLoki.getState();
+  const canSpeak = link === "online" && status?.can_speak === true;
+  if (!canSpeak) stopReading();
+  useSpeech.setState({ canSpeak });
 }
 
 usePrivacy.subscribe(({ paused }) => {
@@ -387,13 +321,8 @@ usePrivacy.subscribe(({ paused }) => {
 });
 
 export async function followRemarks(): Promise<void> {
-  if (!isDesktop) {
-    const refresh = () => useSpeech.setState({ canSpeak: !!browserVoice() });
-    refresh();
-    window.speechSynthesis?.addEventListener("voiceschanged", refresh);
-    return;
-  }
-  await refreshSpeaker();
+  refreshSpeaker();
+  if (!isDesktop) return;
   await onLooked(({ outcome }) => {
     const canSpeak = useSpeech.getState().canSpeak && useSpeech.getState().automatic;
     if (outcome.kind === "said" && canSpeak) readRemark(outcome.text);
@@ -417,7 +346,8 @@ let begunId: string | null = null;
 
 /** Reads replies as they are written, to the device that asked. */
 useLoki.subscribe((state, before) => {
-  if (state.session !== before.session && reading?.language === "ja") stopReading();
+  if (state.session !== before.session) stopReading();
+  if (state.status !== before.status || state.link !== before.link) refreshSpeaker();
   if (state.turns === before.turns) return;
   if (reading && reading.turnId !== REMARK) {
     const known = state.turns.find(({ id }) => id === reading?.turnId);

@@ -28,7 +28,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   HTMLElement.prototype.setPointerCapture = vi.fn();
   useHearing.setState({ phase: "idle" });
-  useLoki.setState({ status: { can_hear: true } as never });
+  useLoki.setState({ link: "online", status: { can_hear: true } as never });
   render(<TalkButton onText={vi.fn()} />);
 });
 afterEach(cleanup);

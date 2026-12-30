@@ -122,10 +122,8 @@ it("explains the selected dictation route before opt-in without opening the mic"
   render(<DeviceAudio microphone hasInstaller />);
   await waitFor(() => expect(autoDictation().disabled).toBe(false));
   expect(screen.getByText(/待機時只在本機辨識喚醒詞/)).toBeTruthy();
-  expect(screen.getByText(/這句錄音只在這台電腦.*不會上傳/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("switch", { name: "在這台電腦聽寫" }));
-  expect(screen.getByText(/若選用 ChatGPT，主機.*這段錄音傳給 ChatGPT/)).toBeTruthy();
-  expect(screen.queryByText(/這句錄音只在這台電腦/)).toBeNull();
+  expect(screen.getByText(/只有喚醒後新錄的這句話會送到主機聽寫/)).toBeTruthy();
+  expect(screen.queryByRole("switch", { name: "在這台電腦聽寫" })).toBeNull();
   expect(listenSetting.mock.calls).toEqual([[]]);
   expect(mic).not.toHaveBeenCalled();
 });

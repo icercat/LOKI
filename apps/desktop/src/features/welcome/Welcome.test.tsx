@@ -209,72 +209,16 @@ it("takes the built-in memory into use once it has arrived", async () => {
   expect(shell.applyMemory).toHaveBeenCalledWith({ kind: "built_in", base_url: "", model: "", api_key: null });
 });
 
-it("goes on while a download runs", async () => {
-  const running = { ...waiting, installing: true, bytes_here: 100 };
+it("explains host speech and local standby without installing or switching providers", async () => {
   await showStep("voice");
-  const [install] = await screen.findAllByRole("button", { name: /下載並安裝/ });
-  shell.helperInstall.mockResolvedValue(running);
-  shell.helperStatus.mockResolvedValue(running);
-  fireEvent.click(install as HTMLElement);
-  await screen.findByText("我會繼續下載，先往下走吧");
+  await screen.findByText(/喚醒待機音訊只在本機辨識/);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "試聽中文" }).disabled).toBe(true);
+  act(() => useLoki.setState({ status: { ...status, can_hear: true, can_speak: true } }));
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "試聽日文" }).disabled).toBe(false);
+  expect(shell.helperInstall).not.toHaveBeenCalled();
+  expect(shell.applyHearing).not.toHaveBeenCalled();
   goOn();
   await screen.findByRole("heading", { name: "你想看到誰？" });
-  shell.helperStatus.mockResolvedValue({ ...waiting, problem: "stopped" });
-  await settled();
-});
-
-const showVoice = () => {
-  openWelcome();
-  useWelcome.setState({ step: "voice" });
-  render(<App />);
-};
-const listener = (name: string) => screen.findByRole("radio", { name });
-
-it("lets ChatGPT listen while another model thinks", async () => {
-  saved = { ...untouched, model: { ...untouched.model, kind: "openai_compatible", model: "qwen" } };
-  shell.codexStatus.mockResolvedValue({ state: "signed_out" });
-  shell.codexSignIn.mockResolvedValue({ state: "ready", models: ["a"] });
-  showVoice();
-  expect((await listener("內建")).getAttribute("aria-checked")).toBe("true");
-  fireEvent.click(await listener("ChatGPT"));
-  const use = await screen.findByRole<HTMLButtonElement>("button", { name: "用 ChatGPT 聽寫" });
-  expect(use.disabled).toBe(true);
-  fireEvent.click(await screen.findByRole("button", { name: "用 ChatGPT 登入" }));
-  await waitFor(() => expect(use.disabled).toBe(false));
-  // Signing in alone sends no recording anywhere.
-  expect(shell.applyHearing).not.toHaveBeenCalled();
-  fireEvent.click(use);
-  await screen.findByRole("button", { name: "下一步" });
-  expect(shell.applyHearing).toHaveBeenCalledWith({ kind: "codex", base_url: "" });
-  expect(shell.applyModel).not.toHaveBeenCalled();
-});
-
-it("suggests ChatGPT for listening when it is what thinks, and can be passed over", async () => {
-  saved = { ...untouched, model: { ...untouched.model, kind: "codex", model: "a" } };
-  shell.codexStatus.mockResolvedValue({ state: "ready", models: ["a"] });
-  showVoice();
-  expect((await listener("ChatGPT")).getAttribute("aria-checked")).toBe("true");
-  press("先跳過");
-  await screen.findByRole("heading", { name: "你想看到誰？" });
-  expect(shell.applyHearing).not.toHaveBeenCalled();
-});
-
-it("does not take a finished download into use when ChatGPT was chosen meanwhile", async () => {
-  shell.codexStatus.mockResolvedValue({ state: "ready", models: ["a"] });
-  await showStep("voice");
-  const running = { ...waiting, installing: true };
-  shell.helperInstall.mockResolvedValue(running);
-  shell.helperStatus.mockResolvedValue(running);
-  const [install] = await screen.findAllByRole("button", { name: /下載並安裝/ });
-  fireEvent.click(install as HTMLElement);
-  fireEvent.click(await listener("ChatGPT"));
-  const use = await screen.findByRole<HTMLButtonElement>("button", { name: "用 ChatGPT 聽寫" });
-  await waitFor(() => expect(use.disabled).toBe(false));
-  fireEvent.click(use);
-  await screen.findByRole("button", { name: "下一步" });
-  shell.helperStatus.mockResolvedValue({ ...waiting, installed: true });
-  await waitFor(() => expect(useLoki.getState().notice).toBe("聽寫已下載，可以在設定裡改用"), { timeout: 3_000 });
-  expect(shell.applyHearing).toHaveBeenCalledTimes(1);
 });
 
 it("ends in the empty conversation with something to ask, and never comes back unasked", async () => {

@@ -40,7 +40,7 @@ export function useQuickMic(onText: (text: string) => void) {
       void startListening(onText, "wake");
     }
     const off = useAudio.subscribe((next, prev) => {
-      if (!next.wake || next.local !== prev.local || next.input !== prev.input) invalidate();
+      if (!next.wake || next.input !== prev.input) invalidate();
     });
     // A pending claim or delayed key-up belongs to the previous opening.
     // Resume alone cannot grant permission for another automatic recording.

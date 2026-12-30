@@ -84,7 +84,7 @@ async function autoMic() {
   } };
 }
 
-it.each([false, true])("stops after a pause, clips silence and uses only the selected route (local=%s)", async local => {
+it.each([false, true])("stops after a pause, clips silence and always uses the host (legacy local=%s)", async local => {
   useAudio.setState({ local, replay: true });
   const { deliver, input } = await autoMic();
   const clip = new Float32Array(16_000 * 3);
@@ -95,10 +95,12 @@ it.each([false, true])("stops after a pause, clips silence and uses only the sel
   await input(0, 1150);
   expect(deliver).not.toHaveBeenCalled();
   await input(0, 50);
-  expect(deliver).toHaveBeenCalledExactlyOnceWith(local ? "本機" : "你好");
-  expect(asked.request).toHaveBeenCalledTimes(local ? 0 : 1);
-  expect(ear.invoke).toHaveBeenCalledTimes(local ? 1 : 0);
-  const encoded = local ? ear.invoke.mock.calls[0]![1].audio : asked.request.mock.calls[0]![0].data.audio;
+  expect(deliver).toHaveBeenCalledExactlyOnceWith("你好");
+  expect(asked.request).toHaveBeenCalledExactlyOnceWith({
+    type: "transcript.get", data: { audio: expect.any(String), media_type: "audio/wav" },
+  }, 70_000);
+  expect(ear.invoke).not.toHaveBeenCalled();
+  const encoded = asked.request.mock.calls[0]![0].data.audio;
   expect(atob(encoded).length).toBe(44 + 16_000 * 2);
   expect(useReplay.getState().clip).toBeNull();
   expect(useHearing.getState()).toMatchObject({ phase: "idle", automatic: false });
@@ -261,20 +263,6 @@ it("says why it could not hear", async () => {
   expect(asked.notify).toHaveBeenLastCalledWith(expect.stringContaining("隱私權設定"));
 });
 
-it("does not send a local recording to the server if dictation changes while holding the button", async () => {
-  useAudio.setState({ local: true });
-  ear.status.mockResolvedValue({ installed: true });
-  ear.invoke.mockResolvedValue("本機");
-  const deliver = vi.fn();
-  await startListening(deliver);
-  useAudio.setState({ local: false });
-  stopListening();
-  await isIdle();
-  expect(asked.request).not.toHaveBeenCalled();
-  expect(ear.invoke).toHaveBeenCalledWith("local_transcript", expect.anything());
-  expect(deliver).toHaveBeenCalledWith("本機");
-});
-
 it("leaves manual dictation with the host when wake is enabled", async () => {
   useAudio.setState({ local: false, wake: true });
   await startListening(vi.fn());
@@ -282,25 +270,6 @@ it("leaves manual dictation with the host when wake is enabled", async () => {
   await isIdle();
   expect(ear.status).not.toHaveBeenCalled();
   expect(asked.request).toHaveBeenCalledWith(expect.objectContaining({ type: "transcript.get" }), expect.anything());
-});
-
-it("doesn't open the mic or switch to cloud dictation when the local model is missing", async () => {
-  useAudio.setState({ local: true });
-  ear.status.mockResolvedValue({ installed: false });
-  await startListening(vi.fn());
-  expect(open).not.toHaveBeenCalled();
-  expect(asked.request).not.toHaveBeenCalled();
-  expect(asked.notify).toHaveBeenCalledWith(expect.stringContaining("請先下載本機"));
-});
-
-it("distinguishes a failed local helper check from a missing model", async () => {
-  useAudio.setState({ local: true });
-  ear.status.mockRejectedValueOnce(new Error("private helper path"));
-  await startListening(vi.fn());
-  expect(asked.notify).toHaveBeenCalledExactlyOnceWith("無法確認本機語音辨識元件的狀態，請稍後再試");
-  expect(open).not.toHaveBeenCalled();
-  expect(asked.request).not.toHaveBeenCalled();
-  expect(useHearing.getState().phase).toBe("idle");
 });
 
 it.each([
@@ -353,51 +322,18 @@ it("treats empty and short clips as no speech without attempting transcription",
   expect(deliver).not.toHaveBeenCalled();
 });
 
-it("keeps a rejected local recording private and accepts the next local attempt", async () => {
-  useAudio.setState({ local: true });
-  ear.invoke.mockRejectedValueOnce("HTTP 500: private provider details").mockResolvedValueOnce(" 你好 ");
-  const deliver = vi.fn();
-  await startListening(deliver);
-  stopListening();
-  await isIdle();
-  expect(asked.notify).toHaveBeenCalledExactlyOnceWith("本機聽寫失敗，請稍後再試");
-  expect(deliver).not.toHaveBeenCalled();
-  expect(useAudio.getState().local).toBe(true);
-  await startListening(deliver);
-  stopListening();
-  await isIdle();
-  expect(ear.invoke.mock.calls.map(([command]) => command)).toEqual(["local_transcript", "local_transcript"]);
-  expect(asked.request).not.toHaveBeenCalled();
-  expect(deliver).toHaveBeenCalledExactlyOnceWith("你好");
-});
-
 it.each([
-  ["這個視窗無法使用本機聽寫", "這個視窗無法使用本機聽寫"],
-  ["錄音過長，請分段聽寫", "錄音過長，請分段聽寫"],
-  ["timed out (Connect)", "本機聽寫逾時，請稍後再試"],
-])("maps a known local rejection to safe text (%s)", async (error, message) => {
+  ["no_hearing", "主機未啟用聽寫"],
+  ["timeout", "聽寫服務回應逾時"],
+  ["hearing_failed", "主機聽寫服務沒有回應"],
+])("reports %s without leaking provider errors or trying local dictation", async (code, message) => {
   useAudio.setState({ local: true });
-  ear.invoke.mockRejectedValueOnce(error);
+  asked.request.mockRejectedValueOnce(new RequestError(code, "private details"));
   await startListening(vi.fn());
   stopListening();
   await isIdle();
-  expect(asked.notify).toHaveBeenCalledExactlyOnceWith(message);
-  expect(asked.request).not.toHaveBeenCalled();
-});
-
-it("times out a stalled local invocation and ignores its late transcript", async () => {
-  vi.useFakeTimers();
-  useAudio.setState({ local: true });
-  let finish!: (text: string) => void;
-  ear.invoke.mockReturnValueOnce(new Promise<string>((resolve) => { finish = resolve; }));
-  const deliver = vi.fn();
-  await startListening(deliver);
-  stopListening();
-  await vi.advanceTimersByTimeAsync(70_000);
-  expect(useHearing.getState().phase).toBe("idle");
-  expect(asked.notify).toHaveBeenCalledExactlyOnceWith("本機聽寫逾時，請稍後再試");
-  finish("太晚了");
-  await vi.advanceTimersByTimeAsync(0);
-  expect(deliver).not.toHaveBeenCalled();
-  expect(asked.request).not.toHaveBeenCalled();
+  expect(asked.notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(message));
+  expect(asked.notify.mock.calls[0]![0]).not.toContain("private");
+  expect(ear.invoke).not.toHaveBeenCalled();
+  expect(ear.status).not.toHaveBeenCalled();
 });

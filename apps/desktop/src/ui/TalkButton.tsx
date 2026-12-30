@@ -7,9 +7,7 @@ import {
   useHearing,
 } from "../state/hearing";
 import { useLoki } from "../state/store";
-import { useAudio } from "../state/audioOptions";
 import { usePrivacy } from "../state/privacy";
-import { isDesktop } from "../lib/platform";
 import { Icon } from "./Icon";
 
 /** Let go sooner than this, and it goes on listening until the next press. */
@@ -21,14 +19,13 @@ interface Props {
 }
 
 export function useCanDictate() {
-  const host = useLoki(state => state.status?.can_hear === true);
-  const local = useAudio(state => state.local);
-  return host || (isDesktop && local);
+  return useLoki(state => state.link === "online" && state.status?.can_hear === true);
 }
 
 /** Hold to talk, or press once to start and once more to finish. */
 export function TalkButton({ onText }: Props) {
   const canHear = useCanDictate();
+  const session = useLoki(state => state.session);
   const paused = usePrivacy(state => state.paused);
   const phase = useHearing((state) => state.phase);
   const pressedAt = useRef<number | null>(null);
@@ -36,7 +33,8 @@ export function TalkButton({ onText }: Props) {
   const isBusy = phase !== "idle";
 
   // Nothing may listen without this button to show it.
-  useEffect(() => cancelListening, []);
+  // A recording must never follow a reconnect to another host.
+  useEffect(() => cancelListening, [session, canHear]);
   useEffect(() => {
     if (!isBusy) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -75,7 +73,7 @@ export function TalkButton({ onText }: Props) {
       type="button"
       className="icon-button talk"
       aria-label={label}
-      title={label}
+      title={canHear && !isBusy && !paused ? "按住說話，錄音將送至主機聽寫" : label}
       aria-pressed={isOn}
       disabled={paused || phase === "writing"}
       onPointerDown={onPointerDown}

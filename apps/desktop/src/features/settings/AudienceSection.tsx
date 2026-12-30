@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { readViewerAnswer, useSpeech } from "../../state/speech";
-import { useAudio } from "../../state/audioOptions";
 import { useHearing } from "../../state/hearing";
 import { isViewerGreeting, viewerQuestion } from "../../state/viewerQuestions";
 import { Icon } from "../../ui/Icon";
@@ -47,8 +46,7 @@ function Inbox() {
   const [error, setError] = useState(false);
   const [failed, setFailed] = useState(false);
   const generation = useRef(0);
-  const systemVoice = useAudio(state => state.system);
-  const canSpeak = useSpeech(state => state.canSpeak && (systemVoice || state.voice?.kind === "built_in"));
+  const canSpeak = useSpeech(state => state.canSpeak);
   const recording = useHearing(state => state.phase !== "idle");
   const speaking = useSpeech(state => !!state.turnId);
 
@@ -145,7 +143,7 @@ function Inbox() {
                 <div className="setting-row">
                   <div><p className="setting-note">Loki 的固定回答</p><p>{match.answer}</p></div>
                   <button type="button" className="button button-small" disabled={busy || speaking || recording || !canSpeak}
-                    title={!canSpeak ? "請先在語音設定選擇內建朗讀或本機系統語音" : undefined}
+                    title={!canSpeak ? "請先連線到已啟用朗讀的主機" : undefined}
                     onClick={() => match.answer && useHearing.getState().phase === "idle" && readViewerAnswer(match.answer)}><Icon name="voice" size={15} />朗讀回答</button>
                 </div>
               )}

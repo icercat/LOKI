@@ -16,7 +16,7 @@ const matchNotes = {
 };
 
 function WakeDictation() {
-  const { wake, local } = useAudio();
+  const { wake } = useAudio();
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -67,9 +67,7 @@ function WakeDictation() {
       {enabled !== null && (wake || enabled) && (
         <div className="field">
           {enabled && <p className="setting-note">停頓 1.2 秒就結束聽寫。6 秒內沒開口會自動取消，也可以按 Esc 取消。</p>}
-          <p className="setting-note">{local
-            ? "這句錄音只在這台電腦轉成文字，不會上傳。"
-            : "這句錄音會交給主機聽寫。若選用 ChatGPT，主機只會將這段錄音傳給 ChatGPT。"}</p>
+          <p className="setting-note">只有喚醒後新錄的這句話會送到主機聽寫，待機錄音留在本機。</p>
           <p className="setting-note">自動聽寫完成後，若已連線且輸入框空白，就會送出文字。已有草稿時只會附加文字，不會自動送出。</p>
         </div>
       )}
@@ -95,10 +93,9 @@ export function WakeOptions() {
       <div className="setting-row">
         <label className="field">
           <span className="field-label">喚醒回應</span>
-          <select className="input" value={wakeFeedback} onChange={event =>
+          <select className="input" value={wakeFeedback === "character" ? "voice" : wakeFeedback} onChange={event =>
             audioOptions({ wakeFeedback: event.target.value as typeof wakeFeedback })}>
-            <option value="voice">本機系統語音</option>
-            <option value="character">內建角色語音</option>
+            <option value="voice">主機 Qwen 語音</option>
             <option value="tone">短提示音</option>
             <option value="silent">只顯示文字</option>
           </select>
@@ -118,8 +115,7 @@ export function WakeOptions() {
               </option>)}
             </select>
           </label>
-          {voice && <p className="setting-note">{wakeFeedback === "character" &&
-              "使用內建朗讀時會套用角色聲音。未啟用或已選擇優先使用系統語音時，改用系統語音。"}跟隨朗讀語言，找不到對應的本機系統語音時改播提示音。</p>}
+          {voice && <p className="setting-note">只將固定招呼文字送到主機朗讀，跟隨朗讀語言。無法朗讀時改播提示音。</p>}
         </div>
       </div>
       <WakeDictation />
