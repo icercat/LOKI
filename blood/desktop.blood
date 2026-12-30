@@ -216,6 +216,11 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
     loop {
         let now = std.sys.Clock.now()
         if !smoke {
+            let health: loki.update_policy.Startup = if client.remote { .ClientReady }
+                else if client.ready { .EmbeddedReady } else { .EmbeddedWaiting }
+            let report = loki.update_policy.Report { busy: client.view.busy || client.view.voice_wait || client.view.recording,
+                interacted: !client.view.draft.is_empty() }
+            runtime.updates.tick(runtime.dir, health, report, loki.engine.clock_ms(), now / 1000000)
             let signal = service(mut runtime, mut client, loki.engine.clock_ms(), now / 1000000)
             if signal == "exit" { break }
             if signal == "main" { sh.set_visible(true) }

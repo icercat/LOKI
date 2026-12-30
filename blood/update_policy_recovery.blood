@@ -1,0 +1,97 @@
+namespace loki.update_policy
+
+/// Signals supplied by the local main window. A remote server being offline
+/// says nothing about the health of a client-only desktop.
+@derive(Copy, std.Eq)
+pub enum Startup {
+    Waiting
+    DesktopFailed
+    ClientReady
+    EmbeddedWaiting
+    EmbeddedReady
+}
+
+pub struct Recovery {
+    priv started: u64
+    priv mounted: Option<u64> = .None
+    priv health: str = "pending"
+}
+
+pub fn Recovery.new(mono_ms: u64) -> Recovery { Recovery { started: mono_ms } }
+
+/// The desktop has 90 seconds to report readiness. Once mounted, a local
+/// embedded host has up to 30 seconds, within the same outer deadline.
+pub fn Recovery.observe(mut r: Recovery, mono_ms: u64, signal: Startup) {
+    if r.health != "pending" || mono_ms < r.started { return }
+    if mono_ms - r.started >= 90000 {
+        r.health = "timeout"
+        return
+    }
+    if signal == .DesktopFailed {
+        r.health = "startup"
+        return
+    }
+    if r.mounted is .Some(at) {
+        if mono_ms < at { return }
+        if mono_ms - at >= 30000 {
+            r.health = "host"
+            return
+        }
+    }
+    match signal {
+        .ClientReady if r.mounted.is_none() => r.health = "ok"
+        .EmbeddedReady => r.health = "ok"
+        .EmbeddedWaiting if r.mounted.is_none() => r.mounted = .Some(mono_ms)
+        _ => {}
+    }
+}
+
+pub struct RecoveryContext {
+    pub current: str
+    pub previous: str = ""
+    pub reviewed_previous: str = ""
+    pub database_compatible: bool = false
+    pub installed: bool = false
+    pub obs_running: Option<bool> = .None
+    pub other_instance: Option<bool> = .None
+}
+
+@derive(std.Json)
+pub struct RecoveryReport {
+    pub healthy: bool
+    pub health: str
+    pub note: str
+    pub reason: str
+    pub ready: bool = false
+    pub can_restore: bool = false
+}
+
+/// Compatibility must be separately reviewed for this exact Blood version.
+/// Never infer it from a version comparison, the stable schema or a process
+/// being healthy. A review is not a substitute for a signed recovery package.
+pub fn Recovery.report(r: Recovery, ctx: RecoveryContext, evidence: Observation) -> RecoveryReport {
+    let note = match r.health {
+        "ok" => "桌面與本機啟動檢查已通過。"
+        "startup" => "Blood 桌面程式無法啟動。"
+        "host" => "內建主機未就緒，請先檢查設定、資料庫及連接埠。"
+        "timeout" => "90 秒內沒有收到完整的啟動就緒訊號。"
+        _ => "尚未確認更新後的首次啟動。"
+    }
+    let reason = if !older(ctx.previous, ctx.current) || ctx.previous != ctx.reviewed_previous {
+        "沒有與上次可用版本相符、經相容性審查的 Blood 復原版本。"
+    } else if !ctx.database_compatible {
+        "尚未確認資料庫可由該版 Blood 開啟，請保留現有資料。"
+    } else if !ctx.installed {
+        "請確認目前使用的是已安裝的 Windows x64 Blood 桌面版。"
+    } else if ctx.obs_running != .Some(false) || ctx.other_instance != .Some(false) {
+        "請先確認 OBS 及其他 Blood 執行個體已完整關閉。"
+    } else {
+        let (_, _, why) = describe(inspect(ctx.current, evidence))
+        why
+    }
+    RecoveryReport { healthy: r.health == "ok", health: r.health.clone(), note, reason }
+}
+
+pub fn recovery_info(current: str) -> str {
+    "Loki Blood v$current\n尚無可驗證的 Blood 復原套件。請先保留 Blood 資料夾及備份，向發行者確認舊版對資料庫的相容性。正式版的復原工具與安裝檔不適用。"
+}

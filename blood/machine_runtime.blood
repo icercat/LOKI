@@ -3,6 +3,7 @@ namespace loki.desktop
 // Owned by the main window only. This file never dispatches remote commands
 // to desktop effects. All changes originate in the local UI or system tray.
 priv struct Runtime {
+    updates: loki.update_policy.Runtime
     dialogs: loki.dialogs.Dialogs
     companion: loki.companion_host.Runtime = loki.companion_host.Runtime.new()
     standby: loki.wake_live.Controller
@@ -23,7 +24,8 @@ priv fn start(window: u64, url: str, token: str, live: bool) -> Runtime
     needs { std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Fs, lokitray.Device, lokiicon.Device } {
     let folder = loki.engine.folder()
     let root = std.sys.Fs.resolve(folder) ?? folder.clone()
-    let runtime = Runtime { dir: root.clone(), standby: loki.wake_live.Controller.new(root), dialogs: loki.dialogs.Dialogs.new(root, live) }
+    let runtime = Runtime { dir: root.clone(),
+        updates: loki.update_policy.Runtime.new(root, live, std.sys.Clock.now() / 1000000), standby: loki.wake_live.Controller.new(root), dialogs: loki.dialogs.Dialogs.new(root, live) }
     runtime.screen.bind(url, token)
     if live {
         if (try std.sys.Fs.make_dir_all(root)).is_ok() {
@@ -106,6 +108,7 @@ priv fn operation(mut r: Runtime, mut c: loki.client.Client, item: loki.machine.
     match name {
         "open" => {
             c.view.machine_open = true
+            c.view.panel.update = r.updates.control(r.dir, "info", now, mono)
             c.view.panel.login = login_name(loki.login.mode())
             c.view.panel.obs = r.companion.obs("status")
             let _ = r.standby.load()
@@ -147,6 +150,9 @@ priv fn operation(mut r: Runtime, mut c: loki.client.Client, item: loki.machine.
             let command = "{\"action\":\"memory_import\",\"value\":${std.json.encode(rows)}}"
             c.outbox.push(loki.engine.envelope(.Some("memory-file"), "settings.form", command))
             c.view.panel.files_message = "等待主機確認…"
+        }
+        "update-check" | "update-rapid" | "update-automatic" | "update-postpone" => {
+            if c.view.machine_open { c.view.panel.update = r.updates.control(r.dir, name[7..], now, mono) }
         }
         "privacy" => c.voice_event("privacy")
         "pet" => visibility(mut c, !p.pet)

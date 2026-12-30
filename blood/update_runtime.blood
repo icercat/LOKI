@@ -1,0 +1,130 @@
+namespace loki.update_policy
+
+priv const FILE: str = "blood-update-preferences.json"
+priv const WRITE: str = "更新偏好無法寫入，已保留原本的設定。"
+
+priv fn read_policy(root: str) -> Policy needs { std.sys.Fs } {
+    let path = std.path.join(root, FILE)
+    let meta = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound { return Policy.new() }
+            return Policy.load(.Some(""))
+        }
+    }
+    if meta.kind != .File || meta.len > 4096 { return Policy.load(.Some("")) }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, 4096) ?? return Policy.load(.Some(""))
+    Policy.load(.Some(data.to_str() ?? ""))
+}
+
+priv fn observe(root: str) -> Observation needs { std.sys.Fs } {
+    let path = std.path.join(root, MANIFEST)
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, 65536) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound { return .Missing }
+            return .Unreadable
+        }
+    }
+    .Envelope { name: MANIFEST, body: data.to_str() ?? return .Unreadable }
+}
+
+priv fn edit(root: str, mut policy: Policy, args: Vec<str>, wall: u64) -> Result<str, str> needs { std.sys.Fs } {
+    let next = policy.clone()
+    let reply = cli(mut next, args, loki.engine.VERSION, wall)?
+    if next != policy {
+        if read_policy(root) != policy { return .Err("設定已更新，請重新讀取。") }
+        let path = std.path.join(root, FILE)
+        if (try std.sys.Fs.lstat(path)) is .Ok(meta) && meta.kind != .File { return .Err(WRITE) }
+        std.sys.Fs.write_atomic(path, std.json.encode(next)) ?? return .Err(WRITE)
+        policy = move next
+    }
+    .Ok(move reply)
+}
+
+pub fn command(root: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let policy = read_policy(root)
+    let now = loki.engine.clock_ms()
+    if args.len() == 2 && (args[1] == "check" || args[1] == "diagnostics") {
+        let s = Session.new(loki.engine.VERSION, policy, 0)
+        let .Some(id) = s.begin(0, true) else { return 1 }
+        let _ = s.finish(id, 0, observe(root))
+        let detail = s.snapshot(now)
+        std.sys.Stdio.write_out("${std.json.encode(detail)}\n") ?? return 1
+        return if args[1] == "check" { 1 } else { 0 }
+    }
+    match edit(root, mut policy, args, now) {
+        .Ok(reply) => {
+            std.sys.Stdio.write_out("$reply\n") ?? return 1
+            0
+        }
+        .Err(why) => {
+            std.sys.Stdio.eprintln(why)
+            1
+        }
+    }
+}
+
+pub struct Runtime {
+    priv policy: Policy
+    priv session: Session
+    priv health: Recovery
+    priv stamp: u64 = 0
+    priv live: bool
+}
+
+pub fn Runtime.new(root: str, live: bool, mono: u64) -> Runtime needs { std.sys.Fs } {
+    let policy = if live { read_policy(root) } else { Policy.new() }
+    Runtime { live, policy: policy.clone(), session: Session.new(loki.engine.VERSION, policy, mono), health: Recovery.new(mono) }
+}
+
+pub fn Runtime.control(mut r: Runtime, root: str, command: str, wall: u64, mono: u64) -> str needs { std.sys.Fs } {
+    if !r.live { return "" }
+    if command == "info" || command == "check" {
+        if command == "check" && r.session.begin(mono, true) is .Some(id) {
+            let _ = r.session.finish(id, mono, observe(root))
+        }
+        let health = r.health.report(RecoveryContext { current: loki.engine.VERSION }, .Missing)
+        let view = r.session.snapshot(wall)
+        return "v${loki.engine.VERSION} · Blood　${health.note}\n${view.reason}\n${view.action}"
+    }
+    let argv: Vec<str> = match command {
+        "rapid" => ["update", "rapid", if r.policy.rapid_checks { "off" } else { "on" }]
+        "automatic" => ["update", "automatic", if r.policy.automatic { "off" } else { "on" }]
+        "postpone" => ["update", if r.policy.snoozed(wall) { "resume" } else { "postpone" }]
+        _ => return ""
+    }
+    let outcome = edit(root, mut r.policy, argv, wall)
+    if !r.session.configure(r.policy) { return INVALID_CHANNEL }
+    match move outcome {
+        .Ok(text) => move text
+        .Err(why) => move why
+    }
+}
+
+pub fn Runtime.tick(mut r: Runtime, root: str, signal: Startup, activity: Report, wall: u64, mono: u64)
+    needs { std.sys.Fs } {
+    if !r.live { return }
+    r.health.observe(mono, signal)
+    if mono.saturating_sub(r.stamp) < TICK_MS { return }
+    r.stamp = mono
+    r.session.record(mono, activity)
+    // No signed channel and no reliable system idle / OBS observations.
+    // Record activity, but never infer permission to install from it.
+    let _ = r.session.quiet(mono, wall, Conditions { local_idle: !activity.busy })
+    if r.session.begin(mono, false) is .Some(id) {
+        let _ = r.session.finish(id, mono, observe(root))
+    }
+}
+
+test "only local Blood policy persists and foreign channels cannot authorize installation" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("preview")?
+        let p = read_policy("preview")
+        assert edit("preview", mut p, ["update","rapid","on"], 17).is_ok()
+        assert read_policy("preview").rapid_checks
+        assert edit("preview", mut p, ["update","channel","stable"], 20).is_err()
+        let rt = Runtime.new("preview", true, 0)
+        rt.tick("preview", .ClientReady, Report {}, 35000, 35000)
+        assert rt.session.snapshot(35000).diagnostic == "feed_missing"
+        assert !rt.session.snapshot(35000).can_install
+    }
+}

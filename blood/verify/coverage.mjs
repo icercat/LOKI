@@ -196,7 +196,8 @@ ui('watch', 'set_watch game_cue look_now answer_look last_look', 'screen_flow:Fl
 ui('watch', 'rate_remark remark_preferences undo_remark_preference', 'screen_feedback_session:Session.rate screen_feedback_session:Session.preferences screen_feedback_session:Session.undo', '核對裝置隔離、到期、撤銷與使用者入口');
 ui('watch', 'pending_remarks bind_remark remark_picture remark_threads forget_remarks', 'screen_archive:Archive.add screen_archive:Archive.picture screen_archive:Archive.forget', '驗證待綁定項目、對話索引和遺忘後無法再讀取');
 ui('distribution', 'helper_status helper_install helper_pause helper_remove', 'helpers_host:helper_form helpers:Store.command', '核對輔助程式安裝、暫停、移除與狀態');
-ui('distribution', 'update_status update_configure update_check update_prepare update_postpone update_activity', '', '核對更新設定、通知、準備及延後流程');
+ui('distribution', 'update_status update_configure update_check update_postpone update_activity', 'update_runtime:Runtime.control update_runtime:Runtime.tick', '只檢查本機清單，簽署、下載與安裝未完成');
+ui('distribution', 'update_prepare', '', '核對更新設定、通知、準備及延後流程');
 ui('distribution', 'uninstall_manifest uninstall_apply uninstall_finish', '', '另行核對 Windows 解除安裝保留資料流程');
 
 

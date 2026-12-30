@@ -1,0 +1,185 @@
+namespace loki.update_policy
+
+priv const CURRENT: str = "0.3.25-blood.2"
+
+priv fn clear_conditions() -> Conditions {
+    Conditions {
+        local_idle: true, host_idle: true, windows_idle_ms: .Some(300000),
+        obs_running: .Some(false), registered_desktop: true, host_reserved: true
+    }
+}
+
+test "Blood-only preferences fail closed and the local CLI never changes state on errors" {
+    let p = Policy.load(.None)
+    assert p == Policy.new() && p.interval_ms() == 21600000
+    let assert .Ok(message) = cli(mut p, ["update", "status"], CURRENT, 0)
+    assert message.contains(MANIFEST) && message.contains("無法確認") && !message.contains("最新")
+    let assert .Ok(json) = cli(mut p, ["update", "diagnostics"], CURRENT, 0)
+    let snapshot = std.json.decode<Snapshot>(json)?
+    assert snapshot.diagnostic == "feed_missing" && !snapshot.can_install && !snapshot.supported
+    assert snapshot.last_checked.is_none() && snapshot.install_at.is_none() && snapshot.available.is_none()
+    assert cli(mut p, ["update", "check"], CURRENT, 0).is_err()
+    assert cli(mut p, ["update", "recovery"], CURRENT, 0).is_ok()
+    for op in ["install", "download", "launch", "restore", "sign", "auto-approve"] {
+        assert cli(mut p, ["update", op.clone()], CURRENT, 0).is_err()
+    }
+    for channel in ["stable", "preview", "4.0", "blood-preview", "BLOOD"] {
+        assert cli(mut p, ["update", "channel", channel.clone()], CURRENT, 0).is_err()
+    }
+    assert cli(mut p, ["update", "postpone"], CURRENT, std.u64.MAX).is_err()
+    assert cli(mut p, ["update", "automatic", "off", "extra"], CURRENT, 0).is_err()
+    assert p == Policy.new()
+    assert cli(mut p, ["update", "automatic", "off"], CURRENT, 0).is_ok()
+    assert cli(mut p, ["update", "rapid", "on"], CURRENT, 0).is_ok()
+    assert cli(mut p, ["update", "postpone"], CURRENT, 321).is_ok()
+    assert p.snooze_until == .Some(3600321) && p.snoozed(3600320) && !p.snoozed(3600321)
+    assert Policy.load(.Some(std.json.encode(p))) == p && !p.automatic && p.interval_ms() == 600000
+    assert cli(mut p, ["update", "resume"], CURRENT, 333).is_ok() && p.snooze_until.is_none()
+    for bad in ["null", "[]", "{}", r#"{"automatic":true,"channel":"stable"}"#,
+                r#"{"automatic":true,"channel":"blood","verified":true}"#, std.text.repeat(" ", 4097)] {
+        assert !Policy.load(.Some(bad.clone())).automatic
+    }
+}
+
+test "startup delay, last attempt backoff, opt out, manual checks and stale completion rejection" {
+    let p = Policy.new()
+    let s = Session.new(CURRENT, p, 10)
+    assert !s.due(30009) && s.due(30010)
+    let assert .Some(first) = s.begin(30010, false)
+    assert s.snapshot(0).phase == "checking" && s.begin(30011, true).is_none()
+    assert s.finish(first, 30100, .Unreadable)
+    assert s.snapshot(0).diagnostic == "feed_unreadable" && s.snapshot(0).last_checked.is_none()
+    assert !s.due(21630099) && s.due(21630100)
+    p.rapid_checks = true
+    assert s.configure(p) && !s.due(630099) && s.due(630100)
+    let assert .Some(old) = s.begin(630100, false)
+    p.automatic = false
+    assert s.configure(p) && !s.due(std.u64.MAX)
+    let assert .Some(manual) = s.begin(630101, true)
+    assert !s.finish(old, 630110, .Unreadable)
+    assert s.finish(manual, 630111, .Missing)
+    p.automatic = true
+    assert s.configure(p) && s.due(630112)
+    p.channel = "stable"
+    assert !s.configure(p)
+    let foreign = Session.new("0.3.24", Policy.new(), 0)
+    assert foreign.begin(50000, true).is_none()
+}
+
+priv fn synthetic(meta: Metadata) -> str {
+    // These zero bytes test the envelope shape, never a real signature.
+    let fake = Vec.filled<u8>(64, 0)
+    std.json.encode(Envelope {
+        payload: std.enc.base64_str(std.json.encode(meta), .Standard)
+        signature: std.enc.base64_str(fake, .Standard)
+    })
+}
+
+test "foreign manifests and unsigned data never confer availability, trust or install permission" {
+    for version in ["0.3.24", "0.4.1-blood.2", "0.3.26-preview.1", "0.3.02-blood.1",
+                    "0.3.25-blood.01", "0.3.25-blood.3+build", "0.3.26-blood.65536"] {
+        assert !blood_version(version)
+    }
+    assert older("0.3.25-blood.2", "0.3.25-blood.10")
+    assert !older(CURRENT, CURRENT) && !older("0.3.23", CURRENT)
+    let meta = Metadata {
+        schema: 1, project: "loki-blood", line: "0.3", channel: "blood", version: "0.3.26-blood.1"
+        desktop: Desktop {
+            name: "Loki-Blood-0.3.26-blood.1-windows-x64-setup.exe", size: 5, sha256: std.text.repeat("a", 64)
+        }
+    }
+    let fake = synthetic(meta)
+    assert envelope_issue("loki-update.json", fake) == .WrongFeed
+    assert envelope_issue(MANIFEST, r#"{"payload":"e30="}"#) == .Signature
+    assert envelope_issue(MANIFEST, std.text.repeat("X", 32769)) == .Invalid
+    assert envelope_issue(MANIFEST, fake) == .Unverified
+    meta.channel = "preview"
+    assert envelope_issue(MANIFEST, synthetic(meta)) == .WrongFeed
+    meta.channel = "blood"
+    meta.desktop.name = "Loki_0.3.26_x64-setup.exe"
+    assert envelope_issue(MANIFEST, synthetic(meta)) == .WrongPackage
+    let session = Session.new(CURRENT, Policy.new(), 0)
+    let assert .Some(ticket) = session.begin(1, true)
+    assert session.finish(ticket, 2, .Envelope { name: MANIFEST, body: fake })
+    let view = session.snapshot(3)
+    assert view.diagnostic == "verifier_unavailable" && view.phase == "failed"
+    assert !view.can_install && view.last_checked.is_none() && view.available.is_none()
+}
+
+test "main and quick heartbeats must both be fresh, quiet and reconfirmed" {
+    let s = Session.new(CURRENT, Policy.new(), 0)
+    let c = clear_conditions()
+    c.has_quick = true
+    s.record(0, Report { busy: true })
+    s.record(5, Report { quick: true })
+    assert s.quiet(5, 5, c).reason.is_some()
+    s.record(10, Report {})
+    s.record(300010, Report {})
+    assert s.quiet(300010, 300010, c).reason.is_some()
+    s.record(300010, Report { quick: true })
+    for i in 0..12 {
+        let now = 300010 + i * TICK_MS
+        let window = s.quiet(now, now, c)
+        assert !window.confirmed && window.remaining_ms == .Some(60000 - i * TICK_MS)
+        assert window.ping == (i >= 8)
+    }
+    s.record(360010, Report {})
+    assert !s.quiet(360010, 360010, c).confirmed
+    for i in 0..=12 {
+        let now = 360015 + i * TICK_MS
+        s.record(now, Report {})
+        s.record(now, Report { quick: true })
+        assert s.quiet(now, now, c).confirmed == (i == 12)
+    }
+    assert !s.snapshot(420015).can_install && s.snapshot(420015).install_at.is_none()
+}
+
+test "sleep, snooze, Windows activity and OBS force a full new notice" {
+    let p = Policy.new()
+    let s = Session.new(CURRENT, p, 0)
+    let c = clear_conditions()
+    s.record(300000, Report {})
+    assert s.quiet(300000, 0, c).remaining_ms == .Some(60000)
+    assert s.quiet(321000, 0, c).remaining_ms == .Some(60000)
+    c.obs_running = .Some(true)
+    assert s.quiet(322000, 0, c).reason.is_some()
+    c.obs_running = .None
+    assert s.quiet(323000, 0, c).reason.is_some()
+    c.obs_running = .Some(false)
+    c.windows_idle_ms = .Some(4147200001)
+    assert s.quiet(324000, 0, c).reason.is_some()
+    c.windows_idle_ms = .Some(300000)
+    assert s.quiet(325000, 0, c).remaining_ms == .Some(60000)
+    p.snooze_until = .Some(1000)
+    assert s.configure(p)
+    assert s.quiet(326000, 999, c).reason.is_some()
+    assert s.quiet(327000, 1000, c).remaining_ms == .Some(60000)
+    s.record(328000, Report { interacted: true })
+    assert s.quiet(328000, 1001, c).reason.is_some()
+}
+
+test "client-only startup is independent of remote server health and recovery fails closed" {
+    let ctx = RecoveryContext {
+        current: CURRENT, previous: "0.3.25-blood.1", reviewed_previous: "0.3.25-blood.1",
+        installed: true, obs_running: .Some(false), other_instance: .Some(false)
+    }
+    let client = Recovery.new(0)
+    client.observe(10, .ClientReady)
+    let report = client.report(ctx, .Missing)
+    assert report.healthy && !report.ready && !report.can_restore && report.reason.contains("資料庫")
+    ctx.database_compatible = true
+    assert client.report(ctx, .Missing).reason.contains(MANIFEST) || client.report(ctx, .Missing).reason.contains("清單")
+    ctx.previous = "0.3.23"
+    assert !client.report(ctx, .Missing).ready
+    let local = Recovery.new(0)
+    local.observe(10, .EmbeddedWaiting)
+    local.observe(30010, .Waiting)
+    local.observe(31000, .EmbeddedReady)
+    assert local.report(ctx, .Missing).health == "host"
+    let hung = Recovery.new(0)
+    hung.observe(90000, .Waiting)
+    assert hung.report(ctx, .Missing).health == "timeout"
+    let failed = Recovery.new(0)
+    failed.observe(1, .DesktopFailed)
+    assert failed.report(ctx, .Missing).health == "startup"
+}

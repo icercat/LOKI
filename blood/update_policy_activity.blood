@@ -1,0 +1,130 @@
+namespace loki.update_policy
+
+priv const QUIET_MS: u64 = 300000
+priv const NOTICE_MS: u64 = 60000
+priv const STALE_MS: u64 = 90000
+priv const LATE_MS: u64 = 15000
+
+@derive(Copy)
+priv struct Heartbeat {
+    priv at: u64
+    priv busy: bool
+}
+
+@derive(Copy)
+pub struct Report {
+    pub quick: bool = false
+    pub busy: bool = false
+    pub interacted: bool = false
+}
+
+/// The host supplies observations, not raw UI, process or microphone data.
+/// Missing local, host, idle or OBS evidence always blocks the quiet window.
+@derive(Copy)
+pub struct Conditions {
+    pub has_quick: bool = false
+    pub local_idle: bool = false
+    pub host_idle: bool = false
+    pub windows_idle_ms: Option<u64> = .None
+    pub obs_running: Option<bool> = .None
+    pub registered_desktop: bool = false
+    pub host_reserved: bool = false
+}
+
+pub struct Activity {
+    priv main: Option<Heartbeat> = .None
+    priv quick: Option<Heartbeat> = .None
+    priv last_use: u64
+    priv deadline: Option<u64> = .None
+    priv last_tick: Option<u64> = .None
+    priv quick_present: bool = false
+}
+
+pub fn Activity.new(mono_ms: u64) -> Activity { Activity { last_use: mono_ms } }
+
+pub fn Activity.reset(mut a: Activity) {
+    a.deadline = .None
+    a.last_tick = .None
+}
+
+pub fn Activity.record(mut a: Activity, mono_ms: u64, signal: Report) {
+    let previous = if signal.quick { a.quick } else { a.main }
+    let was_busy = if previous is .Some(r) { r.busy || mono_ms < r.at } else { false }
+    if signal.busy || signal.interacted || was_busy || mono_ms < a.last_use {
+        a.last_use = mono_ms
+        a.reset()
+    }
+    let report = Heartbeat { at: mono_ms, busy: signal.busy }
+    if signal.quick { a.quick = .Some(report) } else { a.main = .Some(report) }
+}
+
+priv fn window_problem(report: Option<Heartbeat>, mono_ms: u64) -> Option<str> {
+    let .Some(r) = report else { return .Some("等待視窗回報使用狀態。") }
+    if mono_ms < r.at || mono_ms - r.at > STALE_MS { return .Some("視窗尚未回應，已延後更新。") }
+    if r.busy { return .Some("Loki 正在使用中或有未儲存的內容。") }
+    .None
+}
+
+priv fn Activity.blocker(a: Activity, mono_ms: u64, c: Conditions) -> Option<str> {
+    if window_problem(a.main, mono_ms) is .Some(problem) { return .Some(problem) }
+    if c.has_quick {
+        if window_problem(a.quick, mono_ms) is .Some(problem) { return .Some(problem) }
+    }
+    if mono_ms.saturating_sub(a.last_use) < QUIET_MS { return .Some("等 Loki 閒置 5 分鐘後再更新。") }
+    if !c.local_idle { return .Some("等待本機工作完成。") }
+    if !c.host_idle { return .Some("主機仍在處理對話或工具，請稍候。") }
+    let .Some(idle) = c.windows_idle_ms else { return .Some("無法確認 Windows 閒置時間。") }
+    if idle < QUIET_MS || idle > 48 * 86400000 { return .Some("請確認這台電腦已閒置 5 分鐘。") }
+    let .Some(obs) = c.obs_running else { return .Some("無法確認 OBS 狀態。") }
+    if obs { return .Some("OBS 仍開啟，已延後更新。") }
+    if !c.registered_desktop { return .Some("無法確認這是已安裝的 Blood x64 桌面版。") }
+    .None
+}
+
+/// Timing evidence only. Neither a clean deadline nor a host reservation
+/// authenticates a release. Never expose this as an installation action.
+@derive(std.Json)
+pub struct QuietWindow {
+    pub reason: Option<str> = .None
+    pub remaining_ms: Option<u64> = .None
+    pub ping: bool = false
+    pub confirmed: bool = false
+}
+
+priv fn Activity.pause(mut a: Activity, reason: str) -> QuietWindow {
+    a.reset()
+    QuietWindow { reason: .Some(reason.clone()) }
+}
+
+priv fn fresh(report: Option<Heartbeat>, mono_ms: u64) -> bool {
+    let .Some(r) = report else { return false }
+    !r.busy && mono_ms >= r.at && mono_ms - r.at <= LATE_MS
+}
+
+/// Evaluate at TICK_MS intervals. A new window, stalled timer or busy guard
+/// restarts the full notice period. Confirm both renderers in its last 15 s.
+pub fn Activity.tick(mut a: Activity, mono_ms: u64, c: Conditions) -> QuietWindow {
+    if a.quick_present != c.has_quick {
+        a.quick_present = c.has_quick
+        if !c.has_quick { a.quick = .None }
+        a.reset()
+    }
+    if a.blocker(mono_ms, c) is .Some(reason) { return a.pause(reason) }
+    if a.last_tick is .Some(last) {
+        if mono_ms < last || mono_ms - last > LATE_MS { a.reset() }
+    }
+    if mono_ms > std.u64.MAX - NOTICE_MS { return a.pause("無法確認倒數時間。") }
+    a.last_tick = .Some(mono_ms)
+    let deadline = a.deadline ?? mono_ms + NOTICE_MS
+    a.deadline = .Some(deadline)
+    if mono_ms < deadline {
+        let left = deadline - mono_ms
+        return QuietWindow { remaining_ms: .Some(left), ping: left <= 20000 }
+    }
+    if !fresh(a.main, mono_ms) || (c.has_quick && !fresh(a.quick, mono_ms)) {
+        return a.pause("等待視窗再次確認沒有進行中的工作。")
+    }
+    if !c.host_reserved { return a.pause("主機剛收到新的工作，已暫停倒數。") }
+    a.reset()
+    QuietWindow { confirmed: true, remaining_ms: .Some(0) }
+}

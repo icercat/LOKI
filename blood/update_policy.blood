@@ -1,0 +1,207 @@
+namespace loki.update_policy
+
+// Only the preauthorized local CLI and main window own these preferences.
+// Never reuse the stable desktop's update-preferences.json or registry keys.
+pub const CHANNEL: str = "blood"
+pub const MANIFEST: str = "loki-blood-update.json"
+pub const TICK_MS: u64 = 5000
+priv const INITIAL_MS: u64 = 30000
+priv const SNOOZE_MS: u64 = 3600000
+priv const NORMAL_MS: u64 = 21600000
+priv const RAPID_MS: u64 = 600000
+priv const HELP: str = "update status | check | diagnostics | recovery | automatic on|off | rapid on|off | postpone | resume | channel blood"
+priv const INVALID_CHANNEL: str = "Loki Blood 僅接受獨立的 blood 通道，不能切換到正式版或預覽版。"
+priv const MISSING: str = "尚未提供獨立簽署的 Blood 更新清單，無法確認是否有新版。"
+priv const MANUAL: str = "可繼續使用目前版本。請向發行者索取專用的 loki-blood-update.json 與相符的 Windows x64 套件，完成簽章與檔案驗證前請勿安裝。"
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields)
+pub struct Policy {
+    pub automatic: bool
+    pub channel: str
+    pub rapid_checks: bool = false
+    pub snooze_until: Option<u64> = .None
+}
+
+pub fn Policy.new() -> Policy {
+    Policy { automatic: true, channel: CHANNEL }
+}
+
+/// The original automatic preference is retained on first run. A malformed
+/// or foreign profile disables scheduling; no preference grants install rights.
+pub fn Policy.load(saved: Option<str>) -> Policy {
+    let .Some(text) = saved else { return Policy.new() }
+    if text.len() <= 4096 {
+        if (try std.json.decode<Policy>(text)) is .Ok(p) {
+            if p.channel == CHANNEL { return p }
+        }
+    }
+    Policy { automatic: false, channel: CHANNEL }
+}
+
+pub fn Policy.interval_ms(p: Policy) -> u64 {
+    if p.rapid_checks { RAPID_MS } else { NORMAL_MS }
+}
+
+pub fn Policy.snoozed(p: Policy, wall_ms: u64) -> bool {
+    (p.snooze_until ?? 0) > wall_ms
+}
+
+@derive(std.Json)
+pub struct Snapshot {
+    pub current: str
+    pub channel: str
+    pub automatic: bool
+    pub rapid_checks: bool
+    pub interval_ms: u64
+    pub snooze_until: Option<u64>
+    pub phase: str
+    pub diagnostic: str
+    pub reason: str
+    pub action: str
+    pub required_manifest: str = MANIFEST
+    pub supported: bool = false
+    pub can_install: bool = false
+    pub last_checked: Option<u64> = .None
+    pub available: Option<str> = .None
+    pub install_at: Option<u64> = .None
+}
+
+// Only scheduling metadata is retained here. No envelope, URL, package,
+// install command, credential, or verification result can be deserialized.
+pub struct Session {
+    priv current: str
+    priv policy: Policy
+    priv started: u64
+    priv attempted: Option<u64> = .None
+    priv ticket: u64 = 0
+    priv checking: bool = false
+    priv issue: Issue = .Missing
+    priv activity: Activity
+}
+
+pub fn Session.new(current: str, policy: Policy, mono_ms: u64) -> Session {
+    Session { current: current.clone(), policy: policy.clone(), started: mono_ms, activity: Activity.new(mono_ms) }
+}
+
+/// Change only interval on a rapid-check toggle. A policy switch invalidates
+/// work already in flight, including a result arriving after switching back.
+pub fn Session.configure(mut s: Session, policy: Policy) -> bool {
+    if policy.channel != CHANNEL { return false }
+    if policy.automatic != s.policy.automatic || policy.channel != s.policy.channel {
+        s.checking = false
+        s.attempted = .None
+        s.issue = .Missing
+        s.activity.reset()
+    }
+    if policy.snooze_until != s.policy.snooze_until { s.activity.reset() }
+    s.policy = policy.clone()
+    true
+}
+
+/// A due check is a chance to examine *local* evidence, not authority to fetch.
+/// Postponing an installation does not change the six-hour check cadence.
+pub fn Session.due(s: Session, mono_ms: u64) -> bool {
+    if !s.policy.automatic || s.policy.channel != CHANNEL || s.checking ||
+        !blood_version(s.current) || mono_ms.saturating_sub(s.started) < INITIAL_MS { return false }
+    if s.attempted is .Some(last) { return mono_ms.saturating_sub(last) >= s.policy.interval_ms() }
+    true
+}
+
+pub fn Session.begin(mut s: Session, mono_ms: u64, manual: bool) -> Option<u64> {
+    if s.checking || s.ticket == std.u64.MAX || s.policy.channel != CHANNEL ||
+        !blood_version(s.current) || (!manual && !s.due(mono_ms)) { return .None }
+    s.ticket += 1
+    s.checking = true
+    s.activity.reset()
+    .Some(s.ticket)
+}
+
+/// A failed observation backs off from completion. A rejected or merely
+/// parseable envelope is not a successful check and never sets last_checked.
+pub fn Session.finish(mut s: Session, ticket: u64, mono_ms: u64, observation: Observation) -> bool {
+    if !s.checking || ticket != s.ticket { return false }
+    s.checking = false
+    s.attempted = .Some(mono_ms)
+    s.issue = inspect(s.current, observation)
+    s.activity.reset()
+    true
+}
+
+pub fn Session.record(mut s: Session, mono_ms: u64, signal: Report) {
+    s.activity.record(mono_ms, signal)
+}
+
+/// For local readiness diagnostics only, independent of manifest trust.
+pub fn Session.quiet(mut s: Session, mono_ms: u64, wall_ms: u64, conditions: Conditions) -> QuietWindow {
+    if s.policy.channel != CHANNEL || !blood_version(s.current) || !s.policy.automatic ||
+        s.policy.snoozed(wall_ms) || s.checking {
+        s.activity.reset()
+        return QuietWindow { reason: .Some("目前未啟用自動安裝倒數。") }
+    }
+    s.activity.tick(mono_ms, conditions)
+}
+
+pub fn Session.snapshot(s: Session, wall_ms: u64) -> Snapshot {
+    let issue: Issue = if s.policy.channel != CHANNEL || !blood_version(s.current) { .WrongLine }
+        else if s.checking { .Checking } else { s.issue }
+    let (phase, diagnostic, reason) = describe(issue)
+    let action = match issue {
+        .Missing => MANUAL
+        .Checking => "請等待本機檢查完成。"
+        .Unverified => "請等待支援 Blood 專用公鑰驗證的版本。現有檔案不能作為安裝依據。"
+        _ => "保留目前版本，請執行 update diagnostics 檢視原因。"
+    }
+    Snapshot {
+        current: s.current.clone(), channel: CHANNEL, automatic: s.policy.automatic && s.policy.channel == CHANNEL,
+        rapid_checks: s.policy.rapid_checks, interval_ms: s.policy.interval_ms(),
+        snooze_until: if s.policy.snoozed(wall_ms) { s.policy.snooze_until } else { .None },
+        phase, diagnostic, reason, action
+    }
+}
+
+/// A useful manual view even when no updater service or verifier exists.
+pub fn status(policy: Policy, current: str, wall_ms: u64) -> Snapshot {
+    Session.new(current, policy, 0).snapshot(wall_ms)
+}
+
+pub fn Snapshot.text(view: Snapshot) -> str {
+    let interval = if view.rapid_checks { "10 分鐘" } else { "6 小時" }
+    let mode = if view.automatic { "已開啟，每 $interval" } else { "已關閉" }
+    let delay = if view.snooze_until.is_some() { "\n已延後自動安裝。執行 update resume 可取消延後。" } else { "" }
+    "Loki Blood v${view.current}（blood）\n${view.reason}\n${view.action}\n自動檢查偏好$mode。此版本僅提供本機狀態，不會連線、下載或安裝。$delay"
+}
+
+/// Receives the complete argv beginning with "update" from a local owner.
+/// The caller may persist a changed Policy after success. No IPC dispatch.
+pub fn cli(mut policy: Policy, args: Vec<str>, current: str, now_ms: u64) -> Result<str, str> {
+    if args.len() < 2 || args[0] != "update" { return .Err(HELP) }
+    let op = args[1]
+    if args.len() == 2 {
+        let view = status(policy, current, now_ms)
+        match op {
+            "status" => return .Ok(view.text())
+            "diagnostics" => return .Ok(std.json.encode(view))
+            "check" => return .Err("${view.reason}\n${view.action}")
+            "recovery" => return .Ok(recovery_info(current))
+            "--help" | "-h" => return .Ok(HELP)
+            _ => {}
+        }
+    }
+    if !blood_version(current) || policy.channel != CHANNEL { return .Err(INVALID_CHANNEL) }
+    if args.len() == 2 && op == "postpone" {
+        if now_ms > std.u64.MAX - SNOOZE_MS { return .Err("系統時間無效，請先確認日期與時間。") }
+        policy.snooze_until = .Some(now_ms + SNOOZE_MS)
+    } else if args.len() == 2 && op == "resume" {
+        policy.snooze_until = .None
+    } else if args.len() == 3 && op == "channel" {
+        if args[2] != CHANNEL { return .Err(INVALID_CHANNEL) }
+    } else if args.len() == 3 && (op == "automatic" || op == "rapid") {
+        if args[2] != "on" && args[2] != "off" { return .Err(HELP) }
+        if op == "automatic" { policy.automatic = args[2] == "on" }
+        else { policy.rapid_checks = args[2] == "on" }
+    } else {
+        return .Err(HELP)
+    }
+    .Ok(status(policy, current, now_ms).text())
+}

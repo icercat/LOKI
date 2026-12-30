@@ -2,6 +2,7 @@ namespace loki.machine
 
 // Local projection only. The host owns permission, session identity and all effects.
 pub struct Panel {
+    pub update: str = ""
     pub can_import: bool = false
     pub importing: Vec<str> = []
     pub files_message: str = ""
@@ -216,6 +217,13 @@ priv fn desktop<M>(mut v: ui.View<M>, s: Panel, p: Palette, wrap: fn(move Msg) -
         }
     }
     v.end(move files)
+    let updates = section(mut v, "updates", "版本與本機更新設定", p)
+    v.text_box("detail", s.update, .Fill, .Hug, p.body)
+    button(mut v, "update-check", "檢查本機更新清單", p.basic, wrap)
+    button(mut v, "update-automatic", "切換自動檢查", p.basic, wrap)
+    button(mut v, "update-rapid", "切換 10 分鐘檢查", p.basic, wrap)
+    button(mut v, "update-postpone", "延後或取消延後", p.basic, wrap)
+    v.end(move updates)
 }
 
 priv fn screening<M>(mut v: ui.View<M>, s: Panel, p: Palette, wrap: fn(move Msg) -> M) {
