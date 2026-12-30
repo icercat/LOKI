@@ -91,6 +91,21 @@ pub fn complete(port: u64, model: str, messages: [Message], max_output_tokens: u
         max_tokens: max_output_tokens
         stream: false
     })
+    finish(move req)
+}
+
+pub fn describe(port: u64, model: str, instruction: str, jpeg: str) -> Result<str, str> needs { http.Client } {
+    let base = base_url(port) ?? return .Err("本機模型連接埠無效")
+    if !has_text(model) { return .Err("請先選擇支援看圖的模型") }
+    let name = std.json.encode(model)
+    let task = std.json.encode(instruction)
+    let url = std.json.encode("data:image/jpeg;base64,$jpeg")
+    let body = "{\"model\":$name,\"stream\":false,\"max_tokens\":512,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":$task},{\"type\":\"image_url\",\"image_url\":{\"url\":$url}}]}]}"
+    let data = std.json.Value.parse(body) ?? return .Err("無法準備圖片")
+    finish(http.ClientRequest.post("$base/chat/completions").with_json(data))
+}
+
+priv fn finish(move req: http.ClientRequest) -> Result<str, str> needs { http.Client } {
     let response = send(move req, 60_000) ?? return .Err("本機模型請求失敗，請檢查服務與模型名稱")
     let reply = response.json<Completion>() ?? return .Err("本機模型回覆格式無效")
     let .Some(choice) = reply.choices.get_view(0) else { return .Err("本機模型沒有回傳選項") }
