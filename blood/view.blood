@@ -8,6 +8,7 @@ pub struct Item {
 pub struct Line {
     pub user: bool
     pub text: str
+    pub parts: Vec<loki.components.Part> = []
 }
 
 pub struct State {
@@ -29,6 +30,7 @@ pub struct State {
 }
 
 pub enum Msg {
+    Component { event: loki.components.Event }
     Draft { text: str }
     Send
     NewChat
@@ -227,7 +229,11 @@ priv fn header(s: State, mut v: ui.View<Msg>, p: Palette, width: f32, compact: b
     }
 }
 
-priv fn conversation(s: State, mut v: ui.View<Msg>, p: Palette) {
+priv fn component(move event: loki.components.Event) -> Msg {
+    .Component { event: move event }
+}
+
+priv fn conversation(s: State, mut v: ui.View<Msg>, p: Palette, width: f32) {
     let body = v.style(ui.Style {
         font: ui.Font { line_height: 26.0, ..ui.Font.sized(16.0, ui.FACE_REGULAR) }
         color: .Some(p.ink)
@@ -245,11 +251,15 @@ priv fn conversation(s: State, mut v: ui.View<Msg>, p: Palette) {
         } else {
             v.col_ix(i, ui.Box { gap: 6.0 }) { mut v =>
                 v.text("speaker", "Loki", speaker)
-                v.text_box("text", line.text, .Fill, .Hug, body)
+                if line.parts.is_empty() {
+                    v.text_box("text", line.text, .Fill, .Hug, body)
+                } else {
+                    loki.components.render(mut v, line.parts, body, width, !s.busy && i + 1 == s.lines.len(), component)
+                }
             }
         }
     }
-    if !s.busy && !s.choices.is_empty() {
+    if !s.busy && !s.choices.is_empty() && (s.lines.is_empty() || s.lines[s.lines.len() - 1].parts.is_empty()) {
         let choice = v.style(ui.Style {
             bg: .Some(p.raised), hover_bg: .Some(p.hover), radius: 10.0
             pad: ui.Insets.xy(14.0, 10.0), color: .Some(p.ink)
@@ -304,7 +314,7 @@ priv fn content(s: State, mut v: ui.View<Msg>, p: Palette, width: f32) {
     let gutter = std.num.max(0.0, (width - 712.0) / 2.0)
     v.scroll(scope, ui.Box { h: .Fill }) { mut v =>
         v.col("body", ui.Box { gap: 20.0, pad: ui.Insets.xy(gutter, 14.0) }) { mut v =>
-            if chat { conversation(s, mut v, p) } else { library(s, mut v, p) }
+            if chat { conversation(s, mut v, p, width - 2.0 * gutter) } else { library(s, mut v, p) }
         }
     }
 }

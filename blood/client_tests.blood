@@ -80,6 +80,10 @@ test "receiving choices does not send a new request" {
     c.receive(loki.engine.envelope(.Some("snapshot"), "conversation.snapshot", std.json.encode(chat)))
     assert c.view.choices.len() == 2
     assert c.view.lines.len() == 2
+    let n = c.view.lines[1].parts.len()
+    assert n > 0
+    c.event(.Component { event: .Pick { part: n - 1, option: 1 } })
+    assert c.view.draft == "湯麵"
     assert c.outbox.is_empty()
     assert !c.view.busy
 }

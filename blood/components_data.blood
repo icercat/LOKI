@@ -1,0 +1,371 @@
+namespace loki.components
+
+priv fn duration(node: std.json.DocNode) -> str {
+    let seconds = std.f64.round(amount(node, "seconds") ?? 0.0)
+    if seconds < 1.0 || seconds > 86400.0 { return "" }
+    let n = seconds.to_u64()
+    let words: Vec<str> = []
+    if n >= 3600 { words.push("${n / 3600} 小時") }
+    if n / 60 % 60 > 0 { words.push("${n / 60 % 60} 分") }
+    if n % 60 > 0 { words.push("${n % 60} 秒") }
+    std.text.join(words, " ")
+}
+
+priv fn clock(s: str) -> str {
+    if s.len() != 4 && s.len() != 5 { return "" }
+    let colon = s.len() - 3
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if i == colon {
+            if b != ':' { return "" }
+        } else if b < '0' || b > '9' { return "" }
+    }
+    let time = if colon == 1 { "0$s" } else { s.clone() }
+    if time[0..2] > "23" || time.byte(3) > '5' { return "" }
+    move time
+}
+
+priv fn date(s: str) -> str {
+    if (try std.time.parse_date(s)).is_ok() { s.clone() } else { "" }
+}
+
+priv fn degrees(node: std.json.DocNode, key: str) -> Option<f64> {
+    if amount(node, key) is .Some(x) && std.f64.abs(x) <= 150.0 { return .Some(x) }
+    .None
+}
+
+priv fn sky(node: std.json.DocNode, fallback: str) -> str {
+    match word(node, "sky") {
+        "sun" => "晴"
+        "partly" => "晴時多雲"
+        "cloud" => "多雲"
+        "rain" => "雨"
+        "storm" => "雷雨"
+        "snow" => "雪"
+        "fog" => "霧"
+        _ => fallback.clone()
+    }
+}
+
+priv fn mode(node: std.json.DocNode) -> str {
+    match word(node, "mode") {
+        "walk" => "步行"
+        "bus" => "公車"
+        "flight" => "飛機"
+        "car" => "汽車"
+        "boat" => "船"
+        "bike" => "自行車"
+        _ => "列車"
+    }
+}
+
+// Keep the serialized address as inert text. Omit credentials, other schemes,
+// and oversized addresses rather than making a different, truncated address.
+priv fn address(node: std.json.DocNode) -> str {
+    let .Some(raw) = node.get("url") else { return "" }
+    let .Some(s) = raw.as_str() else { return "" }
+    let given = s.trim()
+    if given.len() > 2048 { return "" }
+    let .Ok(url) = try std.url.parse(given) else { return "" }
+    if (url.scheme != "https" && url.scheme != "http") || url.host.is_empty()
+        || !url.userinfo.is_empty() || url.text.len() > 2048 { return "" }
+    url.text.clone()
+}
+
+priv fn swatch(node: std.json.DocNode) -> Option<Row> {
+    let source = if node.is_object() { field(node, "hex") }
+        else if node.is_str() { scalar(node) } else { return .None }
+    let digits = std.text.ascii_lower_str(source)
+    let start: u64 = if digits.starts_with("#") { 1 } else { 0 }
+    let count = digits.len() - start
+    if count != 3 && count != 6 { return .None }
+    let full = ""
+    for i in start..digits.len() {
+        if !std.enc.is_lower_hex_byte(digits.byte(i)) { return .None }
+        full.push(digits[i..i + 1])
+        if count == 3 { full.push(digits[i..i + 1]) }
+    }
+    let rgb = std.num.parse_u64_radix(full, 16) ?? return .None
+    .Some(Row { label: field(node, "name"), value: "#$full", color: .Some(rgb.to_u32()) })
+}
+
+priv fn spark(points: Vec<f64>) -> str {
+    if points.len() < 2 { return "" }
+    let low = points[0]
+    let high = low
+    for n in points {
+        low = std.num.min(low, n)
+        high = std.num.max(high, n)
+    }
+    let marks = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+    let result = ""
+    for n in points {
+        let level = if high == low { 3 } else { std.f64.round((n - low) / (high - low) * 7.0).to_u64() }
+        result.push(marks[level])
+    }
+    move result
+}
+
+priv fn trend(node: std.json.DocNode) -> str {
+    let arrow = match word(node, "trend") {
+        "up" => "↑"
+        "down" => "↓"
+        "flat" => "→"
+        _ => ""
+    }
+    let points: Vec<f64> = []
+    if node.get("points") is .Some(values) {
+        for i in 0..60 {
+            let .Some(value) = values.at(i) else { break }
+            if number(value) is .Some(n) { points.push(n) }
+        }
+    }
+    pair(pair(arrow, " ", field(node, "change")), "\n", spark(points))
+}
+
+priv fn form_row(item: std.json.DocNode, mut seen: Vec<str>) -> Option<Row> {
+    let id = first(field(item, "id"), field(item, "label"))
+    if id.is_empty() || seen.contains(id) { return .None }
+    let row = Row {
+        label: first(field(item, "label"), id), value: field(item, "value")
+        low: amount(item, "min"), high: amount(item, "max")
+    }
+    seen.push(move id)
+    if row.low is .Some(lo) && row.high is .Some(hi) && lo >= hi {
+        row.low = .None
+        row.high = .None
+    }
+    row.field = word(item, "kind")
+    match row.field {
+        "select" => {
+            row.cells = options(item, "options", ITEMS)
+            if row.cells.is_empty() { row.field = "text" }
+            else if !row.cells.contains(row.value) { row.value = row.cells[0].clone() }
+        }
+        "toggle" => {
+            row.value = if row.value == "true" || row.value == "是" { "是" } else { "否" }
+            row.cells = ["是", "否"]
+        }
+        "range" => {
+            let lo = row.low ?? std.num.min(0.0, row.high ?? 100.0)
+            let hi = row.high ?? std.num.max(100.0, lo)
+            let n = std.num.clamp(amount(item, "value") ?? lo, lo, hi)
+            row.value = "$n"
+            row.low = .Some(lo)
+            row.high = .Some(hi)
+        }
+        "date" => row.note = "年-月-日（YYYY-MM-DD）"
+        "number" => {}
+        _ => row.field = "text"
+    }
+    if row.field == "range" || row.field == "number" {
+        if row.low is .Some(lo) { row.note = "最小 $lo" }
+        if row.high is .Some(hi) { row.note = pair(row.note, "　", "最大 $hi") }
+    }
+    .Some(move row)
+}
+
+priv fn read_row(part: Part, item: std.json.DocNode, mut seen: Vec<str>) -> Option<Row> {
+    if part.kind == "table" {
+        if !item.is_array() { return .None }
+        let cells: Vec<str> = []
+        for i in 0..part.columns.len() {
+            if item.at(i) is .Some(cell) { cells.push(scalar(cell)) } else { cells.push("") }
+        }
+        return .Some(Row { cells: move cells })
+    }
+    if part.kind == "colors" { return swatch(item) }
+    if part.kind == "checklist" {
+        let label = if item.is_object() { field(item, "text") } else { scalar(item) }
+        if label.is_empty() { return .None }
+        return .Some(Row { label: move label, checked: flag(item, "done") })
+    }
+    if !item.is_object() { return .None }
+    let label = field(item, "label")
+    let title = field(item, "title")
+    let text = field(item, "text")
+    let index = part.rows.len() + 1
+    match part.kind {
+        "stats" | "card" => {
+            let value = field(item, "value")
+            if label.is_empty() || value.is_empty() { return .None }
+            let note = if part.kind == "stats" { trend(item) } else { "" }
+            .Some(Row { label: move label, value: move value, note: move note })
+        }
+        "chart" => {
+            let .Some(x) = amount(item, "value") else { return .None }
+            if label.is_empty() { return .None }
+            .Some(Row { label: move label, value: "$x", fraction: x })
+        }
+        "timeline" => {
+            if title.is_empty() { return .None }
+            .Some(Row { label: field(item, "time"), value: move title, note: field(item, "note") })
+        }
+        "form" => form_row(item, mut seen)
+        "photos" => {
+            let src = field(item, "src")
+            if src.is_empty() || seen.contains(src) { return .None }
+            seen.push(move src)
+            .Some(Row { label: "圖片 $index", value: field(item, "caption") })
+        }
+        "compare" => {
+            let name = first(field(item, "name"), title)
+            if name.is_empty() { return .None }
+            let note = text.clone()
+            for good in options(item, "good", 5) { note = pair(note, "\n", "＋ $good") }
+            for bad in options(item, "bad", 5) { note = pair(note, "\n", "－ $bad") }
+            let pick = flag(item, "pick")
+            .Some(Row { label: if pick { "推薦　$name" } else { move name },
+                value: field(item, "price"), note: move note, checked: pick })
+        }
+        "results" => {
+            let url = address(item)
+            let name = first(title, url)
+            if name.is_empty() { return .None }
+            let by = pair(field(item, "source"), " · ", field(item, "date"))
+            let detail = if title.is_empty() { by.clone() } else { pair(by, "\n", url) }
+            .Some(Row { label: move name, value: move text, note: move detail })
+        }
+        "steps" => {
+            let name = first(title, text)
+            if name.is_empty() { return .None }
+            .Some(Row { label: "$index. $name", value: duration(item),
+                note: if title.is_empty() { "" } else { move text } })
+        }
+        "weather" => {
+            let .Some(a) = degrees(item, "low") else { return .None }
+            let .Some(b) = degrees(item, "high") else { return .None }
+            if label.is_empty() { return .None }
+            let rain = ""
+            if amount(item, "rain") is .Some(x) && x >= 0.0 && x <= 100.0 {
+                rain = "降雨 ${std.f64.round(x)}%"
+            }
+            .Some(Row { label: move label, value: "${std.num.min(a, b)}° – ${std.num.max(a, b)}°",
+                note: pair(sky(item, "多雲"), "　", rain) })
+        }
+        "progress" => {
+            let .Some(x) = amount(item, "value") else { return .None }
+            let max = amount(item, "max") ?? 100.0
+            if label.is_empty() || x < 0.0 || max <= 0.0 { return .None }
+            let unit = field(item, "unit")
+            let value = if item.get("max").is_none() && unit.is_empty() { "$x%" }
+                else { "$x / $max$unit" }
+            .Some(Row { label: move label, value: move value, fraction: if x >= max { 1.0 } else { x / max } })
+        }
+        "route" => {
+            let origin = field(item, "from")
+            let to = field(item, "to")
+            if origin.is_empty() || to.is_empty() { return .None }
+            let start = pair(clock(field(item, "start")), " ", origin)
+            let end = pair(clock(field(item, "end")), " ", to)
+            let line = pair(mode(item), " · ", field(item, "name"))
+            .Some(Row { label: "$start → $end", value: pair(line, "　", field(item, "duration")),
+                note: field(item, "note") })
+        }
+        "calendar" => {
+            let start = date(field(item, "date"))
+            if start.is_empty() || label.is_empty() { return .None }
+            let end = date(field(item, "end"))
+            if end < start { end = start.clone() }
+            let range = if end > start { "$start – $end" } else { start.clone() }
+            .Some(Row { label: move label, value: move range, start: move start, end: move end })
+        }
+        "quiz" => {
+            let question = field(item, "prompt")
+            let answer = field(item, "answer")
+            let offered = options(item, "options", ITEMS)
+            if question.is_empty() || offered.len() < 2 || !offered.contains(answer) { return .None }
+            .Some(Row { label: "$index. $question", answer: move answer,
+                cells: move offered, note: field(item, "why") })
+        }
+        _ => .None
+    }
+}
+
+priv fn collect_rows(root: std.json.DocNode, mut part: Part) {
+    let key = match part.kind {
+        "table" => "rows"
+        "chart" => "points"
+        "card" => "facts"
+        "form" => "fields"
+        "calendar" | "weather" => "days"
+        "route" => "legs"
+        _ => "items"
+    }
+    let .Some(items) = root.get(key) else { return }
+    let it = items.elems()
+    let seen: Vec<str> = []
+    for i in 0..ITEMS {
+        if part.kind == "colors" && i >= 12 || part.kind == "weather" && part.rows.len() >= 14
+            || part.kind == "photos" && part.rows.len() >= 24 || part.kind == "compare" && part.rows.len() >= 6 { break }
+        let .Some(item) = it.next(items) else { break }
+        if read_row(part, item, mut seen) is .Some(row) { part.rows.push(move row) }
+    }
+}
+
+priv fn chart(root: std.json.DocNode, mut part: Part) {
+    let peak = 0.0
+    let sum = 0.0
+    let positive = true
+    let series: Vec<f64> = []
+    for row in part.rows {
+        peak = std.num.max(peak, std.f64.abs(row.fraction))
+        sum += row.fraction
+        if row.fraction < 0.0 { positive = false }
+        series.push(row.fraction)
+    }
+    part.layout = match word(root, "kind") {
+        "share" if positive && sum > 0.0 => "share"
+        "line" => "line"
+        _ => "bar"
+    }
+    if part.layout == "line" { part.text = spark(series) }
+    let unit = field(root, "unit")
+    for row in mut part.rows {
+        let x = row.fraction
+        row.value.push(unit)
+        if part.layout == "share" {
+            row.fraction = x / sum
+            row.note = "${std.f64.round(row.fraction * 100.0)}%"
+        } else if part.layout == "line" {
+            row.fraction = -1.0
+        } else {
+            row.fraction = if peak == 0.0 { 0.0 } else { std.f64.abs(x) / peak }
+            row.checked = x < 0.0
+        }
+    }
+}
+
+priv fn finish(root: std.json.DocNode, mut part: Part) -> bool {
+    match part.kind {
+        "card" => return true
+        "chart" => chart(root, mut part)
+        "form" => part.text = field(root, "submit")
+        "photos" => {
+            part.layout = match word(root, "layout") {
+                "grid" => "grid"
+                "stack" => "stack"
+                _ => if part.rows.len() > 2 { "stack" } else { "grid" }
+            }
+            part.text = "僅顯示圖片說明"
+        }
+        "weather" => {
+            let fallback = if part.rows.is_empty() { "多雲" } else { part.rows[0].note.split("　")[0].clone() }
+            let now = sky(root, fallback)
+            if degrees(root, "now") is .Some(x) { now = "$x°　$now" }
+            else if part.rows.is_empty() { return false }
+            part.title = pair(field(root, "place"), "　", now)
+            part.text = field(root, "text")
+            return true
+        }
+        "calendar" => {
+            let asked = field(root, "month")
+            if !date("$asked-01").is_empty() { part.month = move asked }
+            else if !part.rows.is_empty() { part.month = part.rows[0].start[0..7].clone() }
+            part.pick = flag(root, "pick")
+            return !part.month.is_empty()
+        }
+        _ => {}
+    }
+    !part.rows.is_empty()
+}

@@ -1,0 +1,270 @@
+namespace loki.components
+
+priv struct Styles {
+    panel: ui.StyleId
+    tile: ui.StyleId
+    lead: ui.StyleId
+    ink: ui.StyleId
+    hint: ui.StyleId
+    accent: ui.StyleId
+    button: ui.StyleId
+    selected: ui.StyleId
+    form: ui.StyleId
+    track: ui.StyleId
+    fill: ui.StyleId
+    negative: ui.StyleId
+}
+
+priv fn styles<Msg>(mut v: ui.View<Msg>) -> Styles {
+    let ink = ui.Color.from_rgb(0xf3f4f6, 1.0)
+    let muted = ui.Color.from_rgb(0xbabfc8, 1.0)
+    let accent = ui.Color.from_rgb(0xffd84d, 1.0)
+    let edge = ui.Color.from_rgb(0xffffff, 0.11)
+    let tile = ui.Color.from_rgb(0x32363e, 1.0)
+    let base = ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(ink)
+        bg: .Some(tile), hover_bg: .Some(ui.Color.from_rgb(0x424753, 1.0))
+        radius: 7.0, pad: ui.Insets.xy(8.0, 7.0)
+    }
+    Styles {
+        panel: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x23262b, 1.0)),
+            radius: 12.0, border: .Some(edge), border_w: 1.0, pad: ui.Insets.all(12.0) })
+        tile: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 0.045)),
+            radius: 7.0, pad: ui.Insets.all(8.0) })
+        lead: v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(ink) })
+        ink: v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_REGULAR), color: .Some(ink) })
+        hint: v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(muted) })
+        accent: v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(accent) })
+        button: v.style(base)
+        selected: v.style(ui.Style { color: .Some(accent), border: .Some(accent), border_w: 1.0, ..base })
+        form: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x181b21, 1.0)), caret_ink: .Some(accent), ..base })
+        track: v.style(ui.Style { bg: .Some(edge), radius: 3.0 })
+        fill: v.style(ui.Style { bg: .Some(accent), radius: 3.0 })
+        negative: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xff9ea3, 1.0)), radius: 3.0 })
+    }
+}
+
+priv fn caption(kind: str) -> str {
+    match kind {
+        "stats" => "數據摘要"
+        "table" => "表格"
+        "chart" => "圖表"
+        "checklist" => "待辦清單"
+        "timeline" => "時間軸"
+        "choices" => "選擇回覆"
+        "form" => "填寫資料"
+        "timer" => "計時長度"
+        "photos" => "圖片"
+        "compare" => "比較"
+        "results" => "搜尋結果"
+        "steps" => "步驟"
+        "draft" => "草稿"
+        "weather" => "天氣"
+        "progress" => "進度"
+        "route" => "行程"
+        "calendar" => "月曆"
+        "quiz" => "小測驗"
+        "colors" => "配色"
+        _ => ""
+    }
+}
+
+priv fn words<Msg>(mut v: ui.View<Msg>, key: str, text: str, style: ui.StyleId) {
+    if !text.is_empty() { v.text_box(key, text, .Fill, .Hug, style) }
+}
+
+priv fn table<Msg>(mut v: ui.View<Msg>, part: Part, width: f32, s: Styles) {
+    let compact = width < part.columns.len().to_f32() * 83.0
+    if !compact {
+        let header = v.open_row("headers", ui.Box { gap: 8.0, style: s.tile })
+        for j in 0..part.columns.len() {
+            v.text_box("head-$j", part.columns[j], .Fill, .Hug, s.accent)
+        }
+        v.end(move header)
+    }
+    for i in 0..part.rows.len() {
+        let row = part.rows[i]
+        let group = if compact { v.open_col("row-$i", ui.Box { gap: 6.0, style: s.tile }) }
+            else { v.open_row("row-$i", ui.Box { gap: 8.0, style: s.tile }) }
+        for j in 0..row.cells.len() {
+            if compact {
+                let pair = v.open_row("cell-$j", ui.Box { gap: 8.0 })
+                v.text_box("key", part.columns[j], .Fill, .Hug, s.hint)
+                v.text_box("value", row.cells[j], .Fill, .Hug, s.ink)
+                v.end(move pair)
+            } else {
+                v.text_box("cell-$j", row.cells[j], .Fill, .Hug, s.ink)
+            }
+        }
+        v.end(move group)
+    }
+}
+
+priv fn calendar<Msg>(mut v: ui.View<Msg>, p: Part, index: u64, s: Styles, live: bool, send: fn(move Event) -> Msg) {
+    let .Ok(start) = try std.time.parse_date("${p.month}-01") else { return }
+    let offset: u64 = match std.time.weekday(start) {
+        .Sun => 0
+        .Mon => 1
+        .Tue => 2
+        .Wed => 3
+        .Thu => 4
+        .Fri => 5
+        .Sat => 6
+    }
+    let count = std.time.days_in_month(start.year, start.month).to_u64()
+    words(mut v, "month", p.month, s.accent)
+    let labels = ["日", "一", "二", "三", "四", "五", "六"]
+    let header = v.open_row("weekdays", ui.Box { gap: 3.0 })
+    for j in 0..7 { v.text_box("name-$j", labels[j], .Fill, .Hug, s.hint) }
+    v.end(move header)
+    let day_style = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center),
+        bg: .Some(ui.Color.from_rgb(0xffffff, 0.07)), radius: 5.0,
+        color: .Some(ui.Color.from_rgb(0xf3f4f6, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0xffffff, 0.16)) })
+    let marked = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center),
+        bg: .Some(ui.Color.from_rgb(0xffd84d, 0.16)), radius: 5.0,
+        color: .Some(ui.Color.from_rgb(0xffd84d, 1.0)) })
+    for week in 0..((count + offset + 6) / 7) {
+        let line = v.open_row("week-$week", ui.Box { gap: 3.0, align: .Center })
+        for j in 0..7 {
+            let n = week * 7 + j
+            if n < offset || n >= count + offset {
+                v.rect("space-$j", ui.Box { w: .Fill, h: .Fixed(1.0) })
+                continue
+            }
+            let day = n - offset + 1
+            let date = day_of(p.month, day)
+            let label = ""
+            for mark in p.rows {
+                if mark.start <= date && date <= mark.end { label = mark.label.clone(); break }
+            }
+            let style = if label.is_empty() { day_style } else { marked }
+            if p.pick && live {
+                v.button_box("day-$day", "$day", .Fill, .Fixed(32.0), style, send(.Day { part: index, day }))
+                v.describe_label(pair(date, "　", label))
+            } else {
+                v.text_box("day-$day", "$day", .Fill, .Hug, style)
+            }
+        }
+        v.end(move line)
+    }
+}
+
+priv fn controls<Msg>(mut v: ui.View<Msg>, p: Part, index: u64, i: u64, s: Styles, live: bool, send: fn(move Event) -> Msg) {
+    let row = p.rows[i]
+    if p.kind == "checklist" {
+        let mark = if row.checked { "☑" } else { "☐" }
+        let text = "$mark  ${row.label}"
+        if live {
+            v.button_box("check", text, .Fill, .Hug, if row.checked { s.selected } else { s.button },
+                send(.Toggle { part: index, row: i }))
+        } else { words(mut v, "check", text, s.ink) }
+        return
+    }
+    words(mut v, "label", row.label, s.ink)
+    if !live {
+        if p.kind == "quiz" { words(mut v, "options", std.text.join(row.cells, " / "), s.hint) }
+        else { words(mut v, "value", row.value, s.hint) }
+        return
+    }
+    if row.cells.is_empty() {
+        v.field("edit", row.label, row.value, ui.FieldSpec { h: .Fixed(38.0), style: s.form }) { move value =>
+            send(.Edit { part: index, row: i, text: move value })
+        }
+    }
+    for j in 0..row.cells.len() {
+        let style = if row.value == row.cells[j] { s.selected } else { s.button }
+        v.button_box("option-$j", row.cells[j], .Fill, .Hug, style, send(.Choose { part: index, row: i, option: j }))
+    }
+    if p.kind == "quiz" {
+        if row.value.is_empty() { return }
+        if row.value != row.answer { words(mut v, "try", "再試一次", s.accent); return }
+        words(mut v, "correct", "答對了！", s.accent)
+    } else if !valid_value(row) {
+        words(mut v, "error", "請確認格式或範圍", s.accent)
+    }
+    words(mut v, "note", row.note, s.hint)
+}
+
+priv fn tile<Msg>(mut v: ui.View<Msg>, p: Part, row: Row, width: f32, s: Styles) {
+    if row.color is .Some(rgb) {
+        let swatch = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(rgb, 1.0)), radius: 5.0 })
+        v.rect("sample", ui.Box { h: .Fixed(38.0), style: swatch })
+    }
+    let aligned = p.kind == "card" || p.kind == "chart" || p.kind == "progress" || p.kind == "timeline"
+    if aligned {
+        let line = v.open_row("labels", ui.Box { gap: 8.0 })
+        words(mut v, "key", row.label, s.hint)
+        words(mut v, "value", row.value, s.ink)
+        v.end(move line)
+    } else {
+        let highlight = p.kind == "compare" && row.checked
+        words(mut v, "key", row.label, if highlight { s.accent } else { s.ink })
+        words(mut v, "value", row.value, if p.kind == "stats" { s.lead } else { s.accent })
+    }
+    if row.fraction >= 0.0 {
+        let bar = v.open_row("bar", ui.Box { h: .Fixed(6.0), style: s.track })
+        let length = (std.num.max(0.0, width - 44.0) * row.fraction.to_f32())
+        if length > 0.0 {
+            v.rect("amount", ui.Box { w: .Fixed(length), h: .Fixed(6.0), style: if row.checked { s.negative } else { s.fill } })
+        }
+        v.end(move bar)
+    }
+    words(mut v, "note", row.note, s.hint)
+}
+
+priv fn panel<Msg>(mut v: ui.View<Msg>, p: Part, index: u64, width: f32, s: Styles, live: bool, send: fn(move Event) -> Msg) {
+    let heading = first(p.title, caption(p.kind))
+    words(mut v, "heading", heading, s.lead)
+    if p.kind == "table" { table(mut v, p, width, s); return }
+    if p.kind == "calendar" { calendar(mut v, p, index, s, live, send) }
+    if p.kind != "draft" && p.kind != "form" {
+        words(mut v, "body", p.text, if p.kind == "timer" || p.kind == "chart" { s.accent } else { s.ink })
+    }
+    let grid = p.kind == "stats" || p.kind == "compare" || p.kind == "colors" ||
+        p.kind == "weather" || p.kind == "photos" && p.layout == "grid"
+    let columns: u64 = if !grid || width < 350.0 { 1 } else if width < 570.0 { 2 } else { 3 }
+    let interactive = p.kind == "quiz" || p.kind == "form" || p.kind == "checklist"
+    for line in 0..((p.rows.len() + columns - 1) / columns) {
+        let group = v.open_row("group-$line", ui.Box { gap: 7.0 })
+        for j in 0..columns {
+            let i = line * columns + j
+            if i >= p.rows.len() {
+                v.rect("empty-$j", ui.Box { w: .Fill, h: .Fixed(1.0) })
+                continue
+            }
+            let box = v.open_col("item-$i", ui.Box { w: .Fill, gap: 5.0, style: s.tile })
+            if interactive { controls(mut v, p, index, i, s, live, send) }
+            else { tile(mut v, p, p.rows[i], width, s) }
+            v.end(move box)
+        }
+        v.end(move group)
+    }
+    if p.kind == "draft" { words(mut v, "body", p.text, s.ink) }
+    if p.kind == "form" { words(mut v, "purpose", p.text, s.hint) }
+    if live && (p.kind == "draft" || p.kind == "form" && summary(p).is_some()) {
+        v.button_box("review", "填入輸入框，確認後再送出", .Fill, .Hug, s.button, send(.Review { part: index }))
+    }
+    if p.kind == "choices" || p.kind == "draft" {
+        for j in 0..p.options.len() {
+            if live {
+                v.button_box("choice-$j", p.options[j], .Fill, .Hug, s.button, send(.Pick { part: index, option: j }))
+            } else { words(mut v, "choice-$j", p.options[j], s.hint) }
+        }
+    }
+}
+
+/// Inside the assistant's column, pass the actual reading width and the prose
+/// style. The caller keeps ordinary text and user messages on their usual path.
+pub fn render<Msg>(mut v: ui.View<Msg>, parts: Vec<Part>, body: ui.StyleId, width: f32, live: bool, send: fn(move Event) -> Msg) {
+    let s = styles(mut v)
+    for i in 0..parts.len() {
+        let p = parts[i]
+        if p.kind == "prose" {
+            words(mut v, "prose-$i", p.text.trim_end(), body)
+        } else {
+            let group = v.open_col("component-$i", ui.Box { gap: 8.0, style: s.panel })
+            panel(mut v, p, i, width, s, live, send)
+            v.end(move group)
+        }
+    }
+}

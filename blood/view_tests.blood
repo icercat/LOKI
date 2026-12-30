@@ -3,6 +3,7 @@ namespace loki.view
 // Record the effects of controls without a window, filesystem or host connection.
 priv fn observe(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move msg {
+        .Component { .. } => {}
         .Draft { text } => s.draft = move text
         .Send => s.status = "sent"
         .NewChat => s.active = ""

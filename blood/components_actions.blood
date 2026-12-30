@@ -1,0 +1,127 @@
+namespace loki.components
+
+priv fn add_line(mut text: str, line: str) {
+    if line.is_empty() { return }
+    if !text.is_empty() { text.push("\n") }
+    text.push(line)
+}
+
+/// Text-only fallback. Suggested replies stay separate and quiz answers stay
+/// hidden. All strings here are inert, including addresses in search results.
+pub fn plain(part: Part) -> str {
+    let text = part.title.clone()
+    add_line(mut text, part.month)
+    if part.kind != "draft" && part.kind != "form" { add_line(mut text, part.text) }
+    if !part.columns.is_empty() { add_line(mut text, std.text.join(part.columns, " │ ")) }
+    for row in part.rows {
+        if part.kind == "table" {
+            add_line(mut text, std.text.join(row.cells, " │ "))
+        } else if part.kind == "checklist" {
+            let mark = if row.checked { "☑" } else { "☐" }
+            add_line(mut text, "$mark ${row.label}")
+        } else if part.kind == "quiz" {
+            add_line(mut text, row.label)
+            add_line(mut text, std.text.join(row.cells, " / "))
+        } else {
+            add_line(mut text, pair(row.label, "　", row.value))
+            add_line(mut text, row.note)
+            if part.kind == "form" && !row.cells.is_empty() {
+                add_line(mut text, std.text.join(row.cells, " / "))
+            }
+        }
+    }
+    if part.kind == "draft" { add_line(mut text, part.text) }
+    move text
+}
+
+// Model-generated strings are never interpreted as messages. Every button
+// references an index in the validated component. Only Edit holds user text.
+pub enum Event {
+    Pick { part: u64, option: u64 }
+    Toggle { part: u64, row: u64 }
+    Choose { part: u64, row: u64, option: u64 }
+    Edit { part: u64, row: u64, text: str }
+    Review { part: u64 }
+    Day { part: u64, day: u64 }
+}
+
+priv fn valid_value(row: Row) -> bool {
+    let value = row.value.trim()
+    if value.is_empty() { return true }
+    if row.field == "date" { return !date(value).is_empty() }
+    if row.field == "number" || row.field == "range" {
+        let .Some(n) = decimal(value) else { return false }
+        if std.f64.abs(n) > 1.0e15 { return false }
+        if row.low is .Some(lo) && n < lo { return false }
+        if row.high is .Some(hi) && n > hi { return false }
+    }
+    true
+}
+
+priv fn summary(part: Part) -> Option<str> {
+    let text = ""
+    for row in part.rows {
+        if !valid_value(row) { return .None }
+        if !row.value.trim_view().is_empty() {
+            add_line(mut text, "${row.label}：${row.value.trim()}")
+        }
+        if text.len() > 32000 { return .None }
+    }
+    if text.is_empty() { return .None }
+    .Some(move text)
+}
+
+priv fn day_of(month: str, day: u64) -> str {
+    if day == 0 || day > 31 { return "" }
+    if day < 10 { date("$month-0$day") } else { date("$month-$day") }
+}
+
+/// Call only for the latest finished assistant reply. A returned string goes
+/// into the composer for review. No event can send a turn or request a tool.
+pub fn update(mut parts: Vec<Part>, move event: Event) -> Option<str> {
+    match move event {
+        .Pick { part, option } => {
+            if part >= parts.len() { return .None }
+            let p = parts[part]
+            if p.kind != "choices" && p.kind != "draft" { return .None }
+            p.options.get_cloned(option)
+        }
+        .Toggle { part, row } => {
+            if part < parts.len() && parts[part].kind == "checklist" && row < parts[part].rows.len() {
+                let done = parts[part].rows[row].checked
+                parts[part].rows[row].checked = !done
+            }
+            .None
+        }
+        .Choose { part, row, option } => {
+            if part >= parts.len() || row >= parts[part].rows.len() { return .None }
+            if parts[part].kind != "quiz" && parts[part].kind != "form" { return .None }
+            let .Some(selected) = parts[part].rows[row].cells.get_cloned(option) else { return .None }
+            parts[part].rows[row].value = move selected
+            .None
+        }
+        .Edit { part, row, text } => {
+            if part >= parts.len() || row >= parts[part].rows.len() || parts[part].kind != "form"
+                || !parts[part].rows[row].cells.is_empty() || text.contains("\u{0}") || text.len() > 2000 {
+                return .None
+            }
+            parts[part].rows[row].value = move text
+            .None
+        }
+        .Review { part } => {
+            if part >= parts.len() { return .None }
+            let p = parts[part]
+            match p.kind {
+                "form" => summary(p)
+                "draft" => .Some(p.text.clone())
+                _ => .None
+            }
+        }
+        .Day { part, day } => {
+            if part >= parts.len() || parts[part].kind != "calendar" || !parts[part].pick { return .None }
+            let value = day_of(parts[part].month, day)
+            if value.is_empty() { return .None }
+            .Some(move value)
+        }
+    }
+}

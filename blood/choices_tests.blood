@@ -1,5 +1,14 @@
 namespace loki.choices
 
+test "a loose passive card is display data and cannot trigger any actions" {
+    let shown = display(r#"{"type":"card","title":"The Anime Vault","text":"7.3 TB, 98% Full","facts":[{"label":"Mood","value":"Chaotic but cute"}]}"#)
+    assert shown.parts.len() == 1 && shown.parts[0].kind == "card"
+    assert shown.parts[0].title == "The Anime Vault"
+    assert shown.parts[0].rows[0].label == "Mood"
+    assert loki.components.update(mut shown.parts, .Pick { part: 0, option: 0 }) is .None
+    assert loki.components.update(mut shown.parts, .Review { part: 0 }) is .None
+}
+
 priv fn unchanged(source: str) {
     let shown = display(source)
     assert shown.text == source
@@ -37,7 +46,7 @@ test "plain text, raw JSON, generic code, Markdown examples and quoted blocks st
         "Here's $json", "```json\n$json\n```", "```ui-example\n$json\n```",
         "See $example", "> ```ui\n> $json\n> ```", "    ```ui\n    $json\n    ```",
         "````markdown\n$example\n````", "~~~md example\n$example\n~~~",
-        "```ui\n{\"type\":\"card\",\"title\":\"食事\"}\n```\n",
+        "```ui\n{\"type\":\"card\",\"title\":\"　\"}\n```\n",
         "```ui other\n$json\n```", "```\n$example\n```"
     ] { unchanged(source) }
 }

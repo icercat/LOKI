@@ -1,0 +1,231 @@
+namespace loki.components
+
+// The native view receives a bounded presentation model. It has no file paths,
+// callbacks from JSON, HTML, tool names or externally opened links.
+pub struct Part {
+    pub kind: str
+    pub title: str = ""
+    pub text: str = ""
+    pub columns: Vec<str> = []
+    pub rows: Vec<Row> = []
+    pub options: Vec<str> = []
+    pub layout: str = ""
+    pub month: str = ""
+    pub pick: bool = false
+}
+
+pub struct Row {
+    pub label: str = ""
+    pub value: str = ""
+    pub note: str = ""
+    pub cells: Vec<str> = []
+    pub checked: bool = false
+    pub fraction: f64 = -1.0
+    pub color: Option<u32> = .None
+    pub start: str = ""
+    pub end: str = ""
+    pub answer: str = ""
+    pub field: str = ""
+    pub low: Option<f64> = .None
+    pub high: Option<f64> = .None
+}
+
+priv const ITEMS: u64 = 50
+
+// Check every key and string, including data after a list's display limit.
+// Bounded objects avoid depending on a hash table for model-controlled keys.
+priv fn safe(node: std.json.DocNode) -> bool {
+    if node.as_str_bytes() is .Some(s) {
+        return std.bytes.find(s, 0, s.len(), "\u{0}") == s.len()
+    }
+    if node.is_object() {
+        if node.len() > 32 { return false }
+        let keys: Vec<str> = []
+        let fields = node.fields()
+        while fields.next(node) is .Some(f) {
+            let key = f.key_str()
+            if key.len() > 64 || key.contains("\u{0}") || keys.contains(key) { return false }
+            match std.text.ascii_lower_str(key) {
+                "action" | "actions" | "command" | "tool" | "tool_calls" | "tool_call" |
+                "function_call" | "onclick" | "script" | "__proto__" | "prototype" | "constructor" => return false
+                _ => {}
+            }
+            keys.push(move key)
+            if !safe(f.value) { return false }
+        }
+    } else if node.is_array() {
+        let it = node.elems()
+        while it.next(node) is .Some(child) {
+            if !safe(child) { return false }
+        }
+    }
+    true
+}
+
+// Trim Unicode whitespace and bound by UTF-16 units as in the desktop reader.
+// Keep a complete scalar even when an emoji straddles the ellipsis.
+priv fn limited(s: str, limit: u64, ellipsis: bool) -> str {
+    let start = s.len()
+    let end = s.len()
+    for (at, c) in s.char_indices() {
+        if !std.text.is_whitespace(c) && c != 65279 {
+            if start == s.len() { start = at }
+            end = s.len()
+        } else if start < at && end == s.len() {
+            end = at
+        }
+    }
+    let trimmed = s[start..end].clone()
+    let units: u64 = 0
+    let cut = trimmed.len()
+    for (at, c) in trimmed.char_indices() {
+        units += if c > 65535 { 2 } else { 1 }
+        if ellipsis && units >= limit && cut == trimmed.len() { cut = at }
+        if units > limit {
+            if ellipsis { return "${trimmed[0..cut]}…" }
+            return trimmed[0..at].clone()
+        }
+    }
+    move trimmed
+}
+
+priv fn scalar(node: std.json.DocNode) -> str {
+    if node.as_str() is .Some(s) { return limited(s, 500, true) }
+    if node.is_bool() { return node.encode() }
+    if node.as_f64() is .Some(x) && std.f64.is_finite(x) { return "$x" }
+    ""
+}
+
+priv fn field(node: std.json.DocNode, key: str) -> str {
+    let .Some(value) = node.get(key) else { return "" }
+    scalar(value)
+}
+
+priv fn word(node: std.json.DocNode, key: str) -> str {
+    std.text.ascii_lower_str(field(node, key))
+}
+
+priv fn flag(node: std.json.DocNode, key: str) -> bool {
+    let .Some(value) = node.get(key) else { return false }
+    value.as_bool() == .Some(true) || value.as_str() == .Some("true") || value.as_f64() == .Some(1.0)
+}
+
+priv fn first(a: str, b: str) -> str {
+    if a.is_empty() { b.clone() } else { a.clone() }
+}
+
+priv fn pair(a: str, sep: str, b: str) -> str {
+    if a.is_empty() || b.is_empty() { return first(a, b) }
+    "$a$sep$b"
+}
+
+priv fn decimal(s: str) -> Option<f64> {
+    if s.len() > 160 { return .None }
+    let units: u64 = 0
+    for c in s.chars() { units += if c > 65535 { 2 } else { 1 } }
+    if units > 40 { return .None }
+    let digits = s.trim()
+    if digits.ends_with("%") { digits = digits[0..digits.len() - 1].trim() }
+    if digits.is_empty() { return .None }
+    let dot = false
+    for i in 0..digits.len() {
+        let b = digits.byte(i)
+        if b >= '0' && b <= '9' { continue }
+        if i + 1 == digits.len() { return .None }
+        if i == 0 && (b == '+' || b == '-') { continue }
+        if !dot && b == ',' { continue }
+        if !dot && b == '.' { dot = true; continue }
+        return .None
+    }
+    let .Ok(x) = try std.num.parse_f64(digits.replace(",", "")) else { return .None }
+    .Some(x)
+}
+
+priv fn number(node: std.json.DocNode) -> Option<f64> {
+    let parsed = if node.as_str() is .Some(s) { decimal(s) } else { node.as_f64() }
+    if parsed is .Some(x) && std.f64.abs(x) <= 1.0e15 { return .Some(x) }
+    .None
+}
+
+priv fn amount(node: std.json.DocNode, key: str) -> Option<f64> {
+    let .Some(value) = node.get(key) else { return .None }
+    number(value)
+}
+
+priv fn options(node: std.json.DocNode, key: str, cap: u64) -> Vec<str> {
+    let found: Vec<str> = []
+    let .Some(values) = node.get(key) else { return found }
+    let it = values.elems()
+    for _ in 0..ITEMS {
+        let .Some(value) = it.next(values) else { break }
+        let s = scalar(value)
+        if !s.is_empty() && !found.contains(s) { found.push(move s) }
+        if found.len() == cap { break }
+    }
+    found
+}
+
+// No coercions or unknown fields for suggested replies, including the tail.
+priv fn choices(node: std.json.DocNode) -> Option<Part> {
+    let .Some(values) = node.get("options") else { return .None }
+    let prompt = node.get("prompt")
+    if prompt is .Some(p) && !p.is_str() { return .None }
+    let expected: u64 = if prompt.is_some() { 3 } else { 2 }
+    if !values.is_array() || node.len() != expected { return .None }
+    let it = values.elems()
+    while it.next(values) is .Some(item) {
+        if !item.is_str() { return .None }
+    }
+    let offered = options(node, "options", 8)
+    if offered.is_empty() { return .None }
+    .Some(Part { kind: "choices", title: field(node, "prompt"), options: move offered })
+}
+
+/// Validate exactly one JSON object. Only the named readers can create a view.
+pub fn read(line: str) -> Option<Part> {
+    if line.len() > 1048576 { return .None }
+    let .Ok(doc) = try std.json.Doc.parse_with(line, std.json.ParseOptions {
+        max_depth: 6, surrogates: .Reject
+    }) else { return .None }
+    let root = doc.root()
+    let .Some(t) = root.get("type") else { return .None }
+    let .Some(kind) = t.as_str() else { return .None }
+    if !safe(root) { return .None }
+    if kind == "choices" { return choices(root) }
+    let part = Part { kind: kind.clone(), title: field(root, "title") }
+    match kind {
+        "draft" => {
+            let .Some(body) = root.get("text") else { return .None }
+            let .Some(s) = body.as_str() else { return .None }
+            part.text = limited(s, 8000, false)
+            if part.text.is_empty() { return .None }
+            part.title = field(root, "subject")
+            let to = field(root, "to")
+            if !to.is_empty() { part.rows.push(Row { label: "收件人", value: move to }) }
+            part.options = options(root, "options", 4)
+        }
+        "timer" => {
+            part.text = duration(root)
+            if part.text.is_empty() { return .None }
+        }
+        "table" => {
+            let .Some(columns) = root.get("columns") else { return .None }
+            for i in 0..8 {
+                let .Some(cell) = columns.at(i) else { break }
+                part.columns.push(scalar(cell))
+            }
+            if part.columns.is_empty() { return .None }
+        }
+        "card" => {
+            if part.title.is_empty() { return .None }
+            part.text = field(root, "text")
+        }
+        "stats" | "chart" | "checklist" | "timeline" | "form" | "photos" | "compare" |
+        "results" | "steps" | "weather" | "progress" | "route" | "calendar" | "quiz" | "colors" => {}
+        _ => return .None
+    }
+    if kind == "draft" || kind == "timer" { return .Some(move part) }
+    collect_rows(root, mut part)
+    if !finish(root, mut part) { return .None }
+    .Some(move part)
+}

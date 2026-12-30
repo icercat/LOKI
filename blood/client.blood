@@ -96,6 +96,12 @@ pub fn Client.event(mut c: Client, move msg: loki.view.Msg) {
     if !c.online || c.view.busy { return }
     c.view.warning = ""
     match move msg {
+        .Component { event } => {
+            let end = c.view.lines.len()
+            if end == 0 || c.view.lines[end - 1].user || c.view.page != "chat" { return }
+            let proposal = loki.components.update(mut c.view.lines[end - 1].parts, move event)
+            if proposal is .Some(text) { c.view.draft = text.clone() }
+        }
         .Open { id } => open_room(mut c, id)
         .NewChat => {
             page(mut c, "chat")
@@ -214,9 +220,9 @@ priv fn grow(mut c: Client, delta: Delta) {
     }
     let last = c.view.lines.len() - 1
     // Keep a partially streamed UI block out of the transcript.
-    let stop = c.partial.find("```ui") ?? c.partial.len()
-    let visible = c.partial[0..stop].clone()
-    c.view.lines[last].text = move visible
+    let shown = loki.choices.streaming(c.partial)
+    c.view.lines[last].text = move shown.text
+    c.view.lines[last].parts = move shown.parts
 }
 
 priv fn line(mut s: loki.view.State, row: Row) {
@@ -229,7 +235,7 @@ priv fn line(mut s: loki.view.State, row: Row) {
     }
     if !row.reply_text.is_empty() {
         let answer = loki.choices.display(row.reply_text)
-        s.lines.push(loki.view.Line { user: false, text: move answer.text })
+        s.lines.push(loki.view.Line { user: false, text: move answer.text, parts: move answer.parts })
         s.choices = move answer.options
     }
 }

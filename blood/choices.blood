@@ -3,102 +3,30 @@ namespace loki.choices
 pub struct Display {
     pub text: str
     pub options: Vec<str>
+    /// Empty for ordinary prose. Otherwise includes prose between components.
+    pub parts: Vec<loki.components.Part> = []
 }
 
 priv const MAX_OPTIONS: u64 = 8
 priv const MAX_COMPONENTS: u64 = 12
 
-// Match the desktop's trim and 500 UTF-16 unit limit without splitting a scalar.
-priv fn label(s: str) -> str {
-    let start = s.len()
-    let end = s.len()
-    for (at, c) in s.char_indices() {
-        if !std.text.is_whitespace(c) {
-            if start == s.len() { start = at }
-            end = s.len()
-        } else if start < at && end == s.len() {
-            end = at
-        }
-    }
-    let units: u64 = 0
-    let cut = end
-    for (at, c) in s[start..end].char_indices() {
-        units += if c > 65535 { 2 } else { 1 }
-        if units >= 500 && cut == end { cut = start + at }
-        if units > 500 { return "${s[start..cut]}…" }
-    }
-    s[start..end].clone()
-}
-
-priv fn offer(mut options: Vec<str>, value: str) {
-    if options.len() < MAX_OPTIONS && !options.contains(value) {
-        options.push(value.clone())
-    }
-}
-
-// Only the three data fields are allowed. Validate even the tail beyond the
-// button limit so a nested action or duplicate field invalidates the block.
-priv fn read_choice(line: str, mut pending: Display) -> bool fails { std.json.Bad } {
-    let json = std.json.Pull.with_surrogates(line, .Reject)
-    let keys = std.bytes.Bytes.new()
-    let typed = false
-    let prompted = false
-    let offered = false
-    json.enter_object()?
-    while json.next_field_key_bytes(mut keys)? is .Some(key) {
-        if std.bytes.eq(key, "type") && !typed {
-            if json.read_str()? != "choices" { return false }
-            typed = true
-        } else if std.bytes.eq(key, "prompt") && !prompted {
-            let raw = json.read_str()?
-            if raw.contains("\u{0}") { return false }
-            let prompt = label(raw)
-            if !prompt.is_empty() {
-                if !pending.text.is_empty() { pending.text.push("\n") }
-                pending.text.push(prompt)
-            }
-            prompted = true
-        } else if std.bytes.eq(key, "options") && !offered {
-            json.enter_array()?
-            let index: u64 = 0
-            while json.next_elem_kind()?.is_some() {
-                let value = json.read_str()?
-                if value.contains("\u{0}") { return false }
-                if index < 50 {
-                    let option = label(value)
-                    if !option.is_empty() {
-                        offer(mut pending.options, option)
-                        offered = true
-                    }
-                }
-                index += 1
-            }
-            if !offered { return false }
-        } else {
-            return false
-        }
-    }
-    typed && offered && json.at_end()
-}
-
-// The wire format is one object per line. Publish the whole fence atomically.
-priv fn read_block(body: str, remaining: u64) -> Option<(Display, u64)> fails { std.json.Bad } {
-    let pending = Display { text: "", options: [] }
-    let count: u64 = 0
+// Validate the entire fence before offering any buttons, including when a
+// malformed sibling follows an otherwise valid choice.
+priv fn read_block(body: str, remaining: u64) -> Option<Vec<loki.components.Part>> {
+    let pending: Vec<loki.components.Part> = []
     let at: u64 = 0
     while at < body.len() {
         let start = at
         let end = std.bytes.next_line(body, mut at)
         let line = body[start..end].trim()
         if line.is_empty() { continue }
-        if count == remaining { return .None }
+        if pending.len() == remaining { return .None }
         let stop = if line.ends_with(",") { line.len() - 1 } else { line.len() }
-        let source = line[0..stop].clone()
-        if !read_choice(source, mut pending)? { return .None }
-        count += 1
+        let .Some(part) = loki.components.read(line[0..stop]) else { return .None }
+        pending.push(move part)
     }
-    if count == 0 { return .None }
-    .Some((pending, count))
+    if pending.is_empty() { return .None }
+    .Some(move pending)
 }
 
 // Remember ordinary fences too, including long fences around Markdown examples.
@@ -120,9 +48,57 @@ priv fn is_ui(info: str) -> bool {
         && std.text.eq_ignore_ascii_case(words[0], "ui")
 }
 
-/// Replace complete choices fences with their prompts. Labels are plain draft
-/// text only. Preserve all prose and unrecognized or unfinished fences verbatim.
-pub fn display(text: str) -> Display {
+priv fn prose(mut result: Display, move s: str) {
+    result.text.push(s)
+    if !s.trim_view().is_empty() {
+        result.parts.push(loki.components.Part { kind: "prose", text: move s })
+    }
+}
+
+priv fn publish(mut result: Display, move block: Vec<loki.components.Part>, ending: str) {
+    let shown = false
+    for item in block {
+        let part = item.clone()
+        if part.kind == "choices" {
+            let unique: Vec<str> = []
+            for value in part.options {
+                if result.options.len() < MAX_OPTIONS && !result.options.contains(value) {
+                    result.options.push(value.clone())
+                    unique.push(value.clone())
+                }
+            }
+            part.options = move unique
+        }
+        let words = loki.components.plain(part)
+        if !words.is_empty() {
+            if shown { result.text.push("\n") }
+            result.text.push(words)
+            shown = true
+        }
+        if !words.is_empty() || !part.options.is_empty() { result.parts.push(move part) }
+    }
+    if shown { result.text.push(ending) }
+}
+
+// Only passive cards may be recognized outside explicit UI fences.
+priv fn loose_card(source: str) -> Option<loki.components.Part> {
+    let s = source.trim_view()
+    if !s.starts_with("{") || !s.ends_with("}") { return .None }
+    let .Some(part) = loki.components.read(s) else { return .None }
+    if part.kind == "card" { .Some(move part) } else { .None }
+}
+
+priv fn partial(line: str) -> bool {
+    let s = line.trim_view()
+    if s.starts_with("{") { return true }
+    if s.is_empty() || s.byte(0) != '`' && s.byte(0) != '~' { return false }
+    let i: u64 = 1
+    while i < s.len() && s.byte(i) == s.byte(0) { i += 1 }
+    let info = std.text.ascii_lower_str(s[i..].trim())
+    "ui json".starts_with(info) || "json".starts_with(info)
+}
+
+priv fn parse(text: str, streaming: bool) -> Display {
     let result = Display { text: "", options: [] }
     let at: u64 = 0
     let copied: u64 = 0
@@ -130,42 +106,68 @@ pub fn display(text: str) -> Display {
     let body: u64 = 0
     let marker = ""
     let ui = false
+    let json = false
     let remaining = MAX_COMPONENTS
+    let visible = text.len()
     while at < text.len() && remaining > 0 {
         let start = at
         let end = std.bytes.next_line(text, mut at)
         let line = text[start..end]
         let (run, info) = fence(line)
         if marker.is_empty() {
+            if streaming && end == text.len() && partial(line) {
+                visible = start
+                break
+            }
             if !run.is_empty() {
                 marker = run
                 ui = is_ui(info)
+                json = std.text.eq_ignore_ascii_case(info, "json")
                 opening = start
                 body = at
+            } else if loose_card(line) is .Some(card) {
+                prose(mut result, text[copied..start].clone())
+                publish(mut result, [move card], text[end..at])
+                remaining -= 1
+                copied = at
             }
             continue
         }
         let stop = start
         if !run.starts_with(marker) || !info.is_empty() {
-            // Some models put the closing marker directly after the object.
             if !ui || !line.trim_start_view().starts_with("{") { continue }
             let trimmed = line.trim_end_view()
             if !trimmed.ends_with(marker) { continue }
             stop = start + trimmed.len() - marker.len()
         }
         marker = ""
-        if !ui { continue }
-        let parsed = read_block(text[body..stop], remaining) ?? .None
-        let .Some((block, count)) = parsed else { continue }
-        result.text.push(text[copied..opening])
-        if !block.text.is_empty() {
-            result.text.push(block.text)
-            result.text.push(text[end..at])
+        if !ui && !json { continue }
+        let block: Vec<loki.components.Part> = []
+        if json {
+            let .Some(card) = loose_card(text[body..stop]) else { continue }
+            block.push(move card)
+        } else {
+            let .Some(ready) = read_block(text[body..stop], remaining) else { continue }
+            block = move ready
         }
-        for option in block.options { offer(mut result.options, option) }
-        remaining -= count
+        prose(mut result, text[copied..opening].clone())
+        remaining -= block.len()
+        publish(mut result, move block, text[end..at])
         copied = at
     }
-    result.text.push(text[copied..])
-    result
+    if streaming && !marker.is_empty() && (ui || json) { visible = opening }
+    if result.parts.is_empty() { result.text.push(text[copied..visible]) }
+    else { prose(mut result, text[copied..visible].clone()) }
+    if streaming { result.options.clear() }
+    move result
+}
+
+/// Completed replies retain unrecognized or unfinished examples verbatim.
+pub fn display(text: str) -> Display {
+    parse(text, false)
+}
+
+/// Draw with live=false until the host confirms the completed reply.
+pub fn streaming(text: str) -> Display {
+    parse(text, true)
 }
