@@ -1,3 +1,46 @@
+# Loki Qwen 預覽版
+
+<img src="apps/desktop/src-tauri/icons/128x128.png" alt="戴雨帽的海綠色小企鵝麥吉" width="96" align="right" />
+
+麥吉（Mugi）是一隻戴黃雨帽、繫橘領巾的企鵝快遞員。這個實驗將模型運算集中到主機，讓玩遊戲或使用 OBS 的 Client 保留本機顯存。[下載 0.3.24-qwen.1 預覽版](https://github.com/icercat/LOKI/releases/tag/qwen-v0.3.24-qwen.1) · [穩定版](https://github.com/icercat/LOKI/tree/main)
+
+### 兩台電腦怎麼用
+
+1. **主機**先備份穩定版資料。兩台電腦都安裝 `Loki-Qwen_0.3.24-qwen.1_x64-setup.exe`。可和穩定版並存，請使用不同的安裝資料夾。
+2. **只在主機**安裝 Ollama 和 Python 3.11 x64，保持 Ollama 運作。依照[語音與模型準備說明](tools/qwen-audio/README.md)執行下方命令。Install 會連網下載多 GB 模型和套件，只需準備一次。Start 啟動語音轉接器，保留該視窗。需要語音走 CPU 時，安裝與啟動都加 `-Cpu`。
+3. **主機**開啟 Loki Qwen 的「主機與裝置」，選擇這台電腦、允許區網連線並建立新的配對裝置。只在可信任的私人網路或 Tailscale 上使用。穩定版權杖和 Qwen 權杖無法互用。
+4. **Client**開啟 Loki Qwen，選擇「另一台主機」，輸入主機位址和新權杖。預設連接埠為 `25655`。主機確認連線後可試聽中日文、按住說話、選擇要分享的畫面。啟用喚醒時才在 Client 安裝本機待機辨識元件。
+5. 在「設定 → 除錯主控台」核對兩端版本、顯存及資料是否到達。快速對話預設為 `Ctrl+Alt+Q`。
+
+```powershell
+Set-Location -LiteralPath "$env:LOCALAPPDATA\Loki Qwen\QwenHost"
+.\QwenHost.ps1 Check
+.\QwenHost.ps1 Install
+.\QwenHost.ps1 Start
+```
+
+### 預設模型
+
+| 功能 | 主機採用的服務 |
+| --- | --- |
+| 對話、工具、看圖、遊戲連拍、日文翻譯、指令審查、記憶整理 | [Qwen3.5 9B](https://ollama.com/library/qwen3.5:9b) 由主機 Ollama 提供。預設上下文 32,768、輸出 4,096。指令和自動整理須另行開啟 |
+| 記憶向量 | [Qwen3 Embedding 0.6B](https://ollama.com/library/qwen3-embedding:0.6b) |
+| 語音合成 | [Qwen3 TTS 0.6B CustomVoice](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice)，預設 Vivian |
+| 按住說話和喚醒後的聽寫 | [Qwen3 ASR 0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) |
+
+主機沿用 Ollama 的 `127.0.0.1:11434`，語音服務只監聽主機的 `127.0.0.1:18093`。這兩個服務不需要開放到區網。Client 負責顯示、播放、麥克風與截圖。待機音訊留在本機，喚醒後新錄的語句才送往主機。朗讀與聽寫共用一個語音工作槽，切換時換載模型，閒置約 45 秒釋放。語音模型和 Ollama 的權重不在安裝檔內。
+
+### 資料互通
+
+- 同台主機、同一 Windows 帳號的預設 SQLite 模式下，穩定版和預覽版共用 `%APPDATA%\Loki\loki.db` 裡的已結束對話、記憶、知識和追蹤資料。**兩邊的刪除都會生效，兩版已配對裝置均可能讀到共用內容**。預覽版遇到不相容的資料庫結構會停止，勿用本方式共用 PostgreSQL。
+- 預覽版生成中的串流和未完成工作留在 `%APPDATA%\Loki Qwen`，完成後才發布到共用資料庫。預覽版的向量、配對、模型設定、角色、提示和登入啟動項目獨立。附件和截圖不跨版本搬移。完整移除穩定版資料亦會影響共用紀錄。
+- 預覽版切回視窗或定時檢查時會更新閒置對話，查記憶時會讀取外部變更。穩定版 0.3.23 沒有跨程序通知，若側欄或記憶快取還顯示舊內容，重新開啟對話或重新啟動穩定版主機。
+- 指定 `LOKI_QWEN_DATA_DIR` 可使用完全隔離的資料目錄。若同時指定 `LOKI_QWEN_LIBRARY_DIR`，將使用該絕對目錄內的 SQLite 資料庫。兩個目錄必須不同。預覽版 CLI 為 `loki-qwen.exe`，使用 `LOKI_QWEN_CLIENT_URL`、`LOKI_QWEN_CLIENT_TOKEN`。
+- 更新只接受 `qwen-v0.3.x-qwen.N` 的獨立 GitHub 預發布標籤、指定檔名與簽署清單，穩定版沿用 `v0.3.x`。
+
+<details>
+<summary>沿用自穩定版 0.3.23 的參考文件（連接埠、模型、命令、更新和語音以本頁上方為準）</summary>
+
 # Loki
 
 Loki 是會在桌面上走動的 AI 夥伴。點兩下角色就能聊天，開啟語音喚醒後也可以直接喊「嘿 Loki」。玩遊戲時，讓它看畫面、吐槽戰況，或把它加進原本的 OBS 場景陪你直播。
@@ -547,3 +590,5 @@ pnpm --dir apps/desktop tauri dev
 </details>
 
 [開發路線圖](LOKI_ROADMAP.md) · [架構設計](docs/superpowers/specs/2026-12-24-loki-rewrite-design.md) · [舊版 Python 紀錄](https://github.com/icercat/LOKI/commit/e1ebde5259d4134d30dccf245ff0e5d7512940d3)
+
+</details>
