@@ -156,16 +156,7 @@ Var LokiOtherType
 
   ; PageLeaveReinstall can invoke an older uninstaller before PREINSTALL.
   Function LokiRememberStartup
-    ; Capture before the reinstall page can remove the previous registration.
-    ReadRegStr $LokiPreviousVersion SHCTX "${UNINSTKEY}" "LokiLastGood"
-    ${If} $LokiPreviousVersion == ""
-      ; The last release before startup receipts used /UPDATE from the running app.
-      ReadRegStr $0 SHCTX "${UNINSTKEY}" "DisplayVersion"
-      ${If} $0 == "0.3.23"
-        StrCpy $LokiPreviousVersion $0
-      ${EndIf}
-    ${EndIf}
-    ClearErrors
+    StrCpy $LokiPreviousVersion ""
     Push $PreviousInstallDir
     Call GetPreviousInstallLocation
     StrCpy $LokiOldDir $PreviousInstallDir
@@ -182,6 +173,15 @@ Var LokiOtherType
       ReadRegStr $LokiLoginText HKCU "${UNINSTKEY}" "MainBinaryName"
       ${If} $LokiLoginText == "${MAINBINARYNAME}.exe"
         StrCpy $LokiProbeDir $LokiOldDir
+        ; The 0.3.23 installer does not know about health receipts. A restore
+        ; to it can leave a stale LokiLastGood from the version being removed.
+        ReadRegStr $LokiLoginText HKCU "${UNINSTKEY}" "DisplayVersion"
+        ${If} $LokiLoginText == "0.3.23"
+          StrCpy $LokiPreviousVersion $LokiLoginText
+        ${Else}
+          ReadRegStr $LokiPreviousVersion HKCU "${UNINSTKEY}" "LokiLastGood"
+        ${EndIf}
+        ClearErrors
       ${EndIf}
     ${EndIf}
     ${IfNot} ${Silent}
@@ -335,7 +335,9 @@ Var LokiOtherType
     WriteRegStr SHCTX "${UNINSTKEY}" "LokiLastGood" "$LokiPreviousVersion"
     WriteRegStr SHCTX "${UNINSTKEY}" "LokiHealth" "pending"
     ${If} $NoShortcutMode != 1
-      CreateShortcut "$SMPROGRAMS\Loki 更新復原.lnk" "$INSTDIR\${MAINBINARYNAME}.exe" "--recover-update"
+      ${IfNot} ${FileExists} "$SMPROGRAMS\Loki 更新復原.lnk"
+        CreateShortcut "$SMPROGRAMS\Loki 更新復原.lnk" "$INSTDIR\${MAINBINARYNAME}.exe" "--recover-update"
+      ${EndIf}
     ${EndIf}
     ${If} $UpdateMode = 1
       ${GetParameters} $InstallerArgs
@@ -347,7 +349,7 @@ Var LokiOtherType
     ClearErrors
   ${EndIf}
   ; Carry an existing opt-in across uninstall-first or a change of directory.
-  ; A normal in-place update, including /UPDATE, needs no registry write.
+  ; A normal in-place update needs no change to the Run entry.
   ${If} $LokiOldMode == "main"
   ${OrIf} $LokiOldMode == "avatar"
     StrCpy $LokiProbeDir $LokiOldDir
@@ -381,7 +383,11 @@ Var LokiOtherType
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
-  Delete "$SMPROGRAMS\Loki 更新復原.lnk"
+  !insertmacro IsShortcutTarget "$SMPROGRAMS\Loki 更新復原.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+  Pop $ShortcutTargetMatches
+  ${If} $ShortcutTargetMatches = 1
+    Delete "$SMPROGRAMS\Loki 更新復原.lnk"
+  ${EndIf}
   Call un.LokiReleaseRun
   !insertmacro LokiForgetInstallerSettings
 !macroend
