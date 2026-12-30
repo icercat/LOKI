@@ -17,6 +17,7 @@ use loki_providers::{VoiceSetting, build_hearing, build_onlooker, build_slots, b
 use loki_server::{
     Host, HostConfig, HostError, HostOptions, check_dream, exam_result, load_personality,
     load_secrets, network_address, store_secret,
+    vram_budget::{Budget, Side},
 };
 use serde::Serialize;
 use toml::Table;
@@ -79,6 +80,7 @@ pub struct Shell {
     prefs: Prefs,
     host: Option<Host>,
     local_stress: loki_server::stress::Controller,
+    pub local_budget: Arc<Budget>,
     pub restart_signal: Arc<tokio::sync::Notify>,
     /// Owned by this device even when the chat host is on another computer.
     speaker: Option<Arc<dyn Speaker>>,
@@ -131,6 +133,17 @@ impl Shell {
         self.stress().active() || self.local_stress.active()
     }
 
+    /// Embedded onlookers bypass the socket. Local vision uses the desktop
+    /// budget only, and remote onlookers check their own server on arrival.
+    pub fn watch_budgets(&self) -> (Arc<Budget>, Option<Arc<Budget>>) {
+        let server = if self.prefs.mode == Mode::Embedded && !self.watch().local_vision {
+            self.host.as_ref().map(Host::vram_budget)
+        } else {
+            None
+        };
+        (Arc::clone(&self.local_budget), server)
+    }
+
     pub fn vram_stress(
         &self,
         command: loki_server::stress::Command,
@@ -167,6 +180,7 @@ impl Shell {
         Self {
             prefs: Prefs::load(&data_dir),
             local_stress: loki_server::stress::Controller::default(),
+            local_budget: Budget::open(&data_dir, Side::Desktop),
             themes: Themes::new(&data_dir),
             data_dir,
             host: None,

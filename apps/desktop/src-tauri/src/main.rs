@@ -320,6 +320,7 @@ fn main() {
             commands::local_vram,
             commands::gpu_report,
             commands::vram_stress,
+            commands::vram_budget,
             commands::apply_hearing,
             commands::apply_search,
             commands::apply_files,

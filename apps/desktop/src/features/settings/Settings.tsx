@@ -34,6 +34,7 @@ import { PrivacyControl } from "./PrivacyControl";
 import { QuickSection } from "./QuickSection";
 import { StartupSection } from "./StartupSection";
 import { StressSection } from "./StressSection";
+import { VramBudgetSection } from "./VramBudgetSection";
 import { RemoteSettings } from "./RemoteSettings";
 import { SearchSection } from "./SearchSection";
 import { ThemeSection } from "./ThemeSection";
@@ -250,6 +251,7 @@ export function Settings() {
           {page?.id === "debug" ? <DebugConsole /> : page?.id === "remote" ? (
             <>
               {admin && <RemoteSettings />}
+              <VramBudgetSection />
               {isDesktop && (values ? <StressSection watch={values.watch} />
                 : <p className="setting-note" role="status">正在讀取本機的看圖設定…</p>)}
             </>

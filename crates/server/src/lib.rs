@@ -18,6 +18,7 @@ mod remote;
 mod settings;
 mod socket;
 pub mod stress;
+pub mod vram_budget;
 
 pub use config::{
     ConfigError, HostConfig, SECRETS_FILE, ServerConfig, default_data_dir, load_personality,

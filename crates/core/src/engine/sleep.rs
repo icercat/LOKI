@@ -186,6 +186,11 @@ impl Engine {
         model: &dyn ModelProvider,
         memories: &Memories,
     ) -> Result<Option<(Heard, Vec<NewChange>)>, DreamError> {
+        // Recheck before each part, inside the cancellable work. Busy leaves
+        // the cursor untouched and retries on the ordinary idle schedule.
+        if !memories.background_ready().await {
+            return Err(DreamError::Busy);
+        }
         let store = &self.shared.parts.store;
         let since = self.heard_until().await?;
         let said = store.said_since(since, MAX_MESSAGES).await?;

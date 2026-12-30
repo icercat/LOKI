@@ -1,6 +1,7 @@
 import { useHostForms } from "./HostForms";
 import { useEffect, useRef, useState } from "react";
 import { dreamWords } from "../../lib/explain";
+import { RequestError } from "../../lib/socket";
 import { type DreamSettings, type Session, } from "../../lib/platform";
 import { notify, request, useLoki } from "../../state/store";
 
@@ -101,9 +102,9 @@ function useDream() {
     setDreamingNow(true);
     try {
       await request({ type: "dream.start" });
-    } catch {
+    } catch (error) {
       setDreamingNow(false);
-      setOutcome("現在無法整理，稍後再試");
+      setOutcome(error instanceof RequestError && error.code === "busy" ? error.message : "現在無法整理，稍後再試");
     }
   };
   return { isDreaming, outcome, dream };

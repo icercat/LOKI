@@ -122,6 +122,7 @@ impl Drop for Busy {
 pub(crate) struct HostState {
     activity: Arc<Mutex<Activity>>,
     pub stress: crate::stress::Controller,
+    pub budget: Arc<crate::vram_budget::Budget>,
     pub settings_device: Option<String>,
     pub embedded_restart: std::sync::OnceLock<Arc<tokio::sync::Notify>>,
     pub data_dir: PathBuf,
@@ -308,12 +309,12 @@ impl Host {
         inbox.tidy(&*store).await;
         let stage = Arc::<AvatarStage>::default();
         let screens = Arc::<Screens>::default();
+        let budget = crate::vram_budget::Budget::open(&data_dir, crate::vram_budget::Side::Server);
         let memories = slots.memory.map(|memory| {
-            Arc::new(Memories::new(
-                Arc::clone(&store),
-                memory.embedder,
-                memory.limit,
-            ))
+            Arc::new(
+                Memories::new(Arc::clone(&store), memory.embedder, memory.limit)
+                    .with_background_budget(budget.clone()),
+            )
         });
         if let Some(memories) = &memories {
             memories
@@ -366,6 +367,7 @@ impl Host {
         let state = Arc::new(HostState {
             activity: Arc::default(),
             stress: crate::stress::Controller::default(),
+            budget,
             settings_device: config.server.settings_device,
             embedded_restart: std::sync::OnceLock::new(),
             data_dir,
@@ -428,6 +430,10 @@ impl Host {
 
     pub fn stress(&self) -> &crate::stress::Controller {
         &self.state.stress
+    }
+
+    pub fn vram_budget(&self) -> Arc<crate::vram_budget::Budget> {
+        Arc::clone(&self.state.budget)
     }
 
     pub async fn game_guide(&self, id: &str) -> loki_core::slots::GameGuide {
@@ -579,6 +585,77 @@ mod tests {
                 return reply.message;
             }
         }
+    }
+
+    #[tokio::test]
+    async fn only_owner_and_admin_manage_server_vram_and_only_auto_looks_are_deferred() {
+        use serde_json::json;
+        let folder = tempfile::tempdir().unwrap();
+        let store = open_configured_store(folder.path()).await.unwrap();
+        let (manager, admin) = store.add_device("manager").await.unwrap();
+        let (_, guest) = store.add_device("guest").await.unwrap();
+        drop(store);
+        crate::set_setting(folder.path(), "server.settings_device", &manager.id).unwrap();
+        let host = Host::start(HostOptions {
+            data_dir: folder.path().to_owned(),
+            listen: Some(([127, 0, 0, 1], 0).into()),
+            owner_token: Some("owner".into()),
+            allowed_origins: vec![],
+            personality: None,
+        })
+        .await
+        .unwrap();
+        let url = format!("ws://{}/v1/ws", host.address());
+        let connect = async |token| {
+            let (mut socket, _) = connect_async(url.as_str()).await.unwrap();
+            let hello = ClientMessage::Hello {
+                token,
+                device_name: "測試".into(),
+            };
+            assert!(matches!(
+                ask(&mut socket, hello).await,
+                ServerMessage::Welcome { .. }
+            ));
+            socket
+        };
+        let mut guest = connect(guest).await;
+        let mut owner = connect("owner".into()).await;
+        let mut admin = connect(admin).await;
+        let form = |action: &str, value| ClientMessage::SettingsForm {
+            action: action.into(),
+            value,
+        };
+        let save = form(
+            "vram_budget",
+            json!({"op":"save","previous":0,"reserve_mb":512}),
+        );
+        let read = form("vram_budget", json!({"op":"read"}));
+        for denied in [read.clone(), save.clone()] {
+            assert!(
+                matches!(ask(&mut guest, denied).await, ServerMessage::Error { code, .. } if code == "forbidden")
+            );
+        }
+        assert!(matches!(
+            ask(&mut admin, save).await,
+            ServerMessage::SettingsForm { .. }
+        ));
+        assert!(
+            matches!(ask(&mut owner, read).await, ServerMessage::SettingsForm { value } if value["reserve_mb"] == 512)
+        );
+        assert!(!folder.path().join("vram-desktop.json").exists());
+
+        // An invalid picture proves that a deferred look stops before decoding.
+        let look = |service: Option<&str>| {
+            form(
+                "look",
+                json!({"service":service,"picture":"!","model":"","game":true}),
+            )
+        };
+        assert!(matches!(ask(&mut admin, look(Some("vision"))).await,
+            ServerMessage::Error { code, message } if code == "busy" && message.contains("VRAM")));
+        assert!(matches!(ask(&mut admin, look(None)).await,
+            ServerMessage::Error { code, message } if code == "settings_failed" && message.contains("截圖")));
+        host.stop().await;
     }
 
     #[tokio::test]

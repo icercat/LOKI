@@ -190,8 +190,8 @@ async fn download(state: &HostState, action: &str, job: Job) -> Result<Value, St
 }
 
 /// The picture is looked at once and kept nowhere.
-async fn look(state: &HostState, config: &HostConfig, value: Value) -> Result<Value, String> {
-    let request: LookRequest = decode(value)?;
+async fn look(state: &HostState, request: LookRequest) -> Result<Value, String> {
+    let config = HostConfig::load(&state.data_dir).map_err(failed)?;
     let manual = request.service.is_none();
     let service = look::service(&config.model);
     if request.service.is_some_and(|agreed| agreed != service) {
@@ -277,7 +277,32 @@ fn prompt_form(state: &HostState, action: &str, value: Value) -> Result<Value, S
     }
 }
 
-pub(crate) async fn form(state: &HostState, action: &str, value: Value) -> Result<Value, String> {
+pub(crate) async fn form(
+    state: &HostState,
+    action: &str,
+    value: Value,
+) -> Result<Value, (&'static str, String)> {
+    let invalid = |detail| ("settings_failed", detail);
+    if action == "look" {
+        let request: LookRequest = decode(value).map_err(invalid)?;
+        // Only explicit looks omit the agreed service. Admission is decided
+        // here even for a client that has no budget UI of its own.
+        if request.service.is_some() {
+            state
+                .budget
+                .check()
+                .await
+                .map_err(|reason| ("busy", reason))?;
+        }
+        return look(state, request).await.map_err(invalid);
+    }
+    settings(state, action, value).await.map_err(invalid)
+}
+
+async fn settings(state: &HostState, action: &str, value: Value) -> Result<Value, String> {
+    if action == "vram_budget" {
+        return Ok(json!(state.budget.apply(decode(value)?).await?));
+    }
     // socket.rs restricts this action to the designated settings device.
     if action == "vram_stress" {
         let result = state.stress.apply(
@@ -294,7 +319,7 @@ pub(crate) async fn form(state: &HostState, action: &str, value: Value) -> Resul
         return crate::extensions::discover(state, value).await;
     }
     let folder = &state.data_dir;
-    let _lock = if matches!(action, "models" | "capabilities" | "codex" | "look") {
+    let _lock = if matches!(action, "models" | "capabilities" | "codex") {
         None
     } else {
         Some(
@@ -350,7 +375,6 @@ pub(crate) async fn form(state: &HostState, action: &str, value: Value) -> Resul
             }
             Ok(json!({"enabled": enabled, "available": memories.is_some()}))
         }
-        "look" => look(state, &config, value).await,
         "models" | "capabilities" | "probe_model" => {
             let kind = value["kind"].as_str().ok_or("請選擇服務類型")?;
             let url = value["base_url"].as_str().ok_or("請填入服務位址")?;

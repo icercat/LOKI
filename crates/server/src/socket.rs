@@ -294,7 +294,7 @@ impl Connection {
                             }
                             if let ClientMessage::SettingsForm { action, value } = envelope.message {
                                 let own_form = (crate::knowledge::ACTIONS.contains(&action.as_str()) ||
-                                    matches!(action.as_str(), "remark_memory" | "memory_import" | "tools_read" | "tools_save" | "tools_discover"))
+                                    matches!(action.as_str(), "remark_memory" | "memory_import" | "tools_read" | "tools_save" | "tools_discover" | "vram_budget"))
                                     && peer.origin() == Origin::Host;
                                 if !own_form && !peer.can_configure(&self.state) {
                                     self.send(id, error("forbidden", "settings access required")).await?;
@@ -306,7 +306,7 @@ impl Connection {
                                         () = state.stopping.cancelled() => return,
                                         result = crate::remote::form(&state, &action, value) => match result {
                                             Ok(value) => ServerMessage::SettingsForm { value },
-                                            Err(detail) => error("settings_failed", &detail),
+                                            Err((code, detail)) => error(code, &detail),
                                         },
                                     };
                                     let _ = slow.send((id, answer, busy));
@@ -706,6 +706,9 @@ async fn handle(
         }
         // Takes minutes, so the answer is an event that everybody gets.
         ClientMessage::DreamStart => {
+            if let Err(reason) = state.budget.check().await {
+                return Ok(error("busy", &reason));
+            }
             let engine = engine.clone();
             let busy = match state.admit(false) {
                 Ok(busy) => busy,

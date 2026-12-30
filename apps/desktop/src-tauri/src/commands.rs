@@ -285,6 +285,29 @@ pub async fn vram_stress(
 }
 
 #[tauri::command]
+pub async fn vram_budget(
+    window: tauri::WebviewWindow,
+    shell: Shared<'_>,
+    value: loki_server::vram_budget::Command,
+) -> Result<loki_server::vram_budget::Snapshot, String> {
+    if window.label() != "main" {
+        return Err("請從主視窗的進階設定調整 VRAM 預留量".into());
+    }
+    let budget = shell.lock().await.local_budget.clone();
+    budget.apply(value).await
+}
+
+/// Never hold the shell while waiting for GPU counters.
+pub(crate) async fn background_vram(app: &AppHandle) -> Result<(), String> {
+    let (local, embedded) = app.state::<Mutex<Shell>>().lock().await.watch_budgets();
+    local.check().await?;
+    if let Some(server) = embedded {
+        server.check().await?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn local_vram() -> Option<loki_helpers::Vram> {
     tokio::task::spawn_blocking(loki_helpers::vram)
         .await

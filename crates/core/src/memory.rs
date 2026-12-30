@@ -35,8 +35,17 @@ const ALWAYS_KNOWN: usize = 20;
 /// The same thing said twice needs to be recalled once.
 const SAME_SCORE: f32 = 0.98;
 
+/// The host decides when there is room for background indexing and dreams.
+/// Interactive recall and explicit saves never wait for this check.
+#[async_trait::async_trait]
+pub trait BackgroundBudget: Send + Sync {
+    async fn ready(&self) -> bool;
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum MemoryError {
+    #[error("background indexing deferred")]
+    Busy,
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error("embedding: {0}")]
@@ -57,6 +66,7 @@ pub struct Recalled {
 pub struct Memories {
     store: Arc<dyn Store>,
     embedder: Arc<dyn Embedder>,
+    budget: Option<Arc<dyn BackgroundBudget>>,
     limit: usize,
     loaded: OnceCell<()>,
     known: Mutex<HashMap<String, StoredMemory>>,
@@ -125,11 +135,24 @@ impl Memories {
         Self {
             store,
             embedder,
+            budget: None,
             limit,
             loaded: OnceCell::new(),
             known: Mutex::default(),
             more: Notify::new(),
             remember_remarks: AtomicBool::new(false),
+        }
+    }
+
+    pub fn with_background_budget(mut self, budget: Arc<dyn BackgroundBudget>) -> Self {
+        self.budget = Some(budget);
+        self
+    }
+
+    pub(crate) async fn background_ready(&self) -> bool {
+        match &self.budget {
+            Some(budget) => budget.ready().await,
+            None => true,
         }
     }
 
@@ -159,7 +182,9 @@ impl Memories {
     }
 
     pub async fn warm_up(&self) {
-        self.embedder.warm_up().await;
+        if self.background_ready().await {
+            self.embedder.warm_up().await;
+        }
     }
 
     pub async fn rest(&self) {
@@ -421,6 +446,7 @@ impl Memories {
             };
             let pause = match caught_up {
                 Ok(()) => None,
+                Err(MemoryError::Busy) => Some(RETRY_AFTER),
                 Err(error) => {
                     tracing::warn!(%error, "memories are waiting to be embedded");
                     Some(RETRY_AFTER)
@@ -432,6 +458,13 @@ impl Memories {
                 () = tokio::time::sleep(pause.unwrap_or_default()), if pause.is_some() => {}
             }
         }
+    }
+
+    async fn index_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, MemoryError> {
+        if !self.background_ready().await {
+            return Err(MemoryError::Busy);
+        }
+        Ok(self.embed(texts, Purpose::Document, EMBED_TIMEOUT).await?)
     }
 
     pub async fn catch_up(&self) -> Result<(), MemoryError> {
@@ -449,7 +482,7 @@ impl Memories {
                 break;
             }
             let texts: Vec<_> = turns.iter().map(retell).collect();
-            let vectors = self.embed(&texts, Purpose::Document, EMBED_TIMEOUT).await?;
+            let vectors = self.index_batch(&texts).await?;
             for ((turn, text), values) in turns.iter().zip(&texts).zip(&vectors) {
                 // Held while saving, so deleting the conversation comes before or after.
                 let mut known = self.known.lock().await;
@@ -484,7 +517,7 @@ impl Memories {
                 return Ok(());
             }
             let (ids, texts): (Vec<_>, Vec<_>) = stale.into_iter().unzip();
-            let vectors = self.embed(&texts, Purpose::Document, EMBED_TIMEOUT).await?;
+            let vectors = self.index_batch(&texts).await?;
             for (id, values) in ids.into_iter().zip(vectors) {
                 let vector = Vector {
                     embedder: &embedder,
