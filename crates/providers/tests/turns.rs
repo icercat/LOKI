@@ -340,6 +340,18 @@ async fn failures_say_where_and_why() {
         let turn = ask(&engine, &conversation, text).await;
         assert_eq!(turn.status, TurnStatus::Failed);
         assert_eq!(turn.reply_text, reply);
+        if text == "blank" {
+            let usage = turn
+                .usage
+                .expect("usage supplied with the empty completion");
+            assert!(usage.prompt_tokens > 0);
+            assert_eq!(usage.output_tokens, 0);
+        } else {
+            assert!(
+                turn.usage.is_none(),
+                "do not invent usage on transport failure"
+            );
+        }
         let error = turn.error.unwrap();
         assert_eq!((error.kind, error.stage), (kind, stage), "{text}");
         let steps = steps(&engine, &turn.id).await;

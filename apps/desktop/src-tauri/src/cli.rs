@@ -254,6 +254,7 @@ async fn check_replies(socket: &mut Socket, prefix: &str, context: bool) -> Resu
                 continue;
             };
             if context && let Some(id) = turn["id"].as_str() {
+                info["prompt_tokens"] = json!(turn["usage"]["prompt_tokens"].as_u64());
                 let trace = ask(socket, "turn.trace", json!({"turn_id":id})).await?;
                 info["limits"] = json!(trace_limits(&trace));
             }

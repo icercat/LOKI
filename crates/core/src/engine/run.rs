@@ -587,7 +587,9 @@ impl Engine {
             Ending::Failed(error, response) => (
                 TurnStatus::Failed,
                 Some(error.clone()),
-                None,
+                // A service can finish at its limit after producing reasoning
+                // only. Keep any usage it actually reported, even on failure.
+                progress.usage,
                 StepDetail::Failed {
                     error,
                     response,
