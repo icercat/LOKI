@@ -2,7 +2,7 @@ namespace loki.engine
 
 // A v1 snapshot exposes only editable values; the Journal also contains device
 // hashes, chat text, vector data and local-only controls that never go here.
-priv fn form_snapshot(v: loki.preferences.Values, h: loki.voice.Hearing, policy: loki.policies.Settings) -> str {
+priv fn form_snapshot(v: loki.preferences.Values, h: loki.voice.Hearing, policy: loki.policies.Settings, report: Option<loki.review.Report>) -> str {
     let model = std.json.encode(v.model)
     let kind = std.json.encode(v.provider)
     let endpoint = "http://127.0.0.1:${v.port}/v1"
@@ -14,7 +14,7 @@ priv fn form_snapshot(v: loki.preferences.Values, h: loki.voice.Hearing, policy:
     let mem = "{\"kind\":\"$mk\",\"base_url\":\"$base\",\"model\":$name,\"has_key\":false}"
     let service = if h.kind == "openai_compatible" { "http://127.0.0.1:${h.port}/v1" } else { "" }
     let hearing = "{\"kind\":${std.json.encode(h.kind)},\"base_url\":\"$service\"}"
-    let data = "{\"model\":$model_view,\"memory\":$mem,\"hearing\":$hearing,\"exam\":null,\"helpers\":{\"memory\":false,\"hearing\":false},\"dream\":{\"enabled\":${v.dream},\"idle_minutes\":${v.idle_minutes}}"
+    let data = "{\"model\":$model_view,\"memory\":$mem,\"hearing\":$hearing,\"exam\":${std.json.encode(report)},\"helpers\":{\"memory\":false,\"hearing\":false},\"dream\":{\"enabled\":${v.dream},\"idle_minutes\":${v.idle_minutes}}"
     for section in ["commands", "search", "files"] {
         let part = policy.describe(section) ?? "null"
         data.push(",\"$section\":$part")
@@ -24,7 +24,7 @@ priv fn form_snapshot(v: loki.preferences.Values, h: loki.voice.Hearing, policy:
 }
 
 priv fn form_reply(id: Option<str>, state: loki.preferences.Values, j: Journal) -> str {
-    let data = form_snapshot(state, j.voice.hearing, j.policy)
+    let data = form_snapshot(state, j.voice.hearing, j.policy, j.exam)
     envelope(id, "settings.form", "{\"value\":$data}")
 }
 
@@ -46,7 +46,7 @@ priv fn server_form(mut host: Host, req: Request) -> str needs { std.sys.Fs } {
     let section = field(val, "section")
     let before = val.get("previous") ?? return invalid(id)
     let edit = val.get("change") ?? return invalid(id)
-    let current = std.json.Value.parse(form_snapshot(v, host.journal.voice.hearing, host.journal.policy)) ?? return invalid(id)
+    let current = std.json.Value.parse(form_snapshot(v, host.journal.voice.hearing, host.journal.policy, host.journal.exam)) ?? return invalid(id)
     let expected = current.get(section) ?? return invalid(id)
     if expected.encode() != before.encode() { return problem(id, "conflict", "主機設定已更新，請重新讀取") }
     if section != "search" && !field(edit, "api_key").is_empty() {
@@ -93,6 +93,7 @@ priv fn server_form(mut host: Host, req: Request) -> str needs { std.sys.Fs } {
                     else { next.policy.apply_remote(section, edit.encode(), host.path) }
                 if result is .Err(why) { return problem(id, "invalid_settings", why) }
             }
+            if section == "commands" { next.exam = .None }
             let reply = form_reply(id, v, next)
             return host.commit(move next, reply, id)
         }

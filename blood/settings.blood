@@ -120,6 +120,9 @@ priv fn persist(mut host: Host, s: loki.preferences.Values, req: Request, reply:
         let (_, chosen) = result
         config.persona = move chosen
     }
+    if config.model != host.settings.model || config.port != host.settings.port || config.provider != host.settings.provider {
+        next.exam = .None
+    }
     next.preferences = .Some(config.clone())
     next.memories = s.memory
     next.embeddings = loki.notes.EmbeddingSettings {

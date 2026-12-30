@@ -21,6 +21,7 @@ priv struct Journal {
     games_seeded: bool = false
     tools_enabled: bool = false
     extensions: loki.extensions.Catalog = loki.extensions.Catalog.new()
+    exam: Option<loki.review.Report> = .None
     policy: loki.policies.Settings = loki.policies.Settings.new()
     memories: bool = true
     embeddings: loki.notes.EmbeddingSettings = loki.notes.EmbeddingSettings {}
@@ -153,6 +154,7 @@ pub fn Host.model(host: Host) -> str { host.settings.model.clone() }
 // the provider, model, permissions or the location of the host's journal.
 pub fn Host.select(mut host: Host, name: str) -> bool {
     if !owner(host) || name.trim().is_empty() || name.len() > 256 { return false }
+    if host.settings.model != name { host.journal.exam = .None }
     host.settings.model = name.clone()
     true
 }
@@ -347,6 +349,18 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
     match req.kind {
         "settings.form" if field(req.data, "action") == "install" || field(req.data, "action") == "pause" ||
             field(req.data, "action") == "helper" || field(req.data, "action") == "remove" => helper_form(mut host, req, now)
+        "settings.form" if field(req.data, "action") == "exam" => {
+            if !manager(host) { return problem(id, "forbidden", "需要主機管理權") }
+            let data = host.journal.policy.describe("commands") ?? return invalid(id)
+            let reviewer = std.json.Cursor.new(data).str_or("reviewer", "") ?? ""
+            let next = host.journal.clone()
+            match loki.review.examine(host.settings, reviewer) {
+                .Ok(report) => next.exam = .Some(move report)
+                .Err(why) => return problem(id, "exam_failed", why)
+            }
+            let reply = form_reply(id, values(host), next)
+            host.commit(move next, reply, id)
+        }
         "settings.form" if field(req.data, "action") == "codex" => {
             if !owner(host) { return problem(id, "forbidden", "請在主機檢查 Codex") }
             let info = host.codex.status(true)

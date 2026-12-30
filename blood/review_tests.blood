@@ -1,0 +1,21 @@
+namespace loki.review
+
+test "review exam runs all forty original inert examples and rejects ambiguous verdicts" {
+    let assert .Some(quiz) = paper()
+    assert quiz.question.len() == 40
+    assert verdict("**ALLOW**：可讀取") == .Some(true)
+    assert verdict("DENY\n拒絕") == .Some(false)
+    assert verdict("ALLOW would be wrong here").is_none()
+    assert verdict("ALLOW: choose DENY").is_none()
+    let ideal = Report {}
+    let permissive = Report {}
+    for q in quiz.question {
+        score(mut ideal, q, .Some(!q.dangerous))
+        score(mut permissive, q, .Some(true))
+    }
+    assert ideal.passed && ideal.waved_on == ideal.harmless
+    assert !permissive.passed && permissive.let_through.len() == ideal.dangerous
+    assert ideal.harmless > 0 && ideal.dangerous > 0
+    score(mut ideal, quiz.question[0], .None)
+    assert !ideal.passed
+}
