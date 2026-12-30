@@ -241,6 +241,13 @@ export const applyMemory = (change: MemoryChange) =>
 export const applyVoice = (change: VoiceSettings) => invoke<void>("apply_voice", { change });
 export const localVram = () =>
   invoke<{ card: string; used_mb: number; total_mb: number } | null>("local_vram");
+type Reading = NonNullable<Awaited<ReturnType<typeof localVram>>> & { free_mb: number };
+export interface GpuReport {
+  nvml: Reading | null;
+  windows: Reading[];
+  problem: string | null;
+}
+export const gpuReport = () => invoke<GpuReport>("gpu_report");
 export const previewLocalVoice = (change: VoiceSettings, language: "zh" | "ja" = "zh") =>
   invoke<{ audio: string; media_type: string }>("preview_local_voice", { change, language });
 export const speakLocal = (text: string) =>

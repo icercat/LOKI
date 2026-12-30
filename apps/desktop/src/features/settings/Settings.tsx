@@ -21,6 +21,7 @@ import { Icon, type IconName } from "../../ui/Icon";
 import { CommandSection } from "./CommandSection";
 import { AudienceSection } from "./AudienceSection";
 import { DeviceSection } from "./DeviceSection";
+import { DebugConsole } from "./DebugConsole";
 import { FileSection } from "./FileSection";
 import { HearingSection } from "./HearingSection";
 import { DeviceAudio } from "./DeviceAudio";
@@ -57,6 +58,7 @@ type Page =
   | "update"
   | "quick"
   | "remote"
+  | "debug"
   | "host";
 
 /** Embedded controls use desktop commands. Remote settings use the active socket. */
@@ -75,6 +77,7 @@ const PAGES: readonly { id: Page; name: string; icon: IconName; needsOwnHost?: b
   { id: "update", name: "更新", icon: "retry" },
   { id: "quick", name: "快速對話", icon: "keys" },
   { id: "remote", name: "進階設定", icon: "devices" },
+  { id: "debug", name: "除錯主控台", icon: "terminal" },
   { id: "host", name: "主機與裝置", icon: "devices" },
 ];
 
@@ -172,6 +175,7 @@ export function Settings() {
   } : null, [saved, session, welcome?.device_id]);
 
   const pages = PAGES.filter(({ id, needsOwnHost }) => {
+    if (id === "debug") return isDesktop;
     if (id === "voice") return true;
     if (id === "tools") return isDesktop;
     if (id === "audience") return isDesktop;
@@ -243,7 +247,7 @@ export function Settings() {
               {needsLoad && !problem && <p role="status">正在讀取伺服器設定…</p>}
             </section>
           )}
-          {page?.id === "remote" ? (
+          {page?.id === "debug" ? <DebugConsole /> : page?.id === "remote" ? (
             <>
               {admin && <RemoteSettings />}
               {isDesktop && (values ? <StressSection watch={values.watch} />

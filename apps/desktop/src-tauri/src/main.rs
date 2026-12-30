@@ -314,6 +314,7 @@ fn main() {
             commands::speak_local,
             commands::preview_local_voice,
             commands::local_vram,
+            commands::gpu_report,
             commands::vram_stress,
             commands::apply_hearing,
             commands::apply_search,

@@ -1,9 +1,10 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import Markdown from "react-markdown";
 import { Components } from "../../genui/Components";
 import { PictureSource } from "../../genui/pictures";
 import { fetchPicture } from "../../state/pictures";
 import { sendMessage } from "../../state/store";
+import { recordRender } from "../../state/diagnostics";
 import { closeMarks } from "../../ui/flow";
 import { softenNewest } from "./fresh";
 import { useFlow } from "./useFlow";
@@ -23,10 +24,18 @@ const SOFTENED = [softenNewest];
 /** What the model wrote: prose as Markdown, `ui` blocks as components. */
 export function Reply({ turnId, text, name, isLive, isDone }: Props) {
   const { parts, isFlowing } = useFlow(text, isDone);
+  const root = useRef<HTMLDivElement>(null);
+  const reported = useRef<null | typeof parts>(null);
+  useEffect(() => {
+    if (isDone && isLive && reported.current !== parts) {
+      reported.current = parts;
+      recordRender(parts, root.current);
+    }
+  }, [isDone, isLive, parts]);
   const pictures = useMemo(() => fetchPicture.bind(null, turnId), [turnId]);
   if (!parts.length) return null;
   return (
-    <div className="reply">
+    <div className="reply" ref={root}>
       <span className="visually-hidden">{name}：</span>
       {parts.map((part, place) =>
         part.kind === "text" ? (

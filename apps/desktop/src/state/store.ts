@@ -6,6 +6,7 @@ import type { ServerMessage } from "../protocol/ServerMessage";
 import type { TurnView } from "../protocol/TurnView";
 import { EMPTY, NO_TRUST, patchyTurns, reduce, type Timeline } from "./reduce";
 import { syncPrompts } from "./promptSync";
+import { clearDiagnostics, recordLink, recordMessage } from "./diagnostics";
 
 const LAST_OPEN = "loki.last-open";
 const DRAFT = "loki.draft.";
@@ -55,6 +56,7 @@ function receive(message: ServerMessage): void {
   void archive?.received(message);
   set(reduce(before, message));
   const after = get();
+  recordMessage(message, after.openId, after.stale && !before.stale);
   if (after.stale && !before.stale && after.openId) void openConversation(after.openId);
   // Steps may have been missed along with whatever made a new copy necessary.
   if (message.type === "conversation.snapshot") {
@@ -108,6 +110,8 @@ async function offerScreen(): Promise<void> {
 }
 
 export function connect(session: Session): void {
+  if (get().session?.url !== session.url) clearDiagnostics();
+  recordLink(session.error ? "refused" : "connecting");
   link?.close();
   link = null;
   archive = null;
@@ -118,7 +122,10 @@ export function connect(session: Session): void {
   if (session.error) return;
 
   link = new HostLink(session, session.device_name, {
-    onState: (state, detail) => set({ link: state, refusal: detail ?? null }),
+    onState: (state, detail) => {
+      if (state !== get().link) recordLink(state);
+      set({ link: state, refusal: detail ?? null });
+    },
     onWelcome: (welcome) => {
       set({ welcome });
       refreshStatus();

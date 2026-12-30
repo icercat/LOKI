@@ -1,0 +1,54 @@
+.diagnostics {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.diagnostics > .setting-note {
+  margin: 8px 0 0;
+}
+
+.diagnostics .rows {
+  margin-top: 14px;
+}
+
+.diagnostics .settings-headline {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.diagnostics .settings-headline:not(:first-child) {
+  margin-top: 24px;
+}
+
+.diagnostics .data {
+  flex: none;
+  font-size: 13px;
+  user-select: text;
+}
+
+.diagnostics .button[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--ground);
+}
+
+.diagnostic-events {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 4px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--canvas);
+  user-select: text;
+  font: 13px/1.6 var(--font-data);
+}
+
+.diagnostic-events li {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  gap: 10px;
+  padding: 9px 0;
+}
+
+.diagnostic-events li + li { border-top: 1px solid var(--line); }
+.diagnostic-events time { color: var(--ink-3); }
+.diagnostic-events [data-kind="異常"] { color: var(--negative); }

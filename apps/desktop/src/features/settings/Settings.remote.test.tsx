@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
   gameWithoutWindow: false,
   changed: null as ((watch: WatchSettings) => void) | null,
   link: "online",
+  turns: [],
   status: { version: "0.2.97" },
   session: { mode: "remote", url: "wss://example.test" },
   welcome: { can_configure: true, device_id: "test-id", host_name: "書房" },
@@ -25,6 +26,7 @@ vi.mock("../../state/store", async (original) => ({
 vi.mock("../../lib/platform", async (original) => ({
   ...await original<typeof import("../../lib/platform")>(),
   isDesktop: true,
+  gpuReport: async () => ({ nvml: null, windows: [], problem: null }),
   loadSettings: async () => ({
     mode: "remote",
     remote_url: "wss://example.test",
@@ -106,6 +108,19 @@ it("keeps the local release visible and distinguishes the connected server witho
   expect(screen.queryByText(/已連線的伺服器版本/)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "語音" }));
   expect(screen.getByTitle("Loki 用戶端版本").textContent).toBe("v" + clientVersion);
+});
+
+it("allows an ordinary client to open local diagnostics without server administration", async () => {
+  state.welcome.can_configure = false;
+  try {
+    render(<Settings />);
+    fireEvent.click(await screen.findByRole("button", { name: "除錯主控台" }));
+    expect(await screen.findByText("Debug Console")).toBeTruthy();
+    expect(await screen.findByText("更新本機讀數")).toBeTruthy();
+    expect(screen.queryByText(/變更會影響這台伺服器/)).toBeNull();
+  } finally {
+    state.welcome.can_configure = true;
+  }
 });
 
 it("shows the same host forms to an authorized remote desktop", async () => {

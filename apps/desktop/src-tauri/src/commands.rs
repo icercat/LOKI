@@ -292,6 +292,34 @@ pub async fn local_vram() -> Option<loki_helpers::Vram> {
         .flatten()
 }
 
+/// An explicit diagnostic snapshot. The normal sidebar never needs to ask
+/// both providers on an NVIDIA computer.
+#[derive(Serialize)]
+pub struct GpuReport {
+    nvml: Option<loki_helpers::MemorySample>,
+    windows: Vec<loki_helpers::MemorySample>,
+    problem: Option<&'static str>,
+}
+
+#[tauri::command]
+pub async fn gpu_report() -> Result<GpuReport, &'static str> {
+    tokio::task::spawn_blocking(|| {
+        let nvml = loki_helpers::nvidia_memory();
+        #[cfg(windows)]
+        let system = loki_helpers::windows_memory();
+        #[cfg(not(windows))]
+        let system: Result<Vec<_>, &'static str> = Ok(Vec::new());
+        let problem = system.as_ref().err().copied();
+        GpuReport {
+            nvml,
+            windows: system.unwrap_or_default(),
+            problem,
+        }
+    })
+    .await
+    .map_err(|_| "gpu_query_failed")
+}
+
 /// Preview the current edit without changing the active provider or the saved theme.
 #[tauri::command]
 pub async fn preview_local_voice(

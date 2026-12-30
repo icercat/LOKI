@@ -14,6 +14,7 @@ import "./styles/trace.css";
 import "./styles/settings.css";
 import "./styles/welcome.css";
 import { followWake } from "./state/wake";
+import { followRuntimeErrors } from "./state/diagnostics";
 import { followPrivacy } from "./state/privacy";
 import { resetAudiencePanel } from "./features/settings/AudienceSection";
 import { UpdateNotice } from "./features/settings/UpdateSection";
@@ -30,6 +31,8 @@ import { isDesktop, type Session } from "./lib/platform";
 import { listen } from "@tauri-apps/api/event";
 import { UpdateActivity, isUpdateDesktop } from "./state/updateActivity";
 
+const stopDiagnostics = followRuntimeErrors();
+if (import.meta.hot) import.meta.hot.dispose(stopDiagnostics);
 if (isDesktop) {
   void followPrivacy();
   void resetAudiencePanel().catch(() => undefined);
