@@ -1,5 +1,13 @@
 namespace loki.wake
 
+// Test adapters for the original text-entry fixtures. The native listener
+// uses acoustic templates, not a saved alias string or an ASR fallback.
+priv fn parse_aliases(input: str) -> Result<Vec<str>, str> {
+    checked(input.replace("\r\n", "\n").replace("，", ",").replace("\n", ",").split(","))
+}
+
+priv fn is_wake(text: str) -> bool { wake_match(text, [], false) == .Sure }
+
 test "every built-in spelling requires a greeting, and weak prefixes only permit known errors" {
     for name in names() {
         assert !is_wake(name)
@@ -158,4 +166,16 @@ test "pause, local errors, quick mic and echo suppression invalidate pending res
     assert call(mut s, 6500).is_none()
     let assert .Some(current) = call(mut s, 7200)
     assert s.finish(current.id, "Hi Nova", ["Nova"], 7800) == .Wake
+}
+
+test "a corrupt device result retires only its own ticket and backs off for one second" {
+    let s = Session.new()
+    let assert .Some(first) = call(mut s, 0)
+    assert s.finish(first.id, "Hey Loki\u{0}extra", [], 600) == .Ignored
+    assert s.finish(first.id, "Hey Loki", [], 610) == .Ignored
+    assert s.status(1599) == "稍候再聆聽"
+    assert call(mut s, 700).is_none()
+    let assert .Some(next) = call(mut s, 1600)
+    assert s.finish(first.id, "\u{0}", [], 2200) == .Ignored
+    assert s.finish(next.id, "喂洛奇", [], 2200) == .Wake
 }

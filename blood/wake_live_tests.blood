@@ -237,6 +237,41 @@ test "game exclamations are distinct, explicitly enabled, and stop at focus loss
     }
 }
 
+test "a fresh consent immediately after foreground speech excludes the speaker tail without auto-start" {
+    provide { std.sys.MemFs, Fake("game") } {
+        std.sys.Fs.make_dir_all(DIR)?
+        let c = Controller.new("profiles/blood")
+        enroll(mut c)
+        let game = Guard { game_active: true, ..allowed() }
+        let speech = Guard { speaking: true, ..game }
+        let front = Guard { foreground: true, ..game }
+        let before = Audit.counts()
+        assert !c.tick(speech, 6000).changed
+        assert !c.tick(game, 6020).changed
+        assert c.released() && Audit.counts().reads == before.reads
+        assert c.control(.Game, game, 6040)
+        assert c.status().message.contains("稍候")
+        for i in 0..125 {
+            let result = c.tick(game, 6040 + i * 20)
+            if i == 38 { assert result.changed && c.status().message.contains("喂 Loki") }
+            // The first second cannot contribute baseline or exclamation votes.
+            assert !result.wake && !result.exclamation
+        }
+        assert c.tick(front, 8600).changed && c.released()
+        let stopped = Audit.counts()
+        assert !c.tick(front, 9000).changed
+        assert !c.tick(game, 9040).changed
+        assert Audit.counts().opens == stopped.opens && Audit.counts().reads == stopped.reads
+        assert c.control(.Listen, game, 9100)
+        assert c.status().message == "稍候再聆聽"
+        assert !c.tick(game, 9500).changed
+        assert c.tick(game, 9800).changed && c.status().message.contains("喂 Loki")
+        assert c.tick(Guard { paused: true, ..game }, 9900).changed && c.released()
+        assert !c.tick(game, 10000).changed
+        assert !Audit.counts().active
+    }
+}
+
 test "cancellation, 45-second expiration and delayed ticks retain the previous complete enrollment" {
     provide { std.sys.MemFs, Fake("sweep") } {
         std.sys.Fs.make_dir_all(DIR)?

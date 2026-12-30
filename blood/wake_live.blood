@@ -50,6 +50,10 @@ pub struct Controller {
     priv ended: bool = false
     priv last_tick: u64 = 0
     priv last_block: u64 = 0
+    // The main UI may have stopped standby before it dispatches a foreground
+    // press. Remember its last busy tick without touching or reopening input.
+    priv speech_at: Option<u64> = .None
+    priv foreground_at: Option<u64> = .None
 }
 
 /// Use a device-local client profile, never a profile supplied by a peer.
@@ -118,6 +122,38 @@ pub fn Controller.shutdown(mut c: Controller) needs { lokiwake.Input } {
     let _ = c.stop()
     c.saved.erase()
     c.status.trained = false
+    c.speech_at = .None
+    c.foreground_at = .None
+}
+
+priv fn remember_output(mut c: Controller, g: Guard, now: u64) {
+    if g.paused || !g.microphone {
+        c.speech_at = .None
+        c.foreground_at = .None
+        return
+    }
+    if g.speaking { c.speech_at = .Some(now) }
+    if g.foreground { c.foreground_at = .Some(now) }
+}
+
+// Standby is still off until a fresh press. If the user immediately enables
+// it after dictation or TTS, exclude the tail from recognition and game votes.
+priv fn arm(mut c: Controller, now: u64) {
+    c.session.rearm()
+    c.game.rearm()
+    if c.speech_at is .Some(at) && at <= now && now - at < 1000 {
+        c.session.suppress(at)
+        c.game.suppress(at)
+    }
+    if c.foreground_at is .Some(at) && at <= now && now - at < 1000 {
+        c.session.quick_mic(false, at)
+        c.game.suppress(at)
+    }
+}
+
+priv fn listening_label(c: Controller, now: u64) -> str {
+    let voice = c.session.status(now)
+    if c.status.game { "$voice · 遊戲驚呼" } else { move voice }
 }
 
 priv fn blocked(g: Guard, game: bool) -> str {
@@ -137,6 +173,7 @@ priv fn blocked(g: Guard, game: bool) -> str {
 pub fn Controller.control(mut c: Controller, action: Action, g: Guard, now: u64) -> bool
     needs { lokiwake.Input, std.sys.Fs } {
     if c.ended { return false }
+    remember_output(mut c, g, now)
     if action == .Stop { return c.stop() }
     if action == .CancelErase { c.status.confirm_erase = false; return true }
     if action == .AskErase {
@@ -171,9 +208,8 @@ pub fn Controller.control(mut c: Controller, action: Action, g: Guard, now: u64)
         c.attempt.begin(now)
         c.status.message = "請說第一聲「Hey Loki」或「喂，洛奇」。"
     } else {
-        c.session.rearm()
-        c.game.rearm()
-        c.status.message = if c.status.game { "正在本機聆聽喚醒詞與遊戲驚呼。" } else { "正在本機聆聽喚醒詞。" }
+        arm(mut c, now)
+        c.status.message = listening_label(c, now)
     }
     true
 }
@@ -224,6 +260,7 @@ priv fn interrupted(mut c: Controller, reason: str) -> Signal needs { lokiwake.I
 /// Stop before a foreground press. A wake releases the microphone before
 /// returning true; any following dictation must start with a fresh recording.
 pub fn Controller.tick(mut c: Controller, g: Guard, now: u64) -> Signal needs { lokiwake.Input, std.sys.Fs } {
+    if !c.ended { remember_output(mut c, g, now) }
     if c.closing {
         let released = c.stop()
         return Signal { changed: released }
@@ -239,6 +276,13 @@ pub fn Controller.tick(mut c: Controller, g: Guard, now: u64) -> Signal needs { 
     }
     c.last_tick = now
     let signal = Signal {}
+    if c.status.listening {
+        let label = listening_label(c, now)
+        if label != c.status.message {
+            c.status.message = move label
+            signal.changed = true
+        }
+    }
     let bytes = std.bytes.Bytes.new()
     bytes.resize(640, 0)
     defer { bytes.zeroize() }

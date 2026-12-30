@@ -178,6 +178,12 @@ priv fn resolve(mut s: Session, pending: Pending, result: Match, now: u64) -> Ou
 pub fn Session.finish(mut s: Session, id: u64, transcript: str, aliases: [str], now: u64) -> Outcome {
     let .Some(pending) = s.pending else { return .Ignored }
     if pending.id != id { return .Ignored }
+    // A corrupt response or a time discontinuity is a recognizer failure.
+    // An ordinary negative match, including no transcript, needs no backoff.
+    if now < pending.captured || transcript.contains("\u{0}") {
+        s.failed(id, now)
+        return .Ignored
+    }
     resolve(mut s, pending, wake_match(transcript, aliases, pending.repeat), now)
 }
 

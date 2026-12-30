@@ -107,11 +107,6 @@ priv fn checked(parts: [str]) -> Result<Vec<str>, str> {
     .Ok(move result)
 }
 
-/// Validate the entire list before replacing the user's aliases.
-pub fn parse_aliases(input: str) -> Result<Vec<str>, str> {
-    checked(input.replace("\r\n", "\n").replace("，", ",").replace("\n", ",").split(","))
-}
-
 priv fn punctuation(c: u32) -> bool {
     c == 44 || c == 0xff0c || c == 0x3001 || c == 46 || c == 33 || c == 63 ||
         c == 0x3002 || c == 0xff01 || c == 0xff1f || c == 126 || c == 0xff5e
@@ -228,5 +223,3 @@ pub fn wake_match(text: str, aliases: [str], require_repeat: bool) -> Match {
     }
     .None
 }
-
-pub fn is_wake(text: str) -> bool { wake_match(text, [], false) == .Sure }
