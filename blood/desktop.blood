@@ -18,11 +18,8 @@ priv fn exchange(mut child: std.sys.PipeChild, line: str) -> Option<str> needs {
     }
 }
 
-priv fn embedded(input: std.sync.Channel<str>, output: std.sync.Sink<str>) -> bool needs { std.sys.Process } {
-    let exe = std.sys.Process.self_path() ?? return false
-    let cmd = std.sys.Command { args: ["--stdio"], ..std.sys.command(exe) }
-    let child = std.sys.spawn_stdin(cmd) ?? return false
-    defer std.sys.PipeChild.abort(move child)
+priv fn session(mut child: std.sys.PipeChild, input: std.sync.Channel<str>, output: std.sync.Sink<str>) -> bool
+    needs { std.sys.Process } {
     let hello = r#"{"v":1,"request_id":"hello","type":"hello","data":{"token":"","device_name":"Blood Desktop"}}"#
     let .Some(welcome) = exchange(mut child, hello) else { return false }
     if output.send(move welcome).is_err() { return false }
@@ -31,8 +28,22 @@ priv fn embedded(input: std.sync.Channel<str>, output: std.sync.Sink<str>) -> bo
         let .Some(result) = exchange(mut child, frame) else { return false }
         if output.send(move result).is_err() { break }
     }
-    child.close_stdin()
     true
+}
+
+priv fn embedded(input: std.sync.Channel<str>, output: std.sync.Sink<str>) -> bool needs { std.sys.Process } {
+    let exe = std.sys.Process.self_path() ?? return false
+    let cmd = std.sys.Command { args: ["--stdio"], ..std.sys.command(exe) }
+    let child = std.sys.spawn_stdin(cmd) ?? return false
+    if !session(mut child, input, output) {
+        std.sys.PipeChild.abort(move child)
+        return false
+    }
+    // EOF lets the embedded host finish the last journal write and release
+    // its profile lock before the desktop exits or opens a new session.
+    child.close_stdin()
+    let exit = std.sys.PipeChild.close_exit(move child) ?? return false
+    exit is .Code { code: 0 }
 }
 
 pub fn transport(move args: (std.sync.Channel<str>, std.sync.Sink<str>, str, str)) -> bool
