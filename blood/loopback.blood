@@ -2,7 +2,7 @@ namespace loki.loopback
 
 priv const CLIENT_LIMIT: u64 = 32
 priv const HEAD_LIMIT: u64 = 16384
-priv const MESSAGE_LIMIT: u64 = 1048576
+priv const MESSAGE_LIMIT: u64 = 4194304
 priv const IO_MS: u64 = 5000
 priv const IDLE_MS: u64 = 60000
 

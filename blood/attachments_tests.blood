@@ -1,0 +1,193 @@
+namespace loki.attachments
+
+priv fn put(mut v: Vault, room: str, name: str, bytes: [u8], path: Option<str> = .None) -> Result<str, str> {
+    let request = Part {
+        conversation_id: room.clone(), name: name.clone(), data: std.enc.base64_str(bytes, .Standard), path: path.clone()
+    }
+    v.apply("file.add", std.json.encode(request), room)
+}
+
+priv fn get(mut v: Vault, room: str, src: str, large: bool = false) -> Result<str, str> {
+    v.apply("picture.get", std.json.encode(Get { turn_id: "t-1", src: src.clone(), large }), room)
+}
+
+test "v1 creates a unique path and appends padded chunks across profile reloads" {
+    let v = Vault.new()
+    let first = v.apply("file.add", r#"{"conversation_id":"a","name":"年度報告.txt","data":"YQ=="}"#, "a")
+    assert first is .Ok(r#"{"path":"/inbox/a/年度報告.txt"}"#)
+    let path = "/inbox/a/年度報告.txt"
+    assert put(mut v, "a", "ignored", "b", .Some(path.clone())) == first
+    let restored = std.json.decode<Vault>(std.json.encode(v))?
+    assert put(mut restored, "a", "ignored", "cde", .Some(path.clone())) == first
+    assert put(mut restored, "a", "ignored", "f", .Some(path.clone())) == first
+    assert restored.context("a", "請摘要\n@$path").contains("abcdef")
+    assert put(mut restored, "a", "年度報告.txt", "") is .Ok(r#"{"path":"/inbox/a/年度報告 (2).txt"}"#)
+    assert restored.context("a", "請摘要\n@$path").contains("abcdef")
+}
+
+test "Windows names drop parent components invisible marks and device names" {
+    let v = Vault.new()
+    assert put(mut v, "r", "../../etc/passwd", "") is .Ok(r#"{"path":"/inbox/r/passwd"}"#)
+    assert put(mut v, "r", "C:\\folder\\a.txt:hidden", "") is .Ok(r#"{"path":"/inbox/r/a.txt_hidden"}"#)
+    assert put(mut v, "r", "com1.tar.gz", "") is .Ok(r#"{"path":"/inbox/r/_com1.tar.gz"}"#)
+    assert put(mut v, "r", "nuL.txt", "") is .Ok(r#"{"path":"/inbox/r/_nuL.txt"}"#)
+    assert put(mut v, "r", " .. ", "") is .Ok(r#"{"path":"/inbox/r/file"}"#)
+    assert put(mut v, "r", "cod\u{202e}fdp.exe\n", "") is .Ok(r#"{"path":"/inbox/r/codfdp.exe"}"#)
+    let (stem, ext) = clean("${std.text.repeat("長", 300)}.docx")
+    assert stem.len() <= 200 && ext == ".docx"
+}
+
+test "only the owner resolved room can append and malformed inputs leave bytes intact" {
+    let v = Vault.new()
+    assert put(mut v, "a", "n.txt", "a").is_ok()
+    assert put(mut v, "b", "n.txt", "b").is_ok()
+    let original = std.json.encode(v)
+    for path in ["", "n.txt", "/inbox/a/../b/n.txt", "/inbox/b/n.txt", "/inbox/a/n.txt:stream",
+        "/inbox/a/%2e%2e/n.txt", "C:\\Windows\\n.txt", "https://invalid.test/n.txt", "/inbox/a/missing"] {
+        assert put(mut v, "a", "n.txt", "oops", .Some(path.clone())) is .Err("bad_message")
+    }
+    assert v.apply("file.add", r#"{"conversation_id":"b","name":"x","data":"YQ=="}"#, "a") is .Err("bad_message")
+    assert v.apply("file.add", r#"{"conversation_id":"a","name":"x","data":"YR=="}"#, "a") is .Err("bad_message")
+    assert v.apply("file.add", r#"{"conversation_id":"a","name":"x","data":"//"}"#, "a") is .Err("bad_message")
+    assert v.apply("file.add", "{}", "a") is .Err("bad_message")
+    assert put(mut v, "../b", "x", "") is .Err("not_found")
+    assert std.json.encode(v) == original
+}
+
+test "context follows only explicit final references with no recursion or binary disclosure" {
+    let v = Vault.new()
+    assert put(mut v, "a", "first.txt", "第一行\n@/inbox/a/secret").is_ok()
+    assert put(mut v, "a", "secret", "hidden contents").is_ok()
+    assert put(mut v, "a", "raw", [0, 65, 66]).is_ok()
+    assert put(mut v, "a", "invalid", [255, 254]).is_ok()
+    assert put(mut v, "b", "secret", "different").is_ok()
+    for text in ["", "first.txt", "test @/inbox/a/first.txt", "@/inbox/a/first.txt\nother",
+        "@/inbox/a/raw\n@/inbox/a/invalid", "@/inbox/b/secret", "@/inbox/a/../b/secret"] {
+        assert v.context("a", text).is_empty()
+    }
+    let ctx = v.context("a", "說明\r\n@/inbox/a/first.txt\r\n@/inbox/a/first.txt\r\n")
+    assert ctx.count("第一行") == 1
+    assert !ctx.contains("hidden contents") && !ctx.contains("different")
+    v.remove("a")
+    assert v.context("a", "@/inbox/a/first.txt").is_empty()
+    assert put(mut v, "a", "n", "x", .Some("/inbox/a/first.txt")) is .Err("bad_message")
+    assert v.context("b", "@/inbox/b/secret").contains("different")
+}
+
+test "v1 enforces decoded part size count and bounded UTF-8 excerpts" {
+    let v = Vault.new()
+    let bytes = Vec.filled<u8>(PART_BYTES + 1, 97)
+    assert put(mut v, "r", "huge", bytes) is .Err("too_large")
+    assert put(mut v, "r", "large", bytes.view_of()[0..PART_BYTES]).is_ok()
+    let excerpt = v.context("r", "@/inbox/r/large")
+    assert excerpt.contains("已截短") && excerpt.len() <= CONTEXT_LIMIT
+    for n in 1..MAX_FILES {
+        assert put(mut v, "r", "f$n", "").is_ok()
+    }
+    assert put(mut v, "r", "extra", "") is .Err("too_many")
+    assert put(mut v, "r", "f1", "ok", .Some("/inbox/r/f1")).is_ok()
+    assert put(mut v, "z", "extra", "").is_ok()
+}
+
+test "picture.get decodes local PNG from bytes with bounded dimensions and v1 reply fields" {
+    let v = Vault.new()
+    let rows = Vec.filled<u8>((1 + 1440 * 4) * 2, 0)
+    let png = png_bytes(1440, 2, rows)
+    assert put(mut v, "r", "picture.bin", png).is_ok()
+    let path = "/inbox/r/picture.bin"
+    let .Ok(body) = get(mut v, "r", path) else {
+        assert false
+        return
+    }
+    let small = std.json.decode<Picture>(body)?
+    assert small.media_type == "image/png" && small.width == 720 && small.height == 1
+    assert read_png(std.enc.base64_decode_vec(small.data, .Standard)?).is_some()
+    let .Ok(big) = get(mut v, "r", path, true) else {
+        assert false
+        return
+    }
+    assert std.json.decode<Picture>(big)?.width == 1440
+    assert get(mut v, "z", path) is .Err("no_picture")
+    v.remove("r")
+    assert get(mut v, "r", path) is .Err("no_picture")
+}
+
+test "picture.get refuses foreign sources malformed pictures and disguised text" {
+    let v = Vault.new()
+    let png = png_bytes(1, 1, [0, 1, 2, 3, 4])
+    png[20] = 42
+    assert put(mut v, "r", "bad.png", png).is_ok()
+    assert put(mut v, "r", "bad.jpg", [255, 216, 255, 217]).is_ok()
+    assert put(mut v, "r", "html.png", "<svg onload='x'/>").is_ok()
+    for path in ["web:1234", "https://invalid.test/p.jpg", "file:///tmp/test", "C:\\test.png", "/inbox/r/../bad.png",
+        "/inbox/r/bad.png", "/inbox/r/bad.jpg", "/inbox/r/html.png"] {
+        assert get(mut v, "r", path) is .Err("no_picture")
+    }
+    assert v.apply("picture.get", r#"{"src":"/inbox/r/bad.png"}"#, "r") is .Err("bad_message")
+}
+
+priv fn check_pixel(bytes: [u8], width: u64, expected: [u8]) -> bool {
+    let v = Vault.new()
+    if !put(mut v, "a", "sample", bytes).is_ok() { return false }
+    let .Ok(body) = get(mut v, "a", "/inbox/a/sample") else { return false }
+    let result = std.json.decode<Picture>(body) ?? return false
+    let data = std.enc.base64_decode_vec(result.data, .Standard) ?? return false
+    let .Some(png) = read_png(data) else { return false }
+    let rows = std.compress.deflate.inflate_zlib(png.data, std.compress.deflate.Options { max_out: 64 }) ?? return false
+    result.width == width && result.height == 1 && std.bytes.eq(rows, expected)
+}
+
+test "GIF first frame preserves transparency and ICO uses the embedded raster" {
+    let data = std.bytes.Bytes.new()
+    data.push_str("GIF89a")
+    data.push_bytes([2,0, 1,0, 128,0,0, 255,0,0, 0,0,255])
+    data.push_bytes([33,249,4,1,0,0,1,0, 44,0,0,0,0,2,0,1,0,0, 2,2,68,10,0,59])
+    assert check_pixel(data.view_of(), 2, [0,255,0,0,255,0,0,0,0])
+    let ico = std.bytes.Bytes.new()
+    let png = png_bytes(1, 1, [0,12,34,56,78])
+    ico.push_bytes([0,0,1,0,1,0, 1,1,0,0,1,0,32,0])
+    ico.push_u32_le(png.len().to_u32())
+    ico.push_u32_le(22)
+    ico.push_bytes(png)
+    assert check_pixel(ico.view_of(), 1, [0,12,34,56,78])
+}
+
+test "PNG unfilters pixels and rejects inconsistent scanlines and inflated sizes" {
+    let sub = png_bytes(2, 1, [1,250,1,2,255,10,1,1,0])
+    assert check_pixel(sub, 2, [0,250,1,2,255,4,2,3,255])
+    let v = Vault.new()
+    assert put(mut v, "r", "truncated", png_bytes(1, 1, [0,1])).is_ok()
+    assert put(mut v, "r", "excess", png_bytes(1, 1, [0,1,2,3,4,5])).is_ok()
+    assert put(mut v, "r", "oversized", png_bytes(20001, 2, [0,1])).is_ok()
+    for name in ["truncated", "excess", "oversized"] {
+        assert get(mut v, "r", "/inbox/r/$name") is .Err("no_picture")
+    }
+}
+
+test "still JPEG and WebP data keep their dimensions and omit metadata" {
+    let v = Vault.new()
+    let jpg = std.enc.base64_decode_vec("/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAABAAIDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD4H8Q/8h/Uv+vmX/0M0UUV/ptkP/Ipwn/XuH/pKPAzr/kZ4r/r5P8A9KZ//9k=", .Standard)?
+    let web = std.enc.base64_decode_vec("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==", .Standard)?
+    assert put(mut v, "r", "jpg", jpg).is_ok()
+    assert put(mut v, "r", "web", web).is_ok()
+    let .Ok(body) = get(mut v, "r", "/inbox/r/jpg") else {
+        assert false
+        return
+    }
+    let photo = std.json.decode<Picture>(body)?
+    assert photo.media_type == "image/jpeg" && photo.width == 2 && photo.height == 1
+    let clean_bytes = std.enc.base64_decode_vec(photo.data, .Standard)?
+    assert clean_bytes.len() < jpg.len()
+    assert jpeg(clean_bytes, 720).is_some()
+    let .Some(thumbnail) = jpeg(jpg, 1) else {
+        assert false
+        return
+    }
+    assert thumbnail.media_type == "image/png" && thumbnail.width == 1 && thumbnail.height == 1
+    let .Ok(still) = get(mut v, "r", "/inbox/r/web") else {
+        assert false
+        return
+    }
+    let decoded = std.json.decode<Picture>(still)?
+    assert decoded.media_type == "image/webp" && decoded.width == 1 && decoded.height == 1
+}
