@@ -21,6 +21,7 @@ priv struct Journal {
     dreams: bool = false
     idle_minutes: u64 = 30
     last_dream: u64 = 0
+    voice: loki.voice.Settings = loki.voice.Settings.new()
 }
 
 pub struct Host {
@@ -29,6 +30,7 @@ pub struct Host {
     priv events: Vec<str> = []
     priv activity_ms: u64 = 0
     priv retry_after: u64 = 0
+    priv speaker: loki.voice.Session = loki.voice.Session.new()
     priv path: str
     priv journal: Journal
     priv settings: loki.context.Settings
@@ -224,7 +226,7 @@ pub fn Host.commit(mut host: Host, move next: Journal, answer: str, id: Option<s
 }
 
 pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sys.Clock, http.Client } {
-    if frame.len() > 1048576 { return invalid(.None) }
+    if frame.len() > 4194304 { return invalid(.None) }
     let req = std.json.decode<Request>(frame) ?? return invalid(.None)
     let id = req.request_id.clone()
     if req.v != 1 { return problem(id, "version", "僅支援 Loki v1 協定") }
@@ -236,6 +238,37 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
     let now = clock_ms()
     if host.activity_ms == 0 || req.kind == "turn.start" || req.kind == "turn.retry" { host.activity_ms = now }
     match req.kind {
+        "speech.get" | "transcript.get" | "speech.translate" => {
+            if req.kind == "speech.get" {
+                if !owner(host) { return problem(id, "forbidden", "朗讀由用戶端執行") }
+                let line = field(req.data, "text")
+                match host.speaker.speak_local(host.journal.voice, line, "") {
+                    .Ok(data) => return envelope(id, "speech", data)
+                    .Err(message) => return problem(id, "speech_failed", message)
+                }
+            }
+            match host.journal.voice.request(req.kind, req.data.encode(), host.settings) {
+                .Ok(pair) => {
+                    let (kind, data) = pair
+                    envelope(id, kind, data)
+                }
+                .Err(message) => problem(id, if req.kind == "transcript.get" { "transcript_failed" } else { "translation_failed" }, message)
+            }
+        }
+        "settings.form" if field(req.data, "action") == "voice" => {
+            if !owner(host) { return problem(id, "forbidden", "請在這台電腦設定朗讀") }
+            let next = host.journal.clone()
+            let value = req.data.get("value") ?? return invalid(id)
+            match next.voice.apply(value.encode()) {
+                .Err(message) => problem(id, "invalid_settings", message)
+                .Ok(encoded) => {
+                    let answer = envelope(id, "settings.form", "{\"value\":$encoded}")
+                    if value.is_null() { return answer }
+                    host.speaker.clear()
+                    host.commit(move next, answer, id)
+                }
+            }
+        }
         "dream.start" | "dream.undo" | "dream.tick" => {
             if !owner(host) { return problem(id, "forbidden", "只有主機可以整理或復原記憶") }
             let manual = req.kind == "dream.start"
@@ -299,7 +332,9 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
             let model = std.json.encode(host.settings.model)
             let status = if host.settings.model.is_empty() { "model_missing" } else { "ready" }
             let cap = host.settings.context_tokens
-            envelope(id, "status", "{\"status\":{\"host_name\":\"Loki Blood\",\"version\":\"$VERSION\",\"model_slot\":\"openai\",\"model\":$model,\"model_state\":\"$status\",\"context_tokens\":$cap,\"can_speak\":false,\"can_hear\":false}}")
+            let speak = owner(host) && host.journal.voice.speak_enabled()
+            let hear = host.journal.voice.hear_enabled()
+            envelope(id, "status", "{\"status\":{\"host_name\":\"Loki Blood\",\"version\":\"$VERSION\",\"model_slot\":\"openai\",\"model\":$model,\"model_state\":\"$status\",\"context_tokens\":$cap,\"can_speak\":$speak,\"can_hear\":$hear}}")
         }
         "turn.trace" => {
             let .Some(trace) = host.journal.history.trace(field(req.data, "turn_id")) else {

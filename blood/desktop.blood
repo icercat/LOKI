@@ -10,7 +10,7 @@ priv fn exchange(mut child: std.sys.PipeChild, line: str) -> Option<str> needs {
     let bytes = std.bytes.Bytes.new()
     loop {
         let n = child.read_within(mut bytes, 70000000000) ?? return .None
-        if n == 0 || bytes.len() > 16777216 { return .None }
+        if n == 0 || bytes.len() > 25165824 { return .None }
         let last = bytes.len() - 1
         if bytes.view_of()[last] == 10 {
             return try bytes.to_str_range(0, last)

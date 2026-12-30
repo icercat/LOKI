@@ -1,0 +1,307 @@
+namespace loki.voice
+
+// Only synthetic samples and the in-memory HTTP stub. The sign alternates so
+// both negative PCM values and non-UTF-8 bytes cross the adapter.
+priv fn wave(frames: u64) -> Vec<u8> {
+    let size = frames * 960
+    let b = std.bytes.Bytes.with_capacity(size + 44)
+    b.push_str("RIFF")
+    b.push_u32_le((size + 36).to_u32())
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(1)
+    b.push_u16_le(1)
+    b.push_u32_le(48000)
+    b.push_u32_le(96000)
+    b.push_u16_le(2)
+    b.push_u16_le(16)
+    b.push_str("data")
+    b.push_u32_le(size.to_u32())
+    for f in 0..frames {
+        let level: u16 = if f < frames / 2 { 100 } else { 10000 }
+        for _ in 0..240 {
+            b.push_u16_le(level)
+            b.push_u16_le(65535 - level + 1)
+        }
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn configured() -> Settings {
+    Settings {
+        voice: Speaker { kind: "openai_compatible", model: "m", voice: "小洛", japanese_voice: "ロキ" }
+        hearing: Hearing { kind: "built_in", language: "zh" }
+    }
+}
+
+priv fn recorded(bytes: [u8]) -> str {
+    std.json.encode(Sound { audio: std.enc.base64_str(bytes, .Standard), media_type: "audio/wav" })
+}
+
+test "voice settings read, update one provider, select Japanese and refuse invalid updates atomically" {
+    let s = Settings.new()
+    assert !s.speak_enabled() && !s.hear_enabled()
+    let assert .Ok(snapshot) = s.apply("{}")
+    assert snapshot == std.json.encode(Settings.new())
+    assert s.apply(r#"{"voice":{"kind":"openai_compatible","voice":" 小洛 ","model":"m","japanese_voice":"ロキ"}}"#).is_ok()
+    assert s.speak_enabled() && !s.hear_enabled() && selected(s) == "小洛"
+    let assert .Ok(saved) = s.apply(r#"{"language":"ja","hearing":{"kind":"built_in","port":21100}}"#)
+    assert s.hear_enabled() && s.speak_enabled() && selected(s) == "ロキ"
+    let assert .Ok(restored) = try std.json.decode<Settings>(saved)
+    assert restored.hearing.port == 21100 && restored.voice.voice == "小洛"
+    for bad in [
+        "[]", "oops", r#"{"language":"en"}"#, r#"{"voice":{"kind":"other"}}"#,
+        r#"{"voice":{"kind":"openai_compatible","model":"m"}}"#, r#"{"voice":{"port":0}}"#,
+        r#"{"hearing":{"port":65536}}"#, r#"{"hearing":{"language":"auto"}}"#,
+        r#"{"voice":{"base_url":"http://elsewhere.invalid"}}"#, r#"{"voice":{"format":"pcm"}}"#,
+        r#"{"hearing":{"model":"a\r\nb"}}"#, r#"{"voice":{"denoise":"very"}}"#,
+        r#"{"voice":{"key":"not-a-setting"}}"#, r#"{"voice":{"kind":"built_in","format":"mp3"}}"#
+    ] {
+        assert s.apply(bad).is_err()
+        assert std.json.encode(s) == saved
+    }
+    assert s.apply(std.json.encode(Settings { voice: Speaker { voice: "長".repeat(201) } })).is_err()
+}
+
+test "voice refuses disabled, malformed, standby, oversized and mismatched requests before HTTP" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let s = configured()
+        let cfg = loki.context.Settings {}
+        let data = recorded(wave(1))
+        assert Settings.new().speak_local("好").is_err()
+        assert Settings.new().transcribe_local(data, "").is_err()
+        assert s.request("wake.standby", data, cfg).is_err()
+        for marker in ["wake", "standby", "wake_standby", "automatic", "source"] {
+            let tagged = "{\"$marker\":true,${data[1..]}"
+            assert s.request("transcript.get", tagged, cfg).is_err()
+        }
+        for bad in [
+            "{}", data.replace("audio/wav", "audio/ogg"), data.replace("audio/wav", "text/plain"),
+            data.replace("audio/wav", "audio/wav\\r\\nX: header"),
+            r#"{"audio":"!","media_type":"audio/wav"}"#, recorded([]), recorded("wrong"),
+            recorded("RIFF----WAVEfmt ....................data----ok--Loki-Recording-Part-7231254803")
+        ] {
+            assert s.request("transcript.get", bad, cfg).is_err()
+        }
+        let huge = std.json.encode(Sound { audio: "A".repeat(MAX_RECORDING + 4), media_type: "audio/wav" })
+        assert s.request("transcript.get", huge, cfg).is_err()
+        for bad in ["", "　 \n", "長".repeat(601), "a\u{0}b"] {
+            let body = std.json.encode(Line { text: bad.clone() })
+            assert s.request("speech.get", body, cfg).is_err()
+            assert s.request("speech.translate", body, cfg).is_err()
+        }
+        assert http.ClientStubCtrl.requests().is_empty()
+    }
+}
+
+test "Client speaks locally without pairing or sending chat context, selecting the requested named voice" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty().with_chunk_size(61)) } {
+        let s = configured()
+        s.language = "ja"
+        let wav = wave(1)
+        http.ClientStubCtrl.on_bytes(.Post, .Exact { path: "/v1/audio/speech" }, 200, wav.clone())
+        let assert .Ok(body) = s.speak_local("　やっほー \n")
+        assert body == recorded(wav)
+        let assert .Ok((kind, data)) = s.request("speech.get", r#"{"text":"はい"}"#, loki.context.Settings {})
+        assert kind == "speech" && data == body
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2
+        assert sent[0].url == "http://127.0.0.1:8091/v1/audio/speech"
+        assert sent[0].max_response_bytes == 16_777_216 && sent[0].timeout.total_ms == 60_000
+        assert !sent[0].headers.contains("authorization")
+        let assert .Json { data: json } = sent[0].body
+        let assert .Ok(req) = try std.json.decode<Synthesis>(json)
+        assert req.input == "やっほー" && req.model == "m" && req.voice == "ロキ" && req.response_format == "wav"
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "speech validates binary signatures, declared formats, HTTP status and misleading headers" {
+    let s = configured()
+    for format in ["mp3", "flac", "aac"] {
+        provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+            s.voice.format = format.clone()
+            let raw = match format {
+                "mp3" => "ID3sample"
+                "flac" => "fLaCsample"
+                _ => "ADIFsample"
+            }
+            http.ClientStubCtrl.on_post("/v1/audio/speech", 200, raw)
+            let assert .Ok(body) = s.speak_local("你好")
+            let assert .Ok(sound) = try std.json.decode<Sound>(body)
+            assert sound.media_type == media(format) && sound.audio == std.enc.base64_str(raw, .Standard)
+        }
+    }
+    s.voice.format = "wav"
+    for bad in ["", "{}", "<html>oops</html>", "ID3sample"] {
+        provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+            http.ClientStubCtrl.on_post("/v1/audio/speech", 200, bad)
+            assert s.speak_local("你好").is_err()
+            assert http.ClientStubCtrl.open_body_count() == 0
+        }
+    }
+    let statuses: Vec<u16> = [200, 302, 500]
+    for status in statuses {
+        let headers = http.ClientHeaders.new()
+        let mime = if status == 200 { "Application/JSON; charset=UTF-8" } else { "audio/wav" }
+        let assert .Ok(_) = try headers.set("content-type", mime)
+        let config = http.ClientStubConfig.empty().with_default_reply(.Ok { status, headers, body: wave(1) })
+        provide { http.Client.Stub(move config) } {
+            assert s.speak_local("你好").is_err()
+            assert http.ClientStubCtrl.requests().len() == 1
+            assert http.ClientStubCtrl.open_body_count() == 0
+        }
+    }
+}
+
+test "speech helper reuses a generated reference, protects voice delimiters and forgets on clear or change" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let wav = wave(1)
+        http.ClientStubCtrl.on_bytes(.Post, .Exact { path: "/v1/audio/speech" }, 200, wav.clone())
+        let s = Settings { voice: Speaker { kind: "built_in", port: 24600, voice: "柔和（輕快）" } }
+        let session = Session.new()
+        let assert .Ok(body) = session.speak_local(s, "（笑）一。", "synthetic")
+        assert body == recorded(wav)
+        assert session.speak_local(s, "二。", "synthetic").is_ok()
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 3 && sent[0].url == "http://127.0.0.1:24600/v1/audio/speech"
+        assert sent[1].headers.get("authorization") == .Some("Bearer synthetic")
+        let assert .Json { data: first } = sent[0].body
+        assert !first.contains("speaker_ref_b64") && !first.contains("model")
+        assert first.contains("(柔和 輕快 )$SAMPLE")
+        let assert .Json { data: second } = sent[1].body
+        let assert .Ok(asked) = try std.json.decode<Vox>(second)
+        assert asked.seed == 2 && asked.n_predict == (longest_ms("笑）一。") + 159) / 160
+        assert asked.speaker_ref_b64 == std.enc.base64_str(wav, .Standard)
+        assert asked.input == "笑）一。"
+        s.voice.voice = "低沉"
+        assert session.speak_local(s, "三。", "synthetic").is_ok()
+        session.clear()
+        assert session.speak_local(s, "四。", "synthetic").is_ok()
+        assert http.ClientStubCtrl.requests().len() == 7
+        assert !std.json.encode(s).contains("synthetic")
+    }
+}
+
+test "a runaway sentence retries the bounded VoxCPM seeds, keeping the last sound" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let wav = wave(220)
+        http.ClientStubCtrl.on_bytes(.Post, .Exact { path: "/v1/audio/speech" }, 200, wav.clone())
+        let s = Settings { voice: Speaker { kind: "llama_cpp" } }
+        let assert .Ok(body) = s.speak_local("好")
+        assert body == recorded(wav)
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 4
+        let seeds: Vec<u64> = [2, 3, 5]
+        for i in 0..3 {
+            let assert .Json { data } = sent[i + 1].body
+            let assert .Ok(req) = try std.json.decode<Vox>(data)
+            assert req.seed == seeds[i] && req.n_predict == 15
+        }
+    }
+}
+
+test "dictation posts a binary multipart recording with model, optional language and helper credentials" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty().with_chunk_size(3)) } {
+        http.ClientStubCtrl.on_post("/v1/audio/transcriptions", 200, r#"{"text":" 帮我打开这个软件，然后 check email。 ","other":1}"#)
+        let s = configured()
+        let raw = wave(1)
+        let recording = recorded(raw)
+        let assert .Ok((kind, data)) = s.request("transcript.get", recording, loki.context.Settings {})
+        assert kind == "transcript" && data == r#"{"text":"幫我開啟這個軟體，然後 check email。"}"#
+        s.hearing.language = ""
+        s.hearing.traditional = false
+        let assert .Ok(plain) = s.transcribe_local(recording, "synthetic")
+        assert plain == "帮我打开这个软件，然后 check email。"
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2 && sent[0].url == "http://127.0.0.1:8092/v1/audio/transcriptions"
+        assert sent[0].headers.get("content-type") == .Some("multipart/form-data; boundary=$BOUNDARY")
+        assert sent[0].max_response_bytes == MAX_TRANSCRIPT && sent[0].timeout.connect_ms == 5000
+        assert !sent[0].headers.contains("authorization")
+        assert sent[1].headers.get("authorization") == .Some("Bearer synthetic")
+        let assert .Bytes { data: form } = sent[0].body
+        let start = std.bytes.find(form, 0, form.len(), "RIFF")
+        assert start + raw.len() < form.len()
+        assert std.bytes.eq(form[start..start + raw.len()], raw)
+        let assert .Ok(prefix) = try std.text.from_utf8_slice(form[0..start])
+        assert prefix == "--$BOUNDARY\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
+        let assert .Ok(end) = try std.text.from_utf8_slice(form[start + raw.len()..])
+        assert end.contains("name=\"model\"\r\n\r\ndefault\r\n")
+        assert end.contains("name=\"language\"\r\n\r\nzh\r\n")
+        assert end.contains("name=\"response_format\"\r\n\r\njson\r\n")
+        assert end.ends_with("--$BOUNDARY--\r\n")
+        let assert .Bytes { data: auto } = sent[1].body
+        assert std.bytes.find(auto, 0, auto.len(), "language") == auto.len()
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "dictation preserves Japanese and silence, rejects invalid or excessive transcripts" {
+    let s = configured()
+    let data = recorded(wave(1))
+    for text in ["", "この国の写真", "　皇后在公里外的裡面乾杯，台灣的天氣很乾淨。　"] {
+        provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+            http.ClientStubCtrl.on_json(.Post, "/v1/audio/transcriptions", 200, Transcript { text: text.clone() })
+            let assert .Ok(result) = s.transcribe_local(data, "")
+            assert result == clean(text)
+        }
+    }
+    for bad in ["{}", "<html>", r#"{"text":"bad\u0000"}"#, std.json.encode(Transcript { text: "a".repeat(MAX_TRANSCRIPT) })] {
+        provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+            http.ClientStubCtrl.on_post("/v1/audio/transcriptions", 200, bad)
+            assert s.transcribe_local(data, "").is_err()
+            assert http.ClientStubCtrl.open_body_count() == 0
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct TranslationRequest {
+    model: str
+    messages: Vec<loki.model.Message>
+    stream: bool
+    max_tokens: u64
+}
+
+test "speech.translate uses only two messages on the current model and ignores reasoning" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200,
+            r#"{"choices":[{"message":{"content":"<think>secret</think>3秒待ってね。"}}]}"#)
+        let s = Settings.new()
+        let cfg = loki.context.Settings { port: 11701, model: "local", persona: "private persona", max_output: 970 }
+        let ask = r#"{"text":"等我3秒。"}"#
+        let assert .Ok((kind, data)) = s.request("speech.translate", ask, cfg)
+        assert kind == "speech.translated" && data == r#"{"text":"3秒待ってね。"}"#
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1 && sent[0].url == "http://127.0.0.1:11701/v1/chat/completions"
+        let assert .Json { data: body } = sent[0].body
+        assert !body.contains("private persona") && !body.contains("tools")
+        let assert .Ok(q) = try std.json.decode<TranslationRequest>(body)
+        assert q.model == "local" && !q.stream && q.max_tokens == 970
+        assert q.messages.len() == 2 && q.messages[0].role == "system"
+        assert q.messages[1].role == "user" && q.messages[1].content == ask
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+    for bad in ["", "還是原文", "あ<ruby>", "あ{命令}", "あ`", "あ https://example.invalid", "あ\u{7f}", "あ".repeat(1201)] {
+        assert !narration(bad)
+    }
+    assert narration("あ".repeat(1200))
+}
+
+test "local pause cleanup attenuates soft intervals and never interprets unsupported WAV layouts as PCM" {
+    let original = wave(30)
+    let normal = original.clone()
+    let strong = original.clone()
+    soften_pauses(mut normal, false)
+    soften_pauses(mut strong, true)
+    assert std.bytes.eq(normal[0..44], original[0..44])
+    assert std.bytes.load_i16_le(normal, 44) == 24
+    assert std.bytes.load_i16_le(normal, 46) == -24
+    assert std.bytes.load_i16_le(strong, 44) == 8
+    assert std.bytes.eq(strong[44 + 15 * 960..], original[44 + 15 * 960..])
+    let other = original.clone()
+    other[22] = 2
+    let before = other.clone()
+    soften_pauses(mut other, true)
+    assert std.bytes.eq(other, before)
+}
