@@ -1,0 +1,134 @@
+namespace loki.screen_feedback
+
+/// Normalized bounds of the moving desktop avatar, supplied by the client.
+@derive(Copy)
+pub struct Shade {
+    pub left: f32
+    pub top: f32
+    pub right: f32
+    pub bottom: f32
+}
+
+// This transient sketch exists only in Session/Frame, never in Preferences.
+priv struct Sketch {
+    levels: Vec<u8> = []
+    shade: Option<Shade> = .None
+    exact: str = ""
+    scene: Option<Scene> = .None
+}
+
+priv fn shaded(bounds: Option<Shade>, index: u64) -> bool {
+    let .Some(b) = bounds else { return false }
+    let x = (index % 64).to_f32()
+    let y = (index / 64).to_f32()
+    x + 1.0 > b.left * 64.0 && x < b.right * 64.0 &&
+        y + 1.0 > b.top * 36.0 && y < b.bottom * 36.0
+}
+
+priv fn alike(a: Sketch, b: Sketch) -> bool {
+    if a.levels.is_empty() || b.levels.is_empty() {
+        return !a.exact.is_empty() && a.exact == b.exact
+    }
+    let changed: u64 = 0
+    for i in 0..2304 {
+        let delta = a.levels[i].to_i64() - b.levels[i].to_i64()
+        if (delta < -12 || delta > 12) && !shaded(a.shade, i) && !shaded(b.shade, i) {
+            changed += 1
+            if changed * 100 >= 2304 * 2 { return false }
+        }
+    }
+    true
+}
+
+// Separable triangle sampling for the 64 by 36 movement detector. The
+// sampling support widens on downscaling so a cursor alone stays quiet.
+priv fn kernel(i: u64, source: u64, target: u64) -> (u64, u64, f64, f64) {
+    let ratio = source.to_f64() / target.to_f64()
+    let scale = std.num.max(1.0, ratio)
+    let center = (i.to_f64() + 0.5) * ratio
+    let lo = std.num.max(0.0, center - scale).floor().to_u64()
+    let hi = std.num.min(source.to_f64(), center + scale).ceil().to_u64()
+    (lo, hi, center, scale)
+}
+
+priv fn weight(i: u64, center: f64, scale: f64) -> f64 {
+    std.num.max(0.0, 1.0 - std.f64.abs(i.to_f64() + 0.5 - center) / scale)
+}
+
+priv fn levels(pixels: [u8], w: u64, h: u64) -> Vec<u8> {
+    if w == 64 && h == 36 { return pixels.to_vec() }
+    let row = Vec.filled<f64>(w, 0.0)
+    let result: Vec<u8> = Vec.with_capacity(2304)
+    for y in 0..36 {
+        let (top, bottom, center, scale) = kernel(y, h, 36)
+        for x in 0..w {
+            let sum = 0.0
+            let total = 0.0
+            for i in top..bottom {
+                let k = weight(i, center, scale)
+                sum += k * pixels[i * w + x].to_f64()
+                total += k
+            }
+            row[x] = sum / total
+        }
+        for x in 0..64 {
+            let (left, right, mid, radius) = kernel(x, w, 64)
+            let sum = 0.0
+            let total = 0.0
+            for i in left..right {
+                let k = weight(i, mid, radius)
+                sum += k * row[i]
+                total += k
+            }
+            result.push(std.num.clamp((sum / total).round(), 0.0, 255.0).to_u8())
+        }
+    }
+    move result
+}
+
+// Nine samples across each of eight rows give 64 comparisons. Preserve the
+// average brightness separately so dark and white loading screens differ.
+priv fn signature(pixels: [u8], w: u64, h: u64) -> Scene {
+    let edges: u64 = 0
+    let light: u64 = 0
+    for y in 0..8 {
+        let top = std.num.min(h - 1, (y * h + 7) / 8)
+        let bottom = std.num.max(top + 1, ((y + 1) * h + 7) / 8)
+        let previous: u64 = 0
+        for x in 0..9 {
+            let left = std.num.min(w - 1, (x * w + 8) / 9)
+            let right = std.num.max(left + 1, ((x + 1) * w + 8) / 9)
+            let sum: u64 = 0
+            for j in top..bottom {
+                for i in left..right { sum += pixels[j * w + i].to_u64() }
+            }
+            let count = (right - left) * (bottom - top)
+            let average = (sum + count / 2) / count
+            light += average
+            if x > 0 {
+                edges = edges << 1
+                if previous > average + 3 { edges |= 1 }
+            }
+            previous = average
+        }
+    }
+    Scene { edges, light: (light / 72).to_u8() }
+}
+
+priv fn sketch(pixels: [u8], w: u64, h: u64, shade: Option<Shade>) -> Sketch {
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || w * h != pixels.len() { return Sketch {} }
+    Sketch { levels: levels(pixels, w, h), shade, scene: .Some(signature(pixels, w, h)) }
+}
+
+priv fn jpeg_sketch(data: [u8]) -> Sketch {
+    if loki.attachments.feedback_luma(data) is .Some((pixels, w, h)) {
+        return sketch(pixels, w, h, .None)
+    }
+    // Exact repetition remains detectable for unsupported progressive images.
+    let n = data.len()
+    if n > 4 && n <= 2097152 && data[0] == 255 && data[1] == 216 &&
+        data[n - 2] == 255 && data[n - 1] == 217 {
+        return Sketch { exact: short_digest(data) }
+    }
+    Sketch {}
+}

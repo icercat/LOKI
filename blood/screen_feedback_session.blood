@@ -1,0 +1,251 @@
+namespace loki.screen_feedback
+
+// Deserialize the host's screen report, deliberately excluding feedback IDs,
+// pairing, game scope and the manual/automatic flag. Only the client sets those.
+@derive(std.Json)
+pub struct Report {
+    pub decision: str = "legacy"
+    pub score: Option<u64> = .None
+    pub threshold: Option<u64> = .None
+    pub remark: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct Rating {
+    pub at: u64
+    pub decision: str
+    pub score: Option<u64> = .None
+    pub threshold: Option<u64> = .None
+    pub filtered: Option<str> = .None
+}
+
+pub struct Verdict {
+    pub decision: str
+    pub remark: Option<str> = .None
+    pub feedback_id: Option<str> = .None
+    pub filtered: Option<str> = .None
+}
+
+priv struct Recent {
+    key: str
+    at: u64
+}
+
+priv struct Review {
+    id: str
+    at: u64
+    topic: Topic
+    scene: Option<Scene>
+}
+
+/// A capture ticket is not a JSON object and cannot be supplied by a model.
+pub struct Frame {
+    priv serial: u64
+    priv owner: Owner
+    priv game: Option<str>
+    priv revision: u64
+    priv manual: bool
+    priv at: u64
+    priv sketch: Sketch
+}
+
+pub struct Session {
+    priv owner: Owner
+    priv game: Option<str> = .None
+    priv revision: u64 = 0
+    priv serial: u64 = 0
+    priv waiting: bool = false
+    priv previous: Option<Sketch> = .None
+    priv recent: Vec<Recent> = []
+    priv ratings: Vec<Rating> = []
+    priv review: Option<Review> = .None
+}
+
+pub fn Session.new() -> Session { Session { owner: Owner.embedded() } }
+
+/// Cancel in-flight captures and clear ephemeral observations on privacy,
+/// source, host, or capture-generation changes. Persistent rules are separate.
+pub fn Session.reset(mut s: Session) {
+    s.waiting = false
+    s.previous = .None
+    s.review = .None
+    s.recent.clear()
+    s.ratings.clear()
+}
+
+pub fn Session.bind(mut s: Session, owner: Owner, game: Option<str>, revision: u64) {
+    let key = game_key(game)
+    if s.owner != owner || s.game != key || s.revision != revision {
+        s.reset()
+        s.owner = owner.clone()
+        s.game = move key
+        s.revision = revision
+    }
+}
+
+pub fn Session.history(s: Session) -> Vec<Rating> { s.ratings.clone() }
+
+priv fn record(mut s: Session, move rating: Rating) {
+    s.ratings.insert(0, move rating) ?? return
+    s.ratings.truncate(12)
+}
+
+priv fn start(mut s: Session, move image: Sketch, manual: bool, now: u64) -> Option<Frame> {
+    s.waiting = false
+    s.serial = s.serial.saturating_add(1)
+    if !manual && s.previous is .Some(last) && alike(last, image) {
+        record(mut s, Rating { at: now, decision: "unchanged" })
+        return .None
+    }
+    s.waiting = true
+    .Some(Frame {
+        serial: s.serial, owner: s.owner.clone(), game: s.game.clone(),
+        revision: s.revision, manual, at: now, sketch: move image
+    })
+}
+
+/// Use decoded JPEG bytes, not Base64. None skips inference; let Attention
+/// know the image was unchanged. All timestamps in this API are Unix ms.
+pub fn Session.begin(mut s: Session, jpeg: [u8], manual: bool, now: u64) -> Option<Frame> {
+    start(mut s, jpeg_sketch(jpeg), manual, now)
+}
+
+/// For a capture pipeline which already has a grayscale frame and avatar mask.
+pub fn Session.begin_luma(mut s: Session, pixels: [u8], width: u64, height: u64,
+    shade: Option<Shade>, manual: bool, now: u64) -> Option<Frame> {
+    start(mut s, sketch(pixels, width, height, shade), manual, now)
+}
+
+priv fn decision(name: str) -> str {
+    match name {
+        "answered" | "legacy" | "empty" | "thinking_only" | "invalid_format" | "below_threshold" |
+        "duplicate" | "unconfirmed" | "no_event" | "changed" | "late" | "disabled" | "unchanged" |
+        "failed" | "unfocused" | "quoted_text" | "deferred" => name.clone()
+        _ => "invalid_format"
+    }
+}
+
+priv fn spoken(s: Session, key: str, now: u64) -> bool {
+    for old in s.recent {
+        if old.key == key && now.saturating_sub(old.at) < 600000 { return true }
+    }
+    false
+}
+
+pub fn Session.contains(s: Session, text: str, now: u64) -> bool {
+    let words = normalize(text)
+    !words.is_empty() && spoken(s, short_digest(words), now)
+}
+
+priv fn offer(mut s: Session, p: Preferences, text: str, scene: Option<Scene>, now: u64)
+    -> Verdict needs { std.sys.Random } {
+    let words = normalize(text)
+    if words.is_empty() { return Verdict { decision: "duplicate" } }
+    let bits = topic(words)
+    let filtered = matching(p, s.owner, s.game, bits, scene, now)
+    let key = short_digest(words)
+    if filtered.is_some() || spoken(s, key, now) {
+        return Verdict { decision: "duplicate", filtered: move filtered }
+    }
+    // Never derive an offer from the caption or accept an ID from the wire.
+    // Include the serial so tests using a fixed entropy source also reject replay.
+    let random = std.Uuid.v4() ?? return Verdict { decision: "failed" }
+    let id = short_digest("review/${random.text()}/${s.serial}/$now")
+    s.review = .Some(Review { id: id.clone(), at: now, topic: bits, scene })
+    s.recent.push(Recent { key: move key, at: now })
+    if s.recent.len() > 5 { let _ = s.recent.remove(0) ?? return Verdict { decision: "failed" } }
+    Verdict { decision: "answered", feedback_id: .Some(move id), remark: .Some(text.clone()) }
+}
+
+/// Use the latest preferences after inference. Only speak the returned remark,
+/// never the raw report. A quiet observation leaves the current bubble intact.
+pub fn Session.filter(mut s: Session, p: Preferences, move frame: Frame, report: Report, now: u64)
+    -> Verdict needs { std.sys.Random } {
+    if !s.waiting || frame.serial != s.serial || frame.owner != s.owner ||
+        frame.game != s.game || frame.revision != s.revision {
+        return Verdict { decision: "changed" }
+    }
+    s.waiting = false
+    let name = decision(report.decision)
+    if name == "deferred" { return Verdict { decision: move name } }
+    let auto = !frame.manual
+    let score = report.score
+    let threshold = report.threshold
+    if (score ?? 0) > 10 || (threshold ?? 0) > 10 {
+        name = "invalid_format"
+        score = .None
+        threshold = .None
+    }
+    if now < frame.at { name = "changed" }
+    let answer = name == "answered" || name == "legacy"
+    if auto && answer && now.saturating_sub(frame.at) > 30000 {
+        name = "late"
+    } else if auto && answer && score is .Some(n) && n < (threshold ?? 0) {
+        name = "below_threshold"
+    }
+    let verdict = Verdict { decision: name.clone() }
+    if name == "answered" || name == "legacy" {
+        if report.remark is .Some(line) && !line.trim_view().is_empty() && !line.contains("\u{0}") {
+            if auto {
+                verdict = offer(mut s, p, line, frame.sketch.scene, now)
+            } else {
+                s.review = .None
+                verdict = Verdict { decision: "answered", remark: .Some(line.clone()) }
+            }
+        } else { verdict.decision = "empty" }
+    }
+    if name != "failed" && name != "late" && name != "changed" && name != "unfocused"
+        && name != "disabled" && name != "unchanged" {
+        s.previous = .Some(move frame.sketch)
+    }
+    if auto {
+        record(mut s, Rating { at: frame.at, score, threshold,
+            decision: verdict.decision.clone(), filtered: verdict.filtered.clone() })
+    }
+    move verdict
+}
+
+priv fn open_review(r: Review, id: str, now: u64) -> bool {
+    r.id == id && now >= r.at && now - r.at < 60000
+}
+
+/// Dismiss a bubble without creating a rule. The ID must match even when a
+/// timer fires after a newer bubble has replaced the old one.
+pub fn Session.dismiss(mut s: Session, id: str, now: u64) -> bool {
+    if s.review is .Some(r) && open_review(r, id, now) {
+        s.review = .None
+        return true
+    }
+    false
+}
+
+pub fn Session.expire(mut s: Session, id: str, now: u64) -> bool {
+    if s.review is .Some(r) && r.id == id && now.saturating_sub(r.at) >= 60000 {
+        s.review = .None
+        return true
+    }
+    false
+}
+
+/// "less" is 少聊這個 (seven days); "wrong" is 這張看錯了 (one day).
+/// A wrong result must not be archived even if scene extraction failed.
+pub fn Session.rate(mut s: Session, mut p: Preferences, id: str, kind: str, now: u64) -> Result<(), str> {
+    if kind != "less" && kind != "wrong" { return .Err("不支援這種搭話回饋") }
+    let .Some(r) = s.review.clone() else { return .Err(STALE) }
+    if !open_review(r, id, now) { return .Err(STALE) }
+    s.review = .None
+    let rule = Rule { id: short_digest("preference/$id"), owner: s.owner.digest.clone(),
+        game: s.game.clone(), at: now }
+    if kind == "less" { rule.topic = .Some(r.topic) }
+    else if r.scene.is_some() { rule.scene = r.scene }
+    else { return .Err("無法辨識這張畫面的特徵") }
+    add_rule(mut p, move rule)
+}
+
+pub fn Session.preferences(s: Session, p: Preferences, now: u64) -> Vec<Preference> {
+    p.list(s.owner, now)
+}
+
+pub fn Session.undo(s: Session, mut p: Preferences, id: str, now: u64) -> Result<(), str> {
+    p.undo(s.owner, id, now)
+}

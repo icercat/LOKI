@@ -1,0 +1,114 @@
+namespace loki.attachments
+
+// Read the same baseline JPEG stream as the attachment preview. Reuse its
+// checked Huffman tables, dequantization, IDCT and restart handling without
+// re-encoding a preview or sending pixels to the attachment vault.
+priv fn feedback_scan(data: [u8], t: Tables, scan: u64, start: u64) -> Option<(Vec<u8>, u64, u64)> {
+    let f = t.frame
+    if f == 0 || data[start - 3] != 0 || data[start - 2] != 63 || data[start - 1] != 0 { return .None }
+    let w = std.bytes.load_u16_be(data, f + 5).to_u64()
+    let h = std.bytes.load_u16_be(data, f + 3).to_u64()
+    let n = data[f + 7].to_u64()
+    if !dimensions(w, h) || w > 4096 || h > 4096 || (n != 1 && n != 3)
+        || data[scan + 2].to_u64() != n { return .None }
+    let sx = (data[f + 9] >> 4).to_u64()
+    let sy = (data[f + 9] & 15).to_u64()
+    if sx < 1 || sx > 2 || sy < 1 || sy > 2 || (n == 1 && sx * sy != 1) { return .None }
+    let planes: Vec<Plane> = []
+    for i in 0..n {
+        let info = f + 8 + i * 3
+        let selector = scan + 3 + i * 2
+        if data[info] != data[selector] || i > 0 && data[info + 1] != 17 { return .None }
+        let q = data[info + 2].to_u64()
+        let dc = (data[selector + 1] >> 4).to_u64()
+        let ac = (data[selector + 1] & 15).to_u64()
+        if q > 3 || dc > 3 || ac > 3 || t.quant[q] == 0 || t.codes[dc] == 0 || t.codes[ac + 4] == 0 {
+            return .None
+        }
+        planes.push(Plane { quant: t.quant[q], dc: t.codes[dc], ac: t.codes[ac + 4] })
+    }
+    let transform = Transform {}
+    for x in 0..8 {
+        transform.basis[x * 8] = 0.3535533905932738
+        for k in 1..8 {
+            transform.basis[x * 8 + k] = ((2 * x + 1).to_f64() * k.to_f64() * 0.19634954084936207).cos() * 0.5
+        }
+    }
+    let stream = Bits { pos: start, end: data.len() - 2 }
+    let pixels = Vec.filled<u8>(w * h, 0)
+    let number: u64 = 0
+    for my in 0..((h + 8 * sy - 1) / (8 * sy)) {
+        for mx in 0..((w + 8 * sx - 1) / (8 * sx)) {
+            if t.restart > 0 && number > 0 && number % t.restart == 0 {
+                let expected = 208 + (number / t.restart - 1) % 8
+                if stream.pos + 2 > stream.end || data[stream.pos] != 255 ||
+                    data[stream.pos + 1].to_u64() != expected { return .None }
+                stream.pos += 2
+                stream.left = 0
+                for plane in mut planes { plane.last = 0 }
+            }
+            number += 1
+            for i in 0..n {
+                let count: u64 = if i == 0 { sx * sy } else { 1 }
+                for j in 0..count {
+                    block(mut planes[i], mut transform, data, mut stream, j * 64) ?? return .None
+                }
+            }
+            let origin_x = mx * sx * 8
+            let origin_y = my * sy * 8
+            for y in 0..std.num.min(8 * sy, h - origin_y) {
+                for x in 0..std.num.min(8 * sx, w - origin_x) {
+                    let pos = (y / 8 * sx + x / 8) * 64 + (y % 8) * 8 + x % 8
+                    let dest = (origin_y + y) * w + origin_x + x
+                    let level = planes[0].samples[pos]
+                    if n == 1 { pixels[dest] = level; continue }
+                    let c = y / sy * 8 + x / sx
+                    let cb = planes[1].samples[c].to_f64() - 128.0
+                    let cr = planes[2].samples[c].to_f64() - 128.0
+                    let r = bounded(level.to_f64() + 1.402 * cr).to_u64()
+                    let g = bounded(level.to_f64() - 0.344136 * cb - 0.714136 * cr).to_u64()
+                    let b = bounded(level.to_f64() + 1.772 * cb).to_u64()
+                    pixels[dest] = ((2126 * r + 7152 * g + 722 * b) / 10000).to_u8()
+                }
+            }
+        }
+    }
+    if stream.pos != stream.end { return .None }
+    .Some((move pixels, w, h))
+}
+
+/// Bounded, in-memory baseline JPEG to luminance. Unsupported scan formats
+/// have no scene signature; never compare compressed bytes as brightness.
+pub fn feedback_luma(data: [u8]) -> Option<(Vec<u8>, u64, u64)> {
+    let n = data.len()
+    if n < 4 || n > 2097152 || data[0] != 255 || data[1] != 216
+        || data[n - 2] != 255 || data[n - 1] != 217 { return .None }
+    let t = Tables {}
+    let p: u64 = 2
+    while p + 4 <= n - 2 {
+        if data[p] != 255 { return .None }
+        while p < n && data[p] == 255 { p += 1 }
+        if p + 3 > n - 2 { return .None }
+        let tag = data[p]
+        p += 1
+        let size = std.bytes.load_u16_be(data, p).to_u64()
+        let end = p + size
+        if size < 2 || end > n - 2 { return .None }
+        if tag == 192 {
+            if t.frame != 0 || size < 11 || data[p + 2] != 8 || size != 8 + 3 * data[p + 7].to_u64() {
+                return .None
+            }
+            t.frame = p
+        } else if tag == 219 || tag == 196 {
+            if !tables(mut t, data, tag, p + 2, end) { return .None }
+        } else if tag == 221 {
+            if size != 4 { return .None }
+            t.restart = std.bytes.load_u16_be(data, p + 2).to_u64()
+        } else if tag == 218 {
+            if size < 8 || size != 6 + 2 * data[p + 2].to_u64() { return .None }
+            return feedback_scan(data, t, p, end)
+        } else if tag != 254 && (tag < 224 || tag > 239) { return .None }
+        p = end
+    }
+    .None
+}

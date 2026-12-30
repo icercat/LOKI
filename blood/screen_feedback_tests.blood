@@ -1,0 +1,292 @@
+namespace loki.screen_feedback
+
+// Synthetic baseline JPEG: one 8x8 gray MCU, all-zero DC and EOB. No files,
+// captures, device identifiers, live randomness, filesystem or model calls.
+priv fn gray_jpeg() -> Vec<u8> {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u16_be(0xffd8)
+    bytes.push_u16_be(0xffdb)
+    bytes.push_u16_be(67)
+    bytes.push_byte(0)
+    for _ in 0..64 { bytes.push_byte(1) }
+    bytes.push_u16_be(0xffc0)
+    bytes.push_u16_be(11)
+    bytes.push_byte(8)
+    bytes.push_u16_be(8)
+    bytes.push_u16_be(8)
+    bytes.push_u16_be(0x0101)
+    bytes.push_u16_be(0x1100)
+    bytes.push_u16_be(0xffc4)
+    bytes.push_u16_be(38)
+    for tag in [0u8, 16] {
+        bytes.push_byte(tag)
+        bytes.push_byte(1)
+        for _ in 0..16 { bytes.push_byte(0) }
+    }
+    bytes.push_u16_be(0xffda)
+    bytes.push_u16_be(8)
+    bytes.push_u16_be(0x0101)
+    bytes.push_u16_be(0)
+    bytes.push_u16_be(0x3f00)
+    bytes.push_byte(0x3f)
+    bytes.push_u16_be(0xffd9)
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+priv fn split_scene(left: u8, right: u8) -> Vec<u8> {
+    let data = Vec.filled<u8>(2304, right)
+    for y in 0..36 {
+        for x in 0..32 { data[y * 64 + x] = left }
+    }
+    move data
+}
+
+priv fn speech(text: str) -> Report {
+    Report { decision: "answered", remark: .Some(text.clone()), score: .Some(8), threshold: .Some(6) }
+}
+
+priv fn see(mut s: Session, p: Preferences, pixels: [u8], line: str, at: u64) -> Verdict needs { std.sys.Random } {
+    let .Some(ticket) = s.begin_luma(pixels, 64, 36, .None, false, at)
+        else { return Verdict { decision: "unchanged" } }
+    s.filter(p, move ticket, speech(line), at)
+}
+
+test "synthetic JPEG decoding, corrupted lengths, simple duplicates and failed retries" {
+    provide { std.sys.Random.Fixed } {
+        let jpeg = gray_jpeg()
+        let assert .Some((pixels, w, h)) = loki.attachments.feedback_luma(jpeg)
+        assert w == 8 && h == 8 && pixels == Vec.filled<u8>(64, 128)
+        for n in 0..jpeg.len() { assert loki.attachments.feedback_luma(jpeg[0..n]).is_none() }
+        let broken = jpeg.clone()
+        broken[4] = 255
+        assert loki.attachments.feedback_luma(broken).is_none()
+        let p = Preferences.new()
+        let s = Session.new()
+        let assert .Some(first) = s.begin(jpeg, false, 100)
+        let failed = s.filter(p, move first, Report { decision: "failed" }, 101)
+        assert failed.feedback_id.is_none()
+        let assert .Some(next) = s.begin(jpeg, false, 102)
+        let result = s.filter(p, move next, speech("合成畫面"), 104)
+        assert result.feedback_id.is_some()
+        assert s.begin(jpeg, false, 200).is_none()
+        assert s.history()[0].decision == "unchanged" && s.history()[1].score == .Some(8)
+        let assert .Some(asked) = s.begin(jpeg, true, 201)
+        let manual = s.filter(p, move asked, speech("合成畫面"), 203)
+        assert manual.remark == .Some("合成畫面") && manual.feedback_id.is_none()
+        assert s.history().len() == 3
+        assert s.rate(mut p, result.feedback_id ?? "", "wrong", 204).is_err()
+    }
+}
+
+test "movement excludes both avatar rectangles and needs over twelve levels on two percent of samples" {
+    let still = Vec.filled<u8>(2304, 100)
+    let other = Vec.filled<u8>(2304, 112)
+    let first = sketch(still, 64, 36, .None)
+    assert alike(first, sketch(other, 64, 36, .None))
+    for i in 0..46 { other[i] = 113 }
+    assert alike(first, sketch(other, 64, 36, .None))
+    other[46] = 87
+    assert !alike(first, sketch(other, 64, 36, .None))
+    let mask = Shade { left: 0.0, top: 0.0, right: 0.75, bottom: 0.1 }
+    assert alike(first, sketch(other, 64, 36, .Some(mask)))
+    assert alike(sketch(still, 64, 36, .Some(mask)), sketch(other, 64, 36, .None))
+    assert !similar(Scene { edges: 0, light: 10 }, Scene { edges: 0, light: 27 })
+    assert similar(Scene { edges: 31, light: 10 }, Scene { edges: 0, light: 26 })
+    assert !similar(Scene { edges: 63, light: 10 }, Scene { edges: 0, light: 10 })
+}
+
+test "only accepted automatic speech mints a local single-use review, ignoring model-supplied IDs" {
+    provide { std.sys.Random.Fixed } {
+        let s = Session.new()
+        let p = Preferences.new()
+        let pixels = split_scene(180, 20)
+        let assert .Some(first) = s.begin_luma(pixels, 64, 36, .None, false, 1)
+        let assert .Ok(model) = try std.json.decode<Report>(
+            r#"{"decision":"answered","remark":"合成短評","score":7,"threshold":7,"feedback_id":"model","manual":true}"#)
+        let result = s.filter(p, move first, model, 10)
+        let assert .Some(id) = result.feedback_id
+        assert id != "model" && id.len() == 32
+        assert s.rate(mut p, "model", "less", 11).is_err()
+        assert s.rate(mut p, id, "arbitrary", 11).is_err()
+        assert !s.expire(id, 60009)
+        let assert .Some(quiet) = s.begin_luma(split_scene(20, 180), 64, 36, .None, false, 15)
+        let below = s.filter(p, move quiet, Report { score: .Some(2), ..speech("不該說") }, 16)
+        assert below.decision == "below_threshold" && below.remark.is_none() && below.feedback_id.is_none()
+        assert s.rate(mut p, id, "less", 60010).is_err()
+        assert s.rate(mut p, id, "less", 60009).is_ok()
+        assert s.rate(mut p, id, "less", 60009).is_err()
+        assert s.preferences(p, 60009).len() == 1
+    }
+}
+
+test "stale timer, old capture and privacy reset never claim the next offer" {
+    provide { std.sys.Random.Fixed } {
+        let s = Session.new()
+        let p = Preferences.new()
+        let a = split_scene(170, 5)
+        let b = split_scene(10, 190)
+        let assert .Some(stale) = s.begin_luma(a, 64, 36, .None, false, 4)
+        let assert .Some(now) = s.begin_luma(b, 64, 36, .None, false, 5)
+        assert s.filter(p, move stale, speech("舊畫面"), 6).decision == "changed"
+        let assert .Some(old) = s.filter(p, move now, speech("新畫面"), 7).feedback_id
+        let assert .Some(next) = see(mut s, p, a, "另一張", 10).feedback_id
+        assert old != next && !s.expire(old, 60009)
+        assert s.rate(mut p, old, "wrong", 11).is_err()
+        assert s.expire(next, 60010) && !s.expire(next, 60010)
+        let assert .Some(latest) = see(mut s, p, b, "新的回覆", 61000).feedback_id
+        let assert .Some(waiting) = s.begin_luma(a, 64, 36, .None, false, 61001)
+        s.reset()
+        assert s.rate(mut p, latest, "less", 61002).is_err()
+        assert s.filter(p, move waiting, speech("不要顯示"), 61003).remark.is_none()
+        assert s.history().is_empty()
+    }
+}
+
+test "less and wrong are independent, game-scoped, expiring, private and undoable after reload" {
+    provide { std.sys.Random.Fixed } {
+        let assert .Some(owner) = Owner.paired("synthetic-host", "synthetic-pair")
+        let assert .Some(other) = Owner.paired("synthetic-host", "different-pair")
+        assert Owner.paired("synthetic-host", "").is_none()
+        let p = Preferences.new()
+        let s = Session.new()
+        let a = split_scene(180, 20)
+        let b = split_scene(20, 180)
+        let changed = split_scene(185, 20)
+        changed[100] = 255
+        let line = "又在遊戲裡整理這些滿出來的背包了！"
+        let similar_line = "又在遊戲裡整理這些滿出來的背包了嗎？"
+        s.bind(owner, .None, 1)
+        let assert .Some(less) = see(mut s, p, a, line, 100).feedback_id
+        assert s.rate(mut p, less, "less", 101).is_ok()
+        s.bind(owner, .Some("mc"), 1)
+        let assert .Some(wrong) = see(mut s, p, a, line, 102).feedback_id
+        assert s.rate(mut p, wrong, "wrong", 103).is_ok()
+        let saved = std.json.encode(p)
+        for raw in ["synthetic-host", "synthetic-pair", line.clone(), "jpeg", "base64", "picture", "levels", "remark"] {
+            assert !saved.contains(raw)
+        }
+        let assert .Ok(restored) = Preferences.load(saved, 104)
+        let list = s.preferences(restored, 104)
+        assert list.len() == 2 && list[0].kind == "wrong" && list[1].kind == "less"
+        assert list[0].id != wrong && list[0].until == DAY + 103 && list[1].until == 7 * DAY + 101
+        let view = std.json.encode(list)
+        for private in ["owner", "scene", "topic", "light", "edges"] { assert !view.contains(private) }
+        assert restored.list(other, 104).is_empty() && restored.list(Owner.embedded(), 104).is_empty()
+        assert restored.undo(other, list[0].id, 104).is_err()
+        s.bind(owner, .None, 2)
+        let less_result = see(mut s, restored, b, similar_line, 201)
+        assert less_result.filtered == .Some("less") && less_result.feedback_id.is_none()
+        assert s.history()[0].filtered == .Some("less") && !s.contains(similar_line, 202)
+        assert see(mut s, restored, changed, "好險，趕上最後一班車", 203).remark.is_some()
+        s.bind(owner, .Some("mc"), 2)
+        let blocked = see(mut s, restored, changed, "好險，趕上最後一班車", 204)
+        assert blocked.filtered == .Some("wrong") && blocked.remark.is_none()
+        assert see(mut s, restored, b, similar_line, 205).remark.is_some()
+        s.bind(owner, .Some("hsr"), 2)
+        assert see(mut s, restored, changed, line, 206).remark.is_some()
+        assert s.preferences(restored, DAY + 102).len() == 2
+        assert s.preferences(restored, DAY + 103).len() == 1
+        assert s.preferences(restored, 7 * DAY + 101).is_empty()
+        assert s.undo(mut restored, list[0].id, 207).is_ok()
+        assert s.undo(mut restored, list[0].id, 207).is_err()
+        s.bind(owner, .Some("mc"), 3)
+        assert see(mut s, restored, changed, line, 208).remark.is_some()
+        s.bind(other, .None, 3)
+        assert see(mut s, restored, a, similar_line, 209).remark.is_some()
+    }
+}
+
+test "duplicate lines normalize case and punctuation, expire at ten minutes and retain only five" {
+    provide { std.sys.Random.Fixed } {
+        let s = Session.new()
+        let p = Preferences.new()
+        let a = split_scene(170, 10)
+        let b = split_scene(10, 170)
+        assert see(mut s, p, a, "看，LOKI 3！", 0).remark.is_some()
+        assert see(mut s, p, b, "看loki3", 599999).decision == "duplicate"
+        assert see(mut s, p, a, "看Loki3", 600000).remark.is_some()
+        assert see(mut s, p, b, " ... ", 600001).feedback_id.is_none()
+        for i in 0..5 {
+            let value = if i % 2 == 0 { see(mut s, p, a, "短評$i", 600002 + i) }
+                else { see(mut s, p, b, "短評$i", 600002 + i) }
+            assert value.remark.is_some()
+        }
+        assert !s.contains("看LOKI3", 600010)
+        assert s.contains("短評0", 600010)
+    }
+}
+
+test "automatic history is newest first and bounded, without discarded or delayed captions" {
+    provide { std.sys.Random.Fixed } {
+        let s = Session.new()
+        let p = Preferences.new()
+        let data = gray_jpeg()
+        for i in 1..=14 {
+            let assert .Some(f) = s.begin(data, false, i)
+            let verdict = s.filter(p, move f, Report { decision: "failed", ..speech("不該留下") }, i)
+            assert verdict.feedback_id.is_none() && verdict.remark.is_none()
+        }
+        let assert .Some(delay) = s.begin(data, false, 15)
+        assert s.filter(p, move delay, speech("太慢了"), 30016).decision == "late"
+        let assert .Some(skipped) = s.begin(data, false, 30017)
+        assert s.filter(p, move skipped, Report { decision: "deferred" }, 30018).remark.is_none()
+        let history = s.history()
+        assert history.len() == 12 && history[0].at == 15 && history[11].at == 4
+        assert !std.json.encode(history).contains("不該留下")
+        assert !s.contains("太慢了", 30019)
+    }
+}
+
+test "untrusted preference data and unknown scenes do not create persistent rules" {
+    provide { std.sys.Random.Fixed } {
+        let p = Preferences.new()
+        let s = Session.new()
+        for source in ["?", "[]", r#"{"picture":"xx"}"#, r#"{"entries":[{}]}"#,
+            r#"{"entries":[{"id":"x","owner":"y","at":0}]}"#] {
+            assert Preferences.load(source, 200).is_err()
+        }
+        let assert .Some(frame) = s.begin([255, 216, 255, 217], false, 4)
+        let assert .Some(id) = s.filter(p, move frame, speech("無法辨識的畫面"), 4).feedback_id
+        assert s.rate(mut p, id, "wrong", 5).is_err()
+        assert s.rate(mut p, id, "less", 6).is_err()
+        assert s.preferences(p, 7).is_empty()
+    }
+}
+
+test "newer rules evict by owner before the device cap and future records are ignored" {
+    let p = Preferences.new()
+    for i in 0..5 {
+        let assert .Some(owner) = Owner.paired("example", "pair-$i")
+        for j in 0..33 {
+            let rule = Rule { id: short_digest("rule-$i-$j"), owner: owner.digest.clone(),
+                at: i * 33 + j, scene: .Some(Scene { edges: j, light: 95 }) }
+            assert add_rule(mut p, move rule).is_ok()
+        }
+        let current = p.list(owner, 200)
+        assert current.len() == 32 && current[0].at == i * 33 + 32 && current[31].at == i * 33 + 1
+    }
+    let assert .Some(first) = Owner.paired("example", "pair-0")
+    let assert .Some(last) = Owner.paired("example", "pair-4")
+    assert p.valid() && p.entries.len() == 128
+    assert p.list(first, 200).is_empty() && p.list(last, 120).is_empty()
+    let assert .Ok(clean) = Preferences.load(std.json.encode(p), 200)
+    assert clean.entries.len() == 128
+    clean.prune(200 + DAY)
+    assert clean.entries.is_empty()
+}
+
+priv layer FeedbackNoRandom: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: std.os.EIO }
+    }
+}
+
+test "no local randomness never publishes a model ID or puts unspoken words in recent history" {
+    provide { FeedbackNoRandom } {
+        let s = Session.new()
+        let p = Preferences.new()
+        let result = see(mut s, p, split_scene(100, 110), "測試字句", 8)
+        assert result.decision == "failed" && result.feedback_id.is_none() && result.remark.is_none()
+        assert !s.contains("測試字句", 8)
+    }
+}

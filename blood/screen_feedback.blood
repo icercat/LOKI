@@ -1,0 +1,231 @@
+namespace loki.screen_feedback
+
+// These values belong to the desktop. The host and the model receive neither
+// the scope nor the signatures. Only Preferences is a persistence format.
+priv const DAY: u64 = 86400000
+priv const STALE: str = "這則搭話已失效"
+priv const INVALID: str = "無法讀取本機搭話偏好"
+
+@derive(std.Eq)
+pub struct Owner {
+    priv digest: str
+}
+
+priv fn short_digest(data: [u8]) -> str {
+    let hex = std.enc.hex_32(std.crypto.sha256(data))
+    hex[0..32].clone()
+}
+
+priv fn owner_for(host: str, pairing: str) -> Owner {
+    let h = std.crypto.Sha256.new()
+    h.update("loki-remark-preferences\u{0}")
+    h.update(host)
+    h.update("\u{0}")
+    h.update(pairing)
+    let hex = std.enc.hex_32(h.finish())
+    Owner { digest: hex[0..32].clone() }
+}
+
+/// Embedded hosts use one stable device scope, independent of rotating tokens.
+pub fn Owner.embedded() -> Owner { owner_for("", "") }
+
+/// A missing pairing must never fall back to the local device's preferences.
+pub fn Owner.paired(host: str, pairing: str) -> Option<Owner> {
+    if host.is_empty() || pairing.is_empty() || host.contains("\u{0}") || pairing.contains("\u{0}") {
+        return .None
+    }
+    .Some(owner_for(host, pairing))
+}
+
+priv fn game_key(game: Option<str>) -> Option<str> {
+    let .Some(name) = game else { return .None }
+    match name {
+        "hsr" | "genshin" | "mc" | "apex" | "d2" => .Some(name.clone())
+        _ => .Some("")
+    }
+}
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Topic {
+    lo: u64
+    hi: u64
+}
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Scene {
+    edges: u64
+    light: u8
+}
+
+priv fn normalize(line: str) -> str {
+    let result = ""
+    for c in line.chars() {
+        if !std.text.is_alphanumeric(c) { continue }
+        result.push_char(std.text.lower_char(c))
+        // Rust's full lowercase mapping for LATIN CAPITAL LETTER I WITH DOT.
+        if c == 304 { result.push("\u{307}") }
+    }
+    move result
+}
+
+// SimHash over overlapping pairs, with a NUL before the first letter. A tie
+// clears the bit. Only this majority vector can enter a "less" preference.
+priv fn topic(normalized: str) -> Topic {
+    let tally: Vec<i64> = Vec.filled(128, 0)
+    let previous = "\u{0}"
+    let count: u64 = 0
+    for c in normalized.chars() {
+        if count == 512 { break }
+        count += 1
+        let pair = previous.clone()
+        pair.push_char(c)
+        let hash = std.crypto.sha256(pair)
+        for i in 0..128 {
+            let bit = (hash[i / 8].to_u64() >> (i % 8)) & 1
+            tally[i] += if bit == 1 { 1 } else { -1 }
+        }
+        previous = ""
+        previous.push_char(c)
+    }
+    let lo: u64 = 0
+    let hi: u64 = 0
+    for i in 0..64 {
+        if tally[i] > 0 { lo |= 1 << i }
+        if tally[64 + i] > 0 { hi |= 1 << i }
+    }
+    Topic { lo, hi }
+}
+
+priv fn near(a: Topic, b: Topic) -> bool {
+    (a.lo ^ b.lo).popcount() + (a.hi ^ b.hi).popcount() <= 30
+}
+
+priv fn similar(a: Scene, b: Scene) -> bool {
+    let diff = a.light.to_i64() - b.light.to_i64()
+    diff >= -16 && diff <= 16 && (a.edges ^ b.edges).popcount() <= 5
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Rule {
+    id: str
+    owner: str
+    game: Option<str> = .None
+    at: u64
+    topic: Option<Topic> = .None
+    scene: Option<Scene> = .None
+}
+
+/// Safe to expose to the local UI. The IDs for undo and review are distinct.
+@derive(std.Json)
+pub struct Preference {
+    pub id: str
+    pub kind: str
+    pub game: Option<str> = .None
+    pub at: u64
+    pub until: u64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Preferences {
+    priv entries: Vec<Rule> = []
+}
+
+pub fn Preferences.new() -> Preferences { Preferences {} }
+
+priv fn Rule.until(r: Rule) -> u64 {
+    r.at.saturating_add(if r.topic.is_some() { 7 * DAY } else { DAY })
+}
+
+priv fn Rule.live(r: Rule, now: u64) -> bool {
+    r.at <= now && now < r.until()
+}
+
+priv fn identifier(id: str) -> bool {
+    id.len() == 32 && std.enc.is_lower_hex(id)
+}
+
+pub fn Preferences.valid(p: Preferences) -> bool {
+    if p.entries.len() > 128 { return false }
+    let ids: Vec<str> = []
+    for r in p.entries {
+        if !identifier(r.id) || !identifier(r.owner) || r.game != game_key(r.game)
+            || r.topic.is_some() == r.scene.is_some() || ids.contains(r.id) { return false }
+        ids.push(r.id.clone())
+        let count: u64 = 0
+        for other in p.entries {
+            if other.owner == r.owner { count += 1 }
+        }
+        if count > 32 { return false }
+    }
+    true
+}
+
+pub fn Preferences.prune(mut p: Preferences, now: u64) {
+    p.entries.retain { rule => rule.live(now) }
+}
+
+pub fn Preferences.load(json: str, now: u64) -> Result<Preferences, str> {
+    if json.len() > 131072 { return .Err(INVALID) }
+    let p = std.json.decode<Preferences>(json) ?? return .Err(INVALID)
+    if !p.valid() { return .Err(INVALID) }
+    p.prune(now)
+    .Ok(move p)
+}
+
+pub fn Preferences.list(p: Preferences, owner: Owner, now: u64) -> Vec<Preference> {
+    let result: Vec<Preference> = []
+    for r in p.entries {
+        if r.owner == owner.digest && r.live(now) {
+            result.push(Preference {
+                id: r.id.clone(), kind: if r.topic.is_some() { "less" } else { "wrong" }
+                game: r.game.clone(), at: r.at, until: r.until()
+            })
+        }
+    }
+    move result
+}
+
+pub fn Preferences.undo(mut p: Preferences, owner: Owner, id: str, now: u64) -> Result<(), str> {
+    p.prune(now)
+    for i in 0..p.entries.len() {
+        if p.entries[i].owner == owner.digest && p.entries[i].id == id {
+            let _ = p.entries.remove(i) ?? return .Err(INVALID)
+            return .Ok(())
+        }
+    }
+    .Err("這項偏好已失效，請重新整理")
+}
+
+priv fn matching(p: Preferences, owner: Owner, game: Option<str>,
+    words: Topic, scene: Option<Scene>, now: u64) -> Option<str> {
+    for r in p.entries {
+        if r.owner != owner.digest || r.game != game || !r.live(now) { continue }
+        if r.topic is .Some(t) && near(t, words) { return .Some("less") }
+        if r.scene is .Some(a) && scene is .Some(b) && similar(a, b) { return .Some("wrong") }
+    }
+    .None
+}
+
+priv fn add_rule(mut p: Preferences, move rule: Rule) -> Result<(), str> {
+    let updated: Vec<Rule> = []
+    let owner = rule.owner.clone()
+    let now = rule.at
+    let id = rule.id.clone()
+    updated.push(move rule)
+    let count: u64 = 1
+    for old in p.entries {
+        if !old.live(now) { continue }
+        if old.id == id { return .Err("搭話識別碼重複，請重新查看") }
+        if old.owner == owner {
+            if count == 32 { continue }
+            count += 1
+        }
+        if updated.len() < 128 { updated.push(old.clone()) }
+    }
+    p.entries = move updated
+    .Ok(())
+}
