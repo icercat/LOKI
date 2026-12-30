@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { type CSSProperties, useCallback, useEffect, useState } from "react";
+import { setShapeShifting, useShapeShifting } from "../../avatar/shapeShift";
 import { type AvatarSettings, type Session, isDesktop, previewPrank } from "../../lib/platform";
 import {
   type Character,
@@ -149,6 +150,7 @@ function AvatarSettingsRows({ avatar, saveAvatar }: Pick<Props, "avatar" | "save
   // Only send the screen preference from its own switch. The pet menu can
   // change it independently while another control is being adjusted.
   const { single_screen: singleScreen = true, ...otherSettings } = avatar;
+  const shapeShifting = useShapeShifting();
   const [problem, setProblem] = useState<string | null>(null);
   const change = async (patch: Partial<AvatarSettings>) => {
     setProblem(null);
@@ -178,6 +180,20 @@ function AvatarSettingsRows({ avatar, saveAvatar }: Pick<Props, "avatar" | "save
           />
         </div>
         <CharacterMotion />
+        <SwitchRow
+          name="變幻莫測"
+          note="鬥嘴時，桌面上的 Loki 可能變成黑球幫腔、露出尾巴看戲，或變回狐狸吐槽。幾秒後恢復原樣，說「別鬧了」就收手。只適用於內建主題，不影響 OBS。"
+          isOn={shapeShifting}
+          isDisabled={false}
+          onToggle={() => {
+            try {
+              setShapeShifting(!shapeShifting);
+              setProblem(null);
+            } catch {
+              setProblem("無法儲存本機變身偏好。");
+            }
+          }}
+        />
         {avatar.shown && (
           <div className="setting-row">
             <p className="setting-name" id="avatar-roams">

@@ -48,6 +48,19 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
+it("keeps shape-shifting opt-in on this desktop without changing the theme or host", async () => {
+  render(<Settings />);
+  await tab("主題");
+  expect(checked("變幻莫測")).toBe("false");
+  fireEvent.click(toggle("變幻莫測"));
+  await tab("主機與裝置");
+  await tab("主題");
+  expect(checked("變幻莫測")).toBe("true");
+  fireEvent.click(toggle("變幻莫測"));
+  expect(checked("變幻莫測")).toBe("false");
+  expect(shell.invoke).not.toHaveBeenCalled();
+});
+
 it("defaults to one display even while still and saves it independently of work-area bounds", async () => {
   shell.follow.mockRejectedValueOnce(new Error("Events unavailable"));
   render(<Settings />);

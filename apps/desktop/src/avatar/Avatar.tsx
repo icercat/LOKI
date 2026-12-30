@@ -8,7 +8,7 @@ import { type Look, openMain, openQuick, showAvatarBubble, showAvatarMenu } from
 import { useTheme } from "../lib/theme";
 import { isFinished } from "../state/reduce";
 import { Icon } from "../ui/Icon";
-import { Sprite } from "../ui/Sprite";
+import { ShapeSprite } from "./ShapeSprite";
 import { type Activity, lastWords } from "./activity";
 import { useBubble } from "./useBubble";
 import { useStroll } from "./useStroll";
@@ -128,8 +128,10 @@ export function Avatar({
       >
         <span className="gait"
           data-gait={gait ?? undefined} data-to={step?.direction}>
-          <Sprite
-            key={poseKey}
+          <ShapeSprite
+            turn={turn}
+            showReply={!studio && conversation.visible && intent !== "listening"}
+            poseKey={poseKey}
             character={character}
             mouth={talking && speech ? Math.min(speech.energy, 1) : 0}
             action={gait === "stride" ? "walk" : action}
