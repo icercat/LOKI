@@ -1,0 +1,242 @@
+namespace loki.winscreen
+
+// Never provide Win32 here. The fake encoder returns a tagged byte envelope
+// so tests can check the exact three rows passed to the JPEG boundary.
+@derive(Copy)
+priv struct Counters {
+    targets: u64 = 0
+    reads: u64 = 0
+    encodes: u64 = 0
+    down: bool = false
+    focus: u64 = 99
+}
+
+priv service Fixtures {
+    fn counts() -> Counters
+    fn key(down: bool)
+    fn focus(id: u64)
+}
+
+priv fn release_fixture(move store: std.sync.Shared<std.sync.Mutex<Counters>>) {
+    std.sync.Shared.release_mutex(move store)
+}
+
+priv layer Fake(mode: str): lokicapture.Device, Fixtures {
+    let store: std.sync.Shared<std.sync.Mutex<Counters>> = std.sync.Shared.new_mutex<Counters>(Counters {})
+    defer release_fixture(store)
+
+    fn counts() -> Counters {
+        std.sync.Shared.with_mutex<Counters, Counters>(store, |mut n: Counters| { n })
+    }
+    fn key(down: bool) {
+        std.sync.Shared.with_mutex<Counters, ()>(store, |mut n: Counters| { n.down = down })
+    }
+    fn focus(id: u64) {
+        std.sync.Shared.with_mutex<Counters, ()>(store, |mut n: Counters| { n.focus = id })
+    }
+    fn scroll() -> bool {
+        std.sync.Shared.with_mutex<Counters, bool>(store, |mut n: Counters| { n.down })
+    }
+    fn foreground(mut window: u64, mut pid: u32, mut thread: u32) -> bool {
+        let n = std.sync.Shared.with_mutex<Counters, Counters>(store, |mut state: Counters| {
+            state.targets += 1
+            state
+        })
+        window = n.focus
+        pid = if mode == "pid-change" && n.reads > 0 { 11 } else { 10 }
+        thread = if mode == "thread-change" && n.reads > 0 { 24 } else { 23 }
+        if mode == "late-loss" && n.encodes > 0 { window = 101 }
+        mode != "no-window"
+    }
+    fn read(game: bool, window: u64, pid: u32, thread: u32, mut pixels: [u8], mut width: u32, mut height: u32) -> bool {
+        let index = std.sync.Shared.with_mutex<Counters, u64>(store, |mut n: Counters| {
+            n.reads += 1
+            n.reads
+        })
+        if game {
+            if window != 99 || pid != 10 || thread != 23 { return false }
+        } else if window != 0 || pid != 0 || thread != 0 { return false }
+        if mode == "protected" { return false }
+        width = if mode == "resize" && index > 1 { 60 } else { 64 }
+        height = 36
+        if mode == "oversize" {
+            width = std.u32.MAX
+            return true
+        }
+        if mode == "black" { return true }
+        let shades: Vec<u8> = [24, 30, 180, 31, 33, 36, 40]
+        let base = shades[(index - 1) % 7]
+        for i in 0..64 * 36 * 3 {
+            pixels[i] = if mode == "flat" || i < 32 * 36 * 3 { base } else { base + 45 }
+        }
+        true
+    }
+    fn jpeg(pixels: [u8], width: u32, height: u32, quality: u32, mut output: [u8]) -> u32 {
+        std.sync.Shared.with_mutex<Counters, ()>(store, |mut n: Counters| { n.encodes += 1 })
+        if mode == "bad-jpeg" { return 9 }
+        if mode == "too-large" { return 780001 }
+        if mode == "retry" && quality == 78 { return 0 }
+        if width != 64 || pixels.len() != width.to_u64() * height.to_u64() * 3 || output.len() != 780000 {
+            return 0
+        }
+        output[0] = 255
+        output[1] = 216
+        output[2] = quality.to_u8()
+        output[3] = pixels[0]
+        if height == 108 {
+            output[4] = pixels[64 * 36 * 3]
+            output[5] = pixels[2 * 64 * 36 * 3]
+        } else if height != 36 { return 0 }
+        output[6] = 255
+        output[7] = 217
+        8
+    }
+}
+
+test "off and paused controllers refuse all capture and selection without touching a device" {
+    provide { Fake("ok") } {
+        let s = Screen.new()
+        assert !s.enabled() && !s.paused() && s.target().is_none()
+        assert s.screenshot().is_err() && s.select_game().is_err() && s.game_step(0).is_err()
+        s.set_paused(true)
+        s.set_enabled(true)
+        assert s.screenshot().is_err() && s.select_game().is_err() && s.game_step(1).is_err()
+        assert !s.current(s.revision())
+        let calls = Fixtures.counts()
+        assert calls.targets + calls.encodes + calls.reads == 0
+    }
+}
+
+test "Scroll Lock toggles only once per press, wipes the pending batch and never reselects on resume" {
+    provide { Fake("ok") } {
+        let s = Screen.new()
+        s.set_enabled(true)
+        assert s.select_game().is_ok()
+        let revision = s.revision()
+        assert s.current(revision)
+        assert s.game_step(1) is .Ok(.None)
+        assert s.frames.len() == 1
+        assert s.poll_privacy().is_none()
+        Fixtures.key(true)
+        assert s.poll_privacy() == .Some(true)
+        assert s.poll_privacy().is_none() && s.paused()
+        assert s.frames.is_empty() && s.target().is_none() && !s.current(revision)
+        assert s.game_step(230).is_err() && s.screenshot().is_err()
+        Fixtures.key(false)
+        assert s.poll_privacy().is_none()
+        Fixtures.key(true)
+        assert s.poll_privacy() == .Some(false)
+        assert !s.paused() && s.game_step(460).is_err() && s.screenshot().is_err()
+        assert Fixtures.counts().reads == 1 && Fixtures.counts().encodes == 0
+    }
+}
+
+test "selected game yields first, most distinct and last frames in a vertical strip" {
+    provide { Fake("ok") } {
+        let s = Screen.new()
+        s.set_enabled(true)
+        let assert .Ok(id) = s.select_game()
+        assert id.window == 99 && id.pid == 10 && id.thread == 23
+        assert s.screenshot().is_err()
+        for i in 0..6 {
+            assert s.game_step(i * 217) is .Ok(.None)
+            assert s.game_step(i * 217 + 10) is .Ok(.None)
+        }
+        let assert .Ok(.Some(jpeg)) = s.game_step(6 * 217)
+        let assert .Ok(bytes) = try std.enc.base64_decode_vec(jpeg, .Standard)
+        assert std.bytes.eq(bytes, [255, 216, 78, 24, 180, 40, 255, 217])
+        assert s.frames.is_empty() && Fixtures.counts().reads == 7 && Fixtures.counts().encodes == 1
+    }
+}
+
+test "identity matters before and after acquisition and after encoding, not just when selecting" {
+    for mode in ["pid-change", "thread-change", "resize", "late-loss"] {
+        provide { Fake(mode) } {
+            let s = Screen.new()
+            s.set_enabled(true)
+            assert s.select_game().is_ok()
+            let rejected = false
+            for i in 0..7 {
+                let result = s.game_step(i * 217)
+                if result.is_err() {
+                    rejected = true
+                    break
+                }
+                assert result is .Ok(.None)
+            }
+            assert rejected && s.frames.is_empty()
+            assert s.screenshot().is_err()
+        }
+    }
+    provide { Fake("ok") } {
+        let s = Screen.new()
+        s.set_enabled(true)
+        assert s.select_game().is_ok() && s.game_step(0).is_ok()
+        Fixtures.focus(100)
+        assert s.game_step(217).is_err() && s.frames.is_empty()
+        assert Fixtures.counts().reads == 1 && !s.current(s.revision())
+        s.set_enabled(false)
+        assert s.target().is_none() && s.game_step(434).is_err()
+    }
+}
+
+test "blocked surfaces, black frames and corrupt encoders fail closed without fallback" {
+    for mode in ["protected", "black", "flat", "oversize", "bad-jpeg", "too-large"] {
+        provide { Fake(mode) } {
+            let s = Screen.new()
+            s.set_enabled(true)
+            assert s.screenshot().is_err()
+            if mode != "bad-jpeg" && mode != "too-large" {
+                assert s.select_game().is_ok() && s.game_step(0).is_err()
+                assert Fixtures.counts().encodes == 0
+            }
+            assert s.frames.is_empty()
+        }
+    }
+    provide { Fake("no-window") } {
+        let s = Screen.new()
+        s.set_enabled(true)
+        assert s.select_game().is_err() && s.screenshot().is_err()
+        assert Fixtures.counts().reads == 0
+    }
+}
+
+test "desktop retries at lower quality and stale game ticks invalidate the batch" {
+    provide { Fake("retry") } {
+        let s = Screen.new()
+        s.set_enabled(true)
+        let assert .Ok(jpeg) = s.screenshot()
+        let assert .Ok(bytes) = try std.enc.base64_decode_vec(jpeg, .Standard)
+        assert bytes[2] == 50 && Fixtures.counts().encodes == 2
+        assert s.select_game().is_ok() && s.game_step(1000).is_ok()
+        assert s.game_step(999).is_err() && s.frames.is_empty()
+        assert s.game_step(1100).is_ok() && s.game_step(2001).is_err()
+        assert s.frames.is_empty()
+        s.select_desktop()
+        assert s.target().is_none() && s.screenshot().is_ok()
+    }
+}
+
+test "a key held at GUI startup cannot silently resume privacy, and disable mid-sequence drops all pixels" {
+    provide { Fake("ok") } {
+        let s = Screen.new()
+        s.set_enabled(true)
+        s.set_paused(true)
+        Fixtures.key(true)
+        assert s.poll_privacy().is_none() && s.paused()
+        Fixtures.key(false)
+        assert s.poll_privacy().is_none() && s.paused()
+        Fixtures.key(true)
+        assert s.poll_privacy() == .Some(false)
+        assert s.select_game().is_ok()
+        let revision = s.revision()
+        assert s.game_step(0) is .Ok(.None)
+        assert s.game_step(217) is .Ok(.None)
+        assert s.frames.len() == 2
+        s.set_enabled(false)
+        assert s.frames.is_empty() && !s.current(revision)
+        s.set_enabled(true)
+        assert !s.current(revision) && s.screenshot().is_err() && s.game_step(434).is_err()
+        assert Fixtures.counts().reads == 2 && Fixtures.counts().encodes == 0
+    }
+}

@@ -1,0 +1,172 @@
+namespace loki.tray
+
+// This layer is the only tray capability in tests. It never calls Shell.
+priv struct Snapshot {
+    window: u64 = 0
+    opens: u64 = 0
+    closes: u64 = 0
+    updates: u64 = 0
+    reads: u64 = 0
+    flags: u32 = 0
+    icons: u64 = 0
+    side: u32 = 0
+    bgra: Vec<u8> = []
+    queue: Vec<u32> = []
+    head: u64 = 0
+    fail: bool = false
+}
+
+priv service Probe {
+    fn snapshot() -> Snapshot
+    fn emit(code: u32)
+    fn refuse(on: bool)
+}
+
+priv fn release(move state: std.sync.Shared<std.sync.Mutex<Snapshot>>) {
+    std.sync.Shared.release_mutex(move state)
+}
+
+priv layer Mock: lokitray.Device, Probe {
+    let state: std.sync.Shared<std.sync.Mutex<Snapshot>> = std.sync.Shared.new_mutex<Snapshot>(Snapshot {})
+    defer release(state)
+
+    fn snapshot() -> Snapshot {
+        std.sync.Shared.with_mutex<Snapshot, Snapshot>(state, |mut s: Snapshot| { s.clone() })
+    }
+    fn emit(code: u32) {
+        std.sync.Shared.with_mutex<Snapshot, ()>(state, |mut s: Snapshot| { s.queue.push(code) })
+    }
+    fn refuse(on: bool) {
+        std.sync.Shared.with_mutex<Snapshot, ()>(state, |mut s: Snapshot| { s.fail = on })
+    }
+    fn attach(window: u64, flags: u32) -> u64 {
+        std.sync.Shared.with_mutex<Snapshot, u64>(state, |mut s: Snapshot| {
+            s.opens += 1
+            if s.fail || s.window != 0 { return 0 }
+            s.window = window
+            s.flags = flags
+            90
+        })
+    }
+    fn update(ticket: u64, flags: u32) -> bool {
+        std.sync.Shared.with_mutex<Snapshot, bool>(state, |mut s: Snapshot| {
+            s.updates += 1
+            if s.fail || ticket != 90 || s.window == 0 { return false }
+            s.flags = flags
+            true
+        })
+    }
+    fn icon(ticket: u64, side: u32, bgra: [u8]) -> bool {
+        std.sync.Shared.with_mutex<Snapshot, bool>(state, |mut s: Snapshot| {
+            s.icons += 1
+            if s.fail || ticket != 90 || s.window == 0 { return false }
+            s.side = side
+            s.bgra = bgra.to_vec()
+            true
+        })
+    }
+    fn next(ticket: u64) -> u32 {
+        std.sync.Shared.with_mutex<Snapshot, u32>(state, |mut s: Snapshot| {
+            s.reads += 1
+            if ticket != 90 || s.window == 0 || s.head == s.queue.len() { return 0 }
+            s.head += 1
+            s.queue[s.head - 1]
+        })
+    }
+    fn detach(ticket: u64) {
+        std.sync.Shared.with_mutex<Snapshot, ()>(state, |mut s: Snapshot| {
+            assert ticket == 90 && s.window != 0
+            s.closes += 1
+            s.window = 0
+            s.bgra.clear()
+            s.queue.clear()
+            s.head = 0
+        })
+    }
+}
+
+test "headless, unrequested and failed tray opens are inert; cleanup is idempotent" {
+    provide { Mock } {
+        let t = Tray.new()
+        assert !t.active() && !t.open(0, false, false)
+        assert t.poll().is_none() && !t.sync(true, true) && !t.reset_icon()
+        t.close()
+        let idle = Probe.snapshot()
+        assert idle.opens == 0 && idle.closes == 0 && idle.reads == 0 && idle.icons == 0 && idle.updates == 0
+        Probe.refuse(true)
+        assert !t.open(17, true, true)
+        t.close()
+        assert !t.active() && Probe.snapshot().closes == 0
+        Probe.refuse(false)
+        assert t.open(17, true, true) && t.active()
+        assert !t.open(18, false, false)
+        let second = Tray.new()
+        assert !second.open(17, false, false)
+        second.close()
+        assert Probe.snapshot().window == 17 && Probe.snapshot().flags == 3
+        Probe.emit(5)
+        t.close()
+        t.close()
+        assert Probe.snapshot().closes == 1 && !t.active() && t.poll().is_none()
+        assert second.open(18, false, false)
+        assert second.poll().is_none()
+        second.close()
+        assert Probe.snapshot().closes == 2
+    }
+}
+
+test "menu selections drain in order without changing the application's privacy state" {
+    provide { Mock } {
+        let t = Tray.new()
+        assert t.open(1, true, false)
+        defer t.close()
+        let codes: Vec<u32> = [1, 4, 3, 2, 4, 5]
+        for code in codes { Probe.emit(code) }
+        assert t.poll() == .Some(.OpenMain)
+        assert t.poll() == .Some(.TogglePrivacy)
+        assert t.poll() == .Some(.TogglePet)
+        assert t.poll() == .Some(.OpenQuick)
+        assert t.poll() == .Some(.TogglePrivacy)
+        assert t.poll() == .Some(.Exit)
+        assert t.poll().is_none()
+        Probe.emit(999)
+        assert t.poll().is_none()
+        assert Probe.snapshot().flags == 1 && Probe.snapshot().updates == 0
+    }
+}
+
+test "privacy and pet changes synchronize only on success and retry a rejected update" {
+    provide { Mock } {
+        let t = Tray.new()
+        assert t.open(2, false, false)
+        defer t.close()
+        assert t.sync(false, false) && Probe.snapshot().updates == 0
+        Probe.refuse(true)
+        assert !t.sync(false, true) && Probe.snapshot().flags == 0
+        Probe.refuse(false)
+        assert t.sync(false, true) && Probe.snapshot().flags == 2
+        assert t.sync(true, true) && Probe.snapshot().flags == 3
+        assert t.sync(true, false) && Probe.snapshot().flags == 1
+        assert t.sync(true, false) && Probe.snapshot().updates == 4
+    }
+}
+
+test "icon upload validates RGBA dimensions and alpha, keeps a failed replacement and resets" {
+    provide { Mock } {
+        let t = Tray.new()
+        let bytes: Vec<u8> = [255, 0, 5, 255, 255, 127, 0, 128, 1, 2, 3, 0, 0, 1, 2, 255]
+        assert !t.set_icon(2, bytes)
+        assert t.open(3, false, false)
+        assert !t.set_icon(0, []) && !t.set_icon(257, bytes) && !t.set_icon(2, bytes[0..15])
+        assert Probe.snapshot().icons == 0
+        assert t.set_icon(2, bytes)
+        let expected: Vec<u8> = [5, 0, 255, 255, 0, 64, 128, 128, 0, 0, 0, 0, 2, 1, 0, 255]
+        assert Probe.snapshot().side == 2 && Probe.snapshot().bgra == expected
+        Probe.refuse(true)
+        assert !t.set_icon(1, bytes[0..4]) && Probe.snapshot().bgra == expected
+        Probe.refuse(false)
+        assert t.reset_icon() && Probe.snapshot().side == 0 && Probe.snapshot().bgra.is_empty()
+        t.close()
+        assert !t.reset_icon() && Probe.snapshot().icons == 3
+    }
+}

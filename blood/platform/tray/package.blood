@@ -1,0 +1,11 @@
+Package {
+    name: "lokitray"
+    caps: []
+    ffi: .Some { value: Ffi {
+        symbols: ["loki_tray_*"]
+        windows: Link {
+            c_sources: ["notify.c"]
+            libs: ["shell32", "user32", "gdi32"]
+        }
+    } }
+}

@@ -1,0 +1,26 @@
+namespace lokitray
+
+// Main UI thread only. No callbacks into Blood and no borrowed memory survives a call.
+pub extern service Shell {
+    fn attach(window: u64, flags: u32) -> u64 = "loki_tray_attach"
+    fn update(ticket: u64, flags: u32) -> bool = "loki_tray_update"
+    fn icon(ticket: u64, side: u32, bgra: [u8]) -> bool = "loki_tray_icon"
+    fn next(ticket: u64) -> u32 = "loki_tray_next"
+    fn detach(ticket: u64) = "loki_tray_detach"
+}
+
+pub service Device {
+    fn attach(window: u64, flags: u32) -> u64
+    fn update(ticket: u64, flags: u32) -> bool
+    fn icon(ticket: u64, side: u32, bgra: [u8]) -> bool
+    fn next(ticket: u64) -> u32
+    fn detach(ticket: u64)
+}
+
+pub layer Windows: Device needs { Shell } {
+    fn attach(window: u64, flags: u32) -> u64 { Shell.attach(window, flags) }
+    fn update(ticket: u64, flags: u32) -> bool { Shell.update(ticket, flags) }
+    fn icon(ticket: u64, side: u32, bgra: [u8]) -> bool { Shell.icon(ticket, side, bgra) }
+    fn next(ticket: u64) -> u32 { Shell.next(ticket) }
+    fn detach(ticket: u64) { Shell.detach(ticket) }
+}

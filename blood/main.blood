@@ -55,7 +55,10 @@ pub fn main() -> u8 {
             "--pet" | "--pet-smoke" => provide { ui.WindowHost } {
                 loki.pet.run(mode == "--pet-smoke")
             }
-            "" | "--smoke" | "--quick" | "--quick-smoke" => provide { ui.WindowHost, lokiaudio.WinMM, lokiaudio.Windows } {
+            "" | "--smoke" | "--quick" | "--quick-smoke" => provide {
+                ui.WindowHost, lokiaudio.WinMM, lokiaudio.Windows, lokicapture.Win32, lokicapture.Windows,
+                lokitray.Shell, lokitray.Windows
+            } {
                 loki.desktop.run(mode == "--smoke" || mode == "--quick-smoke", { move args =>
                     provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
                         std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemStdio } {

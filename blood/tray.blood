@@ -1,0 +1,95 @@
+namespace loki.tray
+
+// The main loop owns all application state. A selection is a request, and
+// sync() reflects the state the application actually applied.
+@derive(Copy, std.Eq)
+pub enum Event {
+    OpenMain
+    OpenQuick
+    TogglePet
+    TogglePrivacy
+    Exit
+}
+
+pub struct Tray {
+    priv ticket: u64 = 0
+    priv flags: u32 = 0
+}
+
+pub fn Tray.new() -> Tray { Tray {} }
+
+pub fn Tray.active(t: Tray) -> bool { t.ticket != 0 }
+
+priv fn state(pet_visible: bool, paused: bool) -> u32 {
+    let flags: u32 = 0
+    if pet_visible { flags += 1 }
+    if paused { flags += 2 }
+    flags
+}
+
+/// Pass an open ui.Window.host_handle() as a key, never a pointer or HWND.
+/// The caller opts in after opening the main window and defers close before window teardown.
+pub fn Tray.open(mut t: Tray, window: u64, pet_visible: bool, paused: bool) -> bool needs { lokitray.Device } {
+    if window == 0 || t.active() { return false }
+    let flags = state(pet_visible, paused)
+    let ticket = lokitray.Device.attach(window, flags)
+    if ticket == 0 { return false }
+    t.ticket = ticket
+    t.flags = flags
+    true
+}
+
+pub fn Tray.sync(mut t: Tray, pet_visible: bool, paused: bool) -> bool needs { lokitray.Device } {
+    if !t.active() { return false }
+    let flags = state(pet_visible, paused)
+    if flags == t.flags { return true }
+    if !lokitray.Device.update(t.ticket, flags) { return false }
+    t.flags = flags
+    true
+}
+
+/// Call after the window message pump, draining until None. Never runs an action itself.
+pub fn Tray.poll(t: Tray) -> Option<Event> needs { lokitray.Device } {
+    if !t.active() { return .None }
+    match lokitray.Device.next(t.ticket) {
+        1 => .Some(.OpenMain)
+        2 => .Some(.OpenQuick)
+        3 => .Some(.TogglePet)
+        4 => .Some(.TogglePrivacy)
+        5 => .Some(.Exit)
+        _ => .None
+    }
+}
+
+priv fn channel(value: u8, alpha: u8) -> u8 {
+    ((value.to_u32() * alpha.to_u32() + 127) / 255).to_u8()
+}
+
+/// A tightly packed, top-down, straight-alpha RGBA8 square. A failed update
+/// keeps the previous HICON. No image file is opened or retained.
+pub fn Tray.set_icon(t: Tray, side: u32, rgba: [u8]) -> bool needs { lokitray.Device } {
+    if !t.active() || side == 0 || side > 256 { return false }
+    let pixels = side.to_u64() * side.to_u64()
+    if rgba.len() != pixels * 4 { return false }
+    let bgra: Vec<u8> = Vec.with_capacity<u8>(rgba.len())
+    for i in 0..pixels {
+        let start = 4 * i
+        let alpha = rgba[start + 3]
+        bgra.push(channel(rgba[start + 2], alpha))
+        bgra.push(channel(rgba[start + 1], alpha))
+        bgra.push(channel(rgba[start], alpha))
+        bgra.push(alpha)
+    }
+    lokitray.Device.icon(t.ticket, side, bgra)
+}
+
+pub fn Tray.reset_icon(t: Tray) -> bool needs { lokitray.Device } {
+    t.active() && lokitray.Device.icon(t.ticket, 0, [])
+}
+
+pub fn Tray.close(mut t: Tray) needs { lokitray.Device } {
+    if !t.active() { return }
+    lokitray.Device.detach(t.ticket)
+    t.ticket = 0
+    t.flags = 0
+}

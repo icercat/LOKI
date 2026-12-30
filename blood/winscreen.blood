@@ -1,0 +1,271 @@
+namespace loki.winscreen
+
+// Desktop integration only. No controller or captured frame is serializable.
+// Return a bare base64 JPEG for the existing vision "picture" field.
+priv const MAX_JPEG: u64 = 780_000
+priv const UNAVAILABLE: str = "無法取得清晰畫面，可能受保護或被遮擋。遊戲可試試無邊框視窗模式。"
+priv const LOST: str = "選定的遊戲已離開前景，已捨棄這批畫面。"
+
+@derive(Copy, std.Eq)
+pub struct Target {
+    pub window: u64
+    pub pid: u32
+    pub thread: u32
+}
+
+priv struct Frame {
+    pixels: std.bytes.Bytes
+    width: u32
+    height: u32
+    mean: u64
+}
+
+// Own one instance on the GUI event thread. Advance a game sequence one
+// tick at a time so a pause/disable can invalidate it between any two reads.
+pub struct Screen {
+    priv enabled: bool = false
+    priv paused: bool = false
+    // Observe a release before accepting a press already held at launch.
+    priv scroll_down: bool = true
+    priv game_only: bool = false
+    priv selected: Option<Target> = .None
+    priv frames: Vec<Frame> = []
+    priv last_ms: u64 = 0
+    priv generation: u64 = 0
+}
+
+pub fn Screen.new() -> Screen { Screen {} }
+
+pub fn Screen.enabled(s: Screen) -> bool { s.enabled }
+
+pub fn Screen.paused(s: Screen) -> bool { s.paused }
+
+pub fn Screen.target(s: Screen) -> Option<Target> { s.selected }
+
+pub fn Screen.revision(s: Screen) -> u64 { s.generation }
+
+priv fn Screen.clear(mut s: Screen) {
+    for frame in mut s.frames { frame.pixels.zeroize() }
+    s.frames.clear()
+    s.last_ms = 0
+}
+
+pub fn Screen.cancel(mut s: Screen) {
+    s.clear()
+    s.generation += 1
+}
+
+pub fn Screen.set_enabled(mut s: Screen, enabled: bool) {
+    if s.enabled == enabled { return }
+    s.cancel()
+    s.enabled = enabled
+    if !enabled { s.selected = .None }
+}
+
+pub fn Screen.set_paused(mut s: Screen, paused: bool) {
+    if s.paused == paused { return }
+    s.cancel()
+    s.paused = paused
+    if paused { s.selected = .None }
+}
+
+// Poll once per GUI tick before capture. Only the high (currently down)
+// bit of VK_SCROLL is read. Return the new privacy state on rising edges.
+pub fn Screen.poll_privacy(mut s: Screen) -> Option<bool> needs { lokicapture.Device } {
+    let down = lokicapture.Device.scroll()
+    let edge = down && !s.scroll_down
+    s.scroll_down = down
+    if !edge { return .None }
+    let paused = !s.paused
+    s.set_paused(paused)
+    .Some(paused)
+}
+
+priv fn foreground() -> Option<Target> needs { lokicapture.Device } {
+    let window: u64 = 0
+    let pid: u32 = 0
+    let thread: u32 = 0
+    if !lokicapture.Device.foreground(mut window, mut pid, mut thread) ||
+        window == 0 || pid == 0 || thread == 0 { return .None }
+    .Some(Target { window, pid, thread })
+}
+
+priv fn Screen.permit(s: Screen) -> Result<(), str> {
+    if s.paused { return .Err("隱私暫停中，無法擷取畫面") }
+    if !s.enabled { return .Err("請先允許本機畫面擷取") }
+    .Ok(())
+}
+
+/// Call once after an explicit selection gesture and focus handoff to the
+/// game. A failed selection never downgrades to desktop capture.
+pub fn Screen.select_game(mut s: Screen) -> Result<Target, str> needs { lokicapture.Device } {
+    s.cancel()
+    s.game_only = true
+    s.selected = .None
+    s.permit()?
+    let .Some(target) = foreground() else { return .Err("請先切換到要擷取的遊戲視窗") }
+    s.selected = .Some(target)
+    .Ok(target)
+}
+
+pub fn Screen.select_desktop(mut s: Screen) {
+    s.cancel()
+    s.selected = .None
+    s.game_only = false
+}
+
+/// Recheck before consuming a delayed result. Never use a stale game shot
+/// after a focus, selection, permission or privacy transition.
+pub fn Screen.current(s: Screen, revision: u64) -> bool needs { lokicapture.Device } {
+    if !s.enabled || s.paused || revision != s.generation { return false }
+    !s.game_only || (s.selected.is_some() && foreground() == s.selected)
+}
+
+// Sample a 64 x 36 luminance sketch and reject black, near-uniform or
+// nearly blank surfaces. One bright pointer on black is not a usable frame.
+priv fn brightness(p: [u8], width: u32, height: u32) -> Option<u64> {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let lo: u64 = 255
+    let hi: u64 = 0
+    let sum: u64 = 0
+    let lit: u64 = 0
+    for y in 0..36 {
+        let row = ((y * 2 + 1) * h / 72) * w
+        for x in 0..64 {
+            let i = (row + (x * 2 + 1) * w / 128) * 3
+            let level = (29 * p[i].to_u64() + 150 * p[i + 1].to_u64() + 77 * p[i + 2].to_u64()) / 256
+            lo = std.num.min(lo, level)
+            hi = std.num.max(hi, level)
+            sum += level
+            if level >= 12 { lit += 1 }
+        }
+    }
+    if hi - lo < 12 || lit < 24 { return .None }
+    .Some(sum / 2304)
+}
+
+priv fn acquire(target: Option<Target>) -> Result<Frame, str> needs { lokicapture.Device } {
+    let game = target.is_some()
+    let id = target ?? Target { window: 0, pid: 0, thread: 0 }
+    let width: u32 = 0
+    let height: u32 = 0
+    let capacity: u64 = if game { 720 * 480 * 3 } else { 1440 * 1440 * 3 }
+    let pixels = std.bytes.Bytes.zeroed(capacity)
+    let dst = pixels.slice_mut(0, capacity)
+    let ok = lokicapture.Device.read(game, id.window, id.pid, id.thread, mut dst, mut width, mut height)
+    if !ok || width < 16 || height < 16 || width > 1440 || height > 1440 ||
+        (game && (width > 720 || height > 480)) {
+        pixels.zeroize()
+        return .Err(UNAVAILABLE)
+    }
+    pixels.truncate_zeroize(width.to_u64() * height.to_u64() * 3)
+    let .Some(mean) = brightness(pixels, width, height) else {
+        pixels.zeroize()
+        return .Err(UNAVAILABLE)
+    }
+    .Ok(Frame { pixels, width, height, mean })
+}
+
+priv fn jpeg(pixels: [u8], width: u32, height: u32) -> Result<str, str> needs { lokicapture.Device } {
+    let storage = std.bytes.Bytes.zeroed(MAX_JPEG)
+    defer { storage.zeroize() }
+    let qualities: Vec<u32> = [78, 50]
+    for quality in qualities {
+        let dst = storage.slice_mut(0, MAX_JPEG)
+        let size = lokicapture.Device.jpeg(pixels, width, height, quality, mut dst).to_u64()
+        if size == 0 { continue }
+        if size < 4 || size > MAX_JPEG || dst[0] != 255 || dst[1] != 216 ||
+            dst[size - 2] != 255 || dst[size - 1] != 217 { break }
+        return .Ok(std.enc.base64_str(dst[0..size], .Standard))
+    }
+    .Err("無法在大小限制內產生 JPEG 畫面")
+}
+
+pub fn Screen.screenshot(s: Screen) -> Result<str, str> needs { lokicapture.Device } {
+    s.permit()?
+    if s.game_only { return .Err("目前只允許擷取選定的遊戲") }
+    let frame = acquire(.None)?
+    defer { frame.pixels.zeroize() }
+    jpeg(frame.pixels, frame.width, frame.height)
+}
+
+priv fn difference(a: Frame, b: Frame) -> u64 {
+    let w = a.width.to_u64()
+    let h = a.height.to_u64()
+    let left = a.pixels.view_of()
+    let right = b.pixels.view_of()
+    let sum: u64 = 0
+    for y in 0..36 {
+        let row = ((y * 2 + 1) * h / 72) * w
+        for x in 0..64 {
+            let i = (row + (x * 2 + 1) * w / 128) * 3
+            for j in i..i + 3 {
+                let l = left[j].to_u64()
+                let r = right[j].to_u64()
+                sum += if l >= r { l - r } else { r - l }
+            }
+        }
+    }
+    sum
+}
+
+// As in v0.3.24, use first, most distinct intermediate, last. Prefer the
+// centre on ties. Seven downscaled samples live only until this strip ends.
+priv fn strip(frames: [Frame]) -> Result<str, str> needs { lokicapture.Device } {
+    if frames[6].mean < 20 && frames[6].mean * 4 < frames[0].mean { return .Err(UNAVAILABLE) }
+    let best: u64 = 0
+    let middle: u64 = 3
+    let order: Vec<u64> = [3, 2, 4, 1, 5]
+    for i in order {
+        let score = std.num.min(difference(frames[0], frames[i]), difference(frames[i], frames[6]))
+        if score > best {
+            middle = i
+            best = score
+        }
+    }
+    let pixels = std.bytes.Bytes.with_capacity(frames[0].pixels.len() * 3)
+    defer { pixels.zeroize() }
+    pixels.push_bytes(frames[0].pixels)
+    pixels.push_bytes(frames[middle].pixels)
+    pixels.push_bytes(frames[6].pixels)
+    jpeg(pixels, frames[0].width, frames[0].height * 3)
+}
+
+priv fn Screen.sample(mut s: Screen, now_ms: u64) -> Result<Option<str>, str> needs { lokicapture.Device } {
+    s.permit()?
+    let .Some(target) = s.selected else { return .Err("請先選定前景遊戲") }
+    if !s.game_only || foreground() != s.selected { return .Err(LOST) }
+    if !s.frames.is_empty() {
+        if now_ms < s.last_ms || now_ms - s.last_ms > 900 { return .Err("遊戲畫面取樣中斷，請重試") }
+        if now_ms - s.last_ms < 217 { return .Ok(.None) }
+    }
+    let frame = acquire(.Some(target))?
+    if foreground() != s.selected {
+        frame.pixels.zeroize()
+        return .Err(LOST)
+    }
+    if !s.frames.is_empty() && (s.frames[0].width != frame.width || s.frames[0].height != frame.height) {
+        frame.pixels.zeroize()
+        return .Err("遊戲視窗大小已改變，請重試")
+    }
+    s.frames.push(move frame)
+    s.last_ms = now_ms
+    if s.frames.len() < 7 { return .Ok(.None) }
+    let result = strip(s.frames)?
+    if foreground() != s.selected {
+        result.zeroize()
+        return .Err(LOST)
+    }
+    .Ok(.Some(move result))
+}
+
+/// Call with monotonic milliseconds. Ok(None) means more GUI ticks are
+/// needed. Any error or completed strip immediately wipes every sample.
+pub fn Screen.game_step(mut s: Screen, now_ms: u64) -> Result<Option<str>, str> needs { lokicapture.Device } {
+    let result = s.sample(now_ms)
+    if result is .Ok(.None) { return result }
+    if result.is_err() { s.generation += 1 }
+    s.clear()
+    result
+}

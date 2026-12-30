@@ -1,0 +1,30 @@
+namespace lokicapture
+
+// A frame is tightly packed, top-down 24-bit BGR. Calls borrow all buffers.
+// No filenames, arbitrary key codes, window messages or callbacks cross the ABI.
+pub extern service Win32 {
+    fn foreground(mut window: u64, mut pid: u32, mut thread: u32) -> bool = "loki_capture_foreground"
+    fn read(game: bool, window: u64, pid: u32, thread: u32, mut pixels: [u8], mut width: u32, mut height: u32) -> bool = "loki_capture_read"
+    fn jpeg(pixels: [u8], width: u32, height: u32, quality: u32, mut output: [u8]) -> u32 = "loki_capture_jpeg"
+    fn scroll() -> bool = "loki_capture_scroll"
+}
+
+pub service Device {
+    fn foreground(mut window: u64, mut pid: u32, mut thread: u32) -> bool
+    fn read(game: bool, window: u64, pid: u32, thread: u32, mut pixels: [u8], mut width: u32, mut height: u32) -> bool
+    fn jpeg(pixels: [u8], width: u32, height: u32, quality: u32, mut output: [u8]) -> u32
+    fn scroll() -> bool
+}
+
+pub layer Windows: Device needs { Win32 } {
+    fn foreground(mut window: u64, mut pid: u32, mut thread: u32) -> bool {
+        Win32.foreground(mut window, mut pid, mut thread)
+    }
+    fn read(game: bool, window: u64, pid: u32, thread: u32, mut pixels: [u8], mut width: u32, mut height: u32) -> bool {
+        Win32.read(game, window, pid, thread, mut pixels, mut width, mut height)
+    }
+    fn jpeg(pixels: [u8], width: u32, height: u32, quality: u32, mut output: [u8]) -> u32 {
+        Win32.jpeg(pixels, width, height, quality, mut output)
+    }
+    fn scroll() -> bool { Win32.scroll() }
+}

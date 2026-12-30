@@ -1,0 +1,11 @@
+Package {
+    name: "lokicapture"
+    caps: []
+    ffi: .Some { value: Ffi {
+        symbols: ["loki_capture_foreground", "loki_capture_read", "loki_capture_jpeg", "loki_capture_scroll"]
+        windows: Link {
+            c_sources: ["capture.c"]
+            libs: ["user32", "gdi32", "dwmapi", "ole32", "windowscodecs"]
+        }
+    } }
+}

@@ -1,1 +1,1 @@
-Workspace { members: [".", "platform/audio"] }
+Workspace { members: [".", "platform/audio", "platform/capture", "platform/tray"] }
