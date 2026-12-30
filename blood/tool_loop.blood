@@ -1,0 +1,330 @@
+namespace loki.tool_loop
+
+@derive(std.Json)
+pub struct Step {
+    pub status: str
+    pub reply_text: str = ""
+    pub pending: Option<loki.tools.Question> = .None
+}
+
+priv const MAX_REPLY: u64 = 1048576
+priv const MAX_REQUEST: u64 = 2097152
+priv const INVALID: str = "本機模型回覆格式無效"
+priv const UNAVAILABLE: str = "本機模型請求失敗，請檢查服務與模型名稱"
+priv const TOO_LONG: str = "工具對話過長，請縮短內容或開啟新對話"
+
+@derive(std.Json)
+priv struct Payload {
+    model: str
+    max_tokens: u64
+    stream: bool = false
+    parallel_tool_calls: bool = false
+    tool_choice: str = "auto"
+    tools: std.json.Value
+    messages: Vec<std.json.Value>
+}
+
+// Freeze the endpoint and transcript for the lifetime of a turn. In
+// particular, changes to the model picker cannot redirect a tool result.
+priv struct Flow {
+    caller: str
+    room: str
+    turn: str
+    port: u64
+    body: Payload
+}
+
+// Process-local only. There is one flow per outstanding approval, and no
+// copy of the transcript or grants in a serialized Step.
+pub struct Session {
+    priv tools: loki.tools.State
+    priv initialized: bool = false
+    priv waiting: Vec<Flow> = []
+}
+
+pub fn Session.new() -> Session {
+    Session { tools: loki.tools.State.new(0) }
+}
+
+/// Optional explicit startup epoch and host UTC offset. new() uses the
+/// first start's supplied Unix milliseconds as its epoch and UTC for time.
+pub fn Session.new_at(epoch: u64, offset_minutes: i64) -> Session {
+    Session { tools: loki.tools.State.new(epoch, offset_minutes), initialized: true }
+}
+
+priv fn nonblank(text: str) -> bool {
+    for c in text.chars() {
+        if !std.text.is_whitespace(c) { return true }
+    }
+    false
+}
+
+priv fn transcript(messages: Vec<loki.model.Message>) -> Option<Vec<std.json.Value>> {
+    let n = messages.len()
+    if n == 0 || n > 1024 || messages[n - 1].role != "user" || !nonblank(messages[n - 1].content) { return .None }
+    let result: Vec<std.json.Value> = []
+    let total: u64 = 0
+    for i in 0..n {
+        let m = messages[i]
+        if m.role != "user" && m.role != "assistant" && !(i == 0 && m.role == "system") { return .None }
+        if m.content.len() > MAX_REPLY - total { return .None }
+        total += m.content.len()
+        // Only these two typed fields can enter the initial transcript.
+        let item = "{\"role\":${std.json.encode(m.role)},\"content\":${std.json.encode(m.content)}}"
+        result.push(std.json.Value.parse(item) ?? return .None)
+    }
+    .Some(move result)
+}
+
+priv enum Reply {
+    Final(str)
+    Calls(str)
+}
+
+// Preserve provider metadata without letting duplicate fields override
+// control decisions. The tools layer validates the nested call and arguments.
+priv fn distinct(v: std.json.Value) -> bool {
+    let .Object { keys, .. } = v else { return false }
+    if keys.len() > 64 { return false }
+    for i in 0..keys.len() {
+        for j in 0..i {
+            if keys.get(i) == keys.get(j) { return false }
+        }
+    }
+    true
+}
+
+priv fn absent(v: std.json.Value, field: str) -> bool {
+    let .Some(item) = v.get_view(field) else { return true }
+    item.is_null()
+}
+
+priv fn first(v: std.json.Value) -> bool {
+    let .Some(i) = v.get_view("index") else { return true }
+    i.as_u64() == .Some(0)
+}
+
+// Use only final visible content. An unclosed thinking section must never
+// turn into a reply, even when an earlier section had a closing tag.
+priv fn visible(content: str) -> Option<str> {
+    let lower = std.text.ascii_lower_str(content)
+    let start: u64 = 0
+    for tag in ["think","thinking","analysis"] {
+        let close = "</$tag>"
+        if (try lower.rfind(close)) is .Ok(pos) {
+            start = std.num.max(start, pos + close.len())
+            if (try lower.rfind("<$tag>")) is .Ok(open) {
+                if open > pos { return .None }
+            }
+        } else if lower.contains("<$tag>") { return .None }
+    }
+    let text = content[start..content.len()].trim()
+    if !nonblank(text) { return .None }
+    .Some(move text)
+}
+
+priv fn decode(response: std.json.Value, can_call: bool) -> Result<Reply, str> {
+    if !distinct(response) || !absent(response, "error") { return .Err(INVALID) }
+    let .Some(choices) = response.get_view("choices") else { return .Err(INVALID) }
+    if !choices.is_array() || choices.len() != 1 { return .Err(INVALID) }
+    let .Some(choice) = choices.at_view(0) else { return .Err(INVALID) }
+    if !distinct(choice) || !first(choice) || !absent(choice, "delta") || !absent(choice, "error") {
+        return .Err(INVALID)
+    }
+    let finish = choice.get("finish_reason") ?? return .Err(INVALID)
+    if finish.as_str() == .Some("length") { return .Err("模型已達輸出長度上限，請提高上限或縮短輸入") }
+    let .Some(msg) = choice.get_view("message") else { return .Err(INVALID) }
+    if !distinct(msg) || !absent(msg, "refusal") || !absent(msg, "function_call") ||
+        !absent(msg, "error") { return .Err(INVALID) }
+    let role = msg.get("role") ?? return .Err(INVALID)
+    if role.as_str() != .Some("assistant") { return .Err(INVALID) }
+    let content = msg.get("content") ?? std.json.Value.Null
+    if !content.is_str() && !content.is_null() { return .Err(INVALID) }
+    let calls = msg.get("tool_calls") ?? std.json.Value.Null
+    if !calls.is_null() && !calls.is_array() { return .Err(INVALID) }
+    if finish.as_str() == .Some("tool_calls") {
+        if !can_call || calls.len() != 1 { return .Err(INVALID) }
+        let .Some(item) = calls.at_view(0) else { return .Err(INVALID) }
+        if !first(item) { return .Err(INVALID) }
+        // Never parse content or reasoning as actions. The state machine
+        // accepts only one structured OpenAI function request.
+        return .Ok(.Calls(msg.encode()))
+    }
+    if finish.as_str() != .Some("stop") || calls.len() != 0 { return .Err(INVALID) }
+    let .Some(value) = content.as_str_view() else { return .Err(INVALID) }
+    let .Some(text) = visible(value) else { return .Err(INVALID) }
+    .Ok(.Final(move text))
+}
+
+// As with loki.model, provide the single-hop ClientFetch layer, never a
+// redirect-following layer. No headers, model data or tools can set the URL.
+priv fn send(flow: Flow) -> Result<Reply, str> needs { http.Client } {
+    let url = "http://127.0.0.1:${flow.port}/v1/chat/completions"
+    let payload = std.json.encode(flow.body)
+    if payload.len() > MAX_REQUEST { return .Err(TOO_LONG) }
+    let timeout = http.ClientTimeout {
+        connect_ms: 2000, headers_ms: 60000, idle_ms: 60000, total_ms: 60000
+    }
+    let req = http.ClientRequest.post(url).with_json_body(payload).with_timeout(timeout).with_max_response_bytes(MAX_REPLY)
+    let response = http.Client.execute(req) ?? return .Err(UNAVAILABLE)
+    if response.status != 200 || response.body.len() > MAX_REPLY ||
+        (!response.url.is_empty() && response.url != url) { return .Err(UNAVAILABLE) }
+    let packet = response.json<std.json.Value>() ?? return .Err(INVALID)
+    decode(packet, flow.body.tool_choice == "auto")
+}
+
+// The assistant/tool pair is constructed by loki.tools from its immutable
+// approved call. Neither an approval packet nor user JSON becomes a message.
+priv fn append_result(mut flow: Flow, update: loki.tools.Update) -> bool {
+    if update.turn_id != flow.turn || update.status != "calling_model" || update.pending.is_some()
+        || update.follow_up.len() != 2 { return false }
+    if update.outcome == .Some("denied") {
+        // Give the model one chance to answer without tools after a refusal.
+        // Enforce that constraint locally even if the provider ignores it.
+        flow.body.tool_choice = "none"
+    } else if update.outcome != .Some("done") && update.outcome != .Some("failed") { return false }
+    for message in update.follow_up { flow.body.messages.push(message.clone()) }
+    true
+}
+
+priv fn drive(mut tools: loki.tools.State, mut flow: Flow, now: u64) -> Result<Step, str> needs { http.Client } {
+    // State enforces eight unique calls across the entire turn, including
+    // separate approvals. A ninth POST can supply the final visible answer.
+    for round in 0..9 {
+        let reply = match send(flow) {
+            .Err(error) => return .Err(move error)
+            .Ok(value) => move value
+        }
+        match move reply {
+            .Final(text) => return .Ok(Step { status: "completed", reply_text: move text })
+            .Calls(message) => {
+                let result = tools.request(flow.caller, flow.turn, message, now)
+                let data = match result {
+                    .Err("too_many") => return .Err("已達本回合工具呼叫上限")
+                    .Err(_) => return .Err("模型提出未允許或格式不符的工具請求")
+                    .Ok(value) => value.clone()
+                }
+                let update = std.json.decode<loki.tools.Update>(data) ?? return .Err(INVALID)
+                if update.turn_id != flow.turn { return .Err(INVALID) }
+                if update.status == "awaiting_approval" {
+                    if update.pending.is_none() || !update.follow_up.is_empty() { return .Err(INVALID) }
+                    return .Ok(Step { status: "awaiting_approval", pending: update.pending.clone() })
+                }
+                if !append_result(mut flow, update) { return .Err(INVALID) }
+            }
+        }
+    }
+    .Err("已達本回合工具呼叫上限")
+}
+
+// Only an outstanding question keeps the transcript and attachment selection.
+// An HTTP, validation or round-limit failure also ends the active tool scope.
+priv fn advance(mut s: Session, move flow: Flow, now: u64) -> Result<Step, str> needs { http.Client } {
+    let result = drive(mut s.tools, mut flow, now)
+    if result is .Ok(step) {
+        if step.status == "awaiting_approval" {
+            s.waiting.push(move flow)
+            return move result
+        }
+    }
+    let _ = s.tools.finish(flow.caller, flow.turn)
+    move result
+}
+
+/// caller and owner must come from the authenticated host session. Supply
+/// Vault.context output separately from the model's initial conversation.
+pub fn Session.start(mut s: Session, caller: str, room: str, turn: str, owner: bool, files: str,
+    settings: loki.context.Settings, messages: Vec<loki.model.Message>, now_ms: u64)
+    -> Result<Step, str> needs { http.Client } {
+    if !settings.valid() || !nonblank(settings.model) { return .Err("請確認本機服務連接埠、模型與輸出上限") }
+    let .Some(history) = transcript(messages) else { return .Err("模型對話內容無效或過長") }
+    let selected = match loki.tools.from_context(files) {
+        .Err(code) => return .Err(move code)
+        .Ok(data) => move data
+    }
+    // Older context builders appended the entire vault excerpt to a user
+    // message. Refuse that path before sending any unapproved text.
+    if !files.is_empty() {
+        for m in messages {
+            if m.content.contains(files) { return .Err("請將附件與模型的初始訊息分開提供") }
+        }
+    }
+    if !s.initialized {
+        s.tools = loki.tools.State.new(now_ms)
+        s.initialized = true
+    }
+    let declarations = match s.tools.begin(caller, room, turn, owner, selected) {
+        .Err(code) => return .Err(move code)
+        .Ok(data) => move data
+    }
+    let tools = std.json.Value.parse(declarations) catch {
+        _ => {
+            let _ = s.tools.finish(caller, turn)
+            return .Err(INVALID)
+        }
+    }
+    let body = Payload {
+        model: settings.model.clone(), max_tokens: settings.max_output, tools: move tools, messages: move history
+    }
+    let flow = Flow {
+        caller: caller.clone(), room: room.clone(), turn: turn.clone(), port: settings.port, body: move body
+    }
+    advance(mut s, move flow, now_ms)
+}
+
+priv fn find(s: Session, caller: str, turn: str) -> Option<u64> {
+    for i in 0..s.waiting.len() {
+        if s.waiting[i].caller == caller && s.waiting[i].turn == turn { return .Some(i) }
+    }
+    .None
+}
+
+/// Invoke only from the authenticated turn.approve handler. A malformed,
+/// mismatched or late answer cannot consume another caller's continuation.
+pub fn Session.approve(mut s: Session, caller: str, data: str, now_ms: u64)
+    -> Result<Step, str> needs { http.Client } {
+    let raw = match s.tools.approve(caller, data, now_ms) {
+        .Err(code) => return .Err(move code)
+        .Ok(value) => move value
+    }
+    let update = std.json.decode<loki.tools.Update>(raw) ?? return .Err(INVALID)
+    let .Some(i) = find(s, caller, update.turn_id) else {
+        let _ = s.tools.finish(caller, update.turn_id)
+        return .Err("not_pending")
+    }
+    let flow = s.waiting.swap_remove(i) ?? return .Err("not_pending")
+    if !append_result(mut flow, update) {
+        let _ = s.tools.finish(caller, flow.turn)
+        return .Err(INVALID)
+    }
+    advance(mut s, move flow, now_ms)
+}
+
+pub fn Session.cancel(mut s: Session, caller: str, turn: str) -> Result<Step, str> {
+    let .Some(i) = find(s, caller, turn) else { return .Err("not_found") }
+    if s.tools.cancel(caller, turn) is .Err(code) { return .Err(move code) }
+    let _ = s.waiting.swap_remove(i) ?? return .Err("not_found")
+    .Ok(Step { status: "cancelled" })
+}
+
+pub fn Session.end_trust(mut s: Session, caller: str, room: str) -> str {
+    s.tools.end_trust(caller, room)
+}
+
+pub fn Session.disconnect(mut s: Session, caller: str) {
+    s.tools.disconnect(caller)
+    let i = s.waiting.len()
+    while i > 0 {
+        i -= 1
+        if s.waiting[i].caller == caller { let _ = s.waiting.swap_remove(i) ?? return }
+    }
+}
+
+pub fn Session.remove_room(mut s: Session, room: str) {
+    s.tools.remove_room(room)
+    let i = s.waiting.len()
+    while i > 0 {
+        i -= 1
+        if s.waiting[i].room == room { let _ = s.waiting.swap_remove(i) ?? return }
+    }
+}
