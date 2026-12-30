@@ -1,0 +1,239 @@
+namespace loki.pet
+
+// The profile holds a bounded JSON catalogue and one immutable PNG per
+// custom theme. Names, metadata and imported avatar paths are never filenames.
+priv const INDEX: str = "blood-themes-v1.json"
+priv const FORMAT: str = "loki.blood.themes/1"
+priv const MAX_INDEX: u64 = 1048576
+priv const MAX_PNG: u64 = 12 * 1024 * 1024
+priv const MAX_TEXT: u64 = 65536
+priv const CLASSIC_CREDIT: str = "thanks for the tokens from SUKO"
+priv const UNKNOWN: str = "找不到這個主題。"
+priv const IMMUTABLE: str = "內建主題不能修改或刪除。"
+priv const BAD_CATALOG: str = "主題清單無法驗證，已保留原檔。"
+priv const BAD_IMAGE: str = "請使用 1536 × 6560 的 RGBA 8 位元 PNG，限 12 MiB，不能交錯儲存。"
+
+@derive(std.Json)
+pub struct ThemePalette {
+    pub accent: str = "#ffd84d"
+    pub ground: str = "#ffffff"
+    pub ink: str = "#0b0d10"
+}
+
+@derive(std.Json)
+pub struct ThemeColors {
+    pub light: ThemePalette = ThemePalette {}
+    pub dark: ThemePalette = ThemePalette { ground: "#0d0f12", ink: "#f3f4f6" }
+}
+
+// Only the descriptive fields of a v0.3.24 theme.json are imported.
+// Animation geometry and timing always come from the local pet runtime.
+@derive(std.Json)
+pub struct ThemeDraft {
+    pub name: str = ""
+    pub appearance: str = ""
+    pub voice: str = ""
+    pub personality: str = ""
+    pub colors: ThemeColors = ThemeColors {}
+}
+
+pub struct ThemeImport {
+    pub name: str
+    pub source: str
+    pub manifest: str = ""
+}
+
+@derive(std.Json)
+pub struct ThemeInfo {
+    pub id: str
+    pub name: str
+    pub built_in: bool
+    pub selected: bool
+    pub attribution: str = ""
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Installed {
+    id: str
+    manifest: ThemeDraft
+    digest: str
+    dev: u64
+    inode: u64
+    inode_hi: u64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Catalog {
+    format: str
+    selected: str
+    items: Vec<Installed>
+}
+
+priv fn builtin(id: str) -> bool { id == "loki" || id == "loki-classic" }
+
+priv fn safe_text(s: str, limit: u64, lines: bool) -> bool {
+    if s.char_count() > limit { return false }
+    for c in s.chars() {
+        if lines && (c == 9 || c == 10 || c == 13) { continue }
+        if c < 32 || (c >= 127 && c <= 159) || (c >= 0x202a && c <= 0x202e) ||
+            (c >= 0x2066 && c <= 0x2069) { return false }
+    }
+    true
+}
+
+priv fn palette_ok(p: ThemePalette) -> bool {
+    for color in [p.accent.clone(), p.ground.clone(), p.ink.clone()] {
+        if color.len() != 7 || !color.starts_with("#") { return false }
+        for i in 1..7 { if std.enc.hex_nibble(color.byte(i)).is_none() { return false } }
+    }
+    true
+}
+
+priv fn metadata_ok(d: ThemeDraft) -> bool {
+    if d.name.is_empty() || !safe_text(d.name, 24, false) || !safe_text(d.voice, 200, false) ||
+        !safe_text(d.appearance, 2000, true) || d.personality.len() > MAX_TEXT ||
+        !safe_text(d.personality, MAX_TEXT, true) || !palette_ok(d.colors.light) || !palette_ok(d.colors.dark) {
+        return false
+    }
+    for c in d.name.chars() { if !std.text.is_whitespace(c) { return true } }
+    false
+}
+
+priv fn theme_hash(data: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(data)) }
+
+priv fn theme_key(d: ThemeDraft, digest: str) -> str {
+    let hash = std.crypto.Sha256.new()
+    hash.update(FORMAT)
+    hash.update(digest)
+    hash.update(std.json.encode(d))
+    let hex = std.enc.hex_32(hash.finish())
+    hex[0..16].clone()
+}
+
+priv fn find_theme(c: Catalog, id: str) -> Option<u64> {
+    if id.len() != 16 || !std.enc.is_lower_hex(id) { return .None }
+    c.items.find_index { item => item.id == id }
+}
+
+priv fn valid_catalog(c: Catalog) -> bool {
+    if c.format != FORMAT || c.items.len() > 64 { return false }
+    let ids: Vec<str> = []
+    for item in c.items {
+        if item.digest.len() != 64 || !std.enc.is_lower_hex(item.digest) ||
+            !metadata_ok(item.manifest) || item.id != theme_key(item.manifest, item.digest) ||
+            (item.inode == 0 && item.inode_hi == 0) || ids.contains(item.id) { return false }
+        ids.push(item.id.clone())
+    }
+    builtin(c.selected) || ids.contains(c.selected)
+}
+
+/// Built-ins come first. The list omits prompts, personality text and filesystem details.
+pub fn theme_list(profile: str) -> Result<Vec<ThemeInfo>, str> needs { std.sys.Fs } {
+    let store = open_catalog(profile)?
+    let selected = store.data.selected
+    let result: Vec<ThemeInfo> = [
+        ThemeInfo { id: "loki", name: "Loki", built_in: true, selected: selected == "loki" },
+        ThemeInfo { id: "loki-classic", name: "Loki · 經典", built_in: true,
+            selected: selected == "loki-classic", attribution: CLASSIC_CREDIT }
+    ]
+    let custom: Vec<ThemeInfo> = []
+    for item in store.data.items {
+        if !asset_matches(store, item) { continue }
+        custom.push(ThemeInfo { id: item.id.clone(), name: item.manifest.name.clone(),
+            built_in: false, selected: item.id == selected })
+    }
+    custom.sort_by { a, b => std.text.cmp(a.name, b.name).then(std.text.cmp(a.id, b.id)) }
+    for item in custom { result.push(item.clone()) }
+    .Ok(move result)
+}
+
+pub fn theme_selected(profile: str) -> Result<str, str> needs { std.sys.Fs } {
+    let store = open_catalog(profile)?
+    .Ok(store.data.selected.clone())
+}
+
+pub fn theme_metadata(profile: str, id: str) -> Result<ThemeDraft, str> needs { std.sys.Fs } {
+    let store = open_catalog(profile)?
+    let .Some(i) = find_theme(store.data, id) else { return .Err(UNKNOWN) }
+    .Ok(store.data.items[i].manifest.clone())
+}
+
+/// Validate the complete PNG on import, even when a caller only needs a tray portrait.
+pub fn theme_create(profile: str, draft: ThemeDraft, png: [u8]) -> Result<str, str> needs { std.sys.Fs } {
+    let d = draft.clone()
+    d.name = d.name.trim()
+    d.appearance = d.appearance.trim()
+    d.voice = d.voice.trim()
+    if !metadata_ok(d) || std.json.encode(d).len() > MAX_TEXT {
+        return .Err("請檢查主題名稱（1 至 24 字）、外觀、聲音和六位數色碼。")
+    }
+    if png.len() > MAX_PNG || decode_sheet(png).is_none() { return .Err(BAD_IMAGE) }
+    let store = open_catalog(profile)?
+    let digest = theme_hash(png)
+    let id = theme_key(d, digest)
+    if find_theme(store.data, id).is_some() { return .Err("這個主題已匯入。") }
+    if store.data.items.len() >= 64 { return .Err("自訂主題已達 64 個上限。") }
+    let item = install_png(store, id, move d, digest, png)?
+    store.data.items.push(item.clone())
+    if commit_catalog(store) is .Err(why) {
+        let _ = delete_png(store, item)
+        return .Err(move why)
+    }
+    .Ok(move id)
+}
+
+pub fn theme_import(profile: str, files: ThemeImport) -> Result<str, str> needs { std.sys.Fs } {
+    let draft = if files.manifest.is_empty() { ThemeDraft {} } else {
+        let bytes = import_file(files.manifest, MAX_TEXT)?
+        let json = bytes.to_str() ?? return .Err("主題說明請使用 UTF-8。")
+        std.json.decode<ThemeDraft>(json) ?? return .Err("主題說明格式不正確。")
+    }
+    if !files.name.is_empty() { draft.name = files.name.clone() }
+    let bytes = import_file(files.source, MAX_PNG)?
+    theme_create(profile, draft, bytes)
+}
+
+pub fn theme_use(profile: str, id: str) -> Result<(), str> needs { std.sys.Fs } {
+    let store = open_catalog(profile)?
+    if !builtin(id) {
+        let .Some(i) = find_theme(store.data, id) else { return .Err(UNKNOWN) }
+        let _ = verified_png(store, store.data.items[i])?
+    }
+    if store.data.selected == id { return .Ok(()) }
+    store.data.selected = id.clone()
+    commit_catalog(store)
+}
+
+pub fn theme_remove(profile: str, id: str) -> Result<(), str> needs { std.sys.Fs } {
+    if builtin(id) { return .Err(IMMUTABLE) }
+    let store = open_catalog(profile)?
+    let .Some(i) = find_theme(store.data, id) else { return .Err(UNKNOWN) }
+    let item = store.data.items.remove(i) ?? return .Err(UNKNOWN)
+    let _ = verified_png(store, item)?
+    if store.data.selected == id { store.data.selected = "loki" }
+    commit_catalog(store)?
+    if !delete_png(store, item) { return .Err("已移除清單項目，但圖片已變更或無法安全刪除。") }
+    .Ok(())
+}
+
+/// Custom sheets only. The original PNG is never interpreted as a path.
+pub fn theme_png(profile: str, id: str) -> Result<Vec<u8>, str> needs { std.sys.Fs } {
+    let store = open_catalog(profile)?
+    let .Some(i) = find_theme(store.data, id) else { return .Err(UNKNOWN) }
+    let bytes = verified_png(store, store.data.items[i])?
+    .Ok(std.bytes.Bytes.into_vec(move bytes))
+}
+
+/// Same scanline layout as load_sheet, ready for copy_frame in the pet runtime.
+pub fn theme_sheet(profile: str, root: str, id: str, first_row: bool = false)
+    -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if builtin(id) {
+        let folder = if id == "loki-classic" { "classic" } else { "loki" }
+        let bytes = import_file(std.path.join(root, "themes/$folder/sheet-complete.png"), MAX_PNG).ok() ?? return .None
+        return decode_sheet(bytes, first_row)
+    }
+    let png = theme_png(profile, id).ok() ?? return .None
+    decode_sheet(png, first_row)
+}

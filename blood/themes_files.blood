@@ -1,0 +1,182 @@
+namespace loki.pet
+
+priv const UNSAFE_PATH: str = "請使用本機一般檔案，避免捷徑、連結、裝置名稱或相對跳轉。"
+priv const CHANGED: str = "主題圖片或資料夾已變更，請重新確認。"
+priv const SAVE_FAILED: str = "無法安全寫入主題，請確認資料夾與檔案權限。"
+
+priv struct Book {
+    folder: str
+    directory: std.sys.Stat
+    original: Option<str>
+    data: Catalog
+}
+
+priv fn plain_part(part: str) -> bool {
+    if part.is_empty() || part.len() > 255 || part.ends_with(".") || part.ends_with(" ") { return false }
+    for c in part.chars() {
+        if c < 32 || c == ':' || c == '<' || c == '>' || c == '"' || c == '|' || c == '*' || c == '?' {
+            return false
+        }
+    }
+    let stem = std.text.ascii_lower_str(part.split(".")[0].trim())
+    match stem {
+        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$" => false
+        _ => {
+            if stem.starts_with("com") || stem.starts_with("lpt") {
+                let suffix = stem[3..]
+                if suffix.len() == 1 && suffix.byte(0) >= 48 && suffix.byte(0) <= 57 { return false }
+                if suffix == "¹" || suffix == "²" || suffix == "³" { return false }
+            }
+            true
+        }
+    }
+}
+
+// Reject UNC, device namespaces, NTFS streams and ambiguous components
+// before accessing the filesystem. Only an initial ./ is redundant.
+priv fn local_file(path: str) -> Option<str> {
+    if path.is_empty() || path.len() > 4096 { return .None }
+    let clean = path.replace("\\", "/")
+    if clean.starts_with("./") { clean = clean[2..].clone() }
+    if clean.is_empty() || clean.starts_with("//") { return .None }
+    let parts = clean.split("/")
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if i == 0 && parts.len() > 1 && (part.is_empty() ||
+            (part.len() == 2 && std.text.is_ascii_alpha(part.byte(0)) && part.byte(1) == 58)) { continue }
+        if !plain_part(part) { return .None }
+    }
+    .Some(move clean)
+}
+
+priv fn directory_id(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    // Inspect each component with lstat. Never traverse a junction to check its child.
+    if path != "." && path != "/" {
+        for i in 0..path.len() {
+            if path.byte(i) != 47 || i == 0 || (i == 2 && path.byte(1) == 58) { continue }
+            let parent = std.sys.Fs.lstat(path[0..i]) ?? return .None
+            if parent.kind != .Dir { return .None }
+        }
+    }
+    let info = std.sys.Fs.lstat(path) ?? return .None
+    if info.kind != .Dir || info.file_id().is_none() { return .None }
+    .Some(info)
+}
+
+priv fn unchanged(book: Book) -> bool needs { std.sys.Fs } {
+    let .Some(now) = directory_id(book.folder) else { return false }
+    now.file_id() == book.directory.file_id()
+}
+
+priv fn plain_file(info: std.sys.Stat, cap: u64) -> bool {
+    info.kind == .File && info.len <= cap && info.nlink == 1 && info.file_id().is_some()
+}
+
+priv fn bounded(file: str, cap: u64) -> Result<std.bytes.Bytes, str> needs { std.sys.Fs } {
+    let info = std.sys.Fs.lstat(file) ?? return .Err(UNSAFE_PATH)
+    if !plain_file(info, cap) { return .Err("檔案過大或不是獨立的一般檔案。") }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(file, cap) ?? return .Err(UNSAFE_PATH)
+    let now = std.sys.Fs.lstat(file) ?? return .Err(CHANGED)
+    if !plain_file(now, cap) || info.file_id() != now.file_id() || data.len() != now.len { return .Err(CHANGED) }
+    .Ok(move data)
+}
+
+priv fn import_file(path: str, cap: u64) -> Result<std.bytes.Bytes, str> needs { std.sys.Fs } {
+    let .Some(file) = local_file(path) else { return .Err(UNSAFE_PATH) }
+    let dir = if file.len() > 2 && file.byte(1) == 58 {
+        std.path.parent_in(.Windows, file) ?? return .Err(UNSAFE_PATH)
+    } else { std.path.parent(file) ?? "." }
+    let parent = if dir.is_empty() { "." } else { dir.replace("\\", "/") }
+    let .Some(before) = directory_id(parent) else { return .Err(UNSAFE_PATH) }
+    let bytes = bounded(file, cap)?
+    let .Some(after) = directory_id(parent) else { return .Err(CHANGED) }
+    if before.file_id() != after.file_id() { return .Err(CHANGED) }
+    .Ok(move bytes)
+}
+
+priv fn index_text(folder: str) -> Result<Option<str>, str> needs { std.sys.Fs } {
+    let path = "$folder/$INDEX"
+    if (try std.sys.Fs.lstat(path)) is .Err(e) {
+        if e.kind == .NotFound { return .Ok(.None) }
+        return .Err(BAD_CATALOG)
+    }
+    let bytes = bounded(path, MAX_INDEX)?
+    let text = bytes.to_str() ?? return .Err(BAD_CATALOG)
+    .Ok(.Some(move text))
+}
+
+priv fn open_catalog(profile: str) -> Result<Book, str> needs { std.sys.Fs } {
+    let .Some(folder) = local_file(profile) else { return .Err(UNSAFE_PATH) }
+    let .Some(directory) = directory_id(folder) else { return .Err(UNSAFE_PATH) }
+    let original = index_text(folder)?
+    let data = if original is .Some(text) {
+        let c = std.json.decode<Catalog>(text) ?? return .Err(BAD_CATALOG)
+        if !valid_catalog(c) || std.json.encode(c) != text { return .Err(BAD_CATALOG) }
+        move c
+    } else { Catalog { format: FORMAT, selected: "loki", items: [] } }
+    let book = Book { folder: move folder, directory, original: move original, data: move data }
+    if !unchanged(book) { return .Err(CHANGED) }
+    .Ok(move book)
+}
+
+priv fn close_theme_file(move fd: std.os.Fd) needs { std.sys.Fs } {
+    std.sys.Fs.close(move fd) ?? return
+}
+
+priv fn exclusive(file: str, data: [u8]) -> Result<std.sys.Stat, str> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(file, .ReadWriteCreateNew) ?? return .Err(SAVE_FAILED)
+    defer close_theme_file(move fd)
+    std.sys.Fs.write_all(fd, data) ?? return .Err(SAVE_FAILED)
+    std.sys.Fs.sync(fd, .Ordered) ?? return .Err(SAVE_FAILED)
+    let info = std.sys.Fs.stat_fd(fd) ?? return .Err(SAVE_FAILED)
+    if !plain_file(info, data.len()) || info.len != data.len() { return .Err(SAVE_FAILED) }
+    .Ok(info)
+}
+
+// The caller serializes local profile mutations. Check the last read before
+// replacing an owned catalogue. First creation must never replace a file.
+priv fn commit_catalog(book: Book) -> Result<(), str> needs { std.sys.Fs } {
+    let text = std.json.encode(book.data)
+    if text.len() > MAX_INDEX { return .Err("主題清單超過 1 MiB。") }
+    if !unchanged(book) || index_text(book.folder)? != book.original { return .Err(CHANGED) }
+    let path = "${book.folder}/$INDEX"
+    if book.original.is_none() {
+        let _ = exclusive(path, text)?
+    } else {
+        std.sys.Fs.write_atomic(path, text) ?? return .Err(SAVE_FAILED)
+    }
+    .Ok(())
+}
+
+priv fn asset_path(book: Book, id: str) -> str {
+    "${book.folder}/blood-theme-$id.png"
+}
+
+priv fn asset_matches(book: Book, item: Installed) -> bool needs { std.sys.Fs } {
+    if !unchanged(book) { return false }
+    let info = std.sys.Fs.lstat(asset_path(book, item.id)) ?? return false
+    plain_file(info, MAX_PNG) && info.dev == item.dev && info.inode == item.inode && info.inode_hi == item.inode_hi
+}
+
+priv fn verified_png(book: Book, item: Installed) -> Result<std.bytes.Bytes, str> needs { std.sys.Fs } {
+    if !asset_matches(book, item) { return .Err(CHANGED) }
+    let data = bounded(asset_path(book, item.id), MAX_PNG)?
+    if theme_hash(data) != item.digest || !asset_matches(book, item) { return .Err(CHANGED) }
+    .Ok(move data)
+}
+
+priv fn install_png(book: Book, id: str, move manifest: ThemeDraft, digest: str, png: [u8])
+    -> Result<Installed, str> needs { std.sys.Fs } {
+    if !unchanged(book) { return .Err(CHANGED) }
+    let info = exclusive(asset_path(book, id), png)?
+    let item = Installed { id: id.clone(), manifest: move manifest, digest: digest.clone(),
+        dev: info.dev, inode: info.inode, inode_hi: info.inode_hi }
+    if !asset_matches(book, item) { return .Err(CHANGED) }
+    .Ok(move item)
+}
+
+priv fn delete_png(book: Book, item: Installed) -> bool needs { std.sys.Fs } {
+    if verified_png(book, item).is_err() { return false }
+    std.sys.Fs.remove(asset_path(book, item.id)) ?? return false
+    true
+}

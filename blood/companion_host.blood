@@ -8,6 +8,7 @@ pub struct Runtime {
     priv pet: loki.pet.Companion = loki.pet.Companion.new()
     priv bridge: loki.obs.Bridge = loki.obs.Bridge.new()
     priv folder: str = ""
+    priv profile: str = ""
     priv classic: bool = false
     priv window_icon: bool = false
     priv refresh_window: bool = false
@@ -45,7 +46,7 @@ priv fn output(root: str, exe: str) -> str {
 }
 
 priv fn window_image(mut r: Runtime) needs { std.sys.Fs, std.sys.Process, lokiicon.Device } {
-    if loki.pet.portrait(r.classic, 64) is .Some(pixels) {
+    if loki.pet.portrait(r.classic, 64, r.profile) is .Some(pixels) {
         if lokiicon.set(64, pixels) { r.window_icon = true }
     }
     r.refresh_window = false
@@ -60,7 +61,7 @@ priv fn install_icon(tray: loki.tray.Tray, pixels: Option<Vec<u8>>) -> bool need
 }
 
 priv fn tray_image(r: Runtime) needs { std.sys.Fs, std.sys.Process, lokitray.Device } {
-    if r.tray.active() { let _ = install_icon(r.tray, loki.pet.icon(r.classic)) }
+    if r.tray.active() { let _ = install_icon(r.tray, loki.pet.icon(r.classic, r.profile)) }
 }
 
 /// Call once after opening the main window. Smoke mode is completely inert.
@@ -68,6 +69,8 @@ pub fn Runtime.start(mut r: Runtime, window: u64, root: str, live: bool)
     needs { std.sys.Fs, std.sys.Process, lokitray.Device, lokiicon.Device } {
     if !live || r.live || window == 0 { return }
     r.live = true
+    r.profile = root.clone()
+    r.pet.select_profile(root)
     r.classic = r.pet.classic()
     r.folder = output(root, std.sys.Process.self_path() ?? "")
     // Window icon discovery requires an unambiguous single Blood window.

@@ -1,0 +1,167 @@
+namespace loki.pet
+
+// A valid 4 x 16 strip with a synthetic color sample at the start of each tile.
+priv fn png_chunk(mut png: std.bytes.Bytes, name: str, data: [u8]) {
+    png.push_u32_be(data.len().to_u32())
+    let from = png.len()
+    png.push_str(name)
+    png.push_bytes(data)
+    let crc = std.hash.crc32(png.view_of()[from..])
+    png.push_u32_be(crc)
+}
+
+priv fn synthetic_sheet() -> Vec<u8> {
+    let raw = Vec.filled<u8>(SHEET_H * SCAN, 0)
+    for i in 0..64 {
+        let at = (i / 4) * FRAME_H * SCAN + 1 + (i % 4) * FRAME_W * 4
+        raw[at] = (i + 1).to_u8()
+        raw[at + 3] = 255
+    }
+    let data = std.compress.deflate.deflate_zlib_level(raw, 1)
+    let png = std.bytes.Bytes.new()
+    png.push_bytes(b"\x89PNG\r\n\x1a\n")
+    png_chunk(mut png, "IHDR", b"\0\0\x06\0\0\0\x19\xa0\x08\x06\0\0\0")
+    png_chunk(mut png, "IDAT", data)
+    png_chunk(mut png, "IEND", [])
+    std.bytes.Bytes.into_vec(move png)
+}
+
+test "theme import, selection, full pet and tray strips, owned removal and fallback survive reopening" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("loki-theme-synthetic")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = temp.path().replace("\\", "/")
+        let png = synthetic_sheet()
+        let source = "$folder/source.png"
+        let info = "$folder/theme.json"
+        std.sys.Fs.write(source, png)?
+        std.sys.write_text(info, r#"{"appearance":"青色耳朵","voice":"明亮","personality":"測試用描述","avatar":{"image":"../ignored.png"}}"#)?
+        let assert .Ok(receipt) = theme_command(folder, ["theme", "import", "天空", source.clone(), info.clone()])
+        let id = std.json.Cursor.new(receipt).field("id")?.as_str()?
+        let assert .Ok(draft) = theme_metadata(folder, id)
+        assert draft.name == "天空" && draft.appearance == "青色耳朵" && draft.voice == "明亮"
+        assert draft.personality == "測試用描述"
+        assert theme_selected(folder).ok() == .Some("loki")
+        assert theme_command(folder, ["use", id.clone()]).is_ok()
+        assert theme_selected(folder).ok() == .Some(id.clone())
+        let assert .Ok(items) = theme_list(folder)
+        assert items.len() == 3 && items[2].id == id && items[2].selected
+        let assert .Ok(back) = theme_png(folder, id)
+        assert back == png
+        let assert .Some(raw) = theme_sheet(folder, "", id)
+        let frame = Vec.filled<u8>(FRAME_W * FRAME_H * 4, 0)
+        copy_frame(raw, 63, false, mut frame)
+        assert frame[0] == 64 && frame[3] == 255
+        let assert .Some(top) = theme_sheet(folder, "", id, true)
+        assert top.len() == FRAME_H * SCAN && top[1] == 1
+        assert theme_command(folder, ["remove", id.clone()]).is_ok()
+        assert theme_selected(folder).ok() == .Some("loki")
+        assert !std.sys.Fs.exists("$folder/blood-theme-$id.png")?
+        assert std.sys.Fs.read(source)? == png && std.sys.Fs.exists(info)?
+        assert theme_remove(folder, id).is_err()
+    }
+}
+
+test "built-in themes are listed first, immutable, and attributed even in a new local profile" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("profile")?
+        assert theme_cli("profile", ["theme", "list"]) == 0
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        assert text.contains("thanks for the tokens from SUKO")
+        assert !std.sys.Fs.exists("profile/$INDEX")?
+        let assert .Ok(items) = theme_list("profile")
+        assert items.len() == 2 && items[0].id == "loki" && items[0].selected
+        assert items[1].id == "loki-classic" && items[1].built_in
+        for id in ["loki", "loki-classic"] { assert theme_remove("profile", id).is_err() }
+        assert theme_use("profile", "loki-classic").is_ok()
+        assert theme_selected("profile").ok() == .Some("loki-classic")
+        assert theme_use("profile", "loki").is_ok()
+        assert theme_selected("profile").ok() == .Some("loki")
+    }
+}
+
+test "wrong dimensions, CRC, malformed palettes, control characters and oversize imports are refused" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("test")?
+        let d = ThemeDraft { name: "測試" }
+        let bad = d.clone()
+        bad.colors.dark.ink = "#12345G"
+        assert !metadata_ok(bad) && !metadata_ok(ThemeDraft { name: "a\nb" })
+        assert !metadata_ok(ThemeDraft { name: "　 " }) && !metadata_ok(ThemeDraft { name: "字".repeat(25) })
+        assert !metadata_ok(ThemeDraft { name: "x", voice: "字".repeat(201) })
+        assert !metadata_ok(ThemeDraft { name: "x", appearance: "字".repeat(2001) })
+        let png = synthetic_sheet()
+        png[24] = 16
+        assert theme_create("test", d, png).is_err()
+        png[24] = 8
+        png[19] = 1
+        assert theme_create("test", d, png).is_err()
+        png[19] = 0
+        png[29] = png[29] ^ 1
+        assert theme_create("test", d, png).is_err()
+        assert theme_create("test", d, Vec.filled<u8>(MAX_PNG + 1, 0)).is_err()
+        assert std.sys.Fs.list("test")?.is_empty()
+    }
+}
+
+test "local theme paths reject traversal, UNC, reserved names, streams and directory or file links" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("local/profile")?
+        std.sys.Fs.make_dir_all("other")?
+        std.sys.write_text("other/not-ours", "keep")?
+        for path in ["", "..", ".\\..\\outside", "local/../other", "foo//bar", "foo/./bar",
+            "a\\NUL.txt", "COM1", "Lpt².txt", "a:b", "c:relative", "a/b. ", "//host/share",
+            r"\\?\C:\data", r"\\server\share", "local/file:stream", "bad\u{0}part"] {
+            assert local_file(path).is_none()
+        }
+        for id in [".", "../other/not-ours", "loki/../x", r"D:\abc", "0000000000000000"] {
+            assert theme_use("local/profile", id).is_err()
+            assert theme_remove("local/profile", id).is_err()
+        }
+        std.sys.Fs.symlink("other", "alias")?
+        assert theme_use("alias", "loki-classic").is_err()
+        assert import_file("alias/not-ours", MAX_TEXT).is_err()
+        std.sys.Fs.symlink("other/not-ours", "linked.png")?
+        assert import_file("linked.png", MAX_TEXT).is_err()
+        std.sys.Fs.link_os(std.path.OsPath.from_str("other/not-ours"), std.path.OsPath.from_str("local/shared.png"))?
+        assert import_file("local/shared.png", MAX_TEXT).is_err()
+        std.sys.Fs.symlink("../../other/not-ours", "local/profile/$INDEX")?
+        assert theme_use("local/profile", "loki-classic").is_err()
+        assert std.sys.Fs.read_text("other/not-ours")? == "keep"
+    }
+}
+
+test "unowned catalogues, occupied output names and modified images are never replaced or removed" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("test")?
+        let source = "test/$INDEX"
+        std.sys.write_text(source, r#"{"selected":"loki","items":[]}"#)?
+        assert theme_use("test", "loki-classic").is_err()
+        assert std.sys.Fs.read_text(source)? == r#"{"selected":"loki","items":[]}"#
+        std.sys.Fs.make_dir_all("safe")?
+        let png = synthetic_sheet()
+        let draft = ThemeDraft { name: "雲" }
+        let id = theme_key(draft, theme_hash(png))
+        let target = "safe/blood-theme-$id.png"
+        std.sys.write_text(target, "unrelated")?
+        assert theme_create("safe", draft, png).is_err()
+        assert std.sys.Fs.read_text(target)? == "unrelated"
+        std.sys.Fs.remove(target)?
+        assert theme_create("safe", draft, png).ok() == .Some(id.clone())
+        assert theme_create("safe", draft, png).is_err()
+        std.sys.Fs.link_os(std.path.OsPath.from_str(target), std.path.OsPath.from_str("safe/duplicate.png"))?
+        assert theme_remove("safe", id).is_err() && std.sys.Fs.exists(target)?
+        std.sys.Fs.remove("safe/duplicate.png")?
+        assert theme_use("safe", id).is_ok()
+        std.sys.Fs.write_atomic(target, png)?
+        assert theme_remove("safe", id).is_err()
+        assert std.sys.Fs.read(target)? == png
+        std.sys.Fs.make_dir_all("modified")?
+        assert theme_create("modified", draft, png).ok() == .Some(id.clone())
+        let modified = "modified/blood-theme-$id.png"
+        std.sys.write_text(modified, "another file")?
+        assert theme_png("modified", id).is_err() && theme_use("modified", id).is_err()
+        assert theme_remove("modified", id).is_err()
+        assert std.sys.Fs.read_text(modified)? == "another file"
+    }
+}

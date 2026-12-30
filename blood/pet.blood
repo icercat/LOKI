@@ -337,6 +337,7 @@ priv fn check_render(mut s: Surface) -> bool needs { ui.WindowHost } {
 // One surface lives on the desktop's UI thread. Hold it in place while
 // polling, rendering and closing, without copying native window handles.
 priv struct Surface {
+    profile: str = ""
     sh: ui.Window
     scene: ui.Scene<u8>
     pic: Picture
@@ -357,6 +358,7 @@ priv struct Surface {
 /// Keep one instance in the event loop, outside the declarative view model.
 /// A hidden companion owns no window, GPU resources or decoded sheet.
 pub struct Companion {
+    priv profile: str = ""
     priv pet: Pet = Pet { area: ui.Rect.zero() }
     priv surface: Vec<Surface> = []
     priv placed: bool = false
@@ -365,6 +367,12 @@ pub struct Companion {
 }
 
 pub fn Companion.new() -> Companion { Companion {} }
+
+pub fn Companion.select_profile(mut c: Companion, profile: str) needs { std.sys.Fs } {
+    if !c.surface.is_empty() { return }
+    c.profile = profile.clone()
+    c.pet.classic = (theme_selected(profile).ok() ?? "") == "loki-classic"
+}
 
 pub fn Companion.classic(c: Companion) -> bool { c.pet.classic }
 
@@ -422,6 +430,7 @@ priv fn mount(mut c: Companion, root: str, move sh: ui.Window, move sheet: Vec<u
     let now = stamp / 1000000
     let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     c.surface.push(Surface {
+        profile: c.profile.clone()
         sh: move sh, scene: ui.Scene.new<u8>(p.width, p.height),
         pic: Picture { pet: p, image: ui.ImageId.none() },
         sheet: move sheet, bytes: Vec.filled(FRAME_W * FRAME_H * 4, 0),
@@ -501,7 +510,7 @@ priv fn pump(mut s: Surface, mut p: Pet, standalone: bool) -> Result<Command, u8
             .Leave => return .Ok(.Leave)
             .Quick => result = .Quick
             .Theme => {
-                if load_sheet(s.root, !p.classic) is .Some(next) {
+                if load_sheet(s.root, !p.classic, false, s.profile) is .Some(next) {
                     s.sheet = move next
                     p.classic = !p.classic
                     s.last_tile = 64
@@ -547,7 +556,7 @@ pub fn Companion.tick(mut c: Companion, visible: bool, action: str) -> str
     if c.surface.is_empty() {
         let exe = std.sys.Process.self_path() ?? return stop_overlay(mut c, "failed")
         let root = std.path.parent(exe) ?? return stop_overlay(mut c, "failed")
-        let .Some(sheet) = load_sheet(root, c.pet.classic) else { return stop_overlay(mut c, "failed") }
+        let .Some(sheet) = load_sheet(root, c.pet.classic, false, c.profile) else { return stop_overlay(mut c, "failed") }
         if attach(mut c, root, move sheet) != 0 { return stop_overlay(mut c, "failed") }
     }
     activity(mut c, action)
@@ -573,8 +582,12 @@ pub fn run_with_activity(smoke: bool, inbox: std.sync.Channel<str>) -> u8
     let exe = std.sys.Process.self_path() ?? return 2
     let root = std.path.parent(exe) ?? return 2
     let c = Companion.new()
+    if !smoke {
+        let profile = loki.engine.folder()
+        c.select_profile(std.sys.Fs.resolve(profile) ?? profile.clone())
+    }
     for arg in std.os.args() { c.pet.option(arg) }
-    let .Some(sheet) = load_sheet(root, c.pet.classic) else {
+    let .Some(sheet) = load_sheet(root, c.pet.classic, false, c.profile) else {
         std.sys.Stdio.eprintln("無法載入桌寵，請檢查程式旁 themes 內的 sheet-complete.png。")
         return 3
     }

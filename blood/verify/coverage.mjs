@@ -186,7 +186,7 @@ ui('desktop', 'hide_quick size_quick', '', '核對隱藏與調整視窗');
 ui('desktop', 'get_quick_wake wake_listen_setting finish_quick_wake claim_quick_listen', 'wake_live:Controller.tick media:Client.ready_to_wake', '驗證快速對話一次性領取及全新錄音交接');
 ui('avatar', 'avatar_passthrough avatar_walk avatar_halt avatar_drag avatar_menu avatar_bubble', 'pet:Companion.tick pet:Pet.input', '逐一驗證穿透、移動、選單與對話泡泡');
 ui('avatar', 'theme themes theme_avatar use_theme set_avatar', 'pet:Companion.toggle_theme pet_sheet:load_sheet', '核對主題清單、選擇、角色偏好與持久化');
-ui('avatar', 'save_theme import_sheet delete_theme', '', '查核主題新增、圖片匯入、刪除和錯誤恢復');
+ui('avatar', 'save_theme import_sheet delete_theme', 'themes:theme_import themes:theme_create themes:theme_remove', '查核主題新增、圖片匯入、刪除和錯誤恢復');
 ui('avatar', 'pet_draw pet_status pet_cancel pet_import pet_character pet_use', '', '查核角色製作、進度、取消、匯入及套用流程');
 ui('avatar', 'preview_prank', 'obs:Bridge.prank', 'OBS 效果與桌面預覽需要分別驗證');
 ui('watch', 'game_windows can_show_screen capture_screens', 'winscreen:Screen.select_game winscreen:Screen.screenshot', '查核遊戲視窗列舉、多螢幕與個別授權');

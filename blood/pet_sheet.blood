@@ -86,7 +86,10 @@ priv fn decode_sheet(png: [u8], first_row: bool = false) -> Option<Vec<u8>> {
     .None
 }
 
-priv fn load_sheet(root: str, classic: bool, first_row: bool = false) -> Option<Vec<u8>> needs { std.sys.Fs } {
+priv fn load_sheet(root: str, classic: bool, first_row: bool = false, profile: str = "") -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if !classic && !profile.is_empty() && theme_selected(profile) is .Ok(id) && !builtin(id) {
+        if theme_sheet(profile, root, id, first_row) is .Some(custom) { return .Some(move custom) }
+    }
     let theme = if classic { "classic" } else { "loki" }
     let path = std.path.join(root, "themes/$theme/sheet-complete.png")
     let stat = std.sys.Fs.lstat(path) ?? return .None
@@ -158,10 +161,10 @@ priv fn tray_portrait(raw: [u8], classic: bool) -> Option<Vec<u8>> {
 
 /// 64 × 64, row-major, straight RGBA. Load once at tray creation and when
 /// Companion.classic() changes. No window or renderer is required.
-pub fn icon(classic: bool) -> Option<Vec<u8>> needs { std.sys.Process, std.sys.Fs } {
+pub fn icon(classic: bool, profile: str = "") -> Option<Vec<u8>> needs { std.sys.Process, std.sys.Fs } {
     let exe = std.sys.Process.self_path() ?? return .None
     let root = std.path.parent(exe) ?? return .None
-    let .Some(strip) = load_sheet(root, classic, true) else { return .None }
+    let .Some(strip) = load_sheet(root, classic, true, profile) else { return .None }
     tray_portrait(strip, classic)
 }
 

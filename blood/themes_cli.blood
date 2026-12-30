@@ -1,0 +1,50 @@
+namespace loki.pet
+
+priv const THEME_HELP: str = "theme list\n  theme import NAME FILE.png [theme.json]\n  theme use ID\n  theme remove ID\n每張 PNG 是 4 欄 × 16 列，單格 384 × 410。匯入後請另用 theme use 選取。"
+
+/// Accept argv beginning with "theme", or the remaining subcommand arguments.
+/// The caller owns the local profile lock, as for other desktop CLI writes.
+pub fn theme_command(profile: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Fs } {
+    let start: u64 = if !args.is_empty() && args[0] == "theme" { 1 } else { 0 }
+    let n = args.len() - start
+    if n == 0 { return .Ok(THEME_HELP) }
+    let cmd = args[start]
+    match cmd {
+        "info" if n == 2 => .Ok(std.json.encode(theme_metadata(profile, args[start + 1])?))
+        "help" | "--help" | "-h" if n == 1 => .Ok(THEME_HELP)
+        "list" if n == 1 => {
+            let items = theme_list(profile)?
+            .Ok("{\"items\":${std.json.encode(items)}}")
+        }
+        "import" if n == 3 || n == 4 => {
+            let file = if n == 4 { args[start + 3].clone() } else { "" }
+            let id = theme_import(profile, ThemeImport {
+                name: args[start + 1].clone(), source: args[start + 2].clone(), manifest: move file
+            })?
+            .Ok("{\"id\":\"$id\"}")
+        }
+        "use" if n == 2 => {
+            let id = args[start + 1]
+            theme_use(profile, id)?
+            .Ok("{\"selected\":${std.json.encode(id)}}")
+        }
+        "remove" if n == 2 => {
+            theme_remove(profile, args[start + 1])?
+            .Ok(r#"{"removed":true}"#)
+        }
+        _ => .Err(THEME_HELP)
+    }
+}
+
+pub fn theme_cli(profile: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    match theme_command(profile, args) {
+        .Ok(output) => {
+            std.sys.Stdio.write_out("$output\n") ?? return 1
+            0
+        }
+        .Err(reason) => {
+            std.sys.Stdio.eprintln("Loki · $reason")
+            1
+        }
+    }
+}

@@ -62,11 +62,11 @@ priv fn portrait_frame(frame: [u8], side: u64) -> Option<Vec<u8>> {
 
 /// A straight-alpha RGBA square suitable for Tray.set_icon or the desktop.
 /// Only call on an explicit theme refresh, never on each frame.
-pub fn portrait(classic: bool, side: u32) -> Option<Vec<u8>> needs { std.sys.Process, std.sys.Fs } {
+pub fn portrait(classic: bool, side: u32, profile: str = "") -> Option<Vec<u8>> needs { std.sys.Process, std.sys.Fs } {
     if side < 8 || side > 256 { return .None }
     let exe = std.sys.Process.self_path() ?? return .None
     let dir = std.path.parent(exe) ?? return .None
-    let .Some(sheet) = load_sheet(dir, classic) else { return .None }
+    let .Some(sheet) = load_sheet(dir, classic, true, profile) else { return .None }
     let pixels = Vec.filled<u8>(FRAME_W * FRAME_H * 4, 0)
     for i in 0..4 {
         copy_frame(sheet, i, false, mut pixels)
