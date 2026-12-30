@@ -19,7 +19,7 @@ use tokio::{
 use crate::network::network_address;
 
 /// Hosts are looked for here, the port of the default config.
-const PORT: u16 = 25654;
+const PORT: u16 = 25655;
 /// Ends with the version of the question. A host ignores the ones it does not know.
 const MAGIC: &[u8] = b"loki:find:1\n";
 const VERSION: u32 = 1;
@@ -435,7 +435,7 @@ mod tests {
 
     #[test]
     fn an_answer_counts_only_for_its_own_question() {
-        let sender: SocketAddr = "192.168.1.5:25654".parse().unwrap();
+        let sender: SocketAddr = "192.168.1.5:25655".parse().unwrap();
         let answer = |v, nonce: &str, port| {
             let nonce = nonce.to_owned();
             let name = "\u{200b}書房\n".to_owned();
@@ -452,7 +452,7 @@ mod tests {
             read_answer(&right, sender, NONCE),
             Some(("192.168.1.5:9".parse().unwrap(), "書房".into()))
         );
-        let public = "8.8.8.8:25654".parse().unwrap();
+        let public = "8.8.8.8:25655".parse().unwrap();
         assert_eq!(read_answer(&right, public, NONCE), None);
         let mut long = right;
         long.resize(QUESTION_BYTES + 1, b' ');
@@ -507,9 +507,9 @@ mod tests {
         assert_eq!(
             asked.collect::<Vec<_>>(),
             [
-                "10.0.3.255:25654",
-                "192.168.1.255:25654",
-                "255.255.255.255:25654"
+                "10.0.3.255:25655",
+                "192.168.1.255:25655",
+                "255.255.255.255:25655"
             ]
         );
     }

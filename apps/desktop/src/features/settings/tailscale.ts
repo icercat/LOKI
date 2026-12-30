@@ -54,7 +54,7 @@ export function tailscaleTarget(input: string, domain = ""): Target | null {
     const magic = dot > 0 && LABEL.test(hostname.slice(0, dot)) && tailnet(suffix);
     if (!magic && !deviceIP(hostname)) return null;
     // URL.href would strip an explicit :80 and change the destination on reopen.
-    const service = port ? `:${Number(port)}` : protocol === "ws" ? ":25654" : "";
+    const service = port ? `:${Number(port)}` : protocol === "ws" ? ":25655" : "";
     return { short, url: `${protocol}://${hostname}${service}/v1/ws`, domain: magic ? suffix : undefined };
   } catch {
     return null;

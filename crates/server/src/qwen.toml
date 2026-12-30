@@ -1,0 +1,60 @@
+# Loki Qwen 預覽版。以下 127.0.0.1 都是主機自己的服務。
+[server]
+listen = "127.0.0.1:25655"
+
+[storage]
+kind = "sqlite"
+
+[model]
+kind = "openai_compatible"
+base_url = "http://127.0.0.1:11434/v1"
+model = "qwen3.5:9b"
+context_tokens = 32768
+max_output_tokens = 4096
+
+[context]
+kind = "recent_messages"
+token_counter = "heuristic"
+
+[memory]
+kind = "openai_compatible"
+base_url = "http://127.0.0.1:11434/v1"
+model = "qwen3-embedding:0.6b"
+query_prefix = "Instruct: Retrieve memories relevant to the user's question\nQuery: "
+recall = 6
+
+[dream]
+enabled = false
+idle_minutes = 30
+model = ""
+
+[commands]
+enabled = false
+folders = []
+reviewer = ""
+
+[tools]
+enabled = true
+web = false
+folders = []
+write = false
+
+[search]
+kind = "off"
+
+[reply]
+components = true
+remember_remarks = false
+
+[voice]
+kind = "openai_compatible"
+base_url = "http://127.0.0.1:18093/v1"
+model = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
+voice = "Vivian"
+format = "wav"
+
+[hearing]
+kind = "openai_compatible"
+base_url = "http://127.0.0.1:18093/v1"
+model = "Qwen/Qwen3-ASR-0.6B"
+traditional = true

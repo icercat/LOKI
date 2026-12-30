@@ -117,7 +117,7 @@ function HostPicker({ values, onChanged }: Props) {
             <input
               className="input data"
               value={address}
-              placeholder={tailscale ? "Tailscale IP 或 MagicDNS 名稱，可加連接埠" : "192.168.1.5:25654"}
+              placeholder={tailscale ? "Tailscale IP 或 MagicDNS 名稱，可加連接埠" : "192.168.1.5:25655"}
               disabled={busy}
               autoComplete="off"
               spellCheck={false}
@@ -181,7 +181,7 @@ function HostPicker({ values, onChanged }: Props) {
       )}
       {(problem || invalidAddress) && (
         <p className="settings-error" role="alert">
-          {problem ?? "位址格式不正確，例如 192.168.1.5:25654"}
+          {problem ?? "位址格式不正確，例如 192.168.1.5:25655"}
         </p>
       )}
     </section>

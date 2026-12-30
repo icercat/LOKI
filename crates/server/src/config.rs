@@ -19,6 +19,7 @@ const PERSONALITY_FILE: &str = "personality.md";
 pub const SECRETS_FILE: &str = ".env";
 
 const DEFAULT_CONFIG: &str = include_str!("default_config.toml");
+const QWEN_CONFIG: &str = include_str!("qwen.toml");
 /// The default personality used to end with this. It is no longer true.
 const RETIRED_LINE: &str = "You can talk and remember this conversation. You cannot use tools, \
 control devices, or recall other conversations.\n";
@@ -112,7 +113,22 @@ pub struct ServerConfig {
 }
 
 pub fn default_data_dir() -> Option<PathBuf> {
-    dirs::data_dir().map(|folder| folder.join("Loki"))
+    dirs::data_dir().map(|folder| folder.join("Loki Qwen"))
+}
+
+/// The desktop and its CLI opt into the lab profile. Tooling that passes an
+/// unrelated temporary directory keeps the self-contained scripted fixture.
+fn initial_config(folder: &Path) -> &'static str {
+    if default_data_dir().as_deref() == Some(folder)
+        || std::env::var_os("LOKI_QWEN_DATA_DIR")
+            .as_deref()
+            .map(Path::new)
+            == Some(folder)
+    {
+        QWEN_CONFIG
+    } else {
+        DEFAULT_CONFIG
+    }
 }
 
 fn io_error(path: &Path) -> impl FnOnce(io::Error) -> ConfigError {
@@ -159,7 +175,7 @@ impl HostConfig {
     /// Writes a commented default on first run.
     pub fn load(data_dir: &Path) -> Result<Self, ConfigError> {
         let path = Self::path(data_dir);
-        let text = read_or_create(&path, DEFAULT_CONFIG)?;
+        let text = read_or_create(&path, initial_config(data_dir))?;
         Self::parse(&path, &text)
     }
 
@@ -192,7 +208,9 @@ fn invalid(path: &Path, message: &str) -> ConfigError {
 pub(crate) fn current_text(data_dir: &Path) -> Result<String, ConfigError> {
     let path = HostConfig::path(data_dir);
     match fs::read_to_string(&path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(DEFAULT_CONFIG.to_owned()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Ok(initial_config(data_dir).to_owned())
+        }
         read => read.map_err(io_error(&path)),
     }
 }
@@ -330,6 +348,32 @@ pub(crate) fn secret_from(secrets: &HashMap<String, String>, name: &str) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qwen_profile_routes_models_through_the_host() {
+        let config = HostConfig::parse(Path::new("qwen.toml"), QWEN_CONFIG).unwrap();
+        assert_eq!(
+            config.server.listen,
+            "127.0.0.1:25655".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(config.model["model"].as_str(), Some("qwen3.5:9b"));
+        assert_eq!(
+            config.memory["model"].as_str(),
+            Some("qwen3-embedding:0.6b")
+        );
+        assert!(config.commands.reviewer.is_empty() && config.dream.model.is_empty());
+        assert_eq!(
+            config.voice["model"].as_str(),
+            Some("Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice")
+        );
+        assert_eq!(
+            config.hearing["model"].as_str(),
+            Some("Qwen/Qwen3-ASR-0.6B")
+        );
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(HostConfig::path(folder.path()), QWEN_CONFIG).unwrap();
+        crate::check_settings(folder.path()).unwrap();
+    }
 
     #[test]
     fn storage_is_sqlite_unless_the_file_says_otherwise() {
