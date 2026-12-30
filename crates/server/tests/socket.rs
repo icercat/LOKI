@@ -661,6 +661,77 @@ async fn a_minute_of_talking_fits_and_a_host_that_cannot_hear_says_so() {
 }
 
 #[tokio::test]
+#[ignore = "requires a local Omni model, optional Japanese voice and a synthetic 16 kHz mono fixture"]
+async fn live_omni_round_trip() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    assert!(std::env::var_os("LOKI_OMNI_LIBRARY_DIR").is_none());
+    assert!(std::env::var_os("LOKI_TEST_DATABASE_URL").is_none());
+    let folder = TempDir::new().unwrap();
+    std::fs::write(
+        HostConfig::path(folder.path()),
+        include_str!("../src/qwen.toml"),
+    )
+    .unwrap();
+    let host = start(folder.path()).await.unwrap();
+    let (mut client, _) = Client::connect(&host, OWNER).await;
+    let conversation = client.new_conversation().await;
+    let audio =
+        STANDARD.encode(std::fs::read(std::env::var_os("LOKI_OMNI_FIXTURE").unwrap()).unwrap());
+    let image = STANDARD.encode(include_bytes!(
+        "../../../apps/desktop/src-tauri/icons/128x128@2x.png"
+    ));
+    let turn = loki_core::new_id();
+    let begun = std::time::Instant::now();
+    let response = client.ask("omni.start", json!({
+        "turn_id":turn, "conversation_id":conversation,"speak":true, "audio":audio,"image":image,
+        "text":"根據錄音與圖片，用一句繁體中文說出約定的時間和地點、帽子的主要顏色。"
+    })).await;
+    assert_eq!(
+        response["type"], "turn.status",
+        "{:?}",
+        response["data"]["code"]
+    );
+    let result = tokio::time::timeout(std::time::Duration::from_secs(240), client.finished(&turn))
+        .await
+        .unwrap();
+    assert_eq!(result["status"], "completed", "{:?}", result["error"]);
+    let text = result["reply_text"].as_str().unwrap();
+    assert!(!text.trim().is_empty());
+    let speech = client.ask("omni.audio", json!({"turn_id":turn})).await;
+    assert_eq!(speech["type"], "speech", "{:?}", speech["data"]["code"]);
+    let wav = STANDARD
+        .decode(speech["data"]["audio"].as_str().unwrap())
+        .unwrap();
+    assert!(wav.starts_with(b"RIFF") && wav.len() > 4096);
+    println!(
+        "Synthetic joint reply: {text} · {} bytes in {:?}",
+        wav.len(),
+        begun.elapsed()
+    );
+    let trace = client.ask("turn.trace", json!({"turn_id":turn})).await;
+    let history = client
+        .ask("conversation.open", json!({"id":conversation}))
+        .await;
+    for record in [trace, history] {
+        let body = record.to_string();
+        assert!(!body.contains(&audio[..128]) && !body.contains(&image[..128]));
+    }
+    let jp = client
+        .ask(
+            "omni.japanese",
+            json!({"text":"こんにちは。今日はいい天気ですね。"}),
+        )
+        .await;
+    assert_eq!(jp["type"], "speech", "{:?}", jp["data"]["code"]);
+    let wave = STANDARD
+        .decode(jp["data"]["audio"].as_str().unwrap())
+        .unwrap();
+    assert!(wave.starts_with(b"RIFF") && wave.len() > 4096);
+    println!("Japanese voice: {} bytes", wave.len());
+    host.stop().await;
+}
+
+#[tokio::test]
 async fn only_authenticated_short_requests_reach_the_configured_speaker() {
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
