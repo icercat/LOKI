@@ -168,7 +168,7 @@ ui('provider', 'list_models', 'model:models', '驗證各供應商的目錄與失
 ui('provider', 'apply_model', 'settings:change provider_extra:measured', '核對端點、金鑰來源與不同模型協定');
 ui('provider', 'probe_model model_capabilities', 'probe:form probe_verify:run', '實際探測工具、看圖、串流和上下文能力');
 ui('provider', 'codex_status', 'codex_process:Provider.status', '專用 CLI 狀態，需另驗收真實登入');
-ui('provider', 'codex_sign_in', '', '核對 Codex 登入、取消和失效恢復');
+ui('provider', 'codex_sign_in', 'codex_process:Provider.sign_in', '核對 Codex 登入、取消和失效恢復');
 ui('memory', 'apply_memory set_dreaming', 'settings:persist settings:change', '驗證記憶供應商切換及做夢排程');
 ui('memory', 'pick_notes', 'cli:notes', '核對選取筆記、匯入預覽及來源限制');
 ui('tools', 'examine_reviewer', 'review:examine', '審核器設定與實際測驗分開驗收');

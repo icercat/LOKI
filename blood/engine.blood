@@ -148,6 +148,10 @@ pub fn Host.load_games(mut host: Host) needs { std.sys.Process, std.sys.Env, std
     if save(host.path, next) { host.journal = move next }
 }
 
+pub fn Host.login(host: Host) -> Result<str, str> needs { std.sys.Process, std.sys.Fs } {
+    host.codex.sign_in(owner(host))
+}
+
 pub fn Host.model(host: Host) -> str { host.settings.model.clone() }
 
 // The desktop may select an advertised model. A paired peer never changes
@@ -360,6 +364,12 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
             }
             let reply = form_reply(id, values(host), next)
             host.commit(move next, reply, id)
+        }
+        "settings.form" if field(req.data, "action") == "codex_stop" => {
+            if !host.codex.disable(owner(host)) { return problem(id, "forbidden", "只允許主機結束工作階段") }
+            host.codex_model = ""
+            host.codex_paired = false
+            envelope(id, "settings.form", r#"{"value":false}"#)
         }
         "settings.form" if field(req.data, "action") == "codex" => {
             if !owner(host) { return problem(id, "forbidden", "請在主機檢查 Codex") }

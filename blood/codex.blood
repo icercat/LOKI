@@ -85,7 +85,7 @@ pub fn Provider.disable(mut p: Provider, owner: bool) -> bool {
 }
 
 @derive(Copy, Eq)
-priv enum Task { Status, Catalog, Text }
+priv enum Task { Status, Login, Catalog, Text }
 
 priv fn command(cfg: Config, task: Task) -> std.sys.Command {
     // No inherited API keys, proxy, CLI overrides, project or PATH search.
@@ -97,6 +97,8 @@ priv fn command(cfg: Config, task: Task) -> std.sys.Command {
     let args: Vec<str> = []
     if task == .Status {
         args = ["login", "status"]
+    } else if task == .Login {
+        args = ["login"]
     } else {
         // CLI feature gates must be recognized. On a CLI rejecting these
         // arguments there is no retry with weaker flags or a shell wrapper.
@@ -133,8 +135,8 @@ priv fn command(cfg: Config, task: Task) -> std.sys.Command {
     }
     std.sys.Command {
         program: cfg.program.clone(), args: move args, cwd: cfg.workspace.clone(), env: .Some(move env)
-        stdout: if task == .Status { .Null } else { .Capture }, stderr: .Null
-        timeout_ns: if task == .Text { 180000000000 } else { 20000000000 }
+        stdout: if task == .Status || task == .Login { .Null } else { .Capture }, stderr: .Null
+        timeout_ns: if task == .Login { 300000000000 } else if task == .Text { 180000000000 } else { 20000000000 }
     }
 }
 

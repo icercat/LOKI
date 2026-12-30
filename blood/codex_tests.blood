@@ -24,7 +24,12 @@ test "disabled by default, owner-only status and enable, immediate opt-out" {
     provide { std.sys.Process.Test, std.sys.MemFs } {
         let p = Provider.new()
         assert !p.enabled()
-        assert p.complete(conversation(), 512) == .Err(DISABLED)
+        let metrics = loki.model.Metrics {}
+        assert p.measured(conversation(), 512, mut metrics) == .Err(DISABLED)
+        assert p.sign_in(false) == .Err(OWNER)
+        assert p.sign_in(true) == .Err(DISABLED)
+        let login = command(sample(), .Login)
+        assert login.args == ["login"] && login.args.len() == 1
         assert p.enable(false, sample()).is_err() && !p.enabled()
         assert p.status(true).contains(DISABLED)
         assert p.enable(true, sample()).is_ok() && p.enabled()
@@ -32,7 +37,7 @@ test "disabled by default, owner-only status and enable, immediate opt-out" {
         assert p.status(false).contains(OWNER)
         assert p.status(true) == r#"{"state":"no_program"}"#
         assert p.disable(true) && !p.enabled()
-        assert p.complete(conversation(), 512).is_err()
+        assert p.measured(conversation(), 512, mut metrics).is_err()
     }
 }
 

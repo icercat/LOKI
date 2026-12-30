@@ -188,8 +188,16 @@ pub fn Provider.measured(p: Provider, messages: [loki.model.Message], max_output
     }
 }
 
-pub fn Provider.complete(p: Provider, messages: [loki.model.Message], max_output_tokens: u64)
-    -> Result<str, str> needs { std.sys.Process, std.sys.Fs } {
-    let metrics = loki.model.Metrics {}
-    p.measured(messages, max_output_tokens, mut metrics)
+// Interactive log-in is a local CLI subcommand, never a protocol message.
+// Only the official CLI opens the browser and handles account material.
+pub fn Provider.sign_in(p: Provider, owner: bool) -> Result<str, str> needs { std.sys.Process, std.sys.Fs } {
+    if !owner { return .Err(OWNER) }
+    let .Some(cfg) = p.config else { return .Err(DISABLED) }
+    isolated(cfg)?
+    let result = std.sys.Process.run_status(command(cfg, .Login)) catch {
+        std.sys.IoError { kind, .. } => return .Err(io_error(kind))
+    }
+    login_result(result.status)?
+    logged_in(cfg)?
+    .Ok("Codex 登入完成")
 }
