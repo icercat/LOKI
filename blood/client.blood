@@ -7,6 +7,9 @@ pub struct Client {
     pub remote: bool
     pub online: bool = false
     pub outbox: Vec<str> = []
+    pub local: Vec<str> = []
+    pub local_ready: bool = false
+    pub saved: loki.preferences.Values = loki.preferences.Values {}
     priv serial: u64
     priv submitted: str = ""
     priv awaiting: str = ""
@@ -93,7 +96,35 @@ pub fn Client.event(mut c: Client, move msg: loki.view.Msg) {
         c.view.draft = text.clone()
         return
     }
-    if !c.online || c.view.busy { return }
+    if c.view.busy { return }
+    if msg is .Settings {
+        c.view.warning = ""
+        if !c.local_ready { c.view.warning = "這台電腦的設定尚未就緒"; return }
+        c.read_preferences(true)
+        return
+    }
+    if c.view.configuring {
+        if msg is .Preference { edit } {
+            let action = loki.preferences.update(mut c.view.prefs, edit.clone())
+            c.view.warning = ""
+            match action {
+                .Save => {
+                    let previous = std.json.encode(c.saved)
+                    let next = std.json.encode(c.view.prefs)
+                    c.view.busy = true
+                    c.on_device("prefs-save", "settings.form", "{\"action\":\"blood_preferences\",\"value\":{\"previous\":$previous,\"change\":$next}}")
+                }
+                .Cancel => {
+                    c.view.prefs = c.saved.clone()
+                    c.view.configuring = false
+                }
+                .Invalid => c.view.warning = loki.preferences.problem(c.view.prefs)
+                .Edited => {}
+            }
+        }
+        return
+    }
+    if !c.online { return }
     c.view.warning = ""
     match move msg {
         .Component { event } => {
@@ -162,6 +193,7 @@ pub fn Client.event(mut c: Client, move msg: loki.view.Msg) {
         }
         .Cancel => c.view.confirm = ""
         .Draft { .. } => {}
+        .Preference { .. } | .Settings => {}
     }
 }
 
@@ -257,7 +289,11 @@ priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, 
             c.view.status = if c.remote { "已連線 · ${loki.engine.field(msg.data, "host_name")}" } else { "內建主機 · Blood" }
             queue(mut c, "status", "status.get", "")
             listing(mut c)
-            if !c.remote { form(mut c, "models", "models", "null") }
+            if !c.remote {
+                c.local_ready = true
+                c.read_preferences(false)
+                form(mut c, "models", "models", "null")
+            }
         }
         "status" => {
             let model = loki.engine.field(msg.data.get("status")?, "model")
@@ -355,6 +391,7 @@ pub fn Client.receive(mut c: Client, frame: str) {
         c.failed("無法解析主機回覆")
         return
     }
+    if !c.remote && c.local_response(msg) { return }
     if msg.v != 1 {
         c.failed("主機通訊版本不相容")
         return

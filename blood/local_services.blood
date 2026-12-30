@@ -1,0 +1,64 @@
+namespace loki.client
+
+// A paired server cannot impersonate the local settings service, even if
+// it reflects a request_id. Only the local pipe dispatches these responses.
+pub fn Client.on_device(mut c: Client, id: str, kind: str, payload: str) {
+    let packet = loki.engine.envelope(.Some(id.clone()), kind, payload)
+    if c.remote { c.local.push(move packet) } else { c.outbox.push(move packet) }
+}
+
+pub fn Client.read_preferences(mut c: Client, show: bool) {
+    if show { c.view.busy = true }
+    c.on_device(if show { "prefs-show" } else { "prefs-init" }, "settings.form",
+        r#"{"action":"blood_preferences","value":null}"#)
+}
+
+pub fn Client.local_response(mut c: Client, msg: loki.engine.Request) -> bool {
+    if msg.v != 1 { return false }
+    if c.remote && msg.kind == "welcome" {
+        c.local_ready = true
+        c.read_preferences(false)
+        return true
+    }
+    let tag = msg.request_id ?? ""
+    if tag != "prefs-save" && tag != "prefs-init" && tag != "prefs-show" { return false }
+    if tag != "prefs-init" { c.view.busy = false }
+    if msg.kind == "error" {
+        c.view.warning = loki.engine.field(msg.data, "message")
+        return true
+    }
+    if msg.kind != "settings.form" { return false }
+    let value = msg.data.get("value") ?? return false
+    let prefs = std.json.decode<loki.preferences.Values>(value.encode()) ?? return false
+    if tag == "prefs-show" { c.view.configuring = true }
+    if tag == "prefs-save" {
+        c.view.configuring = false
+        if !c.remote {
+            c.view.model = prefs.model.clone()
+            queue(mut c, "status", "status.get", "")
+            form(mut c, "models", "models", "null")
+        }
+    }
+    c.saved = prefs.clone()
+    c.view.prefs = move prefs
+    true
+}
+
+test "a remote settings packet cannot turn on local hardware or replace an unsaved preference" {
+    let c = Client.new(true, 2)
+    c.online = true
+    c.local_ready = true
+    c.event(.Settings)
+    assert c.local.len() == 1 && c.outbox.is_empty()
+    let s = loki.preferences.Values { microphone: true }
+    let value = std.json.encode(s)
+    let frame = loki.engine.envelope(.Some("prefs-show"), "settings.form", "{\"value\":$value}")
+    c.receive(frame)
+    assert !c.saved.microphone && !c.view.configuring
+    assert c.local_response(std.json.decode<loki.engine.Request>(frame)?)
+    assert c.view.configuring && c.saved.microphone
+    c.event(.Preference { edit: .Set { key: "microphone", value: false } })
+    assert !c.view.prefs.microphone && c.saved.microphone
+    c.event(.Preference { edit: .Cancel })
+    assert c.saved.microphone && !c.view.configuring && c.outbox.is_empty()
+}

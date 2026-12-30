@@ -12,6 +12,8 @@ pub struct Line {
 }
 
 pub struct State {
+    pub prefs: loki.preferences.Values = loki.preferences.Values {}
+    pub configuring: bool = false
     pub chats: Vec<Item> = []
     pub active: str = ""
     pub lines: Vec<Line> = []
@@ -30,6 +32,8 @@ pub struct State {
 }
 
 pub enum Msg {
+    Settings
+    Preference { edit: loki.preferences.Msg }
     Component { event: loki.components.Event }
     Draft { text: str }
     Send
@@ -196,7 +200,7 @@ priv fn header(s: State, mut v: ui.View<Msg>, p: Palette, width: f32, compact: b
     let on = control(mut v, p.hover, p.ink)
     let off = control(mut v, p.sheet, p.muted)
     let can_cycle = !s.models.is_empty()
-    let reserved: f32 = if can_cycle { 520.0 } else { 290.0 }
+    let reserved: f32 = if can_cycle { 580.0 } else { 355.0 }
     let stacked = width < reserved + 170.0 || compact
     v.row("tabs", ui.Box { gap: 4.0, align: .Center }) { mut v =>
         if !stacked {
@@ -209,7 +213,8 @@ priv fn header(s: State, mut v: ui.View<Msg>, p: Palette, width: f32, compact: b
         tab(mut v, s.page, "memory", "記憶", on, off)
         tab(mut v, s.page, "knowledge", "知識庫", on, off)
         if stacked { v.space() }
-        v.button_box("refresh", "重新整理", .Hug, .Fixed(34.0), off, .Refresh)
+        v.button_box("refresh", if width < 460.0 { "重讀" } else { "重新整理" }, .Hug, .Fixed(34.0), off, .Refresh)
+        v.button_box("settings", "設定", .Hug, .Fixed(34.0), off, .Settings)
         if s.busy { v.describe(ui.DISABLED, "") }
     }
     if stacked {
@@ -381,6 +386,8 @@ priv fn confirmation(s: State, mut v: ui.View<Msg>, p: Palette) {
     }
 }
 
+priv fn preference(move edit: loki.preferences.Msg) -> Msg { .Preference { edit: move edit } }
+
 pub fn draw(state: State, mut v: ui.View<Msg>) {
     let p = Palette {}
     let width = v.width()
@@ -389,6 +396,16 @@ pub fn draw(state: State, mut v: ui.View<Msg>) {
     let inset: f32 = if compact { 10.0 } else { 18.0 }
     let inner = width - 16.0 - 2.0 * inset - if compact { 0.0 } else { side + 8.0 }
     let canvas = v.style(ui.Style { bg: .Some(p.canvas) })
+    if state.configuring {
+        v.col("settings", ui.Box { h: .Fill, style: canvas, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            if !state.warning.is_empty() {
+                let ink = type_style(mut v, 14.0, ui.FACE_REGULAR, p.negative)
+                v.text_box("error", state.warning, .Fill, .Hug, ink)
+            }
+            loki.preferences.draw(mut v, state.prefs, width - 32.0, state.busy, true, preference)
+        }
+        return
+    }
     let sheet = v.style(ui.Style {
         bg: .Some(p.sheet), radius: 16.0, border_w: 1.0, border: .Some(p.edge)
         pad: ui.Insets.xy(inset, 14.0)

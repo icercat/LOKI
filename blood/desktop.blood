@@ -116,6 +116,26 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
             return 3
         }
     }
+    let local_rx = std.sync.Channel.new<str>(8)
+    let local_send = local_rx.sink()
+    defer std.sync.Sink.release(move local_send)
+    let local_inbox = std.sync.Channel.new<str>(8)
+    defer std.sync.Channel.release(move local_inbox)
+    let local_worker: Option<std.sys.Thread<bool>> = if client.remote {
+        let result = std.sys.Thread.spawn((move local_rx, local_inbox.sink(), "", ""), worker_entry)
+        match move result {
+            .Ok(t) => .Some(move t)
+            .Err(e) => {
+                let (rx, tx, _, _) = move e.arg
+                std.sync.Channel.release(move rx)
+                std.sync.Sink.release(move tx)
+                .None
+            }
+        }
+    } else {
+        std.sync.Channel.release(move local_rx)
+        .None
+    }
     let scene = ui.Scene.new<loki.view.Msg>(width, height)
     let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let events = std.buf.filled<ui.engine.HostEvent>(32, empty)
@@ -135,6 +155,28 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
             status_at = now
         }
         if pump(mut client, send, inbox) { scene.invalidate() }
+        if client.remote {
+            for _ in 0..8 {
+                let .Ok(frame) = local_inbox.try_recv() else { break }
+                if (try std.json.decode<loki.engine.Request>(frame)) is .Ok(reply) {
+                    let _ = client.local_response(reply)
+                }
+                scene.invalidate()
+            }
+            if local_inbox.is_closed() && client.local_ready {
+                client.local_ready = false
+                client.view.busy = false
+                client.view.warning = "本機服務已停止，請確認資料夾未被其他視窗使用。"
+                scene.invalidate()
+            }
+            let batch = std.mem.take(mut client.local)
+            for frame in batch {
+                if local_send.try_send(frame.clone()).is_err() {
+                    client.failed("無法送出本機要求")
+                    scene.invalidate()
+                }
+            }
+        }
         let frame = scene.step_host_with(client, mut sh, draw)
         if !(frame is .Idle) || sh.has_pending_submit() {
             let active = scene.wants_frame()
@@ -147,6 +189,12 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
     }
     send.close()
     inbox.close()
+    local_send.close()
+    local_inbox.close()
+    match move local_worker {
+        .Some(thread) => { let _ = std.sys.Thread.join(move thread) }
+        .None => {}
+    }
     let ok = std.sys.Thread.join(move worker)
     if smoke && (!ok || !client.online || !client.ready) { return 4 }
     0

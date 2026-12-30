@@ -4,6 +4,7 @@ namespace loki.view
 priv fn observe(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move msg {
         .Component { .. } => {}
+        .Preference { .. } | .Settings => {}
         .Draft { text } => s.draft = move text
         .Send => s.status = "sent"
         .NewChat => s.active = ""
