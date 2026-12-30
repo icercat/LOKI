@@ -34,10 +34,10 @@ vi.mock("../../lib/platform", async original => ({
 }));
 
 const idle: Snapshot = {
-  current: "0.3.24-qwen.1", available: null, automatic: true, rapid_checks: false, channel: "preview", phase: "idle",
+  current: "0.3.25-omni.1", available: null, automatic: true, rapid_checks: false, channel: "preview", phase: "idle",
   reason: null, last_checked: null, install_at: null, snooze_until: null, supported: true,
 };
-const ready: Snapshot = { ...idle, phase: "ready", available: "0.3.24-qwen.2" };
+const ready: Snapshot = { ...idle, phase: "ready", available: "0.3.25-omni.2" };
 const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
 const listener = (event: string) => shell.listen.mock.calls.findLast(([name]) => name === event)![1];
 const changed = (payload: Snapshot) => act(() => { listener("update-changed")({ payload }); });
@@ -72,8 +72,8 @@ it.each(["embedded", "remote"] as const)("offers local updates without host priv
   });
   render(<Settings />);
   fireEvent.click(button("更新"));
-  await screen.findByText("目前版本 v0.3.24-qwen.1");
-  expect(screen.getByText(/這台電腦的 Loki Qwen 用戶端和內建主機/)).toBeTruthy();
+  await screen.findByText("目前版本 v0.3.25-omni.1");
+  expect(screen.getByText(/這台電腦的 Loki Omni 用戶端和內建主機/)).toBeTruthy();
   expect(!!screen.queryByText(/伺服器版本 v0.3.11（唯讀）/)).toBe(mode === "remote");
   act(() => useLoki.setState({ link: "offline" }));
   expect(screen.queryByText(/伺服器版本/)).toBeNull();
@@ -90,22 +90,22 @@ it.each([["Win32", false], ["MacIntel", true]] as const)("skips update IPC on %s
   expect(shell.listen).not.toHaveBeenCalled();
 });
 
-it("preserves the opt-out and prepares a manual Qwen preview for idle installation", async () => {
+it("preserves the opt-out and prepares a manual Omni preview for idle installation", async () => {
   const manual: Snapshot = { ...idle, automatic: false };
-  const found: Snapshot = { ...manual, phase: "available", available: "0.3.24-qwen.2", last_checked: Date.now() };
+  const found: Snapshot = { ...manual, phase: "available", available: "0.3.25-omni.2", last_checked: Date.now() };
   shell.invoke.mockResolvedValueOnce(idle).mockResolvedValueOnce(manual).mockResolvedValueOnce({ ...manual, phase: "checking" })
     .mockResolvedValueOnce({ ...found, phase: "downloading" });
   render(<UpdateSection />);
   const toggle = await screen.findByRole("switch", { name: "自動更新" });
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(toggle.getAttribute("aria-checked")).toBe("true");
-  expect(screen.getByText("Qwen 預覽版")).toBeTruthy();
+  expect(screen.getByText("Omni 預覽版")).toBeTruthy();
   fireEvent.click(toggle);
   await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
   await act(async () => { fireEvent.click(button("檢查更新")); });
   expect(screen.getByText("正在檢查更新…")).toBeTruthy();
   changed(found);
-  expect(screen.getByText("有可用的更新 v0.3.24-qwen.2")).toBeTruthy();
+  expect(screen.getByText("有可用的更新 v0.3.25-omni.2")).toBeTruthy();
   expect(screen.getByText(/上次檢查/)).toBeTruthy();
   await act(async () => { fireEvent.click(button("下載並在閒置時安裝")); });
   expect(screen.getByText(/正在下載更新/)).toBeTruthy();
@@ -186,12 +186,13 @@ it("keeps completion events that arrive before the initial checking and download
   expect(button("延後 1 小時").disabled).toBe(false);
 });
 
-it("only offers Qwen previews in the 0.3 series on the preview channel", async () => {
+it("only offers Omni previews in the 0.3 series on the preview channel", async () => {
   render(<UpdateSection />);
   await screen.findByRole("switch", { name: "自動更新" });
   for (const available of [
-    "4.0.0-qwen.1", "0.3.99", "0.3.99-beta.2", "0.3.99-qwen.01", "0.3.99-qwen.2+build",
-    "0.3.99-qwen.1.2", "v0.3.99-qwen.2", "0.3.99-qwen.x",
+    "4.0.0-omni.1", "0.3.99", "0.3.99-beta.2", "0.3.99-omni.01", "0.3.99-omni.2+build",
+    "0.3.99-omni.1.2", "v0.3.99-omni.2", "0.3.99-omni.x",
+    "0.3.99-qwen.1", "0.3.099-omni.1", "omni-v0.3.99-omni.2",
   ]) {
     changed({ ...idle, phase: "available", available });
     expect(screen.getByText("這個頻道沒有可安裝的版本")).toBeTruthy();
@@ -207,7 +208,7 @@ it("explains portable installs and links to the official releases without offeri
   shell.invoke.mockResolvedValue({ ...idle, supported: false });
   render(<UpdateSection />);
   await screen.findByText(/免安裝版/);
-  expect(screen.getByRole("link").getAttribute("href")).toBe("https://github.com/icercat/LOKI/releases?q=qwen-v");
+  expect(screen.getByRole("link").getAttribute("href")).toBe("https://github.com/icercat/LOKI/releases?q=omni-v");
   expect(screen.queryByRole("switch")).toBeNull();
   expect(screen.queryByRole("button")).toBeNull();
 });
@@ -396,7 +397,7 @@ describe("update activity in each webview", () => {
     expect(field.value).toBe("未儲存的測試文字");
     expect(JSON.stringify(shell.invoke.mock.calls)).not.toContain("未儲存的測試文字");
     await act(async () => { fireEvent.click(button("更新")); });
-    expect(screen.getByText("Qwen 預覽版")).toBeTruthy();
+    expect(screen.getByText("Omni 預覽版")).toBeTruthy();
     expect(lastReport().busy).toBe(false);
     vi.advanceTimersByTime(15_000);
     expect(lastReport()).toEqual({ busy: false, interacted: false });

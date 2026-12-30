@@ -23,7 +23,7 @@ fn payload(version: &str, channel: Channel) -> Value {
         "schema": 2, "project": "icercat/LOKI", "line": "0.3",
         "version": version, "channel": channel,
         "desktop": {
-            "name": format!("Loki-Qwen_{version}_x64-setup.exe"),
+            "name": format!("Loki-Omni_{version}_x64-setup.exe"),
             "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             "size": 3
         }
@@ -48,7 +48,7 @@ fn signed(
 }
 
 fn next_version() -> String {
-    format!("0.3.{}-qwen.1", line_version(CURRENT).unwrap().patch + 1)
+    format!("0.3.{}-omni.1", line_version(CURRENT).unwrap().patch + 1)
 }
 
 pub(super) fn preview_release() -> Release {
@@ -155,18 +155,20 @@ fn only_the_exact_current_or_newer_version_on_this_line_verifies() {
     verify(&current, CURRENT).unwrap();
     assert!(verify(&current, &next_version()).is_err());
     for version in [
-        "0.3.0-qwen.1",
-        "0.4.0-qwen.1",
-        "4.0.0-qwen.1",
-        "0.30.1-qwen.1",
+        "0.3.0-omni.1",
+        "0.4.0-omni.1",
+        "4.0.0-omni.1",
+        "0.30.1-omni.1",
         "0.3.999",
         "0.3.999-rc.1",
-        "0.3.999-qwen",
-        "0.3.999-qwen.01",
-        "0.3.999-qwen.1a",
-        "0.3.999-qwen.1.2",
-        "0.3.999-qwen.1+build",
-        "0.3.999-qwen.1/other",
+        "0.3.999-qwen.1",
+        "0.3.099-omni.1",
+        "0.3.999-omni",
+        "0.3.999-omni.01",
+        "0.3.999-omni.1a",
+        "0.3.999-omni.1.2",
+        "0.3.999-omni.1+build",
+        "0.3.999-omni.1/other",
     ] {
         assert!(
             verify(&payload(version, Channel::Preview), version).is_err(),
@@ -209,6 +211,10 @@ fn a_valid_signature_cannot_override_the_manifest_contract() {
         (
             "/desktop/name",
             json!(format!("Loki_{version}_x64-setup.exe")),
+        ),
+        (
+            "/desktop/name",
+            json!(format!("Loki-Qwen_{version}_x64-setup.exe")),
         ),
         ("/desktop/size", json!(MAX_PACKAGE + 1)),
         ("/desktop/sha256", json!("a".repeat(63))),

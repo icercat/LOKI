@@ -51,7 +51,7 @@ fn verify() -> Result<(), String> {
 fn main() -> ExitCode {
     match verify() {
         Ok(()) => {
-            println!("Verified Loki Qwen {VERSION} preview");
+            println!("Verified Loki Omni {VERSION} preview");
             ExitCode::SUCCESS
         }
         Err(error) => {

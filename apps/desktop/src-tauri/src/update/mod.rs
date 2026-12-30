@@ -182,7 +182,7 @@ impl Updater {
 
 fn main_only(window: &WebviewWindow) -> Result<&AppHandle, String> {
     if window.label() != "main" {
-        return Err("請從 Loki Qwen 主視窗設定更新".into());
+        return Err("請從 Loki Omni 主視窗設定更新".into());
     }
     Ok(window.app_handle())
 }
@@ -202,7 +202,7 @@ pub(super) fn update_configure(
 ) -> Result<Snapshot, String> {
     let app = main_only(&window)?;
     if channel != Channel::Preview {
-        return Err("Loki Qwen 只支援 Qwen 預覽頻道".into());
+        return Err("Loki Omni 只支援 Omni 預覽頻道".into());
     }
     app.state::<Updater>().configure(app, |policy| {
         policy.automatic = automatic;
@@ -429,7 +429,7 @@ async fn tick(app: &AppHandle) {
         return;
     }
     if !windows::installed() || state.staged.is_none() {
-        state.failed("安裝位置或版本已改變，請重新開啟 Loki Qwen。".into());
+        state.failed("安裝位置或版本已改變，請重新開啟 Loki Omni。".into());
         updater.publish(app, &state);
         return;
     }
@@ -500,8 +500,8 @@ pub(super) fn on_exit(app: &AppHandle) {
     {
         tracing::error!(%problem,"could not start the update installer");
         rfd::MessageDialog::new()
-            .set_title("Loki Qwen 更新")
-            .set_description("無法啟動安裝程式。請重新開啟 Loki Qwen，再到設定檢查更新。")
+            .set_title("Loki Omni 更新")
+            .set_description("無法啟動安裝程式。請重新開啟 Loki Omni，再到設定檢查更新。")
             .show();
     }
 }

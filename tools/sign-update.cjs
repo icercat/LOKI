@@ -115,7 +115,7 @@ function checkVersion(resource, name) {
             throw Error(name + " has unexpected " + field.key + ", expected " + version);
           }
         }
-        if (field.key === "ProductName" && text !== "Loki Qwen") throw Error("Wrong installer product");
+        if (field.key === "ProductName" && text !== "Loki Omni") throw Error("Wrong installer product");
         seen.add(field.key);
       }
       if (!["ProductName", "ProductVersion", "FileVersion"].every(key => seen.has(key))) {
@@ -218,14 +218,14 @@ function run(mode, installer, manifest, ...extra) {
   const cargo = fs.readFileSync(path.join(root, "Cargo.toml"), "utf8");
   const workspace = cargo.split(/^\[workspace\.package\]\s*$/m)[1]?.split(/^\[/m)[0];
   if (typeof version !== "string" || version.length > 64 ||
-      !/^0\.3\.(?:0|[1-9]\d*)-qwen\.(?:0|[1-9]\d*)$/.test(version) ||
+      !/^0\.3\.(?:0|[1-9]\d*)-omni\.(?:0|[1-9]\d*)$/.test(version) ||
       workspace?.match(/^version\s*=\s*"([^"]+)"/m)?.[1] !== version) {
     throw Error("Invalid or inconsistent workspace and desktop versions");
   }
   const meta = {
     schema: 2, project: "icercat/LOKI", line: "0.3",
     channel: "preview", version,
-    desktop: descriptor(installer, "Loki-Qwen_" + version + "_x64-setup.exe", checkExe),
+    desktop: descriptor(installer, "Loki-Omni_" + version + "_x64-setup.exe", checkExe),
   };
   const pub = base64(fs.readFileSync(publicFile, "utf8").trim(), 32, "public key");
   const key = crypto.createPublicKey({ key: Buffer.concat([prefix,pub]), format:"der", type:"spki" });
@@ -242,7 +242,7 @@ function run(mode, installer, manifest, ...extra) {
   }
   verifyEnvelope(bytes, data, key);
   if (mode === "sign") fs.writeFileSync(manifest, bytes, {flag:"wx"});
-  console.log("Verified Loki Qwen", version, meta.channel, meta.desktop.sha256);
+  console.log("Verified Loki Omni", version, meta.channel, meta.desktop.sha256);
 }
 
 try { run(...process.argv.slice(2)); }

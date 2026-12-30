@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Loki Qwen",
-  "mainBinaryName": "loki-qwen",
-  "identifier": "com.icercat.loki.qwen",
+  "productName": "Loki Omni",
+  "mainBinaryName": "loki-omni",
+  "identifier": "com.icercat.loki.omni",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "beforeBuildCommand": "pnpm build",
@@ -13,7 +13,7 @@
     "macOSPrivateApi": true,
     "windows": [
       {
-        "title": "Loki Qwen",
+        "title": "Loki Omni",
         "visible": false,
         "width": 1240,
         "height": 800,
@@ -34,7 +34,8 @@
     "targets": ["app", "dmg", "nsis"],
     "resources": {
       "AUDIO-NOTICES.txt": "AUDIO-NOTICES.txt",
-      "../../../tools/qwen-audio/": "QwenHost/"
+      "../../../tools/qwen-audio/": "QwenHost/",
+      "../../../tools/omni/": "OmniHost/"
     },
     "category": "Productivity",
     "copyright": "© 2026 Suko Kuo",

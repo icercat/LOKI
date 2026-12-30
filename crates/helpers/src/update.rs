@@ -90,13 +90,13 @@ fn line_version(value: &str) -> Result<Version, String> {
         && version.major == 0
         && version.minor == 3
         && version.build.is_empty()
-        && let Some(number) = version.pre.as_str().strip_prefix("qwen.")
+        && let Some(number) = version.pre.as_str().strip_prefix("omni.")
         && !number.is_empty()
         && number.bytes().all(|b| b.is_ascii_digit())
     {
         return Ok(version);
     }
-    Err("只支援 0.3.x-qwen.N 預覽版更新".into())
+    Err("只支援 0.3.x-omni.N 預覽版更新".into())
 }
 
 /// 驗證指定版本的簽章及套件資訊。允許用目前版本核對剛封裝的檔案。
@@ -158,7 +158,7 @@ fn verify_with_key(
         return Err("更新清單的發行通道不符".into());
     }
     let asset = &signed.desktop;
-    if asset.name != format!("Loki-Qwen_{expected_version}_x64-setup.exe")
+    if asset.name != format!("Loki-Omni_{expected_version}_x64-setup.exe")
         || !(1..=MAX_PACKAGE).contains(&asset.size)
         || asset.sha256.len() != 64
         || !asset

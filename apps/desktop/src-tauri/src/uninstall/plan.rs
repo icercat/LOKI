@@ -132,13 +132,13 @@ impl Manifest {
         for (kind, default, override_name) in [
             (
                 Kind::Local,
-                roaming.as_ref().map(|p| p.join("Loki Qwen")),
-                "LOKI_QWEN_DATA_DIR",
+                roaming.as_ref().map(|p| p.join("Loki Omni")),
+                crate::DATA_DIR_ENV,
             ),
             (
                 Kind::Models,
-                local.as_ref().map(|p| p.join("Loki Qwen").join("helpers")),
-                "LOKI_QWEN_HELPERS_DIR",
+                local.as_ref().map(|p| p.join("Loki Omni").join("helpers")),
+                "LOKI_OMNI_HELPERS_DIR",
             ),
         ] {
             if let Some(path) = default {
@@ -208,7 +208,7 @@ impl Manifest {
             blocked: None,
             identity: None,
         };
-        // A grant or override can point to stable Loki's data or models. Keep
+        // A grant or override can point to another edition's data or models. Keep
         // it visible for nested selection checks without opening anything there.
         if kind.external() {
             entry.blocked = Some(
@@ -250,8 +250,8 @@ impl Manifest {
                     entry.blocked = Some(
                         text(
                             zh,
-                            "找不到可辨識的 Loki Qwen 資料，已保留。",
-                            "No recognizable Loki Qwen data. Kept.",
+                            "找不到可辨識的 Loki Omni 資料，已保留。",
+                            "No recognizable Loki Omni data. Kept.",
                         )
                         .into(),
                     );
@@ -260,8 +260,8 @@ impl Manifest {
                     entry.blocked = Some(
                         text(
                             zh,
-                            "資料使用中或無法鎖定。請先關閉 Loki Qwen、Server 和模型服務。",
-                            "In use or inaccessible. Close Loki Qwen, Server and model services first.",
+                            "資料使用中或無法鎖定。請先關閉 Loki Omni、Server 和模型服務。",
+                            "In use or inaccessible. Close Loki Omni, Server and model services first.",
                         )
                         .into(),
                     );
@@ -419,11 +419,11 @@ mod tests {
 
     fn sample() -> Manifest {
         let entries = [
-            (Kind::Local, r"C:\AppData\Loki Qwen"),
+            (Kind::Local, r"C:\AppData\Loki Omni"),
             (Kind::Folder, r"F:\Games"),
             (Kind::Folder, r"f:\games\Saves"),
-            (Kind::Custom, r"F:\My Loki Qwen"),
-            (Kind::Web, r"C:\AppData\com.icercat.loki.qwen"),
+            (Kind::Custom, r"F:\My Loki Omni"),
+            (Kind::Web, r"C:\AppData\com.icercat.loki.omni"),
         ]
         .into_iter()
         .enumerate()
@@ -522,7 +522,11 @@ mod tests {
         let tmp = local_fixture();
         let guard = Guard::new("ABCDEFGHIJKLMNOPQRSTUVWXYZ".into(), tmp.path()).unwrap();
         let mut list = sample();
-        for (kind, name) in [(Kind::Folder, "Loki"), (Kind::Custom, "helpers")] {
+        for (kind, name) in [
+            (Kind::Folder, "Loki"),
+            (Kind::Custom, "Loki Qwen"),
+            (Kind::Custom, "helpers"),
+        ] {
             let path = tmp.path().join(name);
             fs::create_dir(&path).unwrap();
             let id = list.entries.len();

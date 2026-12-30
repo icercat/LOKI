@@ -1,5 +1,5 @@
-/** Tauri accelerators, such as "Control+Alt+KeyL": key names are `event.code`. */
-export const DEFAULT_SHORTCUT = "Control+Alt+KeyQ";
+/** Tauri accelerators, such as "Control+Alt+KeyO": key names are `event.code`. */
+export const DEFAULT_SHORTCUT = "Control+Alt+KeyO";
 
 export type Pressed = Pick<
   KeyboardEvent,

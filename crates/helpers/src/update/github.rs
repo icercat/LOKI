@@ -12,7 +12,7 @@ use super::{
 };
 
 const MANIFEST: &str = "loki-update.json";
-const TAG_PREFIX: &str = "qwen-v";
+const TAG_PREFIX: &str = "omni-v";
 const PER_PAGE: usize = 100;
 const MAX_PAGES: usize = 3;
 const MAX_PAGE_BYTES: u64 = 4 * 1024 * 1024;
@@ -244,38 +244,43 @@ mod tests {
 
     #[test]
     fn selection_filters_before_fetching_and_orders_by_semver() {
-        let current = line_version("0.3.24-qwen.1").unwrap();
+        let current = line_version("0.3.25-omni.1").unwrap();
         let excluded = [
             "v0.3.99",
-            "v0.3.99-qwen.1",
-            "0.3.99-qwen.1",
-            "qwen-v0.3.99",
-            "qwen-v0.3.99-beta.1",
-            "qwen-v0.4.0-qwen.1",
-            "qwen-v0.3.24-qwen.1",
-            "qwen-v0.3.23-qwen.9",
-            "qwen-v0.3.99-qwen.1+other",
+            "v0.3.99-omni.1",
+            "0.3.99-omni.1",
+            "qwen-v0.3.99-qwen.1",
+            "qwen-v0.3.99-omni.1",
+            "omni-v0.3.99-qwen.1",
+            "omni-v0.3.99-omni.01",
+            "omni-v0.3.99-omni.1.2",
+            "omni-v0.3.99",
+            "omni-v0.3.99-beta.1",
+            "omni-v0.4.0-omni.1",
+            "omni-v0.3.25-omni.1",
+            "omni-v0.3.24-omni.9",
+            "omni-v0.3.99-omni.1+other",
         ];
         assert!(newest(excluded.map(listing).into(), &current).is_none());
-        let mut draft = listing("qwen-v0.3.99-qwen.1");
+        let mut draft = listing("omni-v0.3.99-omni.1");
         draft.draft = true;
-        let mut regular = listing("qwen-v0.3.98-qwen.1");
+        let mut regular = listing("omni-v0.3.98-omni.1");
         regular.prerelease = false;
         let candidates = vec![
             draft,
             regular,
-            listing("qwen-v0.3.24-qwen.2"),
-            listing("qwen-v0.3.24-qwen.10"),
+            listing("omni-v0.3.25-omni.2"),
+            listing("omni-v0.3.25-omni.10"),
         ];
         let (version, entry) = newest(candidates, &current).unwrap();
-        assert_eq!(version.to_string(), "0.3.24-qwen.10");
-        assert!(!entry.tag_name.starts_with('v'));
+        assert_eq!(version.to_string(), "0.3.25-omni.10");
+        assert_eq!(entry.tag_name, "omni-v0.3.25-omni.10");
     }
 
     #[test]
     fn listed_assets_must_be_unique_complete_and_match_the_signed_release() {
         let release = preview_release();
-        let mut entry = listing(&format!("qwen-v{}", release.version));
+        let mut entry = listing(&format!("omni-v{}", release.version));
         let asset = &release.signed.desktop;
         let listed = || ListedAsset {
             name: asset.name.clone(),
@@ -287,6 +292,9 @@ mod tests {
         assert!(entry.verify(&release).is_err());
         entry.assets.push(listed());
         entry.verify(&release).unwrap();
+        entry.tag_name = format!("qwen-v{}", release.version);
+        assert!(entry.verify(&release).is_err());
+        entry.tag_name = format!("omni-v{}", release.version);
         entry.prerelease = false;
         assert!(entry.verify(&release).is_err());
         entry.prerelease = true;
@@ -306,10 +314,10 @@ mod tests {
 
     #[test]
     fn fixed_paths_and_exact_https_redirect_hosts() {
-        let version = line_version("0.3.24-qwen.1").unwrap();
+        let version = line_version("0.3.25-omni.1").unwrap();
         assert_eq!(
             asset_url(&version, MANIFEST),
-            "https://github.com/icercat/LOKI/releases/download/qwen-v0.3.24-qwen.1/loki-update.json"
+            "https://github.com/icercat/LOKI/releases/download/omni-v0.3.25-omni.1/loki-update.json"
         );
         for url in [
             "https://api.github.com/",

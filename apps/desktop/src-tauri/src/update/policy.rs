@@ -128,11 +128,11 @@ impl Activity {
                 return Some("視窗尚未回應，已延後更新。");
             }
             if report.busy {
-                return Some("Loki 正在使用中或有未儲存的內容。");
+                return Some("Loki Omni 正在使用中或有未儲存的內容。");
             }
         }
         if now.saturating_duration_since(self.last_use) < QUIET {
-            return Some("等 Loki 閒置 5 分鐘後再更新。");
+            return Some("等 Loki Omni 閒置 5 分鐘後再更新。");
         }
         None
     }

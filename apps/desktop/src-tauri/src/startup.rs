@@ -16,7 +16,7 @@ mod windows {
     use std::{os::windows::process::CommandExt, process::Command};
 
     const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-    const NAME: &str = "Loki Qwen";
+    const NAME: &str = "Loki Omni";
 
     fn reg() -> Command {
         let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
@@ -125,9 +125,9 @@ pub fn sync_privacy(app: &tauri::AppHandle, paused: bool) {
     }
     if let Some(tray) = app.tray_by_id("loki-tray") {
         let _ = tray.set_tooltip(Some(if paused {
-            "Loki Qwen · 隱私暫停中"
+            "Loki Omni · 隱私暫停中"
         } else {
-            "Loki Qwen"
+            "Loki Omni"
         }));
     }
 }
@@ -160,7 +160,7 @@ pub fn tray(app: &tauri::AppHandle, single_screen: bool) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
-            &item(crate::avatar::OPEN, "開啟 Loki Qwen")?,
+            &item(crate::avatar::OPEN, "開啟 Loki Omni")?,
             &item("tray-quick", "快速對話")?,
             &privacy,
             &item("tray-obs", "舊版 OBS 字幕視窗（開啟／關閉）")?,
@@ -168,13 +168,13 @@ pub fn tray(app: &tauri::AppHandle, single_screen: bool) -> tauri::Result<()> {
             &screen_choice,
             &item("tray-pass", "角色滑鼠穿透")?,
             &item("tray-interact", "恢復角色互動")?,
-            &item(crate::avatar::QUIT, "結束 Loki Qwen")?,
+            &item(crate::avatar::QUIT, "結束 Loki Omni")?,
         ],
     )?;
     if let Some(icon) = app.default_window_icon() {
         TrayIconBuilder::with_id("loki-tray")
             .icon(icon.clone())
-            .tooltip("Loki Qwen")
+            .tooltip("Loki Omni")
             .menu(&menu)
             .show_menu_on_left_click(true)
             .build(app)?;
