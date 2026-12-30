@@ -104,6 +104,19 @@ priv fn persist(mut host: Host, s: loki.preferences.Values, req: Request, reply:
     }
     if !config.valid() { return invalid(req.request_id) }
     let next = host.journal.clone()
+    if s.persona != host.settings.persona {
+        let .Ok(status) = next.identity.apply("prompt_status", "null", host.settings.persona) else {
+            return problem(req.request_id, "conflict", "無法確認原本的角色文件")
+        }
+        let (revision, _) = status
+        let expected = std.json.Cursor.new(revision).str_or("revision", "") ?? ""
+        let update = "{\"expected\":${std.json.encode(expected)},\"docs\":{\"personality\":${std.json.encode(s.persona)},\"system_prompt\":\"\"}}"
+        let .Ok(result) = next.identity.apply("prompt_sync", update, host.settings.persona) else {
+            return problem(req.request_id, "conflict", "角色設定已被更改，請重讀")
+        }
+        let (_, chosen) = result
+        config.persona = move chosen
+    }
     next.preferences = .Some(config.clone())
     next.memories = s.memory
     next.dreams = s.dream
@@ -131,6 +144,33 @@ priv fn persist(mut host: Host, s: loki.preferences.Values, req: Request, reply:
     host.settings = move config
     host.speaker.clear()
     reply.clone()
+}
+
+priv fn prompt_form(mut host: Host, req: Request) -> str needs { std.sys.Fs } {
+    let action = field(req.data, "action")
+    if !manager(host) || (!owner(host) && action != "prompt_status" && action != "prompt_check" && action != "prompt_sync") {
+        return problem(req.request_id, "forbidden", "需要主機或指定管理裝置的權限")
+    }
+    let value = req.data.get("value") ?? return invalid(req.request_id)
+    let next = host.journal.clone()
+    match next.identity.apply(action, value.encode(), host.settings.persona) {
+        .Err(why) => problem(req.request_id, "conflict", why)
+        .Ok(result) => {
+            let (data, chosen) = result
+            let answer = envelope(req.request_id, "settings.form", "{\"value\":$data}")
+            if action == "prompt_sync" || action == "prompt_change" ||
+                action == "prompt_restore" || action == "prompt_backup_restore" {
+                let model = host.settings.clone()
+                model.persona = move chosen
+                if !model.valid() { return invalid(req.request_id) }
+                next.preferences = .Some(model.clone())
+                if !save(host.path, next) { return problem(req.request_id, "storage", "無法儲存角色和備份") }
+                host.journal = move next
+                host.settings = move model
+            }
+            answer
+        }
+    }
 }
 
 priv fn preferences(mut host: Host, req: Request) -> str needs { std.sys.Fs } {

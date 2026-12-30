@@ -1,0 +1,185 @@
+namespace loki.identity
+
+// In-memory versions only, including journal round-trips and failed writes.
+priv fn update(expected: str, personality: str, extra: str) -> str {
+    let p = std.json.encode(personality)
+    let t = std.json.encode(extra)
+    "{\"expected\":\"$expected\",\"docs\":{\"personality\":$p,\"system_prompt\":$t}}"
+}
+
+priv fn target(expected: str, id: str) -> str {
+    "{\"expected\":\"$expected\",\"id\":\"$id\"}"
+}
+
+priv fn item(id: str) -> str { "{\"id\":\"$id\"}" }
+
+priv fn value(json: str, key: str) -> str {
+    let assert .Ok(doc) = try std.json.Doc.parse(json)
+    let assert .Some(s) = string(doc.root(), key)
+    move s
+}
+
+test "revision is byte-identical to the v0.3.24 Rust fixture, including framing" {
+    let hash = revision("a", "bc")
+    assert hash == "3fafa1cf2f19a7c1129beb20cf0983f73a489a221fc0dd2f16d1be292d089205"
+    assert hash != revision("ab", "c") && hash != revision(" a", "bc")
+    assert revision("a\r\n", "") != revision("a\n", "")
+    let s = Sync.new()
+    let assert .Ok((status, current)) = s.apply("prompt_status", "null", "  原樣\r\n")
+    let initial = revision("  原樣\r\n", "")
+    assert status == "{\"revision\":\"$initial\"}" && current == "  原樣\r\n"
+    let assert .Ok((receipt, chosen)) = s.apply("prompt_sync", update(initial, "a", "bc"), current)
+    assert value(receipt, "revision") == hash && chosen == "a\n\nbc"
+    assert !receipt.contains("原樣") && !receipt.contains("personality")
+}
+
+test "raw UTF-8 pair survives journal reload, no-op and combined text formatting" {
+    let s = Sync.new()
+    let old = "主機原文"
+    let p = "　客戶端 \r\n"
+    let extra = "\t 系統指示　\n"
+    let hash = revision(p, extra)
+    let assert .Ok((receipt, selected)) = s.apply("prompt_sync", update(revision(old, ""), p, extra), old)
+    assert selected == "客戶端\n\n系統指示" && value(receipt, "revision") == hash
+    assert !receipt.contains("主機原文") && !receipt.contains("客戶端") && !receipt.contains("系統指示")
+    let journal = std.json.encode(s)
+    let assert .Ok(loaded) = try std.json.decode<Sync>(journal)
+    let assert .Ok((status, _)) = loaded.apply("prompt_status", "null", selected)
+    assert status == "{\"revision\":\"$hash\"}"
+    let assert .Ok((docs, _)) = loaded.apply("prompt_get", "null", selected)
+    let assert .Ok(stored) = try std.json.decode<Version>(docs)
+    assert stored.docs.personality == p && stored.docs.system_prompt == extra && stored.system_present
+    let assert .Ok((same, unchanged)) = loaded.apply("prompt_sync", update(hash, p, extra), selected)
+    assert same == "{\"revision\":\"$hash\",\"backup\":null}" && unchanged == selected
+    assert std.json.encode(loaded) == journal
+}
+
+test "stale requests, malformed values, duplicate keys and path injection cannot mutate the journal" {
+    let s = Sync.new()
+    let hash = revision("current", "")
+    let good = update(hash, "secret", "extra")
+    let before = std.json.encode(s)
+    for bad in [
+        good.replace(hash, "stale"), good.replace(r#""secret""#, "null"),
+        good.replace(r#""extra""#, r#""extra","path":"other.md""#),
+        good.replace(r#""docs":"#, r#""force":true,"docs":"#),
+        good.replace(r#""personality":"#, r#""personality":"first","person\u0061lity":"#),
+        good.replace(r#""expected":"#, r#""expected":"other","expected":"#),
+        good.replace(r#""extra""#, r#""\ud800""#),
+        good.replace(r#","system_prompt":"extra""#, ""), "{}", "null"
+    ] {
+        let assert .Err(reason) = s.apply("prompt_sync", bad, "current")
+        assert !reason.contains("secret") && !reason.contains("extra")
+        assert std.json.encode(s) == before
+    }
+    assert s.apply("prompt_status", r#"{"path":"extra.md"}"#, "current").is_err()
+    assert s.apply("prompt_backup_get", item("../other"), "current").is_err()
+    assert s.apply("prompt_restore", target(hash, "sync-0-missing"), "current").is_err()
+    assert s.apply("prompt_backup_delete", "null", "current").is_err()
+    assert std.json.encode(s) == before
+}
+
+test "64 KiB applies to each document by bytes, never to a truncated prefix" {
+    let s = Sync.new()
+    let hash = revision("ok", "")
+    let full = std.text.repeat("字", 21845)
+    let exact = "${full}a"
+    let too_long = "${exact}a"
+    for p in ["", "　 \t\r\n", "\u{00a0}", "a\u{0}b", too_long.clone()] {
+        assert s.apply("prompt_sync", update(hash, p, ""), "ok").is_err()
+    }
+    for extra in ["\u{0}", too_long] {
+        assert s.apply("prompt_sync", update(hash, "a", extra), "ok").is_err()
+    }
+    let assert .Ok((saved, chosen)) = s.apply("prompt_sync", update(hash, exact, exact), "ok")
+    assert chosen.len() == 131074
+    let assert .Ok((after, _)) = s.apply("prompt_status", "null", chosen)
+    assert value(saved, "revision") == value(after, "revision")
+}
+
+test "paired client must confirm the exact conflicting revision, then compare it again on write" {
+    let s = Sync.new()
+    let base = revision("base", "")
+    let local = revision("client", "")
+    let host = revision("host", "")
+    let ask = "{\"revision\":\"$local\",\"base\":\"$base\"}"
+    let confirmed = "{\"revision\":\"$local\",\"base\":\"$base\",\"overwrite\":\"$host\"}"
+    let assert .Ok((same, _)) = s.apply("prompt_check", ask, "client")
+    assert value(same, "status") == "same"
+    let assert .Ok((ready, _)) = s.apply("prompt_check", ask, "base")
+    assert value(ready, "status") == "sync"
+    let assert .Ok((conflict, _)) = s.apply("prompt_check", ask, "host")
+    assert value(conflict, "status") == "conflict" && value(conflict, "revision") == host
+    let assert .Ok((reviewed, _)) = s.apply("prompt_check", confirmed, "host")
+    assert value(reviewed, "status") == "sync"
+    let assert .Ok((changed, _)) = s.apply("prompt_check", confirmed, "edited again")
+    assert value(changed, "status") == "conflict"
+    assert s.apply("prompt_sync", update(host, "client", ""), "edited again").is_err()
+    assert s.apply("prompt_check", confirmed.replace("\"$host\"", "true"), "host").is_err()
+    assert std.json.encode(s) == std.json.encode(Sync.new())
+}
+
+test "restoring backs up the displaced version and preserves absent versus empty system documents" {
+    let s = Sync.new()
+    let start = "  原始個性\r\n"
+    let a = revision(start, "")
+    let assert .Ok((first, active)) = s.apply("prompt_sync", update(a, "B", "extra"), start)
+    let first_id = value(first, "backup")
+    let b = value(first, "revision")
+    let assert .Ok((detail, _)) = s.apply("prompt_backup_get", item(first_id), active)
+    let assert .Ok(original) = try std.json.decode<Version>(detail)
+    assert original.docs.personality == start && !original.system_present
+    let edit = "{\"expected\":\"$b\",\"system_prompt\":\"\"}"
+    let assert .Ok((second, edited)) = s.apply("prompt_change", edit, active)
+    assert edited == "B" && value(second, "revision") == revision("B", "")
+    assert s.apply("prompt_restore", target(b, first_id), edited).is_err()
+    let assert .Ok((restored, now)) = s.apply("prompt_restore", target(value(second, "revision"), first_id), edited)
+    assert value(restored, "revision") == a && now == "原始個性"
+    let undo = value(restored, "backup")
+    let assert .Ok((saved, _)) = s.apply("prompt_backup_get", item(undo), now)
+    let assert .Ok(blank) = try std.json.decode<Version>(saved)
+    assert blank.docs.personality == "B" && blank.docs.system_prompt == "" && blank.system_present
+    let assert .Ok((page, _)) = s.apply("prompt_backup_list", r#"{"limit":2}"#, now)
+    let assert .Ok(list) = try std.json.decode<Page>(page)
+    assert list.total == 3 && list.backups.len() == 2 && list.backups[0].id == undo
+    assert list.backups[0].reason == "restore" && list.backups[1].reason == "edit"
+    assert !list.backups[1].personality_changed && list.backups[1].system_prompt_changed
+    assert !page.contains("原始個性") && !page.contains("extra")
+    let assert .Ok((last, _)) = s.apply("prompt_changes", r#"{"offset":2}"#, now)
+    assert last.contains(first_id)
+    let assert .Ok((again, result)) = s.apply("prompt_backup_restore", target(a, undo), now)
+    assert result == "B" && value(again, "backup") != first_id
+}
+
+test "a separate host edit invalidates the last pair and both originals remain recoverable" {
+    let s = Sync.new()
+    let assert .Ok((first, _)) = s.apply("prompt_sync", update(revision("A", ""), "B", "system B"), "A")
+    let old = value(first, "revision")
+    let before = std.json.encode(s)
+    assert s.apply("prompt_sync", update(old, "D", ""), "host C").is_err()
+    assert before == std.json.encode(s)
+    let assert .Ok((status, current)) = s.apply("prompt_status", "null", "host C")
+    let c = value(status, "revision")
+    assert c == revision("host C", "")
+    let assert .Ok((changed, result)) = s.apply("prompt_sync", update(c, "D", ""), current)
+    let assert .Ok((list, _)) = s.apply("prompt_backup_list", "null", result)
+    let assert .Ok(page) = try std.json.decode<Page>(list)
+    assert page.total == 3 && page.backups[0].id == value(changed, "backup")
+    assert page.backups[0].revision == c && page.backups[1].revision == old
+    assert page.backups[1].reason == "host"
+    let assert .Ok((_, back)) = s.apply("prompt_restore", target(page.revision, page.backups[1].id), result)
+    assert back == "B\n\nsystem B"
+}
+
+test "corrupt journal backup cannot be read or restored, including through metadata" {
+    let s = Sync.new()
+    let assert .Ok((first, active)) = s.apply("prompt_sync", update(revision("before", ""), "after", ""), "before")
+    let id = value(first, "backup")
+    let expected = value(first, "revision")
+    let altered = std.json.encode(s).replace("before", "corrupt")
+    let assert .Ok(loaded) = try std.json.decode<Sync>(altered)
+    assert loaded.apply("prompt_backup_get", item(id), active).is_err()
+    assert loaded.apply("prompt_backup_list", "null", active).is_err()
+    assert loaded.apply("prompt_restore", target(expected, id), active).is_err()
+    assert std.json.encode(loaded) == altered
+}

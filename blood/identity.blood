@@ -1,0 +1,337 @@
+namespace loki.identity
+
+// The caller owns the settings-device check, serialization and atomic journal
+// write. Only the first tuple element is a settings.form value. The second
+// belongs to the host's model settings and must never be sent as a response.
+priv const LIMIT: u64 = 65536
+priv const BAD: str = "請檢查同步操作與格式。"
+priv const STALE: str = "伺服器的提示詞已變更，請重新讀取後再同步。"
+priv const DAMAGED: str = "提示詞或備份內容與版本不符，已保留目前設定。"
+priv const MISSING: str = "找不到指定的提示詞備份。"
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct Docs {
+    personality: str
+    system_prompt: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Version {
+    docs: Docs
+    revision: str
+    system_present: bool
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Change {
+    id: str
+    revision: str
+    replaced_by: str
+    reason: str
+    personality_changed: bool
+    system_prompt_changed: bool
+    system_present: bool
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Backup {
+    change: Change
+    docs: Docs
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Sync {
+    priv active: Option<Version> = .None
+    priv backups: Vec<Backup> = []
+}
+
+pub fn Sync.new() -> Sync { Sync {} }
+
+// Rust str::trim includes Unicode whitespace. Blood's str.trim is ASCII-only.
+// Never trim the bytes used by revision(), backups or change comparisons.
+priv fn trimmed(s: str) -> str {
+    let first = s.len()
+    let end = s.len()
+    for (at, c) in s.char_indices() {
+        if !std.text.is_whitespace(c) {
+            if first == s.len() { first = at }
+            end = s.len()
+        } else if first < at && end == s.len() {
+            end = at
+        }
+    }
+    s[first..end].clone()
+}
+
+priv fn combined(docs: Docs) -> str {
+    let main = trimmed(docs.personality)
+    let extra = trimmed(docs.system_prompt)
+    if extra.is_empty() { return move main }
+    if main.is_empty() { return move extra }
+    "$main\n\n$extra"
+}
+
+priv fn invalid(docs: Docs) -> Option<str> {
+    if docs.personality.len() > LIMIT || docs.system_prompt.len() > LIMIT {
+        return .Some("個性與系統提示詞各不得超過 64 KiB。")
+    }
+    if docs.personality.contains("\u{0}") || docs.system_prompt.contains("\u{0}") {
+        return .Some("提示詞不可包含空字元。")
+    }
+    if trimmed(docs.personality).is_empty() { return .Some("個性設定不可空白。") }
+    .None
+}
+
+/// Same byte framing as PromptDocs::revision in crates/server/src/prompts.rs.
+pub fn revision(personality: str, system_prompt: str) -> str {
+    let bytes = std.bytes.Bytes.with_capacity(16 + personality.len() + system_prompt.len())
+    bytes.push_u64_be(personality.len())
+    bytes.push_str(personality)
+    bytes.push_u64_be(system_prompt.len())
+    bytes.push_str(system_prompt)
+    std.enc.hex_str(std.crypto.sha256(bytes.view_of()))
+}
+
+priv fn valid_hash(hash: str) -> bool {
+    if hash.len() != 64 { return false }
+    for i in 0..64 {
+        let b = hash.byte(i)
+        if !std.text.is_ascii_hexdigit(b) || (b >= 65 && b <= 70) { return false }
+    }
+    true
+}
+
+priv fn version(move docs: Docs, present: bool) -> Version {
+    let hash = revision(docs.personality, docs.system_prompt)
+    Version { docs: move docs, revision: move hash, system_present: present }
+}
+
+priv fn intact(docs: Docs, hash: str, present: bool) -> bool {
+    invalid(docs).is_none() && (present || docs.system_prompt.is_empty()) &&
+        revision(docs.personality, docs.system_prompt) == hash
+}
+
+// The flat host setting cannot represent exact CRLF or file boundaries.
+// Recover them from the journal only if the effective text still matches.
+// A different flat value is an independent host edit and invalidates any
+// outstanding expected revision. Never guess boundaries by splitting on LF.
+priv fn resolve(s: Sync, current: str) -> Result<(Version, bool), str> {
+    if s.active is .Some(active) {
+        if !intact(active.docs, active.revision, active.system_present) { return .Err(DAMAGED) }
+        if current == combined(active.docs) { return .Ok((active.clone(), false)) }
+    }
+    let docs = Docs { personality: current.clone(), system_prompt: "" }
+    if invalid(docs) is .Some(error) { return .Err(error) }
+    .Ok((version(move docs, false), s.active.is_some()))
+}
+
+// The ID binds an append-only position to the before/after revisions and
+// file-presence marker. It is never interpreted as a path or supplied by a
+// client on creation. A repeated A -> B still has a distinct restore point.
+priv fn backup_id(index: u64, change: Change) -> str {
+    let tag = "${change.revision}/${change.replaced_by}/${change.system_present}/${change.reason}/${change.personality_changed}/${change.system_prompt_changed}"
+    "sync-$index-${std.enc.hex_str(std.crypto.sha256(tag))}"
+}
+
+priv fn protect(mut s: Sync, before: Version, after: Version, reason: str) -> str {
+    let change = Change {
+        id: "", revision: before.revision.clone(), replaced_by: after.revision.clone(), reason: reason.clone()
+        personality_changed: before.docs.personality != after.docs.personality
+        system_prompt_changed: before.docs.system_prompt != after.docs.system_prompt ||
+            before.system_present != after.system_present
+        system_present: before.system_present
+    }
+    let id = backup_id(s.backups.len() + 1, change)
+    change.id = id.clone()
+    s.backups.push(Backup { change: move change, docs: before.docs.clone() })
+    move id
+}
+
+priv fn checked(item: Backup, index: u64) -> bool {
+    let c = item.change
+    valid_hash(c.replaced_by) && (c.reason == "sync" || c.reason == "restore" || c.reason == "edit" || c.reason == "host") &&
+        c.id == backup_id(index, c) && intact(item.docs, c.revision, c.system_present)
+}
+
+priv fn lookup(s: Sync, id: str) -> Result<Version, str> {
+    if id.len() > 96 || !id.starts_with("sync-") { return .Err(MISSING) }
+    let parts = id.split("-")
+    if parts.len() != 3 { return .Err(MISSING) }
+    let i = std.num.parse_u64(parts[1]) ?? return .Err(MISSING)
+    if i == 0 || i > s.backups.len() || s.backups[i - 1].change.id != id { return .Err(MISSING) }
+    let item = s.backups[i - 1]
+    if !checked(item, i) { return .Err(DAMAGED) }
+    .Ok(Version {
+        docs: item.docs.clone(), revision: item.change.revision.clone(), system_present: item.change.system_present
+    })
+}
+
+@derive(std.Json)
+priv struct Receipt { revision: str, backup: Option<str> }
+
+priv fn replace(mut s: Sync, old: Version, external: bool, move next: Version, reason: str, current: str)
+    -> Result<(str, str), str> {
+    if old.docs == next.docs && old.system_present == next.system_present {
+        return .Ok((std.json.encode(Receipt { revision: old.revision.clone(), backup: .None }), current.clone()))
+    }
+    let chosen = combined(next.docs)
+    // Validation is finished before the first mutation. A direct edit made
+    // outside Sync must not erase either side of the last journaled pair.
+    if external && s.active is .Some(prior) {
+        let prior_copy = prior.clone()
+        let _ = protect(mut s, prior_copy, old, "host")
+    }
+    let id = protect(mut s, old, next, reason)
+    let out = std.json.encode(Receipt { revision: next.revision.clone(), backup: .Some(move id) })
+    s.active = .Some(move next)
+    .Ok((move out, move chosen))
+}
+
+// Restrict decoded names at each level. Never accept paths, arbitrary files,
+// caller-provided backup contents, duplicate keys or a force flag.
+priv fn shape(n: std.json.DocNode, allowed: [str]) -> bool {
+    if !n.is_object() || n.len() > allowed.len() { return false }
+    let keys: Vec<str> = []
+    let it = n.fields()
+    while it.next(n) is .Some(field) {
+        let key = field.key_str()
+        if keys.contains(key) { return false }
+        for name in allowed {
+            if key == name { break }
+        } else { return false }
+        keys.push(move key)
+    }
+    true
+}
+
+priv fn string(n: std.json.DocNode, name: str) -> Option<str> {
+    let .Some(field) = n.get(name) else { return .None }
+    field.as_str()
+}
+
+priv fn save_docs(mut s: Sync, old: Version, external: bool, n: std.json.DocNode, edit: bool, current: str)
+    -> Result<(str, str), str> {
+    let docs = old.docs.clone()
+    if edit {
+        if n.len() < 2 || !shape(n, ["expected", "personality", "system_prompt"]) { return .Err(BAD) }
+        if n.get("personality") is .Some(p) { docs.personality = p.as_str() ?? return .Err(BAD) }
+        if n.get("system_prompt") is .Some(t) { docs.system_prompt = t.as_str() ?? return .Err(BAD) }
+    } else {
+        if !shape(n, ["expected", "docs"]) { return .Err(BAD) }
+        let .Some(pair) = n.get("docs") else { return .Err(BAD) }
+        if !shape(pair, ["personality", "system_prompt"]) { return .Err(BAD) }
+        docs.personality = string(pair, "personality") ?? return .Err(BAD)
+        docs.system_prompt = string(pair, "system_prompt") ?? return .Err(BAD)
+    }
+    if invalid(docs) is .Some(error) { return .Err(error) }
+    let present = old.system_present || !docs.system_prompt.is_empty()
+    replace(mut s, old, external, version(move docs, present), if edit { "edit" } else { "sync" }, current)
+}
+
+@derive(std.Json)
+priv struct Page {
+    revision: str
+    total: u64
+    offset: u64
+    backups: Vec<Change> = []
+}
+
+priv fn history(s: Sync, n: std.json.DocNode, hash: str) -> Result<str, str> {
+    let offset: u64 = 0
+    let limit: u64 = 32
+    if !n.is_null() {
+        if !shape(n, ["offset", "limit"]) { return .Err(BAD) }
+        if n.get("offset") is .Some(v) { offset = v.as_u64() ?? return .Err(BAD) }
+        if n.get("limit") is .Some(v) { limit = v.as_u64() ?? return .Err(BAD) }
+    }
+    let count = s.backups.len()
+    if limit == 0 || limit > 64 || offset > count { return .Err(BAD) }
+    let page = Page { revision: hash.clone(), total: count, offset }
+    for i in 0..std.num.min(limit, count - offset) {
+        let index = count - offset - i
+        let item = s.backups[index - 1]
+        if !checked(item, index) { return .Err(DAMAGED) }
+        page.backups.push(item.change.clone())
+    }
+    .Ok(std.json.encode(page))
+}
+
+// The last acknowledged base and the revision actually shown for confirmation
+// belong to the paired client. Do not share either across devices on the host.
+priv fn check(n: std.json.DocNode, server: str) -> Result<str, str> {
+    if !shape(n, ["revision", "base", "overwrite"]) { return .Err(BAD) }
+    let local = string(n, "revision") ?? return .Err(BAD)
+    if !valid_hash(local) { return .Err(BAD) }
+    let diverged = false
+    if n.get("base") is .Some(v) && !v.is_null() {
+        let base = v.as_str() ?? return .Err(BAD)
+        if !valid_hash(base) { return .Err(BAD) }
+        diverged = base != server
+    }
+    let confirmed = false
+    if n.get("overwrite") is .Some(v) && !v.is_null() {
+        let shown = v.as_str() ?? return .Err(BAD)
+        if !valid_hash(shown) { return .Err(BAD) }
+        confirmed = shown == server
+    }
+    let status = if local == server { "same" } else if diverged && !confirmed { "conflict" } else { "sync" }
+    .Ok("{\"revision\":\"$server\",\"status\":\"$status\"}")
+}
+
+/// Host settings only. Send the JSON value to the caller, persist the chosen
+/// persona and Sync together on a successful write. Keep prompt_get and
+/// prompt_backup_get on the local host UI: those two reads disclose text.
+pub fn Sync.apply(mut s: Sync, action: str, value: str, current: str) -> Result<(str, str), str> {
+    // Two 64 KiB documents may expand to six times their size when escaped.
+    if value.len() > 1048576 { return .Err(BAD) }
+    let doc = std.json.Doc.parse_with(value, std.json.ParseOptions { max_depth: 4, surrogates: .Reject }) ?? return .Err(BAD)
+    let root = doc.root()
+    let (old, external) = match move resolve(s, current) {
+        .Ok(pair) => move pair
+        .Err(error) => return .Err(move error)
+    }
+    let out = match action {
+        "prompt_status" if root.is_null() => "{\"revision\":\"${old.revision}\"}"
+        "prompt_get" if root.is_null() => std.json.encode(old)
+        "prompt_check" => {
+            let .Ok(status) = check(root, old.revision) else { return .Err(BAD) }
+            move status
+        }
+        "prompt_backup_list" | "prompt_changes" => {
+            match move history(s, root, old.revision) {
+                .Ok(page) => move page
+                .Err(error) => return .Err(move error)
+            }
+        }
+        "prompt_backup_get" => {
+            if !shape(root, ["id"]) { return .Err(BAD) }
+            let id = string(root, "id") ?? return .Err(BAD)
+            match move lookup(s, id) {
+                .Ok(backup) => std.json.encode(backup)
+                .Err(error) => return .Err(move error)
+            }
+        }
+        "prompt_sync" | "prompt_change" | "prompt_restore" | "prompt_backup_restore" => {
+            let expected = string(root, "expected") ?? return .Err(BAD)
+            // This check also applies to retries, identical writes and restores.
+            // A previous conflict confirmation is never a bypass.
+            if expected != old.revision { return .Err(STALE) }
+            if action == "prompt_restore" || action == "prompt_backup_restore" {
+                if !shape(root, ["expected", "id"]) { return .Err(BAD) }
+                let id = string(root, "id") ?? return .Err(BAD)
+                match move lookup(s, id) {
+                    .Ok(next) => return replace(mut s, old, external, move next, "restore", current)
+                    .Err(error) => return .Err(move error)
+                }
+            }
+            return save_docs(mut s, old, external, root, action == "prompt_change", current)
+        }
+        _ => return .Err(BAD)
+    }
+    .Ok((move out, current.clone()))
+}

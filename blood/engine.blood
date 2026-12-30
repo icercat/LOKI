@@ -24,6 +24,7 @@ priv struct Journal {
     last_dream: u64 = 0
     voice: loki.voice.Settings = loki.voice.Settings.new()
     preferences: Option<loki.context.Settings> = .None
+    identity: loki.identity.Sync = loki.identity.Sync.new()
     microphone: bool = false
     avatar: bool = false
     desktop_budget: loki.vram.Budget = loki.vram.Budget.new()
@@ -38,6 +39,7 @@ pub struct Host {
     priv sample: Option<loki.vram.Sample> = .None
     priv stress: loki.vram.Stress = loki.vram.Stress.new()
     priv local_stress: loki.vram.Stress = loki.vram.Stress.new()
+    priv audience: loki.stream_chat.Inbox = loki.stream_chat.Inbox.new()
     priv activity_ms: u64 = 0
     priv retry_after: u64 = 0
     priv speaker: loki.voice.Session = loki.voice.Session.new()
@@ -264,6 +266,17 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
     let now = clock_ms()
     if host.activity_ms == 0 || req.kind == "turn.start" || req.kind == "turn.retry" { host.activity_ms = now }
     match req.kind {
+        "settings.form" if field(req.data, "action").starts_with("prompt_") => prompt_form(mut host, req)
+        "settings.form" if field(req.data, "action") == "stream_chat" => {
+            if !owner(host) { return problem(id, "forbidden", "直播留言只供本機查看") }
+            let value = req.data.get("value") ?? return invalid(id)
+            let response = if field(value, "op") == "refresh" { host.audience.refresh() }
+                else { host.audience.apply(value.encode()) }
+            match response {
+                .Ok(summary) => envelope(id, "settings.form", "{\"value\":$summary}")
+                .Err(why) => problem(id, "stream_failed", why)
+            }
+        }
         "settings.form" if gpu_request(field(req.data, "action")) => video_settings(mut host, req, now)
         "settings.get" | "settings.set" | "settings.restart" => configuration(mut host, req)
         "settings.form" if field(req.data, "action") == "blood_preferences" => preferences(mut host, req)

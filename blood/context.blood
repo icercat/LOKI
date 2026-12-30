@@ -14,7 +14,7 @@ pub struct Settings {
 pub fn Settings.valid(cfg: Settings) -> bool {
     cfg.port > 0 && cfg.port <= 65535 && cfg.context_tokens >= 1024 &&
         cfg.context_tokens <= 1048576 && cfg.max_output > 0 &&
-        cfg.max_output < cfg.context_tokens - 256 && cfg.model.len() <= 256 && cfg.persona.len() <= 8192
+        cfg.max_output < cfg.context_tokens - 256 && cfg.model.len() <= 256 && cfg.persona.len() <= 131074
 }
 
 priv fn message(role: str, content: str) -> loki.model.Message {
