@@ -1,0 +1,164 @@
+namespace loki.client
+
+pub struct Media {
+    priv input: Vec<str> = []
+    priv pending: str = ""
+    priv clip: str = ""
+    priv pause: bool = false
+}
+
+priv fn request_audio(mut c: Client, text: str) {
+    c.serial += 1
+    c.media.pending = "voice-${c.serial}"
+    let id = c.media.pending.clone()
+    c.on_device(id, "speech.get", "{\"text\":${std.json.encode(text)}}")
+}
+
+pub fn Client.voice_event(mut c: Client, action: str) {
+    if action == "privacy" {
+        c.view.paused = !c.view.paused
+        // Keep the last applied device state so both edges reach WinMM.
+        c.media = Media { pause: c.media.pause }
+        c.outbox.retain { packet => !pending_media(packet) }
+        c.local.retain { packet => !pending_media(packet) }
+        c.view.voice_wait = false
+        c.view.recording = false
+        c.view.warning = ""
+        c.media.input.push("cancel")
+        return
+    }
+    if action == "stop" || action == "cancel" {
+        c.media = Media { pause: c.media.pause }
+        c.media.input.push("cancel")
+        c.view.voice_wait = false
+        return
+    }
+    if c.view.paused || c.view.configuring || c.view.page != "chat" { return }
+    if action == "release" {
+        c.media.input.push("release")
+        return
+    }
+    if !c.online || c.view.busy || !c.media.pending.is_empty() || c.view.recording { return }
+    if action == "press" && c.saved.microphone {
+        c.media.input.push("press")
+    } else if action == "read" && c.saved.output {
+        let n = c.view.lines.len()
+        if n == 0 || c.view.lines[n-1].user {
+            c.view.warning = "目前沒有可朗讀的回覆。"
+            return
+        }
+        let text = c.view.lines[n-1].text.clone()
+        if text.trim().is_empty() { return }
+        if text.char_count() > 600 {
+            c.view.warning = "單次朗讀最多 600 字，請選擇較短的回覆。"
+            return
+        }
+        c.view.voice_wait = true
+        if c.saved.language == "ja" {
+            c.serial += 1
+            c.media.pending = "ja-${c.serial}"
+            let id = c.media.pending.clone()
+            queue(mut c, id, "speech.translate", "{\"text\":${std.json.encode(text)}}")
+        } else {
+            request_audio(mut c, text)
+        }
+    }
+}
+
+priv fn pending_media(packet: str) -> bool {
+    let msg = std.json.decode<loki.engine.Request>(packet) ?? return false
+    msg.kind == "transcript.get" || msg.kind == "speech.get" || msg.kind == "speech.translate"
+}
+
+pub fn Client.media_response(mut c: Client, msg: loki.engine.Request, local: bool) -> bool {
+    let tag = msg.request_id ?? ""
+    if !tag.starts_with("voice-") && !tag.starts_with("ja-") && !tag.starts_with("dictation-") { return false }
+    if tag != c.media.pending || c.view.paused || msg.v != 1 { return true }
+    // A network peer cannot send audio straight to the local speaker.
+    if tag.starts_with("voice-") && !local { return true }
+    c.media.pending = ""
+    if msg.kind == "speech.translated" && tag.starts_with("ja-") && c.saved.output {
+        let line = loki.engine.field(msg.data, "text")
+        if !line.trim().is_empty() && line.char_count() <= 600 {
+            request_audio(mut c, line)
+            return true
+        }
+    }
+    c.view.voice_wait = false
+    if msg.kind == "error" {
+        c.view.warning = loki.engine.field(msg.data, "message")
+    } else if tag.starts_with("voice-") && msg.kind == "speech" && c.saved.output {
+        c.media.clip = msg.data.encode()
+    } else if tag.starts_with("dictation-") && msg.kind == "transcript" && c.saved.microphone {
+        let line = loki.engine.field(msg.data, "text")
+        if !line.is_empty() && c.view.page == "chat" {
+            c.view.draft.push(line)
+        } else { c.view.warning = "沒有辨識到語音。" }
+    } else {
+        c.view.warning = "語音回覆格式無效"
+    }
+    true
+}
+
+pub fn Client.media_tick(mut c: Client, mut audio: loki.winaudio.Audio) -> bool needs { lokiaudio.Device } {
+    let changed = false
+    if c.view.paused != c.media.pause {
+        audio.set_paused(c.view.paused)
+        c.media.pause = c.view.paused
+        changed = true
+    }
+    if c.saved.output != audio.enabled() { audio.set_enabled(c.saved.output) }
+    if audio.recording() && (c.view.paused || !c.saved.microphone || !c.online) {
+        audio.record_cancel()
+        c.view.recording = false
+        changed = true
+    }
+    if audio.recording() && audio.record_ready() { c.media.input.push("release") }
+    let actions = std.mem.take(mut c.media.input)
+    for item in actions {
+        changed = true
+        if item == "cancel" {
+            audio.record_cancel()
+            audio.stop()
+        } else if item == "press" && !c.view.paused && c.saved.microphone && c.online {
+            if audio.record_start() is .Err(why) { c.view.warning = why.clone() }
+        } else if item == "release" && audio.recording() && !c.view.paused && c.saved.microphone && c.online {
+            match audio.record_stop() {
+                .Err(why) => c.view.warning = why.clone()
+                .Ok(data) => {
+                    c.serial += 1
+                    c.media.pending = "dictation-${c.serial}"
+                    let id = c.media.pending.clone()
+                    queue(mut c, id, "transcript.get", data)
+                }
+            }
+        }
+        c.view.recording = audio.recording()
+    }
+    if !c.media.clip.is_empty() {
+        let clip = std.mem.take(mut c.media.clip)
+        if !c.view.paused && c.saved.output && audio.play(clip) is .Err(problem) {
+            c.view.warning = problem.clone()
+        }
+        changed = true
+    }
+    changed
+}
+
+test "paired narration stays on the client, interrupted and forged replies are dropped" {
+    let c = Client.new(true, 50)
+    c.online = true
+    c.saved.output = true
+    c.view.lines.push(loki.view.Line { user: false, text: "今天好嗎" })
+    c.voice_event("read")
+    assert c.outbox.is_empty() && c.local.len() == 1
+    let packet = loki.engine.envelope(.Some("voice-51"), "speech", r#"{"audio":"untrusted"}"#)
+    c.receive(packet)
+    assert c.media.clip.is_empty() && c.view.voice_wait
+    c.voice_event("privacy")
+    assert c.view.paused && !c.view.voice_wait
+    assert c.local.is_empty()
+    c.voice_event("privacy")
+    assert c.local_response(std.json.decode<loki.engine.Request>(packet)?)
+    assert c.media.clip.is_empty()
+}

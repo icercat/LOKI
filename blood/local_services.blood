@@ -15,6 +15,7 @@ pub fn Client.read_preferences(mut c: Client, show: bool) {
 
 pub fn Client.local_response(mut c: Client, msg: loki.engine.Request) -> bool {
     if msg.v != 1 { return false }
+    if c.media_response(msg, true) { return true }
     if c.remote && msg.kind == "welcome" {
         c.local_ready = true
         c.read_preferences(false)

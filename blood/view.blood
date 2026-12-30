@@ -12,6 +12,9 @@ pub struct Line {
 }
 
 pub struct State {
+    pub paused: bool = false
+    pub recording: bool = false
+    pub voice_wait: bool = false
     pub prefs: loki.preferences.Values = loki.preferences.Values {}
     pub configuring: bool = false
     pub chats: Vec<Item> = []
@@ -32,6 +35,7 @@ pub struct State {
 }
 
 pub enum Msg {
+    Voice { action: str }
     Settings
     Preference { edit: loki.preferences.Msg }
     Component { event: loki.components.Event }
@@ -328,6 +332,37 @@ priv fn draft(move text: str) -> Msg {
     .Draft { text: move text }
 }
 
+priv fn microphone(ev: ui.DragEvent) -> Option<Msg> {
+    match ev.kind {
+        .Start => .Some(.Voice { action: "press" })
+        .End => .Some(.Voice { action: "release" })
+        .Cancel => .Some(.Voice { action: "cancel" })
+        .Move => .None
+    }
+}
+
+priv fn speech_bar(s: State, mut v: ui.View<Msg>, p: Palette) {
+    if s.page != "chat" || (!s.prefs.microphone && !s.prefs.output && !s.paused) { return }
+    let normal = control(mut v, p.raised, p.ink)
+    let active = control(mut v, p.accent, p.canvas)
+    v.row("speech", ui.Box { max_w: 712.0, gap: 6.0, align: .Center }) { mut v =>
+        if !s.paused {
+            if s.prefs.microphone {
+                v.button_box("mic", if s.recording { "放開聽寫" } else { "按住聽寫" }, .Hug, .Fixed(34.0),
+                    if s.recording { active } else { normal }, .Voice { action: "hint" })
+                v.on_drag(microphone)
+            }
+            if s.prefs.output {
+                v.button_box("read", if s.voice_wait { "合成中" } else { "朗讀" }, .Hug, .Fixed(34.0), normal, .Voice { action: "read" })
+                v.button_box("stop", "停止", .Hug, .Fixed(34.0), normal, .Voice { action: "stop" })
+            }
+        }
+        v.space()
+        v.button_box("pause", if s.paused { "解除隱私暫停" } else { "隱私暫停" }, .Hug, .Fixed(34.0),
+            if s.paused { active } else { normal }, .Voice { action: "privacy" })
+    }
+}
+
 priv fn composer(s: State, mut v: ui.View<Msg>, p: Palette) {
     let (hint, action) = match s.page {
         "memory" => ("新增個人記憶", "新增")
@@ -430,6 +465,7 @@ pub fn draw(state: State, mut v: ui.View<Msg>) {
                     v.describe_live_polite()
                 }
             }
+            speech_bar(state, mut v, p)
             composer(state, mut v, p)
         }
         v.end(move group)

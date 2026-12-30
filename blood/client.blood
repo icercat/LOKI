@@ -9,6 +9,7 @@ pub struct Client {
     pub outbox: Vec<str> = []
     pub local: Vec<str> = []
     pub local_ready: bool = false
+    pub media: Media = Media {}
     pub saved: loki.preferences.Values = loki.preferences.Values {}
     priv serial: u64
     priv submitted: str = ""
@@ -92,6 +93,11 @@ priv fn select_next(mut c: Client) {
 }
 
 pub fn Client.event(mut c: Client, move msg: loki.view.Msg) {
+    if msg is .Voice { action } {
+        c.voice_event(action)
+        return
+    }
+    if c.view.recording { return }
     if msg is .Draft { text } {
         c.view.draft = text.clone()
         return
@@ -193,7 +199,7 @@ pub fn Client.event(mut c: Client, move msg: loki.view.Msg) {
         }
         .Cancel => c.view.confirm = ""
         .Draft { .. } => {}
-        .Preference { .. } | .Settings => {}
+        .Preference { .. } | .Settings | .Voice { .. } => {}
     }
 }
 
@@ -392,6 +398,7 @@ pub fn Client.receive(mut c: Client, frame: str) {
         return
     }
     if !c.remote && c.local_response(msg) { return }
+    if c.remote && c.media_response(msg, false) { return }
     if msg.v != 1 {
         c.failed("主機通訊版本不相容")
         return

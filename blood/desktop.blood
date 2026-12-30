@@ -90,7 +90,9 @@ priv fn pump(mut c: loki.client.Client, send: std.sync.Sink<str>, inbox: std.syn
     dirty
 }
 
-pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sink<str>, str, str)) -> bool) -> u8 needs { ui.WindowHost, std.sys.Threads, std.sys.Clock, std.sys.Env } {
+pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sink<str>, str, str)) -> bool) -> u8 needs { ui.WindowHost, std.sys.Threads, std.sys.Clock, std.sys.Env, lokiaudio.Device } {
+    let audio = loki.winaudio.Audio.new()
+    defer audio.set_paused(true)
     let mode = std.sys.Env.arg(0) ?? ""
     let quick = mode == "--quick" || mode == "--quick-smoke"
     let width: f32 = if quick { 560.0 } else { 1120.0 }
@@ -177,6 +179,7 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
                 }
             }
         }
+        if client.media_tick(mut audio) { scene.invalidate() }
         let frame = scene.step_host_with(client, mut sh, draw)
         if !(frame is .Idle) || sh.has_pending_submit() {
             let active = scene.wants_frame()
