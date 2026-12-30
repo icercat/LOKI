@@ -111,16 +111,8 @@ priv fn load_games(dir: str) -> Option<GamePacks> needs { std.sys.Fs } {
     .Some(packs)
 }
 
-// Windows self_path uses backslashes; std.path.parent expects forward
-// slashes. An empty parent would otherwise resolve relative to the CWD.
 priv fn assets_folder(exe: str) -> Option<str> {
-    let normalized = exe.replace("\\", "/")
-    let path = normalized.strip_prefix("//?/") ?? normalized.clone()
-    let drive = path.len() >= 3 && std.text.is_ascii_alpha(path.byte(0)) &&
-        path.byte(1) == ':' && path.byte(2) == '/'
-    if !drive && (!path.starts_with("/") || path.starts_with("//")) { return .None }
-    let dir = std.path.parent(path) ?? return .None
-    if dir.is_empty() { return .None }
+    let dir = loki.assets.folder(exe) ?? return .None
     .Some(std.path.join(dir, "assets"))
 }
 

@@ -555,7 +555,7 @@ pub fn Companion.tick(mut c: Companion, visible: bool, action: str) -> str
     if c.blocked { return "" }
     if c.surface.is_empty() {
         let exe = std.sys.Process.self_path() ?? return stop_overlay(mut c, "failed")
-        let root = std.path.parent(exe) ?? return stop_overlay(mut c, "failed")
+        let root = loki.assets.folder(exe) ?? return stop_overlay(mut c, "failed")
         let .Some(sheet) = load_sheet(root, c.pet.classic, false, c.profile) else { return stop_overlay(mut c, "failed") }
         if attach(mut c, root, move sheet) != 0 { return stop_overlay(mut c, "failed") }
     }
@@ -580,7 +580,7 @@ pub fn run(smoke: bool) -> u8
 pub fn run_with_activity(smoke: bool, inbox: std.sync.Channel<str>) -> u8
     needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
     let exe = std.sys.Process.self_path() ?? return 2
-    let root = std.path.parent(exe) ?? return 2
+    let root = loki.assets.folder(exe) ?? return 2
     let c = Companion.new()
     if !smoke {
         let profile = loki.engine.folder()

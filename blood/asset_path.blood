@@ -1,0 +1,22 @@
+namespace loki.assets
+
+// Windows self_path uses backslashes. Blood std.path.parent uses '/'.
+// Refuse paths that could cause asset loading from the current directory.
+pub fn folder(exe: str) -> Option<str> {
+    let normalized = exe.replace("\\", "/")
+    let path = normalized.strip_prefix("//?/") ?? normalized.clone()
+    let drive = path.len() >= 3 && std.text.is_ascii_alpha(path.byte(0)) &&
+        path.byte(1) == ':' && path.byte(2) == '/'
+    if !drive && (!path.starts_with("/") || path.starts_with("//")) { return .None }
+    let dir = std.path.parent(path) ?? return .None
+    if dir.is_empty() { return .None }
+    .Some(dir.clone())
+}
+
+test "installed desktop resolves bundled assets independently of the shortcut working directory" {
+    assert folder(r"C:\Programs\Loki Blood\Loki-Blood.exe") == .Some("C:/Programs/Loki Blood")
+    assert folder(r"\\?\F:\開發\out\Loki-Blood.exe") == .Some("F:/開發/out")
+    assert folder("Loki-Blood.exe").is_none()
+    assert folder("out/Loki-Blood.exe").is_none()
+    assert folder(r"\\host\share\Loki-Blood.exe").is_none()
+}

@@ -163,7 +163,7 @@ priv fn tray_portrait(raw: [u8], classic: bool) -> Option<Vec<u8>> {
 /// Companion.classic() changes. No window or renderer is required.
 pub fn icon(classic: bool, profile: str = "") -> Option<Vec<u8>> needs { std.sys.Process, std.sys.Fs } {
     let exe = std.sys.Process.self_path() ?? return .None
-    let root = std.path.parent(exe) ?? return .None
+    let root = loki.assets.folder(exe) ?? return .None
     let .Some(strip) = load_sheet(root, classic, true, profile) else { return .None }
     tray_portrait(strip, classic)
 }
