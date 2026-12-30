@@ -1,0 +1,106 @@
+namespace loki.helpers
+
+// Read-only ZIP32 catalogue for the pinned x64 runtime archives. Never
+// extract a path. Verify the user's unpacked binaries against the actual
+// stored/Deflate members, not just a filename, receipt or CRC.
+priv struct Member {
+    name: str
+    archive: u64
+    offset: u64
+    packed: u64
+    size: u64
+    method: u64
+    crc: u32
+}
+
+priv fn u16le(bytes: [u8], pos: u64) -> u64 { std.bytes.load_u16_le(bytes, pos).to_u64() }
+priv fn u32le(bytes: [u8], pos: u64) -> u64 { std.bytes.load_u32_le(bytes, pos).to_u64() }
+
+priv fn safe_member(name: str) -> bool {
+    if name.is_empty() || name.len() > 512 || name.starts_with("/") { return false }
+    let n = if name.ends_with("/") { name.len() - 1 } else { name.len() }
+    if n == 0 { return false }
+    for part in name[0..n].clone().split("/") {
+        if !component(part) { return false }
+    }
+    true
+}
+
+priv fn binary(name: str) -> bool {
+    let lower = std.text.ascii_lower_str(name)
+    lower.ends_with(".exe") || lower.ends_with(".dll")
+}
+
+priv fn directory_index(path: str, meta: std.sys.Stat) -> Result<(u64, u64, u64), str> needs { std.sys.Fs } {
+    if meta.len < 22 || meta.len > 512 * BLOCK { return .Err(ZIP_ERROR) }
+    let size = std.num.min(meta.len, 65557)
+    let tail = read_range(path, meta, meta.len - size, size)?
+    let at = size - 21
+    while at > 0 {
+        at -= 1
+        if u32le(tail, at) != 0x06054b50 || at + 22 + u16le(tail, at + 20) != size { continue }
+        let count = u16le(tail, at + 10)
+        let len = u32le(tail, at + 12)
+        let pos = u32le(tail, at + 16)
+        if u32le(tail, at + 4) != 0 || count != u16le(tail, at + 8) || count == 0 || count > 4096
+            || len < 46 || len > 4 * BLOCK || pos + len != meta.len - size + at { return .Err(ZIP_ERROR) }
+        return .Ok((pos, len, count))
+    }
+    .Err(ZIP_ERROR)
+}
+
+priv fn members(path: str, meta: std.sys.Stat, source_index: u64) -> Result<Vec<Member>, str> needs { std.sys.Fs } {
+    let (start, len, count) = directory_index(path, meta)?
+    let central = read_range(path, meta, start, len)?
+    let found: Vec<Member> = []
+    let names: Vec<str> = []
+    let total: u64 = 0
+    let pos: u64 = 0
+    for _ in 0..count {
+        if pos + 46 > len || u32le(central, pos) != 0x02014b50 { return .Err(ZIP_ERROR) }
+        let flags = u16le(central, pos + 8)
+        let method = u16le(central, pos + 10)
+        let crc = std.bytes.load_u32_le(central, pos + 16)
+        let packed = u32le(central, pos + 20)
+        let size = u32le(central, pos + 24)
+        let n = u16le(central, pos + 28)
+        let end = pos + 46 + n + u16le(central, pos + 30) + u16le(central, pos + 32)
+        let attr = u32le(central, pos + 38)
+        let kind = (attr >> 16) & 0xf000
+        let header = u32le(central, pos + 42)
+        if end > len || n > 512 || u16le(central, pos + 34) != 0 || flags & 0xf7f1 != 0 ||
+            (method != 0 && method != 8) || (kind != 0 && kind != 0x8000 && kind != 0x4000) ||
+            attr & 0x400 != 0 || header + 30 > start { return .Err(ZIP_ERROR) }
+        let name = std.text.from_utf8_slice(central[pos + 46..pos + 46 + n]) ?? return .Err(ZIP_ERROR)
+        if !safe_member(name) { return .Err(UNSAFE) }
+        let lower = std.text.ascii_lower_str(name)
+        if names.contains(lower) { return .Err(ZIP_ERROR) }
+        names.push(move lower)
+        pos = end
+        if !binary(name) { continue }
+        if name.split("/").len() > 2 || size == 0 || packed == 0 || size > 1024 * BLOCK ||
+            (method == 0 && size != packed) || kind == 0x4000 { return .Err(ZIP_ERROR) }
+        total += size
+        if total > 2048 * BLOCK || found.len() >= 512 { return .Err(ZIP_ERROR) }
+        let lead = read_range(path, meta, header, 30)?
+        let offset = header + 30 + n + u16le(lead, 28)
+        if u32le(lead, 0) != 0x04034b50 || u16le(lead, 6) != flags || u16le(lead, 8) != method ||
+            u16le(lead, 26) != n || offset + packed > start { return .Err(ZIP_ERROR) }
+        if flags & 8 == 0 && (std.bytes.load_u32_le(lead, 14) != crc ||
+            u32le(lead, 18) != packed || u32le(lead, 22) != size) { return .Err(ZIP_ERROR) }
+        let local_name = read_range(path, meta, header + 30, n)?
+        if !std.bytes.eq(local_name, name) { return .Err(ZIP_ERROR) }
+        found.push(Member { name: move name, archive: source_index, offset, packed, size, method, crc })
+    }
+    if pos != len || found.is_empty() { return .Err(ZIP_ERROR) }
+    .Ok(move found)
+}
+
+priv fn member_digest(path: str, meta: std.sys.Stat, item: Member) -> Result<str, str> needs { std.sys.Fs } {
+    let raw = read_range(path, meta, item.offset, item.packed)?
+    let data = if item.method == 0 { move raw } else {
+        std.compress.deflate.inflate_raw(raw, item.size) ?? return .Err(ZIP_ERROR)
+    }
+    if data.len() != item.size || std.hash.crc32(data) != item.crc { return .Err(ZIP_ERROR) }
+    .Ok(digest(data))
+}

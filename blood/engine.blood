@@ -39,6 +39,8 @@ priv struct Journal {
 }
 
 pub struct Host {
+    priv helpers: Vec<HelperSlot> = []
+    priv cuda: bool = false
     priv codex: loki.codex.Provider = loki.codex.Provider.new()
     priv codex_model: str = ""
     priv codex_paired: bool = false
@@ -126,6 +128,7 @@ pub fn Host.open(token: str) -> Option<Host> needs { std.sys.Fs, std.sys.Env } {
         if codex.enable(true, move cfg).is_err() { return .None }
     }
     .Some(Host {
+        cuda: std.sys.Env.var("LOKI_BLOOD_CUDA") == .Some("yes"),
         codex: move codex, codex_model: move model, codex_paired: scope == "paired",
         token: token.clone(), path: move path, journal: move journal, settings: move settings,
         attention: loki.attention.Attention.new()
@@ -341,6 +344,8 @@ pub fn Host.handle(mut host: Host, frame: str) -> str needs { std.sys.Fs, std.sy
     }
     if host.activity_ms == 0 || req.kind == "turn.start" || req.kind == "turn.retry" { host.activity_ms = now }
     match req.kind {
+        "settings.form" if field(req.data, "action") == "install" || field(req.data, "action") == "pause" ||
+            field(req.data, "action") == "helper" || field(req.data, "action") == "remove" => helper_form(mut host, req, now)
         "settings.form" if field(req.data, "action") == "codex" => {
             if !owner(host) { return problem(id, "forbidden", "請在主機檢查 Codex") }
             let info = host.codex.status(true)

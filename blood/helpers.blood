@@ -1,0 +1,308 @@
+namespace loki.helpers
+
+/// Matches the desktop progress fields. registered describes an offline
+/// receipt; installed additionally requires verification in this process.
+@derive(std.Json)
+pub struct View {
+    pub offered: bool = true
+    pub installed: bool = false
+    pub installing: bool = false
+    pub bytes: u64
+    pub bytes_here: u64 = 0
+    pub vram_mb: u64
+    pub problem: Option<str> = .None
+    pub phase: str = "idle"
+    pub registered: bool = false
+    pub file: str = ""
+}
+
+/// Set by the trusted caller. Never decode a busy/permission claim from IPC.
+/// The host must already have authorized administration before calling here.
+@derive(Copy)
+pub struct Access {
+    pub remote: bool = false
+    /// Running, selected for service, or pinned by a VRAM operation.
+    pub in_use: bool = true
+}
+
+priv struct Checked {
+    path: str
+    meta: std.sys.Stat
+}
+
+priv struct Work {
+    path: str
+    expected: str
+    meta: std.sys.Stat
+    cursor: u64 = 0
+    hash: std.crypto.Sha256 = std.crypto.Sha256.new()
+}
+
+/// One store per job/backend in a trusted local portable folder. Active
+/// cursors, file identities and verification state are never deserialized.
+pub struct Store {
+    priv root: str
+    priv root_id: std.sys.FileId
+    priv spec: Helper
+    priv marker: str
+    priv view: View
+    priv checked: Vec<Checked> = []
+    priv binaries: Vec<Member> = []
+    priv work: Option<Work> = .None
+    priv executable: str = ""
+}
+
+priv fn initial(helper: Helper, registered: bool) -> View {
+    View { bytes: helper.bytes, vram_mb: helper.vram_mb, registered,
+        phase: if registered { "unverified" } else { "idle" } }
+}
+
+priv fn attach(path: str, move spec: Helper) -> Result<Store, str> needs { std.sys.Fs } {
+    let root = path.replace("\\", "/")
+    let id = folder_id(root)?
+    let marker = "$root/.loki-blood-${spec.folder}.done"
+    let registered = receipt(marker, mark(spec))?
+    let view = initial(spec, registered)
+    .Ok(Store { root: move root, root_id: id, marker: move marker, spec: move spec, view: move view })
+}
+
+/// root contains the original archives and GGUFs, plus the unpacked runtime
+/// under the catalogue's folder name. Opening is read-only and never runs it.
+pub fn Store.open(root: str, job: str, cuda: bool) -> Result<Store, str> needs { std.sys.Fs } {
+    let .Some(spec) = windows(job, cuda) else { return .Err("這台電腦不支援此助手。") }
+    attach(root, move spec)
+}
+
+priv fn guard(s: Store) -> Result<(), str> needs { std.sys.Fs } {
+    if folder_id(s.root)? != s.root_id { return .Err(CHANGED) }
+    .Ok(())
+}
+
+priv fn parent(path: str) -> str {
+    let end: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { end = i } }
+    path[0..end].clone()
+}
+
+priv fn unchanged(path: str, meta: std.sys.Stat) -> Result<(), str> needs { std.sys.Fs } {
+    let _ = folder_id(parent(path))?
+    let .Some(current) = regular(path)? else { return .Err(CHANGED) }
+    if !same(current, meta) { return .Err(CHANGED) }
+    .Ok(())
+}
+
+priv fn verify_current(s: Store) -> Result<(), str> needs { std.sys.Fs } {
+    guard(s)?
+    for item in s.checked { unchanged(item.path, item.meta)? }
+    if s.work is .Some(active) { unchanged(active.path, active.meta)? }
+    if receipt(s.marker, mark(s.spec))? != s.view.registered { return .Err(CHANGED) }
+    .Ok(())
+}
+
+priv fn reset(mut s: Store, registered: bool) {
+    s.checked.clear()
+    s.binaries.clear()
+    s.work = .None
+    s.executable = ""
+    s.view = initial(s.spec, registered)
+}
+
+priv fn failed(mut s: Store, reason: str) {
+    s.view.problem = .Some(reason.clone())
+    s.view.phase = "failed"
+    s.view.installed = false
+    s.view.installing = false
+    // Do not leave a rejected source looking like a complete verification.
+    if reason == DAMAGED || reason == CHANGED || reason == ZIP_ERROR { s.view.bytes_here = 0 }
+    s.executable = ""
+    s.work = .None
+}
+
+priv fn begin_file(s: Store) -> Result<Work, str> needs { std.sys.Fs } {
+    let i = s.checked.len()
+    let path = ""
+    let bytes: u64 = 0
+    let expected = ""
+    if i < s.spec.sources.len() {
+        let source = s.spec.sources[i]
+        path = "${s.root}/${source.name}"
+        expected = source.sha256.clone()
+        bytes = source.bytes
+    } else {
+        let entry = s.binaries[i - s.spec.sources.len()]
+        let archive = s.checked[entry.archive]
+        unchanged(archive.path, archive.meta)?
+        path = "${s.root}/${s.spec.folder}/${entry.name}"
+        bytes = entry.size
+        let _ = folder_id(parent(path))?
+        // Decode only after the entire source archive passed its pinned SHA.
+        expected = member_digest(archive.path, archive.meta, entry)?
+    }
+    let .Some(meta) = regular(path)? else { return .Err("缺少本機檔案，請依清單放入模型、原始 ZIP 和解壓內容。") }
+    if meta.len != bytes { return .Err(DAMAGED) }
+    .Ok(Work { path: move path, meta, expected: move expected })
+}
+
+priv fn add_binaries(mut s: Store, archive: Checked, index: u64) -> Result<(), str> needs { std.sys.Fs } {
+    let list = members(archive.path, archive.meta, index)?
+    for item in list {
+        let lower = std.text.ascii_lower_str(item.name)
+        if s.binaries.any({ b => std.text.ascii_lower_str(b.name) == lower }) { return .Err(ZIP_ERROR) }
+        let names = item.name.split("/")
+        if std.text.eq_ignore_ascii_case(names[names.len() - 1], s.spec.program) {
+            if !s.executable.is_empty() { return .Err(ZIP_ERROR) }
+            s.executable = "${s.root}/${s.spec.folder}/${item.name}"
+        }
+        s.binaries.push(item.clone())
+    }
+    .Ok(())
+}
+
+// Reject extra binaries in a program search directory, even if the expected
+// executable and libraries were all genuine. Never add an unpinned DLL.
+priv fn verify_layout(s: Store) -> Result<(), str> needs { std.sys.Fs } {
+    if s.executable.is_empty() { return .Err(ZIP_ERROR) }
+    let base = "${s.root}/${s.spec.folder}"
+    let dirs: Vec<str> = [base.clone()]
+    for item in s.binaries {
+        let dir = parent("$base/${item.name}")
+        if !dirs.contains(dir) { dirs.push(move dir) }
+    }
+    for dir in dirs {
+        let _ = folder_id(dir)?
+        let entries = std.sys.Fs.list(dir) ?? return .Err(IO)
+        for entry in entries {
+            if !binary(entry.name) { continue }
+            if entry.kind != .File || !s.checked.any({ f => std.text.eq_ignore_ascii_case(f.path, "$dir/${entry.name}") }) {
+                return .Err(UNSAFE)
+            }
+        }
+    }
+    .Ok(())
+}
+
+priv fn publish(mut s: Store) -> Result<(), str> needs { std.sys.Fs } {
+    guard(s)?
+    let .Some(lock) = std.sys.Fs.try_lock_path(s.marker) ?? return .Err(IO) else { return .Err(BUSY) }
+    defer std.sys.Fs.Lock.release(move lock)
+    verify_current(s)?
+    verify_layout(s)?
+    register(s.marker, mark(s.spec))?
+    s.view.registered = true
+    s.view.installed = true
+    s.view.installing = false
+    s.view.phase = "installed"
+    s.view.file = ""
+    .Ok(())
+}
+
+priv fn advance(mut s: Store) -> Result<(), str> needs { std.sys.Fs } {
+    guard(s)?
+    let index = s.checked.len()
+    let source = index < s.spec.sources.len()
+    if source {
+        s.view.file = s.spec.sources[index].name.clone()
+        s.view.phase = "verifying"
+    } else {
+        s.view.file = s.binaries[index - s.spec.sources.len()].name.clone()
+        s.view.phase = "runtime"
+    }
+    let work = std.mem.replace(mut s.work, .None)
+    let current = if work is .Some(row) { row.clone() } else { begin_file(s)? }
+    unchanged(current.path, current.meta)?
+    let length = std.num.min(BLOCK, current.meta.len - current.cursor)
+    let chunk = read_range(current.path, current.meta, current.cursor, length)?
+    current.hash.update(chunk)
+    current.cursor += length
+    if source { s.view.bytes_here += length }
+    if current.cursor < current.meta.len {
+        s.work = .Some(move current)
+        return .Ok(())
+    }
+    if std.enc.hex_32(current.hash.finish()) != current.expected { return .Err(DAMAGED) }
+    let checked = Checked { path: move current.path, meta: current.meta }
+    if source && s.spec.sources[index].archive { add_binaries(mut s, checked, index)? }
+    s.checked.push(move checked)
+    if s.checked.len() == s.spec.sources.len() + s.binaries.len() { publish(mut s)? }
+    .Ok(())
+}
+
+/// Run on a worker, once per chunk. A tick hashes up to 1 MiB of installed
+/// payload. At a member boundary it can also decode one bounded ZIP member.
+pub fn Store.step(mut s: Store) -> View needs { std.sys.Fs } {
+    if s.view.installing {
+        if advance(mut s) is .Err(problem) { failed(mut s, problem) }
+    }
+    s.view.clone()
+}
+
+priv fn unregister(mut s: Store) -> Result<(), str> needs { std.sys.Fs } {
+    guard(s)?
+    let .Some(lock) = std.sys.Fs.try_lock_path(s.marker) ?? return .Err(IO) else { return .Err(BUSY) }
+    defer std.sys.Fs.Lock.release(move lock)
+    // Portable inputs belong to the user. Only our exact catalogue-specific
+    // receipt is removable, never a supplied path, ZIP, executable or folder.
+    if receipt(s.marker, mark(s.spec))? { std.sys.Fs.remove(s.marker) ?? return .Err(IO) }
+    reset(mut s, false)
+    .Ok(())
+}
+
+/// Local commands accept both v1 settings.form names and native aliases.
+/// The adapter never fetches, extracts to disk, executes, or stops a process.
+pub fn Store.command(mut s: Store, action: str, access: Access = Access {}) -> Result<View, str>
+    needs { std.sys.Fs } {
+    if access.remote && (s.spec.job == "vision" || s.spec.job == "voice") {
+        return .Err("請在用戶端管理看圖與朗讀助手。")
+    }
+    match action {
+        "helper" | "helper_status" | "status" => {
+            if s.view.installed {
+                match verify_current(s) {
+                    .Err(reason) => failed(mut s, reason)
+                    .Ok(_) => if verify_layout(s) is .Err(why) { failed(mut s, why) }
+                }
+            } else if !s.view.installing && s.view.phase != "paused" {
+                guard(s)?
+                s.view.registered = receipt(s.marker, mark(s.spec))?
+            }
+        }
+        "install" | "helper_install" | "resume" => {
+            if s.view.installing { return .Ok(s.view.clone()) }
+            guard(s)?
+            if s.view.installed && verify_current(s).is_ok() && verify_layout(s).is_ok() {
+                return .Ok(s.view.clone())
+            }
+            if s.view.phase == "paused" {
+                if verify_current(s) is .Err(reason) {
+                    failed(mut s, reason)
+                    return .Ok(s.view.clone())
+                }
+            } else {
+                let registered = receipt(s.marker, mark(s.spec))?
+                reset(mut s, registered)
+            }
+            s.view.phase = "verifying"
+            s.view.installing = true
+            s.view.problem = .None
+        }
+        "pause" | "helper_pause" => {
+            if s.view.installing {
+                s.view.installing = false
+                s.view.phase = "paused"
+            }
+        }
+        "remove" | "helper_remove" => {
+            if access.in_use || s.view.installing { return .Err(BUSY) }
+            unregister(mut s)?
+        }
+        _ => return .Err("不支援的助手操作。")
+    }
+    .Ok(s.view.clone())
+}
+
+/// A local path only, never part of the status JSON. No executable is
+/// returned on a receipt alone or after a payload or layout change.
+pub fn Store.program(mut s: Store) -> Option<str> needs { std.sys.Fs } {
+    if s.command("status") is .Ok(v) && v.installed { return .Some(s.executable.clone()) }
+    .None
+}

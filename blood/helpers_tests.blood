@@ -1,0 +1,252 @@
+namespace loki.helpers
+
+// All filesystem tests run under MemFs. Test packages consist of inert
+// generated strings, not real downloads or programs. The public constructor
+// always uses the Windows catalogue and never accepts replacement pins.
+priv const ROOT: str = "C:/synthetic/portable"
+priv const PROGRAM: str = "synthetic executable bytes"
+priv const RELEASED: Access = Access { in_use: false }
+
+priv fn zip_fields(mut bytes: std.bytes.Bytes, name: str, method: u16, stored: [u8], data: [u8]) {
+    bytes.push_u16_le(20)
+    bytes.push_u16_le(0)
+    bytes.push_u16_le(method)
+    bytes.push_u32_le(0)
+    bytes.push_u32_le(std.hash.crc32(data))
+    bytes.push_u32_le(stored.len().to_u32())
+    bytes.push_u32_le(data.len().to_u32())
+    bytes.push_u16_le(name.len().to_u16())
+    bytes.push_u16_le(0)
+}
+
+priv fn fixture_zip(name: str, data: [u8], compress: bool) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    let method: u16 = if compress { 8 } else { 0 }
+    let payload = if compress { std.compress.deflate.deflate(data) } else { data.to_vec() }
+    b.push_u32_le(0x04034b50)
+    zip_fields(mut b, name, method, payload, data)
+    b.push_str(name)
+    b.push_bytes(payload)
+    let offset = b.len()
+    b.push_u32_le(0x02014b50)
+    b.push_u16_le(20)
+    zip_fields(mut b, name, method, payload, data)
+    b.push_u16_le(0)
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    b.push_str(name)
+    let size = b.len() - offset
+    b.push_u32_le(0x06054b50)
+    b.push_u32_le(0)
+    b.push_u16_le(1)
+    b.push_u16_le(1)
+    b.push_u32_le(size.to_u32())
+    b.push_u32_le(offset.to_u32())
+    b.push_u16_le(0)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn fixture() -> Helper needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$ROOT/runtime/bin")?
+    let archive = fixture_zip("bin/local.exe", PROGRAM, true)
+    let second = fixture_zip("bin/local.dll", "library sample", false)
+    let model = Vec.filled<u8>(BLOCK + 11, 90)
+    std.sys.Fs.write_atomic("$ROOT/runtime.zip", archive)?
+    std.sys.Fs.write_atomic("$ROOT/runtime/bin/local.exe", PROGRAM)?
+    std.sys.Fs.write_atomic("$ROOT/runtime/bin/local.dll", "library sample")?
+    std.sys.Fs.write_atomic("$ROOT/other.zip", second)?
+    std.sys.Fs.write_atomic("$ROOT/model.gguf", model)?
+    Helper {
+        job: "memory", folder: "runtime", program: "local.exe", vram_mb: 0
+        bytes: model.len() + archive.len() + second.len()
+        sources: [
+            source("fixture", "model.gguf", digest(model), model.len()),
+            source("fixture", "runtime.zip", digest(archive), archive.len()),
+            source("fixture", "other.zip", digest(second), second.len())
+        ]
+    }
+}
+
+priv fn complete(mut store: Store) -> View needs { std.sys.Fs } {
+    for _ in 0..12 {
+        let next = store.step()
+        if !next.installing { return move next }
+    }
+    assert false
+    store.view.clone()
+}
+
+test "Windows 0.3.24 catalogue includes pinned runtimes, isolated voice and vision, CPU jobs and exact sizes" {
+    for (job, cuda, size, count, vram) in [
+        ("vision", true, 3618581979u64, 4u64, 4700u64),
+        ("vision", false, 2982413462, 3, 4700),
+        ("voice", true, 4240831579, 4, 4500),
+        ("voice", false, 3604663062, 3, 4500),
+        ("memory", false, 662317943, 2, 0),
+        ("hearing", true, 514555811, 2, 0)
+    ] {
+        let assert .Some(helper) = windows(job, cuda)
+        assert helper.bytes == size && helper.vram_mb == vram && helper.sources.len() == count
+        for file in helper.sources {
+            assert file.sha256.len() == 64 && std.enc.is_lower_hex(file.sha256)
+            assert file.url.ends_with("/${file.name}") && component(file.name)
+            if file.archive { assert file.url.starts_with("https://github.com/") }
+            else { assert file.url.starts_with("https://huggingface.co/") && file.url.contains("/resolve/") }
+        }
+    }
+    let assert .Some(voice) = windows("voice", true)
+    let assert .Some(vision) = windows("vision", true)
+    assert voice.sources[0].sha256 == vision.sources[0].sha256
+    assert voice.folder != vision.folder && mark(voice) != mark(vision)
+    let assert .Some(memory) = windows("memory", true)
+    assert memory.sources[0].sha256 == "9a0ff002897762f7b34addbd3db21062c21d794197024d5fc8156325374348be"
+    assert memory.sources[1].name == "snowflake-arctic-embed-l-v2.0-q8_0.gguf"
+    assert windows("custom", false).is_none()
+}
+
+test "public jobs reject fake official payloads, unknown actions, unsafe input and client-only commands" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(ROOT)?
+        let assert .Ok(s) = Store.open(ROOT, "hearing", false)
+        let assert .Ok(initial) = s.command("helper_status")
+        assert initial.offered && !initial.installed && !initial.installing && initial.bytes_here == 0
+        assert s.command("invoke").is_err()
+        assert s.command("install").is_ok()
+        assert s.step().phase == "failed" && !std.sys.Fs.exists(s.marker)?
+        std.sys.Fs.write_atomic("$ROOT/crispasr-windows-x86_64-cpu.zip", "truncated fixture")?
+        assert s.command("helper_install").is_ok()
+        let bad = s.step()
+        assert !bad.installed && !bad.installing && bad.problem == .Some(DAMAGED)
+        assert !std.sys.Fs.exists(s.marker)?
+        for path in ["", "C:/", "../profile", "//network/share", "C:/x/..", "C:/foo:bar", "C:/LPT1"] {
+            assert Store.open(path, "memory", false).is_err()
+        }
+        for job in ["voice", "vision"] {
+            let assert .Ok(client) = Store.open(ROOT, job, false)
+            assert client.command("install", Access { remote: true }).is_err()
+        }
+    }
+}
+
+test "portable install pauses mid-hash, resumes, checks both ZIP methods and removes only the receipt" {
+    provide { std.sys.MemFs } {
+        let spec = fixture()?
+        let assert .Ok(s) = attach(ROOT, spec.clone())
+        let assert .Ok(started) = s.command("install")
+        assert started.installing && !started.installed
+        assert s.step().bytes_here == BLOCK
+        assert s.command("remove", RELEASED).is_err()
+        let assert .Ok(paused) = s.command("helper_pause")
+        assert paused.phase == "paused" && !paused.installing
+        assert s.step().bytes_here == BLOCK && s.program().is_none()
+        let assert .Ok(resumed) = s.command("resume")
+        assert resumed.installing && resumed.bytes_here == BLOCK
+        let done = complete(mut s)
+        assert done.problem.is_none()
+        assert done.installed && done.registered && !done.installing && done.bytes == done.bytes_here
+        let assert .Ok(repeated) = s.command("helper_install")
+        assert repeated.installed && !repeated.installing && repeated.bytes_here == done.bytes
+        assert s.program() == .Some("$ROOT/runtime/bin/local.exe")
+        assert std.sys.Fs.read_text(s.marker)? == mark(spec)
+        let assert .Ok(again) = attach(ROOT, move spec)
+        let assert .Ok(view) = again.command("helper")
+        assert view.registered && !view.installed && again.program().is_none()
+        assert again.command("install").is_ok() && complete(mut again).installed
+        assert again.command("remove").is_err()
+        let assert .Ok(gone) = again.command("helper_remove", RELEASED)
+        assert !gone.installed && !gone.registered && gone.bytes_here == 0
+        assert !std.sys.Fs.exists(again.marker)? && s.program().is_none()
+        assert std.sys.Fs.read_text("$ROOT/runtime/bin/local.exe")? == PROGRAM
+        assert std.sys.Fs.exists("$ROOT/runtime.zip")? && std.sys.Fs.exists("$ROOT/model.gguf")?
+    }
+}
+
+test "same-size wrong bytes and swapped archives are rejected before publishing" {
+    provide { std.sys.MemFs } {
+        let spec = fixture()?
+        let assert .Ok(s) = attach(ROOT, spec.clone())
+        std.sys.Fs.write_atomic("$ROOT/model.gguf", Vec.filled<u8>(BLOCK + 11, 89))?
+        assert s.command("install").is_ok()
+        assert complete(mut s).problem == .Some(DAMAGED)
+        assert s.program().is_none() && !std.sys.Fs.exists(s.marker)?
+        let _ = fixture()?
+        assert s.command("install").is_ok()
+        let _ = s.step()
+        assert s.command("pause").is_ok()
+        std.sys.Fs.write_atomic("$ROOT/model.gguf", Vec.filled<u8>(BLOCK + 11, 90))?
+        let assert .Ok(changed) = s.command("resume")
+        assert changed.problem == .Some(CHANGED) && !changed.installed
+        assert s.command("install").is_ok()
+        let _ = s.step()
+        let _ = s.step()
+        let _ = s.step()
+        std.sys.Fs.write_atomic("$ROOT/runtime.zip", "not the verified archive")?
+        assert !complete(mut s).installed && !std.sys.Fs.exists(s.marker)?
+    }
+}
+
+test "runtime mismatch, side-loaded DLLs and unrelated receipts are preserved and rejected" {
+    provide { std.sys.MemFs } {
+        let spec = fixture()?
+        let assert .Ok(s) = attach(ROOT, move spec)
+        std.sys.Fs.write_atomic("$ROOT/runtime/bin/local.dll", "library samplX")?
+        assert s.command("install").is_ok()
+        assert complete(mut s).problem == .Some(DAMAGED)
+        let _ = fixture()?
+        std.sys.Fs.write_atomic("$ROOT/runtime/bin/unrelated.DLL", "foreign")?
+        assert s.command("install").is_ok()
+        assert complete(mut s).problem == .Some(UNSAFE)
+        assert !std.sys.Fs.exists(s.marker)?
+        std.sys.Fs.write_atomic(s.marker, "unrelated")?
+        assert s.command("remove", RELEASED).is_err()
+        assert std.sys.Fs.read_text(s.marker)? == "unrelated"
+        assert std.sys.Fs.read_text("$ROOT/runtime/bin/unrelated.DLL")? == "foreign"
+    }
+}
+
+test "archive catalog rejects traversal, device names, malformed directories and ambiguous headers" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(ROOT)?
+        let path = "$ROOT/archive.zip"
+        for bad in ["../escape.exe", "C:/escape.exe", "bin\\a.dll", "bin/NUL.dll", "a//b.exe",
+            "/absolute.exe", "name.exe:stream", "dir./file.dll", "x/y/a.exe", "bin /foo.dll"] {
+            let data = fixture_zip(bad, "text", false)
+            std.sys.Fs.write_atomic(path, data)?
+            let assert .Ok(.Some(meta)) = regular(path)
+            assert members(path, meta, 0).is_err()
+        }
+        let archive = fixture_zip("test.exe", "data", false)
+        for i in [0u64, 30, archive.len() - 22, archive.len() - 10] {
+            let broken = archive.clone()
+            broken[i] ^= 1
+            std.sys.Fs.write_atomic(path, broken)?
+            let assert .Ok(.Some(meta)) = regular(path)
+            assert members(path, meta, 0).is_err()
+        }
+    }
+}
+
+test "cooperating registrars cannot publish or unregister while another owner holds the marker lock" {
+    provide { std.sys.MemFs } {
+        let spec = fixture()?
+        let assert .Ok(s) = attach(ROOT, move spec)
+        let assert .Some(lock) = std.sys.Fs.try_lock_path(s.marker)?
+        assert s.command("install").is_ok()
+        let blocked = complete(mut s)
+        assert !blocked.installed && blocked.problem == .Some(BUSY)
+        std.sys.Fs.Lock.release(move lock)
+        assert !std.sys.Fs.exists(s.marker)?
+        assert s.command("install").is_ok() && complete(mut s).installed
+        let assert .Some(other) = std.sys.Fs.try_lock_path(s.marker)?
+        assert s.command("remove", RELEASED).err() == .Some(BUSY)
+        std.sys.Fs.Lock.release(move other)
+        assert s.program().is_some()
+        std.sys.Fs.write_atomic("$ROOT/runtime/bin/local.exe", "changed executable")?
+        assert s.program().is_none()
+        let assert .Ok(invalid) = s.command("status")
+        assert !invalid.installed && invalid.problem == .Some(CHANGED)
+        assert s.command("remove", RELEASED).is_ok()
+        assert std.sys.Fs.read_text("$ROOT/runtime/bin/local.exe")? == "changed executable"
+    }
+}

@@ -1,0 +1,67 @@
+namespace loki.engine
+
+priv struct HelperSlot {
+    job: str
+    store: loki.helpers.Store
+}
+
+// All input paths are derived from the private profile. Paired clients can
+// only manage the hearing and memory packs, never choose a path or process.
+priv fn helper_form(mut h: Host, req: Request, now: u64) -> str needs { std.sys.Fs } {
+    let id = req.request_id
+    if !manager(h) { return problem(id, "forbidden", "需要主機管理權") }
+    let job = field(req.data, "value")
+    let action = field(req.data, "action")
+    if !owner(h) && job != "hearing" && job != "memory" {
+        return problem(id, "forbidden", "請在用戶端管理看圖和朗讀")
+    }
+    let peer = loki.helpers.Access {
+        remote: !owner(h)
+        in_use: h.stress.active(now) || h.local_stress.active(now) ||
+            (job == "voice" && h.journal.voice.voice.kind == "built_in") ||
+            (job == "hearing" && h.journal.voice.hearing.kind == "built_in") ||
+            (job == "memory" && h.journal.embeddings.built_in)
+    }
+    let index = h.helpers.len()
+    for i in 0..h.helpers.len() { if h.helpers[i].job == job { index = i } }
+    if index == h.helpers.len() {
+        let .Some(info) = loki.helpers.windows(job, h.cuda) else { return invalid(id) }
+        let root = std.sys.Fs.resolve(h.path) ?? return problem(id, "storage", "主機資料夾無法開啟")
+        let folder = std.path.join(root, "helpers")
+        if action == "helper" && (try std.sys.Fs.lstat(folder)).is_err() {
+            let state = loki.helpers.View { bytes: info.bytes, vram_mb: info.vram_mb }
+            return envelope(id, "settings.form", "{\"value\":${std.json.encode(state)}}")
+        }
+        if action == "install" { std.sys.Fs.make_dir_all(folder) ?? return problem(id, "storage", "助手資料夾無法開啟") }
+        match loki.helpers.Store.open(folder, job, h.cuda) {
+            .Ok(s) => h.helpers.push(HelperSlot { job: job.clone(), store: move s })
+            .Err(why) => return problem(id, "helper_failed", why)
+        }
+    }
+    let result = h.helpers[index].store.command(action, peer)
+    match move result {
+        .Err(why) => problem(id, "helper_failed", why)
+        .Ok(state) => {
+            if state.installing {
+                // Bound work per status call so a pending pause remains responsive.
+                for _ in 0..16 {
+                    state = h.helpers[index].store.step()
+                    if !state.installing { break }
+                }
+            }
+            if state.installed && h.helpers[index].store.program().is_none() {
+                return problem(id, "helper_changed", "助手檔案已變更，請重新驗證")
+            }
+            envelope(id, "settings.form", "{\"value\":${std.json.encode(state)}}")
+        }
+    }
+}
+
+test "a guest cannot inspect or change helper packages" {
+    provide { std.sys.Fs.Empty, std.sys.Process.Test, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let h = test_host("test")
+        let _ = h.handle(r#"{"v":1,"type":"hello","data":{"token":"test","device_name":"guest"}}"#)
+        assert h.handle(r#"{"v":1,"type":"settings.form","data":{"action":"install","value":"voice"}}"#).contains("forbidden")
+        assert h.helpers.is_empty()
+    }
+}
