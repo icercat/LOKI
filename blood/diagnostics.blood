@@ -1,0 +1,327 @@
+namespace loki.diagnostics
+
+// Client-local state. A server packet is only borrowed during receive().
+// Recent activity is deliberately independent of the transcript and journal.
+priv const KEEP: u64 = 100
+priv const PAGE: u64 = 6
+
+pub enum Msg {
+    Inspect { id: str }
+    Retry { id: str }
+    Close
+    Log
+    Clear
+    Older
+    Newer
+}
+
+@derive(Copy, Eq)
+pub enum Link { Connecting, Online, Offline, Refused }
+
+@derive(Copy, Eq)
+pub enum Route {
+    Pass
+    Handled
+    RetryFailed
+}
+
+/// Use the existing client queue with (tag, kind, data). For turn.retry,
+/// turn_id is the new awaiting ID, never the ID of the failed attempt.
+pub struct Request {
+    pub tag: str
+    pub kind: str
+    pub data: str
+    pub turn_id: str
+}
+
+priv struct Entry { serial: u64, category: str, note: str }
+
+pub struct State {
+    priv room: str = ""
+    priv online: bool = false
+    priv turns: Vec<Turn> = []
+    priv selected: str = ""
+    priv trace: Trace = Trace {}
+    priv trace_tag: str = ""
+    priv trace_started: Option<u64> = .None
+    priv retry_blocked: bool = false
+    priv retry_tag: str = ""
+    priv retry_id: str = ""
+    priv notice: str = ""
+    priv problem: str = ""
+    priv events: Vec<Entry> = []
+    priv serial: u64 = 0
+    priv log: bool = false
+    priv offset: u64 = 0
+}
+
+pub fn State.new() -> State { State {} }
+
+priv fn record(mut s: State, category: str, note: str) {
+    if s.events.len() >= KEEP { s.events.drop_front(1) }
+    s.serial += 1
+    s.events.push(Entry { serial: s.serial, category: category.clone(), note: note.clone() })
+    if s.offset > 0 { s.offset = std.num.min(s.offset + 1, s.events.len() - 1) }
+}
+
+priv fn close_trace(mut s: State) {
+    s.selected = ""
+    s.trace_tag = ""
+    s.trace_started = .None
+    s.trace = Trace {}
+    s.notice = ""
+}
+
+pub fn State.focus(mut s: State, active: str) {
+    if s.room == active { return }
+    close_trace(mut s)
+    s.room = active.clone()
+    s.turns.clear()
+    s.retry_tag = ""
+    s.retry_id = ""
+    s.retry_blocked = false
+    s.problem = ""
+    s.log = false
+    s.offset = 0
+}
+
+pub fn State.link(mut s: State, link: Link) {
+    s.online = link == .Online
+    if !s.online {
+        if !s.trace_tag.is_empty() { s.notice = "連線中斷，重新連線後可再讀取過程。" }
+        s.trace_tag = ""
+        s.retry_tag = ""
+        s.retry_id = ""
+    }
+    match link {
+        .Connecting => record(mut s, "連線", "正在連線")
+        .Online => record(mut s, "連線", "已連線")
+        .Offline => record(mut s, "異常", "連線中斷")
+        .Refused => record(mut s, "異常", "主機拒絕連線")
+    }
+}
+
+/// Optional measurements after a committed render, never during view building.
+pub fn State.rendered(mut s: State, prose: u64, visible: u64, options: u64, buttons: u64, invalid: bool) {
+    let bad = invalid || (prose > 0 && visible == 0) || buttons != options
+    let note = "解析 $prose 字 · 顯示 $visible 字 · 選項 $buttons / $options"
+    if invalid { note.push(" · 無法解析介面區塊") }
+    record(mut s, if bad { "異常" } else { "畫面" }, note)
+}
+
+pub fn State.problem(s: State) -> str { s.problem.clone() }
+
+pub fn State.can_retry(s: State) -> bool {
+    if !s.online || s.retry_blocked || !s.retry_tag.is_empty() || s.turns.is_empty() || s.room.starts_with("remarks-") { return false }
+    let t = s.turns[s.turns.len() - 1]
+    t.user && (t.status == "failed" || t.status == "cancelled")
+}
+
+priv fn find_turn(s: State, id: str) -> Option<u64> {
+    for i in 0..s.turns.len() {
+        if s.turns[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn observe(mut s: State, snapshot: bool) {
+    if s.turns.is_empty() { return }
+    let t = s.turns[s.turns.len() - 1]
+    if !finished(t.status) { return }
+    let source = if snapshot { "重新讀取" } else { "即時" }
+    let note = "$source · ${facts(t)} · 收到 ${t.chars} 字"
+    let category = if t.status == "failed" { "異常" } else { "接收" }
+    record(mut s, category, note)
+}
+
+priv fn snapshot(mut s: State, data: std.json.Value) {
+    let .Some(chat) = data.get_view("conversation") else { return }
+    if s.room.is_empty() || field(chat, "id") != s.room { return }
+    s.turns.clear()
+    s.retry_blocked = false
+    s.problem = ""
+    let .Some(items) = data.get_view("turns") else {
+        close_trace(mut s)
+        return
+    }
+    for i in items.len().saturating_sub(KEEP)..items.len() {
+        let .Some(item) = items.at_view(i) else { break }
+        let .Some(turn) = read_turn(item, s.room) else {
+            // Never fall back to retrying an earlier failure when the host's
+            // actual last row was not safe to identify.
+            s.turns.clear()
+            continue
+        }
+        s.turns.push(move turn)
+    }
+    if find_turn(s, s.selected).is_none() { close_trace(mut s) }
+    if find_turn(s, s.retry_id).is_some() {
+        s.retry_tag = ""
+        s.retry_id = ""
+    }
+    observe(mut s, true)
+}
+
+priv fn status(mut s: State, data: std.json.Value) {
+    let .Some(item) = data.get_view("turn") else { return }
+    let .Some(t) = read_turn(item, s.room) else { return }
+    if t.id == s.retry_id && finished(t.status) {
+        s.retry_tag = ""
+        s.retry_id = ""
+    }
+    if find_turn(s, t.id) is .Some(i) {
+        if finished(s.turns[i].status) || s.turns[i].position != t.position || s.turns[i].attempt != t.attempt { return }
+        s.turns[i] = move t
+        if i + 1 != s.turns.len() { return }
+    } else {
+        if !s.turns.is_empty() {
+            let last = s.turns[s.turns.len() - 1]
+            if t.position < last.position || (t.position == last.position && t.attempt <= last.attempt) { return }
+        }
+        if s.turns.len() >= KEEP { s.turns.drop_front(1) }
+        s.turns.push(move t)
+    }
+    s.retry_blocked = false
+    s.problem = ""
+    observe(mut s, false)
+}
+
+priv fn live_step(mut s: State, data: std.json.Value) {
+    if field(data, "conversation_id") != s.room { return }
+    let .Some(step) = data.get_view("step") else { return }
+    let id = field(step, "turn_id")
+    if !valid_id(id) { return }
+    let info = Trace {}
+    if !step_info(step, mut info, id) { return }
+    let row = info.rows[0]
+    let note = "${row.title} · ${row.ms} ms"
+    if !row.detail.is_empty() { note.push(" · ${row.detail}") }
+    record(mut s, if row.warning { "異常" } else { "主機" }, note)
+    if s.selected == id && s.trace_tag.is_empty() && step_info(step, mut s.trace, id) {
+        s.notice = ""
+    }
+}
+
+priv fn trace_reply(mut s: State, kind: str, data: std.json.Value) {
+    s.trace_tag = ""
+    if kind == "error" {
+        s.notice = match field(data, "code") {
+            "not_found" => NO_TRACE
+            "forbidden" => "這台裝置沒有查看過程的權限。"
+            "unsupported" | "bad_message" => "目前的主機不支援查看過程，請確認主機版本。"
+            _ => "讀取過程失敗，請確認主機連線後再試。"
+        }
+    } else if kind == "turn.trace" {
+        match move read_trace(data, s.selected) {
+            .Ok(trace) => {
+                s.trace = move trace
+                s.notice = ""
+                record(mut s, "主機", "收到 ${s.trace.rows.len() + s.trace.omitted} 個處理步驟")
+                return
+            }
+            .Err(problem) => s.notice = move problem
+        }
+    } else { s.notice = BAD_TRACE }
+    let note = s.notice.clone()
+    record(mut s, "異常", note)
+}
+
+/// Call before normal dispatch. Handled consumes diagnostic replies (also
+/// stale ones). RetryFailed releases the parent's busy/awaiting state.
+/// Pass keeps turn.status, snapshots, resync and unrelated errors on their
+/// original path. Never feed arbitrary error.message into the diagnostics.
+pub fn State.receive(mut s: State, active: str, kind: str, tag: str, data: std.json.Value) -> Route {
+    s.focus(active)
+    if tag.starts_with("diag-trace-") {
+        if tag == s.trace_tag && !s.selected.is_empty() { trace_reply(mut s, kind, data) }
+        return .Handled
+    }
+    if tag.starts_with("diag-retry-") && kind == "error" {
+        if tag != s.retry_tag { return .Handled }
+        s.retry_tag = ""
+        s.retry_id = ""
+        let code = field(data, "code")
+        s.retry_blocked = code == "not_retryable" || code == "not_found" || code == "conflict" || code == "forbidden"
+        s.problem = match code {
+            "not_retryable" => "只能重試最後一則失敗或停止的訊息，請重新讀取對話。"
+            "not_found" => "找不到原訊息，請重新讀取對話。"
+            "conflict" => "訊息版本已變更，請重新讀取對話。"
+            "forbidden" => "這台裝置沒有重試權限。"
+            _ => "無法重試，請確認連線後再試。"
+        }
+        let reason = s.problem.clone()
+        record(mut s, "異常", reason)
+        return .RetryFailed
+    }
+    match kind {
+        "welcome" => s.link(.Online)
+        "conversation.snapshot" => snapshot(mut s, data)
+        "turn.status" => status(mut s, data)
+        "turn.step" => live_step(mut s, data)
+        "resync" => record(mut s, "異常", "主機要求重新同步，正在讀取對話。")
+        "error" => record(mut s, "異常", "主機回報請求失敗。")
+        _ => ()
+    }
+    .Pass
+}
+
+/// Optional monotonic millisecond tick for transports that may stay open
+/// without replying. Returns true only when the parent needs to redraw.
+pub fn State.tick(mut s: State, now_ms: u64) -> bool {
+    if s.trace_tag.is_empty() { return false }
+    let .Some(start) = s.trace_started else {
+        s.trace_started = .Some(now_ms)
+        return false
+    }
+    if now_ms.saturating_sub(start) < 10000 { return false }
+    s.trace_tag = ""
+    s.notice = "主機尚未傳回過程，請確認連線後重新載入。"
+    record(mut s, "異常", "讀取回覆過程逾時。")
+    true
+}
+
+/// Pass a fresh monotonically increasing client serial for each UI action.
+/// The only possible outputs are turn.trace and turn.retry, never turn.start.
+pub fn State.event(mut s: State, move msg: Msg, active: str, busy: bool, serial: u64) -> Option<Request> {
+    if s.room != active { return .None }
+    match move msg {
+        .Close => close_trace(mut s)
+        .Log => {
+            s.log = !s.log
+            s.offset = 0
+        }
+        .Clear => {
+            s.events.clear()
+            s.offset = 0
+        }
+        .Older => if s.offset + PAGE < s.events.len() { s.offset += PAGE }
+        .Newer => s.offset = s.offset.saturating_sub(PAGE)
+        .Inspect { id } => {
+            if busy || !s.online || active.is_empty() || !s.retry_tag.is_empty() { return .None }
+            let .Some(i) = find_turn(s, id) else { return .None }
+            if !s.turns[i].user || !finished(s.turns[i].status) || (s.selected == id && !s.trace_tag.is_empty()) { return .None }
+            close_trace(mut s)
+            s.selected = id.clone()
+            s.trace_tag = "diag-trace-$serial"
+            return .Some(Request {
+                tag: s.trace_tag.clone(), kind: "turn.trace", turn_id: id.clone()
+                data: "{\"turn_id\":${std.json.encode(id)}}"
+            })
+        }
+        .Retry { id } => {
+            if busy || !s.can_retry() || active.is_empty() || s.turns[s.turns.len() - 1].id != id { return .None }
+            let fresh = "blood-$serial"
+            if find_turn(s, fresh).is_some() { return .None }
+            close_trace(mut s)
+            s.problem = ""
+            s.retry_tag = "diag-retry-$serial"
+            s.retry_id = fresh.clone()
+            record(mut s, "接收", "已要求重試最後一則訊息。")
+            return .Some(Request {
+                tag: s.retry_tag.clone(), kind: "turn.retry", turn_id: fresh.clone()
+                data: "{\"turn_id\":${std.json.encode(fresh)},\"retry_of\":${std.json.encode(id)}}"
+            })
+        }
+    }
+    .None
+}

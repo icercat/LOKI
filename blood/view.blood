@@ -12,6 +12,8 @@ pub struct Line {
 }
 
 pub struct State {
+    pub diagnostics: loki.diagnostics.State = loki.diagnostics.State.new()
+    pub question: Option<loki.tools.Question> = .None
     pub paused: bool = false
     pub recording: bool = false
     pub voice_wait: bool = false
@@ -35,6 +37,8 @@ pub struct State {
 }
 
 pub enum Msg {
+    Diagnostic { child: loki.diagnostics.Msg }
+    Decide { call: str, allow: bool }
     Voice { action: str }
     Settings
     Preference { edit: loki.preferences.Msg }
@@ -423,6 +427,25 @@ priv fn confirmation(s: State, mut v: ui.View<Msg>, p: Palette) {
 
 priv fn preference(move edit: loki.preferences.Msg) -> Msg { .Preference { edit: move edit } }
 
+priv fn diagnostic(move child: loki.diagnostics.Msg) -> Msg { .Diagnostic { child: move child } }
+
+priv fn approval(question: loki.tools.Question, mut v: ui.View<Msg>, p: Palette) {
+    let text = type_style(mut v, 14.0, ui.FACE_REGULAR, p.ink)
+    let no = control(mut v, p.raised, p.ink)
+    let yes = control(mut v, p.accent, p.canvas)
+    let call = question.call_id.clone()
+    ui.kit.dialog(mut v, "approval", true, "工具要求 · ${question.name}", .Dark,
+        .Decide { call: call.clone(), allow: false }) { mut v =>
+        v.scroll("args", ui.Box { h: .Fixed(144.0) }) { mut v =>
+            v.text_box("arguments", question.arguments.encode(), .Fill, .Hug, text)
+        }
+        v.row("buttons", ui.Box { justify: .End, gap: 10.0 }) { mut v =>
+            v.button_box("no", "拒絕", .Fixed(84.0), .Fixed(36.0), no, .Decide { call: call.clone(), allow: false })
+            v.button_box("yes", "只允許這次", .Fixed(128.0), .Fixed(36.0), yes, .Decide { call: call.clone(), allow: true })
+        }
+    }
+}
+
 pub fn draw(state: State, mut v: ui.View<Msg>) {
     let p = Palette {}
     let width = v.width()
@@ -458,6 +481,11 @@ pub fn draw(state: State, mut v: ui.View<Msg>) {
         v.col("main", ui.Box { h: .Fill, style: sheet, align: .Center, gap: 12.0 }) { mut v =>
             header(state, mut v, p, inner, compact)
             content(state, mut v, p, inner)
+            if state.page == "chat" {
+                v.scroll("debug", ui.Box { max_h: std.num.min(300.0, v.height() * 0.32), max_w: 712.0 }) { mut v =>
+                    loki.diagnostics.draw(mut v, state.diagnostics, state.active, inner, state.busy, diagnostic)
+                }
+            }
             if !state.warning.is_empty() {
                 let warning = type_style(mut v, 14.0, ui.FACE_REGULAR, p.negative)
                 v.scroll("notice", ui.Box { max_w: 712.0, max_h: 52.0 }) { mut v =>
@@ -470,5 +498,6 @@ pub fn draw(state: State, mut v: ui.View<Msg>) {
         }
         v.end(move group)
         confirmation(state, mut v, p)
+        if state.question is .Some(question) { approval(question, mut v, p) }
     }
 }

@@ -74,6 +74,7 @@ priv fn pump(mut c: loki.client.Client, send: std.sync.Sink<str>, inbox: std.syn
     }
     if inbox.is_closed() && inbox.len() == 0 && c.view.status != "已中斷連線" {
         c.online = false
+        c.view.diagnostics.link(.Offline)
         c.view.status = "已中斷連線"
         let reason = if c.remote { "請檢查主機位址與裝置權杖，再重新開啟。" }
             else { "無法開啟本機資料，請檢查設定或是否已啟動另一個視窗。" }
@@ -147,6 +148,7 @@ pub fn run(smoke: bool, worker_entry: (move (std.sync.Channel<str>, std.sync.Sin
     // this also delivers the initial greeting before the first input event.
     loop {
         let now = std.sys.Clock.now()
+        if client.view.diagnostics.tick(now / 1000000) { scene.invalidate() }
         if client.remote && client.online && now.saturating_sub(status_at) >= 20000000000 {
             client.outbox.push(r#"{"v":1,"request_id":"status","type":"status.get"}"#)
             status_at = now

@@ -1,0 +1,200 @@
+namespace loki.diagnostics
+
+@derive(Copy)
+priv struct Style {
+    heading: ui.StyleId
+    body: ui.StyleId
+    muted: ui.StyleId
+    accent: ui.StyleId
+    error: ui.StyleId
+    panel: ui.StyleId
+    button: ui.StyleId
+    selected: ui.StyleId
+    primary: ui.StyleId
+    narrow: bool
+    roomy: bool
+}
+
+priv fn style<M>(mut v: ui.View<M>, width: f32) -> Style {
+    let ink = ui.Color.from_rgb(0xf3f4f6, 1.0)
+    let muted = ui.Color.from_rgb(0xadb2bc, 1.0)
+    let gold = ui.Color.from_rgb(0xffd84d, 1.0)
+    let dark = ui.Color.from_rgb(0x15171b, 1.0)
+    let red = ui.Color.from_rgb(0xff9ea3, 1.0)
+    let edge = ui.Color.from_rgb(0xffffff, 0.10)
+    let button = ui.Style {
+        font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center), radius: 8.0, pad: ui.Insets.xy(8.0, 7.0)
+        bg: .Some(ui.Color.from_rgb(0x292c31, 1.0)), color: .Some(ink)
+        hover_bg: .Some(ui.Color.from_rgb(0x383c44, 1.0)), pressed_border: .Some(gold)
+        border: .Some(edge), border_w: 1.0
+    }
+    Style {
+        heading: v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(ink) })
+        body: v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(ink) })
+        muted: v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(muted) })
+        accent: v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(gold) })
+        error: v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(red) })
+        panel: v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(0x202328, 1.0)), border: .Some(edge), border_w: 1.0
+            radius: 12.0, pad: ui.Insets.all(if width < 360.0 { 10.0 } else { 15.0 })
+        })
+        button: v.style(button)
+        selected: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x49422a, 1.0)), color: .Some(gold), ..button })
+        primary: v.style(ui.Style {
+            bg: .Some(gold), color: .Some(dark), hover_bg: .Some(ui.Color.from_rgb(0xffe67f, 1.0)), ..button
+        })
+        narrow: width < 290.0
+        roomy: width >= 360.0
+    }
+}
+
+priv fn line<M>(mut v: ui.View<M>, key: str, text: str, look: ui.StyleId) {
+    if !text.is_empty() { v.text_box(key, text, .Fill, .Hug, look) }
+}
+
+priv fn action<M>(mut v: ui.View<M>, key: str, label: str, look: ui.StyleId, move msg: M) {
+    v.button_box(key, label, .Hug, .Fixed(34.0), look, move msg)
+}
+
+priv fn log_button<M>(mut v: ui.View<M>, s: State, look: Style, wrap: fn(move Msg) -> M) {
+    action(mut v, "log", if s.log { "收起診斷" } else { "診斷" },
+        if s.log { look.selected } else { look.button }, wrap(.Log))
+}
+
+priv fn records<M>(mut v: ui.View<M>, s: State, look: Style, wrap: fn(move Msg) -> M) {
+    v.col("records", ui.Box { style: look.panel, gap: 10.0 }) { mut v =>
+        let count = s.events.len()
+        line(mut v, "title", "本機診斷 · $count / $KEEP", look.heading)
+        line(mut v, "privacy", "只記錄本次使用的狀態和數字，關閉視窗後清除。", look.muted)
+        if count == 0 { line(mut v, "empty", "目前沒有紀錄。", look.body) }
+        let shown = std.num.min(count.saturating_sub(s.offset), PAGE)
+        for i in 0..shown {
+            let row = s.events[count - s.offset - i - 1]
+            v.col_ix(i, ui.Box { gap: 3.0 }) { mut v =>
+                line(mut v, "category", "${row.category} · #${row.serial}", if row.category == "異常" { look.error } else { look.accent })
+                line(mut v, "entry", row.note, look.body)
+            }
+        }
+        if count > 0 {
+            v.row("pages", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                if s.offset > 0 { action(mut v, "newer", "較新", look.button, wrap(.Newer)) }
+                if s.offset + PAGE < count { action(mut v, "older", "較早", look.button, wrap(.Older)) }
+                action(mut v, "clear", "清空", look.button, wrap(.Clear))
+            }
+        }
+    }
+}
+
+priv fn adjacent(s: State, index: u64, previous: bool) -> Option<u64> {
+    let i = index
+    loop {
+        if previous {
+            if i == 0 { return .None }
+            i -= 1
+        } else {
+            i += 1
+            if i >= s.turns.len() { return .None }
+        }
+        if s.turns[i].user && finished(s.turns[i].status) { return .Some(i) }
+    }
+}
+
+priv fn navigation<M>(mut v: ui.View<M>, s: State, index: u64, look: Style, wrap: fn(move Msg) -> M) {
+    let prev = adjacent(s, index, true)
+    let next = adjacent(s, index, false)
+    if prev.is_none() && next.is_none() { return }
+    v.row("navigate", ui.Box { gap: 6.0 }) { mut v =>
+        if prev is .Some(i) {
+            let label = if s.turns[i].position == s.turns[index].position { "前次嘗試" } else { "上一則" }
+            action(mut v, "previous", label, look.button, wrap(.Inspect { id: s.turns[i].id.clone() }))
+        }
+        if next is .Some(i) {
+            let label = if s.turns[i].position == s.turns[index].position { "下次嘗試" } else { "下一則" }
+            action(mut v, "next", label, look.button, wrap(.Inspect { id: s.turns[i].id.clone() }))
+        }
+    }
+}
+
+priv fn process<M>(mut v: ui.View<M>, s: State, index: u64, look: Style, ready: bool, wrap: fn(move Msg) -> M) {
+    let t = s.turns[index]
+    v.col("process", ui.Box { style: look.panel, gap: 10.0 }) { mut v =>
+        v.row("header", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            line(mut v, "title", "回覆過程", look.heading)
+            action(mut v, "close", "關閉", look.button, wrap(.Close))
+        }
+        line(mut v, "attempt", "第 ${t.position.saturating_add(1)} 則 · 第 ${t.attempt} 次嘗試", look.muted)
+        if ready { navigation(mut v, s, index, look, wrap) }
+        if !s.trace_tag.is_empty() {
+            line(mut v, "loading", "正在向主機讀取過程…", look.accent)
+            v.describe_live_polite()
+        } else if !s.notice.is_empty() {
+            line(mut v, "notice", s.notice, look.error)
+            v.describe_live_polite()
+            if ready {
+                action(mut v, "refresh", "重新載入", look.button, wrap(.Inspect { id: t.id.clone() }))
+            }
+        } else {
+            let first = if s.trace.first is .Some(ms) { seconds(ms) } else { "未記錄" }
+            let label = if s.trace.reasoning_first { "首個思考片段" } else { "第一個字" }
+            line(mut v, "elapsed", "總時間 ${seconds(s.trace.elapsed)} · $label $first", look.body)
+            let measured = if s.trace.usage.is_some() { s.trace.usage } else { t.usage }
+            let amount = if measured is .Some(u) { tokens(u) } else { "主機未提供用量。" }
+            line(mut v, "usage", amount, look.accent)
+            if s.trace.omitted > 0 {
+                line(mut v, "omitted", "已略過前 ${s.trace.omitted} 個步驟，只顯示最近 64 個。", look.muted)
+            }
+            for i in 0..s.trace.rows.len() {
+                let step = s.trace.rows[i]
+                let title = if step.warning { look.error } else { look.body }
+                if look.roomy {
+                    v.row_ix(i, ui.Box { gap: 10.0 }) { mut v =>
+                        v.text_box("time", "${step.ms} ms", .Fixed(82.0), .Hug, look.muted)
+                        v.col("info", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                            line(mut v, "step", step.title, title)
+                            line(mut v, "detail", step.detail, look.muted)
+                        }
+                    }
+                } else {
+                    v.col_ix(i, ui.Box { gap: 3.0 }) { mut v =>
+                        line(mut v, "step", "${step.ms} ms · ${step.title}", title)
+                        line(mut v, "detail", step.detail, look.muted)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Embed once at the end of the scrollable conversation column. Width is the
+/// available column width after gutters. The parent owns the message wrapper.
+pub fn draw<M>(mut v: ui.View<M>, s: State, active: str, width: f32, busy: bool, wrap: fn(move Msg) -> M) {
+    if s.room != active { return }
+    let look = style(mut v, width)
+    let ready = s.online && !busy && s.retry_tag.is_empty()
+    v.col("diagnostics", ui.Box { gap: 8.0 }) { mut v =>
+        let show = !s.turns.is_empty() && s.turns[s.turns.len() - 1].user && !s.room.starts_with("remarks-")
+        if show {
+            let last = s.turns[s.turns.len() - 1]
+            line(mut v, "facts", facts(last), look.muted)
+            line(mut v, "reason", last.issue, look.error)
+        }
+        line(mut v, "problem", s.problem, look.error)
+        v.row("actions", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            if ready && show {
+                let last = s.turns[s.turns.len() - 1]
+                if s.can_retry() {
+                    action(mut v, "retry", "重試", look.primary, wrap(.Retry { id: last.id.clone() }))
+                }
+                if finished(last.status) && s.selected.is_empty() {
+                    action(mut v, "trace", "查看過程", look.button, wrap(.Inspect { id: last.id.clone() }))
+                }
+            } else if !s.retry_tag.is_empty() {
+                line(mut v, "pending", "正在重試…", look.accent)
+            }
+            if !look.narrow { log_button(mut v, s, look, wrap) }
+        }
+        if look.narrow { log_button(mut v, s, look, wrap) }
+        if find_turn(s, s.selected) is .Some(i) { process(mut v, s, i, look, ready, wrap) }
+        if s.log { records(mut v, s, look, wrap) }
+    }
+}

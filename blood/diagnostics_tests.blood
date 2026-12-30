@@ -1,0 +1,217 @@
+namespace loki.diagnostics
+
+// Synthetic v1 data. Neither the state machine nor the UI fixture has a
+// transport, filesystem, clipboard or live window.
+priv fn json(raw: str) -> std.json.Value {
+    let assert .Ok(data) = try std.json.Value.parse(raw)
+    move data
+}
+
+priv fn row(id: str, status: str, attempt: u64) -> str {
+    "{\"id\":\"$id\",\"conversation_id\":\"room\",\"attempt\":$attempt,\"position\":0,\"user_text\":\"private-input\",\"reply_text\":\"示例🦊\",\"status\":\"$status\",\"created_at\":1000,\"finished_at\":2234,\"usage\":{\"prompt_tokens\":31,\"output_tokens\":8},\"error\":{\"kind\":\"timed_out\",\"stage\":\"model\",\"detail\":\"private-error\"}}"
+}
+
+priv fn session(rows: str) -> State {
+    let s = State.new()
+    assert s.receive("room", "welcome", "", .Null) == .Pass
+    let payload = json("{\"conversation\":{\"id\":\"room\"},\"turns\":[$rows]}")
+    assert s.receive("room", "conversation.snapshot", "snapshot", payload) == .Pass
+    move s
+}
+
+priv fn synthetic_trace() -> std.json.Value {
+    json(r#"{"turn_id":"b","steps":[
+        {"turn_id":"b","seq":0,"elapsed_ms":0,"detail":{"kind":"received","device":"private-device"}},
+        {"turn_id":"b","seq":1,"elapsed_ms":13,"detail":{"kind":"context_built","included":2,"omitted":4,"estimated_tokens":80,"budget_tokens":4000}},
+        {"turn_id":"b","seq":2,"elapsed_ms":20,"detail":{"kind":"model_called","endpoint":"https://private.invalid/?token=private","model":"private-id","body":{"Authorization":"private-secret"}}},
+        {"turn_id":"b","seq":3,"elapsed_ms":455,"detail":{"kind":"first_token","reasoning":true}},
+        {"turn_id":"b","seq":4,"elapsed_ms":600,"detail":{"kind":"tool_finished","output":"private-result"}},
+        {"turn_id":"b","seq":5,"elapsed_ms":1234,"detail":{"kind":"completed","reply":"private-reply","reasoning":"private-thought","finish":"length","usage":{"prompt_tokens":71,"output_tokens":23}}}
+    ]}"#)
+}
+
+test "retry is bound to the last failed attempt, emits only the two IDs, and ignores duplicate clicks" {
+    let first = row("a", "failed", 1)
+    let last = row("b", "cancelled", 2)
+    let s = session("$first,$last")
+    assert s.can_retry()
+    assert s.event(.Retry { id: "a" }, "room", false, 10).is_none()
+    assert s.event(.Retry { id: "b" }, "room", true, 11).is_none()
+    assert s.event(.Retry { id: "b" }, "other", false, 12).is_none()
+    let assert .Some(req) = s.event(.Retry { id: "b" }, "room", false, 13)
+    assert req.kind == "turn.retry" && req.turn_id == "blood-13"
+    assert req.data == r#"{"turn_id":"blood-13","retry_of":"b"}"#
+    assert !s.can_retry() && s.event(.Retry { id: "b" }, "room", false, 14).is_none()
+    let final_row = row(req.turn_id, "completed", 3)
+    assert s.receive("room", "turn.status", req.tag, json("{\"turn\":$final_row}")) == .Pass
+    assert !s.can_retry() && s.turns.len() == 3 && s.turns[2].chars == 3
+    assert s.receive("room", "turn.status", req.tag, json("{\"turn\":$last}")) == .Pass
+    assert !s.can_retry()
+}
+
+test "completed, active, malformed, unsolicited and offline turns cannot be retried" {
+    for name in ["completed", "streaming", "awaiting_approval", "running_tool", "unknown"] {
+        let s = session(row("a", name, 1))
+        assert s.event(.Retry { id: "a" }, "room", false, 4).is_none()
+        if name != "completed" { assert s.event(.Inspect { id: "a" }, "room", false, 5).is_none() }
+    }
+    let failed = row("a", "failed", 1)
+    let broken = session("$failed,{}")
+    assert !broken.can_retry()
+    let remark = session(failed.replace("private-input", ""))
+    assert !remark.can_retry()
+    let s = session(failed)
+    s.link(.Offline)
+    assert !s.can_retry() && s.event(.Inspect { id: "a" }, "room", false, 1).is_none()
+    s.link(.Online)
+    let assert .Some(req) = s.event(.Retry { id: "a" }, "room", false, 2)
+    let err = json(r#"{"code":"not_retryable","message":"private-error"}"#)
+    assert s.receive("room", "error", "diag-retry-1", err) == .Handled
+    assert s.receive("room", "error", req.tag, err) == .RetryFailed
+    assert s.problem().contains("最後一則") && !s.problem().contains("private")
+    assert !s.can_retry() && s.event(.Retry { id: "a" }, "room", false, 3).is_none()
+    assert s.receive("room", "error", "unrelated", err) == .Pass
+}
+
+test "trace extracts times, context budget and token counts without retaining any free text" {
+    let s = session(row("b", "completed", 2))
+    let assert .Some(req) = s.event(.Inspect { id: "b" }, "room", false, 101)
+    assert req.kind == "turn.trace" && req.data == r#"{"turn_id":"b"}"#
+    assert s.event(.Inspect { id: "b" }, "room", false, 102).is_none()
+    assert s.receive("room", "turn.trace", req.tag, synthetic_trace()) == .Handled
+    assert s.trace.first == .Some(455) && s.trace.reasoning_first && s.trace.elapsed == 1234
+    let assert .Some(u) = s.trace.usage
+    assert u.input == 71 && u.output == 23
+    assert s.trace.rows.len() == 6 && s.trace.rows[1].detail.contains("80 / 4000")
+    assert s.trace.rows[5].warning && s.trace.rows[5].detail.contains("上限")
+    for step in s.trace.rows {
+        assert !step.title.contains("private") && !step.detail.contains("private")
+        assert !step.detail.contains("Authorization")
+    }
+    for log in s.events { assert !log.note.contains("private") && !log.category.contains("private") }
+    assert seconds(1234) == "1.23 秒" && seconds(1999) == "2.00 秒" && seconds(0) == "0.00 秒"
+}
+
+test "empty, corrupt, unauthorized and stale trace replies are isolated from the chat" {
+    let s = session(row("b", "failed", 1))
+    let assert .Some(one) = s.event(.Inspect { id: "b" }, "room", false, 1)
+    assert s.receive("room", "turn.trace", one.tag, json(r#"{"turn_id":"b","steps":[]}"#)) == .Handled
+    assert s.notice == NO_TRACE && s.can_retry()
+    let assert .Some(two) = s.event(.Inspect { id: "b" }, "room", false, 2)
+    assert s.receive("room", "turn.trace", one.tag, synthetic_trace()) == .Handled
+    assert s.trace_tag == two.tag && s.trace.rows.is_empty()
+    let other = json(r#"{"turn_id":"b","steps":[{"turn_id":"other","seq":1,"elapsed_ms":1,"detail":{"kind":"received"}}]}"#)
+    assert s.receive("room", "turn.trace", two.tag, other) == .Handled
+    assert s.notice == BAD_TRACE && s.trace.rows.is_empty()
+    let assert .Some(three) = s.event(.Inspect { id: "b" }, "room", false, 3)
+    let refusal = json(r#"{"code":"forbidden","message":"private-diagnostic"}"#)
+    assert s.receive("room", "error", three.tag, refusal) == .Handled
+    assert s.notice.contains("權限") && !s.notice.contains("private")
+    let assert .Some(four) = s.event(.Inspect { id: "b" }, "room", false, 4)
+    s.focus("different")
+    assert s.receive("different", "turn.trace", four.tag, synthetic_trace()) == .Handled
+    assert s.selected.is_empty() && s.trace.rows.is_empty() && !s.can_retry()
+}
+
+test "the log is bounded, scoped to the visible room and records only measurements" {
+    let s = session(row("b", "failed", 1))
+    let before = s.events.len()
+    let wrong = json(r#"{"conversation_id":"other","step":{"turn_id":"b","seq":1,"elapsed_ms":1,"detail":{"kind":"model_called"}}}"#)
+    let _ = s.receive("room", "turn.step", "", wrong)
+    assert s.events.len() == before
+    for i in 0..110 { s.rendered(i, i, 2, 2, false) }
+    s.rendered(15, 0, 2, 0, true)
+    assert s.events.len() == 100 && s.events[99].category == "異常"
+    assert s.events[99].note.contains("選項 0 / 2")
+    let _ = s.event(.Older, "room", false, 3)
+    assert s.offset == PAGE
+    let _ = s.event(.Clear, "room", false, 4)
+    assert s.events.is_empty() && s.offset == 0 && s.can_retry()
+}
+
+priv enum Parent { Diagnostic { child: Msg } }
+
+priv struct Fixture {
+    state: State
+    busy: bool = false
+    serial: u64 = 0
+    sent: Vec<Request> = []
+}
+
+priv fn wrap(move child: Msg) -> Parent { .Diagnostic { child: move child } }
+
+priv fn sample(f: Fixture, mut v: ui.View<Parent>) {
+    let width = v.width()
+    v.col("chat", ui.Box {}) { mut v =>
+        draw(mut v, f.state, "room", width, f.busy, wrap)
+    }
+}
+
+priv fn dispatch(mut f: Fixture, move event: Parent, move commands: ui.Cmds<Parent>) -> ui.Cmds<Parent> {
+    match move event {
+        .Diagnostic { child } => {
+            f.serial += 1
+            if f.state.event(move child, "room", f.busy, f.serial) is .Some(req) {
+                f.sent.push(move req)
+            }
+        }
+    }
+    move commands
+}
+
+test "embedded UI routes trace navigation, retry and diagnostics at narrow and wide widths" {
+    for width in [210.0f32, 390.0, 712.0] {
+        let first = row("a", "failed", 1)
+        let last = row("b", "failed", 2)
+        let f = Fixture { state: session("$first,$last") }
+        let w = ui.Scene.open<Parent>(256, width, 2400.0)
+        let shell = ui.FakeShell {}
+        let root = ui.key("chat").child("diagnostics")
+        let actions = root.child("actions")
+        let log = if width < 290.0 { root.child("log") } else { actions.child("log") }
+        let process = root.child("process")
+        let _ = w.step_with(f, mut shell, ui.OutlineText {}, sample)
+        assert w.rect_of(actions.child("retry")).is_some()
+        assert ui.lint_layout(w, ui.LayoutLintConfig {}).is_empty()
+        w.input_with(mut f, .Activate { id: actions.child("trace") }, sample, dispatch)
+        assert f.sent.len() == 1 && f.sent[0].turn_id == "b"
+        let _ = w.step_with(f, mut shell, ui.OutlineText {}, sample)
+        assert w.rect_of(process.child("loading")).is_some()
+        assert f.state.receive("room", "turn.trace", f.sent[0].tag, synthetic_trace()) == .Handled
+        w.invalidate()
+        let _ = w.step_with(f, mut shell, ui.OutlineText {}, sample)
+        assert w.rect_of(process.child("usage")).is_some()
+        assert ui.lint_layout(w, ui.LayoutLintConfig {}).is_empty()
+        w.input_with(mut f, .Activate { id: process.child("navigate").child("previous") }, sample, dispatch)
+        assert f.sent.len() == 2 && f.sent[1].turn_id == "a"
+        let _ = f.state.receive("room", "error", f.sent[1].tag, json(r#"{"code":"not_found"}"#))
+        w.invalidate()
+        let _ = w.step_with(f, mut shell, ui.OutlineText {}, sample)
+        assert w.rect_of(process.child("notice")).is_some()
+        w.input_with(mut f, .Activate { id: process.child("header").child("close") }, sample, dispatch)
+        let _ = w.step_with(f, mut shell, ui.OutlineText {}, sample)
+        w.input_with(mut f, .Activate { id: log }, sample, dispatch)
+        let _ = w.step_with(f, mut shell, ui.OutlineText {}, sample)
+        assert ui.lint_layout(w, ui.LayoutLintConfig {}).is_empty()
+        w.input_with(mut f, .Activate { id: root.child("records").child("pages").child("clear") }, sample, dispatch)
+        assert f.state.events.is_empty()
+        let _ = w.step_with(f, mut shell, ui.OutlineText {}, sample)
+        w.input_with(mut f, .Activate { id: actions.child("retry") }, sample, dispatch)
+        assert f.sent.len() == 3 && f.sent[2].kind == "turn.retry"
+        f.busy = true
+        w.invalidate()
+        let _ = w.step_with(f, mut shell, ui.OutlineText {}, sample)
+        assert w.rect_of(actions.child("retry")).is_none() && w.rect_of(actions.child("trace")).is_none()
+    }
+}
+
+test "an unanswered trace expires without a network retry and a late result cannot replace the hint" {
+    let s = session(row("b", "completed", 1))
+    let assert .Some(req) = s.event(.Inspect { id: "b" }, "room", false, 31)
+    assert !s.tick(100) && !s.tick(10099) && s.tick(10100)
+    assert s.notice.contains("尚未傳回") && !s.tick(10200)
+    assert s.receive("room", "turn.trace", req.tag, synthetic_trace()) == .Handled
+    assert s.trace.rows.is_empty() && s.notice.contains("尚未傳回")
+    let assert .Some(second) = s.event(.Inspect { id: "b" }, "room", false, 32)
+    assert second.tag != req.tag && s.notice.is_empty()
+}

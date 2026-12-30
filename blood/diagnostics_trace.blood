@@ -1,0 +1,250 @@
+namespace loki.diagnostics
+
+// Only keep numeric facts and fixed labels. Device names, endpoint URLs,
+// model names, request bodies, replies, reasoning and tool outputs are never
+// copied into the trace or the event log.
+priv const NO_TRACE: str = "主機沒有保留這次的過程。仍可查看回覆用量和本機診斷。"
+priv const BAD_TRACE: str = "過程資料不完整，請重新載入。"
+
+@derive(Copy)
+priv struct Usage { input: u64, output: u64 }
+
+priv struct Turn {
+    id: str
+    position: u64
+    attempt: u64
+    status: str
+    user: bool
+    chars: u64
+    elapsed: Option<u64>
+    usage: Option<Usage>
+    issue: str
+}
+
+priv struct Step {
+    seq: u64
+    ms: u64
+    title: str
+    detail: str = ""
+    warning: bool = false
+}
+
+priv struct Trace {
+    rows: Vec<Step> = []
+    first: Option<u64> = .None
+    reasoning_first: bool = false
+    usage: Option<Usage> = .None
+    elapsed: u64 = 0
+    omitted: u64 = 0
+}
+
+// Read only short identifiers and enum discriminants. Longer strings are
+// read by reference solely to count characters, never interpolated into UI.
+priv fn field(data: std.json.Value, key: str) -> str {
+    let .Some(v) = data.get_view(key) else { return "" }
+    let .Some(text) = v.as_str_view() else { return "" }
+    if text.len() > 128 { return "" }
+    text.to_owned()
+}
+
+priv fn number(data: std.json.Value, key: str) -> Option<u64> {
+    let .Some(v) = data.get_view(key) else { return .None }
+    v.as_u64()
+}
+
+priv fn size(data: std.json.Value, key: str) -> u64 {
+    let .Some(v) = data.get_view(key) else { return 0 }
+    let .Some(text) = v.as_str_view() else { return 0 }
+    text.char_count()
+}
+
+priv fn valid_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 100 { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != 45 && b != 95 && b != 46 { return false }
+    }
+    true
+}
+
+priv fn usage(data: std.json.Value) -> Option<Usage> {
+    let .Some(u) = data.get_view("usage") else { return .None }
+    let .Some(input) = number(u, "prompt_tokens") else { return .None }
+    let .Some(output) = number(u, "output_tokens") else { return .None }
+    .Some(Usage { input, output })
+}
+
+priv fn seconds(ms: u64) -> str {
+    let ticks = ms / 10 + if ms % 10 >= 5 { 1 } else { 0 }
+    "${ticks / 100}.${ticks / 10 % 10}${ticks % 10} 秒"
+}
+
+priv fn tokens(u: Usage) -> str { "輸入 ${u.input} · 輸出 ${u.output} tokens" }
+
+priv fn stage(name: str) -> str {
+    match name {
+        "queue" => "等待主機"
+        "context" => "整理對話"
+        "model" => "等候模型"
+        "stream" => "接收回覆"
+        "tool" => "使用工具"
+        _ => "處理訊息"
+    }
+}
+
+priv fn failure(data: std.json.Value) -> str {
+    let .Some(e) = data.get_view("error") else { return "回覆失敗，請稍後重試。" }
+    match field(e, "kind") {
+        "message_too_long" => "訊息過長，請縮短內容或調高上下文額度。"
+        "timed_out" => "模型回應逾時，請等模型載入後再試。"
+        "unreachable" => "連不到模型服務，請確認服務已啟動。"
+        "unauthorized" => "模型服務拒絕登入，請檢查主機的模型設定。"
+        "rate_limited" => "模型服務已達用量上限，請稍後重試。"
+        "unpaid" => "模型服務餘額不足，請檢查用量或切換模型。"
+        "tools_unsupported" => "這個模型不支援工具，請切換模型。"
+        "rejected" => "模型服務拒絕請求，請檢查模型設定。"
+        "context_failed" => "無法整理先前的對話，請重試或開啟新對話。"
+        "interrupted" => "回覆中途斷線，請確認連線後重試。"
+        "host_failed" => "主機無法儲存回覆，請檢查可用空間。"
+        "host_stopped" => "主機在回覆完成前關閉，請重新連線。"
+        "invalid_response" => {
+            let detail = field(e, "detail")
+            if detail.starts_with("the reply was empty (finish: length)") || detail.starts_with("模型已達輸出長度上限") {
+                return "回覆已達輸出上限，請提高輸出額度或縮短問題。"
+            }
+            if detail == "請在本機啟動相容的模型服務並選擇模型" {
+                return "請先啟動模型服務並選擇模型。"
+            }
+            if detail == "訊息過長，請縮短內容或增加上下文" { return "請縮短訊息或增加上下文額度。" }
+            "模型沒有傳回可用的內容，請重試或更換模型。"
+        }
+        _ => "回覆失敗，請稍後重試。"
+    }
+}
+
+priv fn finished(status: str) -> bool {
+    status == "completed" || status == "failed" || status == "cancelled"
+}
+
+priv fn read_turn(data: std.json.Value, room: str) -> Option<Turn> {
+    let id = field(data, "id")
+    if !valid_id(id) || field(data, "conversation_id") != room { return .None }
+    let status = field(data, "status")
+    match status {
+        "queued" | "building_context" | "calling_model" | "streaming" | "awaiting_approval" |
+        "reviewing" | "running_tool" | "completed" | "failed" | "cancelled" => ()
+        _ => return .None
+    }
+    let .Some(position) = number(data, "position") else { return .None }
+    let attempt = number(data, "attempt") ?? 1
+    if attempt == 0 { return .None }
+    let elapsed: Option<u64> = .None
+    if number(data, "finished_at") is .Some(end) && number(data, "created_at") is .Some(start) && end >= start {
+        elapsed = .Some(end - start)
+    }
+    let issue = if status == "failed" { failure(data) } else { "" }
+    .Some(Turn {
+        id: move id, position, attempt, status: move status, user: size(data, "user_text") > 0
+        chars: size(data, "reply_text"), elapsed, usage: usage(data), issue: move issue
+    })
+}
+
+priv fn facts(t: Turn) -> str {
+    let status = match t.status {
+        "completed" => "已完成"
+        "failed" => "回覆失敗"
+        "cancelled" => "已停止"
+        "awaiting_approval" => "等待確認"
+        _ => "回覆中"
+    }
+    let text = "$status · 第 ${t.attempt} 次"
+    if t.elapsed is .Some(ms) { text.push(" · ${seconds(ms)}") }
+    if t.usage is .Some(u) { text.push(" · ${tokens(u)}") }
+    move text
+}
+
+priv fn step_info(step: std.json.Value, mut trace: Trace, id: str) -> bool {
+    if field(step, "turn_id") != id { return false }
+    let .Some(seq) = number(step, "seq") else { return false }
+    let .Some(ms) = number(step, "elapsed_ms") else { return false }
+    let .Some(d) = step.get_view("detail") else { return false }
+    if !d.is_object() { return false }
+    if !trace.rows.is_empty() {
+        let last = trace.rows[trace.rows.len() - 1]
+        if seq <= last.seq || ms < last.ms { return false }
+    }
+    let row = Step { seq, ms, title: "" }
+    match field(d, "kind") {
+        "received" => row.title = "主機收到訊息"
+        "memory_recalled" => {
+            row.title = "查找記憶"
+            if d.get_view("items") is .Some(items) && items.is_array() { row.detail = "找到 ${items.len()} 筆" }
+            if d.get_view("error") is .Some(error) && !error.is_null() {
+                row.warning = true
+                row.detail = "查找失敗，本次未使用記憶。"
+            }
+        }
+        "context_built" => {
+            row.title = "整理上下文"
+            if number(d, "included") is .Some(kept) && number(d, "omitted") is .Some(skipped) {
+                row.detail = "保留 $kept 輪，略過 $skipped 輪"
+            }
+            if number(d, "estimated_tokens") is .Some(used) && number(d, "budget_tokens") is .Some(budget) {
+                if !row.detail.is_empty() { row.detail.push(" · ") }
+                row.detail.push("預估 $used / $budget tokens")
+                row.warning = used > budget
+            }
+        }
+        "model_called" => row.title = "送出模型請求"
+        "first_token" => {
+            let reasoning = d.get_view("reasoning") is .Some(r) && r.as_bool() == .Some(true)
+            row.title = if reasoning { "首個思考片段" } else { "收到第一個字" }
+            if trace.first.is_none() {
+                trace.first = .Some(ms)
+                trace.reasoning_first = reasoning
+            }
+        }
+        "tool_requested" => row.title = "提出工具請求"
+        "tool_answered" => row.title = "收到工具決定"
+        "tool_reviewed" => row.title = "完成工具審核"
+        "tool_finished" => row.title = "工具執行結束"
+        "completed" => {
+            row.title = "回覆完成"
+            trace.usage = usage(d)
+            row.detail = "回覆 ${size(d, "reply")} 字 · 思考 ${size(d, "reasoning")} 字"
+            if field(d, "finish") == "length" {
+                row.warning = true
+                row.detail.push(" · 已達輸出上限，回覆可能不完整。")
+            }
+        }
+        "failed" => {
+            let where = if d.get_view("error") is .Some(e) { stage(field(e, "stage")) } else { "處理訊息" }
+            row.title = "停在「$where」"
+            row.detail = failure(d)
+            row.warning = true
+        }
+        "cancelled" => row.title = "已停止 · ${stage(field(d, "stage"))}"
+        "" => return false
+        _ => row.title = "其他處理步驟"
+    }
+    trace.elapsed = ms
+    if trace.rows.len() == 64 {
+        trace.rows.drop_front(1)
+        trace.omitted += 1
+    }
+    trace.rows.push(move row)
+    true
+}
+
+priv fn read_trace(data: std.json.Value, id: str) -> Result<Trace, str> {
+    if field(data, "turn_id") != id { return .Err(BAD_TRACE) }
+    let .Some(steps) = data.get_view("steps") else { return .Err(NO_TRACE) }
+    if !steps.is_array() || steps.len() > 4096 { return .Err(BAD_TRACE) }
+    if steps.len() == 0 { return .Err(NO_TRACE) }
+    let trace = Trace {}
+    for i in 0..steps.len() {
+        let .Some(step) = steps.at_view(i) else { return .Err(BAD_TRACE) }
+        if !step_info(step, mut trace, id) { return .Err(BAD_TRACE) }
+    }
+    .Ok(move trace)
+}

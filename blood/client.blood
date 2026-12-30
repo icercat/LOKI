@@ -62,6 +62,7 @@ priv fn page(mut c: Client, name: str) {
 priv fn open_room(mut c: Client, id: str) {
     page(mut c, "chat")
     c.view.active = id.clone()
+    c.view.diagnostics.focus(id)
     c.view.lines.clear()
     c.view.choices.clear()
     c.view.busy = true
@@ -93,6 +94,29 @@ priv fn select_next(mut c: Client) {
 }
 
 pub fn Client.event(mut c: Client, move msg: loki.view.Msg) {
+    if msg is .Decide { call, allow } {
+        let .Some(q) = c.view.question else { return }
+        if c.awaiting.is_empty() || q.call_id != call || !c.online { return }
+        let data = "{\"turn_id\":${std.json.encode(c.awaiting)},\"call_id\":${std.json.encode(call)},\"allow\":$allow,\"lasting\":false}"
+        c.view.question = .None
+        queue(mut c, "approval", "turn.approve", data)
+        return
+    }
+    if msg is .Diagnostic { child } {
+        c.serial += 1
+        if c.view.diagnostics.event(child.clone(), c.view.active, c.view.busy, c.serial) is .Some(request) {
+            if request.kind == "turn.retry" {
+                c.awaiting = request.turn_id.clone()
+                c.units = 0
+                c.missed = false
+                c.partial = ""
+                c.view.busy = true
+                c.view.warning = ""
+            }
+            queue(mut c, request.tag, request.kind, request.data)
+        }
+        return
+    }
     if msg is .Voice { action } {
         c.voice_event(action)
         return
@@ -133,6 +157,7 @@ pub fn Client.event(mut c: Client, move msg: loki.view.Msg) {
     if !c.online { return }
     c.view.warning = ""
     match move msg {
+        .Decide { .. } | .Diagnostic { .. } => {}
         .Component { event } => {
             let end = c.view.lines.len()
             if end == 0 || c.view.lines[end - 1].user || c.view.page != "chat" { return }
@@ -143,6 +168,7 @@ pub fn Client.event(mut c: Client, move msg: loki.view.Msg) {
         .NewChat => {
             page(mut c, "chat")
             c.view.active = ""
+            c.view.diagnostics.focus("")
             c.view.lines.clear()
             c.view.choices.clear()
             c.view.draft = ""
@@ -217,6 +243,7 @@ priv struct Items {
 
 @derive(std.Json)
 priv struct Row {
+    pending: Option<loki.tools.Question> = .None
     id: str
     conversation_id: str
     user_text: str
@@ -267,10 +294,7 @@ priv fn line(mut s: loki.view.State, row: Row) {
     if !row.user_text.is_empty() {
         s.lines.push(loki.view.Line { user: true, text: row.user_text.clone() })
     }
-    if row.status == "failed" {
-        let reason = loki.engine.field(row.error, "detail")
-        s.warning = if reason.is_empty() { "模型回覆失敗" } else { move reason }
-    }
+    if row.status == "failed" { s.warning = "回覆失敗，請查看過程或重試。" }
     if !row.reply_text.is_empty() {
         let answer = loki.choices.display(row.reply_text)
         s.lines.push(loki.view.Line { user: false, text: move answer.text, parts: move answer.parts })
@@ -279,6 +303,7 @@ priv fn line(mut s: loki.view.State, row: Row) {
 }
 
 pub fn Client.failed(mut c: Client, why: str) {
+    c.view.question = .None
     c.view.busy = false
     if c.view.draft.is_empty() { c.view.draft = c.submitted.clone() }
     c.submitted = ""
@@ -288,6 +313,15 @@ pub fn Client.failed(mut c: Client, why: str) {
 
 priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, std.NotFound } {
     let tag = msg.request_id ?? ""
+    match c.view.diagnostics.receive(c.view.active, msg.kind, tag, msg.data) {
+        .Handled => return
+        .RetryFailed => {
+            let problem = c.view.diagnostics.problem()
+            c.failed(problem)
+            return
+        }
+        .Pass => {}
+    }
     match msg.kind {
         "welcome" => {
             if c.online { return }
@@ -339,11 +373,13 @@ priv fn dispatch(mut c: Client, msg: loki.engine.Request) fails { std.json.Bad, 
             let turn = std.json.decode<Row>(msg.data.get("turn")?.encode())?
             if turn.conversation_id != c.view.active || turn.id != c.awaiting { return }
             if turn.status == "awaiting_approval" {
-                c.failed("這個版本不能核准工具，請在原版處理。")
+                if turn.pending.is_none() { c.failed("主機沒有提供要求的詳細內容"); return }
+                c.view.question = turn.pending.clone()
                 return
             }
             if turn.status != "completed" && turn.status != "failed" && turn.status != "cancelled" { return }
             c.awaiting = ""
+            c.view.question = .None
             c.partial = ""
             if turn.status != "completed" && c.view.draft.is_empty() { c.view.draft = c.submitted.clone() }
             c.submitted = ""
