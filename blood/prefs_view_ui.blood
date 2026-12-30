@@ -1,0 +1,248 @@
+namespace loki.preferences
+
+// Match the desktop's dark reading surface and warm accent. Layout width is
+// the parent's available width after the sidebar and main pane insets.
+@derive(Copy)
+priv struct Look {
+    title: ui.StyleId
+    heading: ui.StyleId
+    label: ui.StyleId
+    hint: ui.StyleId
+    warning: ui.StyleId
+    group: ui.StyleId
+    field: ui.StyleId
+    invalid: ui.StyleId
+    quiet: ui.StyleId
+    chosen: ui.StyleId
+    primary: ui.StyleId
+    busy: bool
+    wide: bool
+}
+
+priv fn appearance<PMsg>(mut v: ui.View<PMsg>, width: f32, busy: bool) -> Look {
+    let ink = ui.Color.from_rgb(0xf3f4f6, 1.0)
+    let muted = ui.Color.from_rgb(0xb4bbc5, 1.0)
+    let accent = ui.Color.from_rgb(0xffd84d, 1.0)
+    let negative = ui.Color.from_rgb(0xff9ea3, 1.0)
+    let edge = ui.Color.from_rgb(0xffffff, 0.14)
+    let dark = ui.Color.from_rgb(0x15171b, 1.0)
+    let entry = ui.Style {
+        bg: .Some(dark), color: .Some(ink), radius: 8.0, pad: ui.Insets.xy(11.0, 0.0)
+        font: ui.Font.sized(15.0, ui.FACE_REGULAR), caret_ink: .Some(accent)
+        border: .Some(edge), border_w: 1.0, pressed_border: .Some(accent)
+    }
+    let button = ui.Style {
+        font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center), radius: 8.0
+        bg: .Some(ui.Color.from_rgb(0x383c44, 1.0)), color: .Some(ink)
+        hover_bg: .Some(ui.Color.from_rgb(0x464b55, 1.0))
+        pressed_border: .Some(accent), border_w: 1.0, border: .Some(edge)
+    }
+    Look {
+        title: v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
+        heading: v.style(ui.Style { color: .Some(accent), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) })
+        label: v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(15.0, ui.FACE_MEDIUM) })
+        hint: v.style(ui.Style { color: .Some(muted), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+        warning: v.style(ui.Style { color: .Some(negative), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) })
+        group: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x24272d, 1.0)),
+            radius: 12.0, pad: ui.Insets.all(if width < 400.0 { 12.0 } else { 16.0 }) })
+        field: v.style(entry)
+        invalid: v.style(ui.Style { border: .Some(negative), ..entry })
+        quiet: v.style(button)
+        chosen: v.style(ui.Style { color: .Some(accent), border: .Some(accent),
+            bg: .Some(ui.Color.from_rgb(0x49422a, 1.0)), ..button })
+        primary: v.style(ui.Style { bg: .Some(accent), color: .Some(dark),
+            hover_bg: .Some(ui.Color.from_rgb(0xffe67f, 1.0)), ..button })
+        busy
+        wide: width >= 500.0
+    }
+}
+
+priv fn copy_line<PMsg>(mut v: ui.View<PMsg>, key: str, text: str, style: ui.StyleId) {
+    if !text.is_empty() { v.text_box(key, text, .Fill, .Hug, style) }
+}
+
+priv fn section<PMsg>(mut v: ui.View<PMsg>, key: str, title: str, style: Look) -> ui.Group {
+    let group = v.open_col(key, ui.Box { style: style.group, gap: 12.0 })
+    copy_line(mut v, "heading", title, style.heading)
+    move group
+}
+
+priv fn pair<PMsg>(mut v: ui.View<PMsg>, key: str, style: Look) -> ui.Group {
+    if style.wide { v.open_row(key, ui.Box { gap: 12.0 }) }
+    else { v.open_col(key, ui.Box { gap: 12.0 }) }
+}
+
+priv fn editor<PMsg>(mut v: ui.View<PMsg>, values: Values, key: str, label: str, value: str,
+    style: Look, wrap: fn(move Msg) -> PMsg) {
+    let group = v.open_col("$key-field", ui.Box { w: .Fill, gap: 6.0 })
+    let error = issue(values, key)
+    copy_line(mut v, "label", label, style.label)
+    if style.busy {
+        copy_line(mut v, "current", if value.is_empty() { "未設定" } else { value.clone() }, style.hint)
+    } else {
+        let entry = if error.is_empty() { style.field } else { style.invalid }
+        v.field(key, label, value, ui.FieldSpec { h: .Fixed(40.0), style: entry }) { move text =>
+            wrap(.Edit { key: key.clone(), text: move text })
+        }
+    }
+    copy_line(mut v, "error", error, style.warning)
+    v.end(move group)
+}
+
+priv fn toggle<PMsg>(mut v: ui.View<PMsg>, key: str, label: str, enabled: bool,
+    style: Look, wrap: fn(move Msg) -> PMsg) {
+    let row = v.open_row("$key-row", ui.Box { gap: 10.0, align: .Center })
+    copy_line(mut v, "label", label, style.label)
+    let state = if enabled { "已開啟" } else { "已關閉" }
+    if style.busy {
+        v.text_box("state", state, .Fixed(76.0), .Hug, style.hint)
+    } else {
+        let button = if enabled { style.chosen } else { style.quiet }
+        v.button_box(key, state, .Fixed(76.0), .Fixed(36.0), button, wrap(.Set { key: key.clone(), value: !enabled }))
+        v.describe_label(label)
+        v.describe_switch(enabled)
+    }
+    v.end(move row)
+}
+
+priv fn persona<PMsg>(mut v: ui.View<PMsg>, values: Values, style: Look, wrap: fn(move Msg) -> PMsg) {
+    let group = section(mut v, "persona", "角色與回覆風格", style)
+    let size = values.persona.len()
+    copy_line(mut v, "hint", "描述 Loki 的個性、用詞和回覆習慣。每個欄位是一段。", style.hint)
+    if !style.busy {
+        let lines = paragraphs(values.persona)
+        for i in 0..lines.len() {
+            let row = v.open_row("line-$i", ui.Box { gap: 8.0, align: .Center })
+            let label = "角色描述第 ${i + 1} 段"
+            v.field("paragraph", label, lines[i], ui.FieldSpec { h: .Fixed(40.0), style: style.field }) { move text =>
+                wrap(.Paragraph { line: i, text: move text })
+            }
+            if lines.len() > 1 {
+                v.button_box("remove", "移除", .Fixed(58.0), .Fixed(36.0), style.quiet, wrap(.RemoveParagraph { line: i }))
+                v.describe_label("移除第 ${i + 1} 段")
+            }
+            v.end(move row)
+        }
+        let controls = v.open_row("controls", ui.Box { gap: 12.0, align: .Center })
+        copy_line(mut v, "used", "$size / 8192 位元組", style.hint)
+        if size < 8192 {
+            v.button_box("add", "新增段落", .Fixed(94.0), .Fixed(36.0), style.quiet, wrap(.AddParagraph))
+        }
+        v.end(move controls)
+    }
+    copy_line(mut v, "error", issue(values, "persona"), style.warning)
+    if !values.persona.is_empty() && (style.busy || size > 48 || values.persona.contains("\n")) {
+        copy_line(mut v, "preview", values.persona, style.label)
+    }
+    v.end(move group)
+}
+
+priv fn model<PMsg>(mut v: ui.View<PMsg>, values: Values, style: Look, wrap: fn(move Msg) -> PMsg) {
+    let group = section(mut v, "model", "主機上的本機模型", style)
+    copy_line(mut v, "hint", "雙機使用時，請填主機電腦上的模型服務資料。", style.hint)
+    let service = pair(mut v, "service", style)
+    editor(mut v, values, "model", "模型名稱", values.model, style, wrap)
+    editor(mut v, values, "port", "模型連接埠", values.port, style, wrap)
+    v.end(move service)
+    if values.model.trim_view().is_empty() {
+        copy_line(mut v, "missing", "尚未指定模型。請先選好模型再開始聊天。", style.hint)
+    }
+    let limits = pair(mut v, "limits", style)
+    editor(mut v, values, "context_tokens", "上下文長度（Token）", values.context_tokens, style, wrap)
+    editor(mut v, values, "max_output", "回覆上限（Token）", values.max_output, style, wrap)
+    v.end(move limits)
+    v.end(move group)
+}
+
+priv fn memory<PMsg>(mut v: ui.View<PMsg>, values: Values, style: Look, wrap: fn(move Msg) -> PMsg) {
+    let group = section(mut v, "memory", "個人記憶", style)
+    toggle(mut v, "memory", "使用個人記憶", values.memory, style, wrap)
+    toggle(mut v, "dream", "做夢時整理記憶", values.dream, style, wrap)
+    let needs_model = values.dream && (!values.memory || values.model.trim_view().is_empty())
+    let note = if needs_model { "開啟個人記憶並指定模型後，Loki 才能做夢。" }
+        else { "開啟做夢後，Loki 可在閒置時重讀對話，整理值得記住的事。" }
+    copy_line(mut v, "hint", note, if needs_model { style.heading } else { style.hint })
+    editor(mut v, values, "idle_minutes", "做夢前的閒置時間（分鐘）", values.idle_minutes, style, wrap)
+    v.end(move group)
+}
+
+priv fn audio<PMsg>(mut v: ui.View<PMsg>, values: Values, style: Look, wrap: fn(move Msg) -> PMsg) {
+    let group = section(mut v, "audio", "麥克風與語音朗讀", style)
+    toggle(mut v, "microphone", "麥克風輸入", values.microphone, style, wrap)
+    toggle(mut v, "output", "朗讀 Loki 的回覆", values.output, style, wrap)
+    copy_line(mut v, "language-label", "朗讀語言", style.label)
+    let langs = v.open_row("language", ui.Box { gap: 8.0 })
+    for (code, name) in [("zh", "繁體中文"), ("ja", "日文")] {
+        let chosen = values.language == code
+        if style.busy {
+            if chosen { copy_line(mut v, code, name, style.hint) }
+        } else {
+            let button = if chosen { style.chosen } else { style.quiet }
+            v.button_box(code, name, .Fill, .Fixed(38.0), button, wrap(.Edit { key: "language", text: code.clone() }))
+            v.describe_radio(chosen)
+        }
+    }
+    v.end(move langs)
+    copy_line(mut v, "language-error", issue(values, "language"), style.warning)
+    let voice = pair(mut v, "voice", style)
+    editor(mut v, values, "tts_model", "語音模型", values.tts_model, style, wrap)
+    editor(mut v, values, "tts_voice", "聲音名稱", values.tts_voice, style, wrap)
+    v.end(move voice)
+    editor(mut v, values, "tts_port", "語音服務連接埠", values.tts_port, style, wrap)
+    copy_line(mut v, "hint", "請依語音服務填寫模型與聲音名稱。調整設定時不會錄音或播放聲音。", style.hint)
+    v.end(move group)
+}
+
+priv fn footer<PMsg>(mut v: ui.View<PMsg>, values: Values, style: Look, wrap: fn(move Msg) -> PMsg) {
+    let group = v.open_col("footer", ui.Box { gap: 8.0, max_w: 712.0 })
+    let error = problem(values)
+    if style.busy {
+        copy_line(mut v, "busy", "正在處理設定，請稍候…", style.hint)
+        v.describe_live_polite()
+    } else {
+        if !error.is_empty() {
+            copy_line(mut v, "problem", error, style.warning)
+            v.describe_live_polite()
+        }
+        let row = v.open_row("actions", ui.Box { gap: 10.0 })
+        v.button_box("cancel", "取消", .Fill, .Fixed(42.0), style.quiet, wrap(.Cancel))
+        let apply = if error.is_empty() { style.primary } else { style.quiet }
+        v.button_box("save", "套用設定", .Fill, .Fixed(42.0), apply, wrap(.Save))
+        if !error.is_empty() { v.describe(ui.DISABLED, "") }
+        v.end(move row)
+    }
+    v.end(move group)
+}
+
+/// Embed in the main pane instead of the conversation and composer. The
+/// wrapping function lifts Msg into the parent's enum without a child scene.
+pub fn draw<PMsg>(mut v: ui.View<PMsg>, values: Values, width: f32, busy: bool,
+    test_mode: bool, wrap: fn(move Msg) -> PMsg) {
+    let style = appearance(mut v, width, busy)
+    let root = v.open_col("preferences", ui.Box { h: .Fill, gap: 10.0, align: .Center })
+    let header = v.open_row("header", ui.Box { align: .Center, gap: 12.0, max_w: 712.0 })
+    copy_line(mut v, "title", "設定", style.title)
+    if test_mode { v.text("test", "測試模式", style.heading) }
+    v.end(move header)
+    let gutter = std.num.max(0.0, (width - 712.0) / 2.0)
+    let scroll = v.open_scroll("scroll", ui.Box { h: .Fill })
+    let content = v.open_col("content", ui.Box { gap: 14.0, pad: ui.Insets.xy(gutter, 4.0) })
+    if test_mode {
+        copy_line(mut v, "test-notice", "目前為測試模式，請使用範例資料，避免輸入個人資訊。", style.hint)
+    }
+    model(mut v, values, style, wrap)
+    persona(mut v, values, style, wrap)
+    memory(mut v, values, style, wrap)
+    audio(mut v, values, style, wrap)
+    let avatar = section(mut v, "desktop", "桌面顯示", style)
+    toggle(mut v, "avatar", "顯示桌面角色", values.avatar, style, wrap)
+    v.end(move avatar)
+    let privacy = section(mut v, "privacy", "隱私提醒", style)
+    copy_line(mut v, "notice", "連線前請確認主機可信任。請勿在模型名稱或角色描述中填入密碼、金鑰或私人資料。", style.hint)
+    copy_line(mut v, "mic", "麥克風可能收進周圍的聲音。直播或共用畫面前，請確認麥克風和朗讀開關。", style.hint)
+    v.end(move privacy)
+    v.end(move content)
+    v.end(move scroll)
+    footer(mut v, values, style, wrap)
+    v.end(move root)
+}

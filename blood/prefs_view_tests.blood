@@ -1,0 +1,225 @@
+namespace loki.preferences
+
+// A parent with its own message type exercises exactly the embedding used by
+// the desktop. FakeShell and OutlineText do not touch a window or a device.
+priv enum ParentMsg { Preferences { event: Msg } }
+
+priv struct Panel {
+    draft: Values = Values {}
+    saved: Values = Values {}
+    busy: bool = false
+    test_mode: bool = false
+    applied: u64 = 0
+    cancelled: bool = false
+}
+
+priv fn wrap(move event: Msg) -> ParentMsg { .Preferences { event: move event } }
+
+priv fn sample(s: Panel, mut v: ui.View<ParentMsg>) {
+    let width = v.width()
+    v.stack("parent", ui.Box { h: .Fill }) { mut v =>
+        draw(mut v, s.draft, width, s.busy, s.test_mode, wrap)
+    }
+}
+
+priv fn observe(mut s: Panel, move m: ParentMsg, move commands: ui.Cmds<ParentMsg>) -> ui.Cmds<ParentMsg> {
+    match move m {
+        .Preferences { event } => {
+            match update(mut s.draft, move event) {
+                .Save => {
+                    s.saved = s.draft.clone()
+                    s.applied += 1
+                }
+                .Cancel => {
+                    s.draft = s.saved.clone()
+                    s.cancelled = true
+                }
+                .Edited | .Invalid => {}
+            }
+        }
+    }
+    move commands
+}
+
+priv fn root() -> ui.Id { ui.key("parent").child("preferences") }
+priv fn content() -> ui.Id { root().child("scroll").child("content") }
+priv fn button(key: str) -> ui.Id { root().child("footer").child("actions").child(key) }
+
+test "settings JSON is an editable snapshot with no device handles or credentials" {
+    let values = Values {
+        port: "12001", model: "合成模型", context_tokens: "4096", max_output: "512"
+        persona: "請用繁體中文。\n\n步驟簡短。", memory: true, dream: true, idle_minutes: "45"
+        microphone: true, output: true, language: "ja", tts_model: "合成語音"
+        tts_voice: "ほし", tts_port: "8099", avatar: true
+    }
+    let assert .Ok(restored) = try std.json.decode<Values>(std.json.encode(values))
+    assert restored == values && restored.valid()
+    assert (try std.json.decode<Values>(r#"{"unknown":true}"#)).is_err()
+    assert Values {}.valid()
+}
+
+test "invalid numbers never reach Save and incomplete edits can be repaired" {
+    let d = Values { context_tokens: "1024", max_output: "767", port: "1", tts_port: "65535" }
+    assert update(mut d, .Save) == .Save
+    for (key, text) in [
+        ("port", ""), ("port", "0"), ("port", "65536"), ("port", "1.0"),
+        ("port", "http://local.invalid"), ("port", "18446744073709551616"),
+        ("tts_port", "-1"), ("tts_port", "８０"), ("tts_port", "65536"),
+        ("context_tokens", "1023"), ("context_tokens", "1048577"),
+        ("max_output", "0"), ("max_output", "768"), ("max_output", "5000"),
+        ("idle_minutes", "0"), ("idle_minutes", "4294967296")
+    ] {
+        let edit = d.clone()
+        assert update(mut edit, .Edit { key: key.clone(), text: text.clone() }) == .Edited
+        assert !problem(edit).is_empty()
+        assert update(mut edit, .Save) == .Invalid
+        assert update(mut edit, .Cancel) == .Cancel
+    }
+    assert update(mut d, .Edit { key: "port", text: "" }) == .Edited
+    assert update(mut d, .Save) == .Invalid
+    assert update(mut d, .Edit { key: "port", text: "65535" }) == .Edited
+    assert update(mut d, .Save) == .Save
+}
+
+test "names, persona and language honor the model and speech setting limits" {
+    let d = Values { model: std.text.repeat("a", 256), tts_voice: std.text.repeat("音", 200),
+        persona: std.text.repeat("🦊", 2048), language: "ja" }
+    assert d.valid()
+    assert update(mut d, .AddParagraph) == .Invalid
+    assert update(mut d, .Edit { key: "language", text: "en" }) == .Invalid
+    assert update(mut d, .Set { key: "unknown", value: true }) == .Invalid
+    assert update(mut d, .Edit { key: "model", text: "x\u{0}y" }) == .Invalid
+    assert d.language == "ja" && d.valid()
+    for (key, text) in [
+        ("model", std.text.repeat("a", 257)), ("model", "x\r\ny"), ("tts_model", "a\tb"),
+        ("tts_model", std.text.repeat("字", 86)), ("tts_voice", std.text.repeat("音", 201)),
+        ("persona", std.text.repeat("a", 8193)), ("persona", "a\u{1b}b")
+    ] {
+        let edit = d.clone()
+        assert update(mut edit, .Edit { key: key.clone(), text: text.clone() }) == .Edited
+        assert update(mut edit, .Save) == .Invalid
+    }
+}
+
+test "persona paragraphs preserve blank lines, support appending, and ignore stale controls" {
+    let d = Values { persona: "第一段\r\n\r\n第三段" }
+    assert update(mut d, .Paragraph { line: 2, text: "新版🦊" }) == .Edited
+    assert d.persona == "第一段\n\n新版🦊"
+    assert update(mut d, .AddParagraph) == .Edited
+    assert update(mut d, .Paragraph { line: 3, text: "第四段" }) == .Edited
+    assert update(mut d, .RemoveParagraph { line: 1 }) == .Edited
+    assert update(mut d, .RemoveParagraph { line: 8 }) == .Invalid
+    assert update(mut d, .Paragraph { line: 5, text: "越界" }) == .Invalid
+    assert d.persona == "第一段\n新版🦊\n第四段"
+}
+
+test "the scroll area adapts to narrow and wide panes without moving the footer" {
+    for width in [320.0f32, 390.0, 500.0, 712.0, 1180.0] {
+        let s = Panel { test_mode: true, draft: Values { persona: std.text.repeat("請用清楚的說明。", 12) } }
+        let scene = ui.Scene.open<ParentMsg>(256, width, 640.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, sample)
+        let scroll = root().child("scroll")
+        let assert .Some(area) = scene.rect_of(scroll)
+        let assert .Some(save) = scene.rect_of(button("save"))
+        let service = content().child("model").child("service")
+        let assert .Some(model) = scene.rect_of(service.child("model-field").child("model"))
+        let assert .Some(port) = scene.rect_of(service.child("port-field").child("port"))
+        if width < 500.0 { assert port.y > model.y } else { assert port.x > model.x && port.y == model.y }
+        assert area.h > 350.0 && save.y >= area.y + area.h
+        assert scene.rect_of(root().child("header").child("test")).is_some()
+        assert scene.rect_of(content().child("test-notice")).is_some()
+        assert scene.rect_of(content().child("privacy").child("notice")).is_some()
+        assert ui.lint_layout(scene, ui.LayoutLintConfig {}).is_empty()
+        scene.input_with(mut s, .Wheel { x: area.x + 28.0, y: area.y + 40.0, dy: 480.0 }, sample, observe)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, sample)
+        assert scene.scroll_of(scroll) > 0.0
+        assert scene.rect_of(button("save")) is .Some(after) && after == save
+    }
+}
+
+test "synthetic IME edits, all five switches and language stay in the draft until explicit save" {
+    let s = Panel {}
+    let scene = ui.Scene.open<ParentMsg>(256, 760.0, 2400.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, sample)
+    assert scene.rect_of(root().child("header").child("test")).is_none()
+    let service = content().child("model").child("service")
+    let model = service.child("model-field").child("model")
+    scene.input_with(mut s, .Focus { id: model }, sample, observe)
+    scene.input_with(mut s, .Commit { text: "本機測試模型", composed: true }, sample, observe)
+    assert s.draft.model == "本機測試模型" && s.saved.model.is_empty()
+    let persona = content().child("persona")
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, sample)
+    scene.input_with(mut s, .Focus { id: persona.child("line-0").child("paragraph") }, sample, observe)
+    scene.input_with(mut s, .Commit { text: "說話簡潔", composed: true }, sample, observe)
+    assert s.draft.persona == "說話簡潔"
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, sample)
+    scene.input_with(mut s, .Activate { id: persona.child("controls").child("add") }, sample, observe)
+    assert s.draft.persona == "說話簡潔\n"
+    for (group, key) in [("memory", "memory"), ("memory", "dream"), ("audio", "microphone"),
+        ("audio", "output"), ("desktop", "avatar")] {
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, sample)
+        let id = content().child(group).child("$key-row").child(key)
+        scene.input_with(mut s, .Activate { id }, sample, observe)
+    }
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, sample)
+    scene.input_with(mut s, .Activate { id: content().child("audio").child("language").child("ja") }, sample, observe)
+    assert s.draft.language == "ja" && s.draft.memory && s.draft.dream
+    assert s.draft.avatar && s.draft.output && s.draft.microphone
+    assert s.applied == 0 && s.saved == Values {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, sample)
+    scene.input_with(mut s, .Activate { id: button("save") }, sample, observe)
+    assert s.applied == 1 && s.saved == s.draft
+}
+
+test "each native entry edits the matching field and clears its validation error" {
+    let s = Panel { draft: Values {
+        port: "", context_tokens: "", max_output: "", idle_minutes: "", tts_port: ""
+    } }
+    let scene = ui.Scene.open<ParentMsg>(256, 720.0, 2600.0)
+    let shell = ui.FakeShell {}
+    let model = content().child("model")
+    let audio = content().child("audio")
+    for (group, key, text) in [
+        (model.child("service"), "port", "11900"),
+        (model.child("limits"), "context_tokens", "4096"),
+        (model.child("limits"), "max_output", "3072"),
+        (content().child("memory"), "idle_minutes", "45"),
+        (audio.child("voice"), "tts_model", "合成朗讀模型"),
+        (audio.child("voice"), "tts_voice", "測試聲線"),
+        (audio, "tts_port", "8098")
+    ] {
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, sample)
+        let id = group.child("$key-field").child(key)
+        scene.input_with(mut s, .Focus { id }, sample, observe)
+        scene.input_with(mut s, .Commit { text: text.clone(), composed: true }, sample, observe)
+    }
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, sample)
+    assert scene.rect_of(root().child("footer").child("problem")).is_none()
+    assert s.draft.valid() && s.applied == 0
+    assert s.draft.port == "11900" && s.draft.context_tokens == "4096" && s.draft.max_output == "3072"
+    assert s.draft.idle_minutes == "45" && s.draft.tts_port == "8098"
+    assert s.draft.tts_model == "合成朗讀模型" && s.draft.tts_voice == "測試聲線"
+}
+
+test "invalid draft shows the first issue, Cancel restores the snapshot and busy is read-only" {
+    let s = Panel { draft: Values { port: "0", memory: true } }
+    let scene = ui.Scene.open<ParentMsg>(256, 390.0, 650.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, sample)
+    let field = content().child("model").child("service").child("port-field")
+    assert scene.rect_of(field.child("error")).is_some()
+    assert scene.rect_of(root().child("footer").child("problem")).is_some()
+    scene.input_with(mut s, .Activate { id: button("save") }, sample, observe)
+    assert s.applied == 0 && !s.cancelled
+    scene.input_with(mut s, .Activate { id: button("cancel") }, sample, observe)
+    assert s.cancelled && s.draft == s.saved
+    s.busy = true
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, sample)
+    assert scene.rect_of(field.child("port")).is_none() && scene.rect_of(button("save")).is_none()
+    assert scene.rect_of(root().child("footer").child("busy")).is_some()
+    scene.input_with(mut s, .Activate { id: button("save") }, sample, observe)
+    assert s.applied == 0
+}

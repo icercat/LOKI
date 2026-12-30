@@ -1,0 +1,167 @@
+namespace loki.preferences
+
+/// An editable snapshot. Numbers stay textual so a field can be cleared and
+/// retyped. The client supplies current settings and owns persistence.
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields)
+pub struct Values {
+    pub port: str = "11434"
+    pub model: str = ""
+    pub context_tokens: str = "32768"
+    pub max_output: str = "2048"
+    pub persona: str = ""
+    pub memory: bool = false
+    pub dream: bool = false
+    pub idle_minutes: str = "30"
+    pub microphone: bool = false
+    pub output: bool = false
+    pub language: str = "zh"
+    pub tts_model: str = ""
+    pub tts_voice: str = ""
+    pub tts_port: str = "8091"
+    pub avatar: bool = false
+}
+
+pub enum Msg {
+    Edit { key: str, text: str }
+    Set { key: str, value: bool }
+    Paragraph { line: u64, text: str }
+    AddParagraph
+    RemoveParagraph { line: u64 }
+    Save
+    Cancel
+}
+
+@derive(Copy, std.Eq)
+pub enum Action { Edited, Save, Cancel, Invalid }
+
+priv fn digits(s: str) -> u64 {
+    if s.is_empty() || s.len() > 20 { return 0 }
+    for i in 0..s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) { return 0 }
+    }
+    std.num.parse_u64(s) ?? 0
+}
+
+priv fn clean(s: str, multiline: bool) -> bool {
+    for c in s.chars() {
+        if multiline && (c == '\n' || c == '\r' || c == '\t') { continue }
+        if c < 32 || c >= 127 && c <= 159 { return false }
+    }
+    true
+}
+
+priv fn port_ok(s: str) -> bool {
+    let n = digits(s)
+    n > 0 && n <= 65535
+}
+
+priv fn issue(v: Values, key: str) -> str {
+    match key {
+        "port" if !port_ok(v.port) => "模型連接埠請填 1 到 65535 的整數。"
+        "model" if !clean(v.model, false) || v.model.len() > 256 =>
+            "模型名稱限單行，最多 256 個 UTF-8 位元組。"
+        "context_tokens" => {
+            let n = digits(v.context_tokens)
+            if n < 1024 || n > 1048576 { "上下文長度請填 1024 到 1048576 的整數。" } else { "" }
+        }
+        "max_output" => {
+            let output = digits(v.max_output)
+            let context = digits(v.context_tokens)
+            if output == 0 { return "回覆上限請填大於 0 的整數。" }
+            if context >= 1024 && context <= 1048576 && output >= context - 256 {
+                return "回覆上限最多可填 ${context - 257}，請預留上下文空間。"
+            }
+            ""
+        }
+        "persona" if !clean(v.persona, true) || v.persona.len() > 8192 =>
+            "角色描述不能含控制字元，最多 8192 個 UTF-8 位元組。"
+        "idle_minutes" if digits(v.idle_minutes) == 0 || digits(v.idle_minutes) > std.u32.MAX.to_u64() =>
+            "請以正整數填寫閒置分鐘數，最多可填 4294967295。"
+        "language" if v.language != "zh" && v.language != "ja" => "請選擇繁體中文或日文。"
+        "tts_port" if !port_ok(v.tts_port) => "語音連接埠請填 1 到 65535 的整數。"
+        "tts_model" if !clean(v.tts_model, false) || v.tts_model.len() > 256 =>
+            "語音模型名稱限單行，最多 256 個 UTF-8 位元組。"
+        "tts_voice" if !clean(v.tts_voice, false) || v.tts_voice.char_count() > 200 =>
+            "聲音名稱限單行，最多 200 個字。"
+        _ => ""
+    }
+}
+
+/// The first invalid setting, in reading order. An empty string means all
+/// fields can be converted to the host's settings types.
+pub fn problem(values: Values) -> str {
+    for key in ["model", "port", "context_tokens", "max_output", "persona", "idle_minutes",
+        "language", "tts_model", "tts_voice", "tts_port"] {
+        let message = issue(values, key)
+        if !message.is_empty() { return move message }
+    }
+    ""
+}
+
+pub fn Values.valid(values: Values) -> bool { problem(values).is_empty() }
+
+// The native field is single-line. Each paragraph gets its own editor, with
+// the full wrapped text shown below it. Preserve blank lines and trailing LF.
+priv fn paragraphs(s: str) -> Vec<str> {
+    s.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+}
+
+/// Apply events only to a draft. Save and Cancel tell the caller when to
+/// commit or discard it. Editing never touches a device or sends a request.
+pub fn update(mut values: Values, move msg: Msg) -> Action {
+    match move msg {
+        .Save => {
+            if !values.valid() { return .Invalid }
+            values.model = values.model.trim()
+            values.tts_model = values.tts_model.trim()
+            values.tts_voice = values.tts_voice.trim()
+            return .Save
+        }
+        .Cancel => return .Cancel
+        .Set { key, value } => {
+            match key {
+                "memory" => values.memory = value
+                "dream" => values.dream = value
+                "microphone" => values.microphone = value
+                "output" => values.output = value
+                "avatar" => values.avatar = value
+                _ => return .Invalid
+            }
+        }
+        .Edit { key, text } => {
+            if text.contains("\u{0}") { return .Invalid }
+            match key {
+                "model" => values.model = move text
+                "port" => values.port = move text
+                "context_tokens" => values.context_tokens = move text
+                "max_output" => values.max_output = move text
+                "persona" => values.persona = move text
+                "idle_minutes" => values.idle_minutes = move text
+                "language" if text == "zh" || text == "ja" => values.language = move text
+                "tts_model" => values.tts_model = move text
+                "tts_voice" => values.tts_voice = move text
+                "tts_port" => values.tts_port = move text
+                _ => return .Invalid
+            }
+        }
+        .Paragraph { line, text } => {
+            if text.contains("\u{0}") { return .Invalid }
+            let lines = paragraphs(values.persona)
+            if line >= lines.len() { return .Invalid }
+            lines[line] = move text
+            values.persona = std.text.join(lines, "\n")
+        }
+        .AddParagraph => {
+            if values.persona.len() >= 8192 { return .Invalid }
+            values.persona.push("\n")
+        }
+        .RemoveParagraph { line } => {
+            let lines = paragraphs(values.persona)
+            if line >= lines.len() { return .Invalid }
+            let _ = lines.remove(line) ?? return .Invalid
+            values.persona = std.text.join(lines, "\n")
+        }
+    }
+    .Edited
+}
