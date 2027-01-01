@@ -380,7 +380,15 @@ impl RecentMessages {
                 .iter()
                 .copied()
                 .fold(old.stats.after_tokens, u32::saturating_add);
-            if tail <= trigger || (tail <= room && old.stats.messages as usize == cutoff) {
+            // One large exchange can put the protected three-turn tail above
+            // the soft threshold on every follow-up. Batch at least two newly
+            // aged turns before renewing, unless the hard limit requires it.
+            let newly_aged = history[old.stats.messages as usize..cutoff]
+                .iter()
+                .filter(|message| message.role == Role::User)
+                .take(2)
+                .count();
+            if tail <= room && (tail <= trigger || newly_aged < 2) {
                 return Some(Summary(old.clone()));
             }
         }

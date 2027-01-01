@@ -698,6 +698,123 @@ async fn translation_is_a_direct_request_and_does_not_create_a_chat_or_audio() {
 }
 
 #[tokio::test]
+async fn paired_chat_summarizes_with_its_own_model_and_keeps_the_original_turns() {
+    use axum::{Json, Router, http::header, routing::post};
+    use std::sync::{Arc, Mutex};
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let calls = sent.clone();
+    let reply = move |Json(body): Json<Value>| async move {
+        let summary = body["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("摘要整理員");
+        let line = if summary {
+            "使用者已決定藍色。"
+        } else {
+            "收到。"
+        };
+        calls.lock().unwrap().push(body);
+        let delta = json!({"choices":[{"delta":{"content":line}}]});
+        let end = json!({"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":123,"completion_tokens":7}});
+        (
+            [(header::CONTENT_TYPE, "text/event-stream")],
+            format!("data: {delta}\n\ndata: {end}\n\ndata: [DONE]\n\n"),
+        )
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new().route("/v1/chat/completions", post(reply));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let folder = TempDir::new().unwrap();
+    let dir = folder.path();
+    HostConfig::load(dir).unwrap();
+    std::fs::write(dir.join("personality.md"), "You are a test assistant.").unwrap();
+    let model = format!(
+        "kind='openai_compatible'\nbase_url='http://{addr}/v1'\nmodel='fixture'\ncontext_tokens=4096\nmax_output_tokens=512"
+    );
+    for (section, table) in [
+        ("model", &*model),
+        ("memory", "kind='off'"),
+        ("tools", "enabled=false"),
+        ("reply", "components=false"),
+    ] {
+        HostConfig::replace_table(dir, section, &table.parse().unwrap()).unwrap();
+    }
+    let host = start(dir).await.unwrap();
+    let (mut owner, _) = Client::connect(&host, OWNER).await;
+    let added = owner
+        .ask("device.add", json!({"name":"test desktop"}))
+        .await;
+    let (mut client, _) = Client::connect(&host, added["data"]["token"].as_str().unwrap()).await;
+    let chat = client.new_conversation().await;
+    let first = format!("決定使用藍色。{}", "原文".repeat(190));
+    let mut seen_summary = false;
+    for n in 0..7 {
+        let id = format!("compact-{n}");
+        let text = if n == 0 {
+            first.clone()
+        } else if seen_summary {
+            "請繼續。".into()
+        } else {
+            format!("選項 {n} {}", "資料".repeat(190))
+        };
+        assert_eq!(client.say(&chat, &id, &text).await["type"], "turn.status");
+        let finished =
+            tokio::time::timeout(std::time::Duration::from_secs(10), client.finished(&id))
+                .await
+                .unwrap();
+        assert_eq!(finished["reply_text"], "收到。");
+        let trace = client.ask("turn.trace", json!({"turn_id":id})).await;
+        let steps = trace["data"]["steps"].as_array().unwrap();
+        let detail = steps
+            .iter()
+            .map(|s| &s["detail"])
+            .find(|d| d["kind"] == "context_built")
+            .unwrap();
+        if let Some(info) = detail.get("compression") {
+            assert!(info["fallback"].is_null());
+            assert!(detail["included"].as_u64().unwrap() >= 6);
+            assert!(
+                detail["estimated_tokens"].as_u64().unwrap()
+                    <= detail["budget_tokens"].as_u64().unwrap()
+            );
+            assert_eq!(info["reused"], seen_summary, "round {n}: {detail}");
+            let requests = sent.lock().unwrap();
+            let last = &requests.last().unwrap()["messages"];
+            assert!(
+                last[1]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("使用者已決定藍色。")
+            );
+            assert_eq!(last.as_array().unwrap().last().unwrap()["content"], text);
+            if seen_summary {
+                assert_eq!(requests.len(), n + 2);
+                assert_eq!(finished["usage"]["output_tokens"], 7);
+                break;
+            }
+            let summary = &requests[requests.len() - 2];
+            assert_eq!(summary["model"], "fixture");
+            assert!(summary["tools"].is_null());
+            assert_eq!(finished["usage"]["output_tokens"], 14);
+            seen_summary = true;
+        }
+        assert!(n < 6, "missing summary or cache reuse");
+    }
+    let stored = client.ask("conversation.open", json!({"id":chat})).await;
+    assert_eq!(stored["data"]["turns"][0]["user_text"], first);
+    assert!(
+        stored["data"]["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["reply_text"] == "收到。")
+    );
+    host.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn secrets_never_reach_the_disk_in_the_clear() {
     const KEY: &str = "sk-very-secret-key";
     let folder = TempDir::new().unwrap();
