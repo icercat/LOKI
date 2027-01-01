@@ -206,6 +206,21 @@ mod tests {
     }
 
     #[test]
+    fn companion_window_and_tray_use_the_selected_art() {
+        let dir = tempfile::tempdir().unwrap();
+        let themes = Themes::new(dir.path());
+        let mut seen = Vec::new();
+        for form in super::super::COMPANIONS {
+            let (window, tray) = themes.window_and_tray(form.id, 24).unwrap();
+            assert_eq!(window.dimensions(), (SIDE, SIDE));
+            assert!(tray.pixels().any(|pixel| pixel[3] > 128));
+            assert_eq!(tray, tray_size(&window, 24));
+            assert!(!seen.contains(&tray));
+            seen.push(tray);
+        }
+    }
+
+    #[test]
     fn original_fox_copy_uses_the_face_but_respects_an_explicit_icon() {
         let dir = tempfile::tempdir().unwrap();
         let themes = Themes::new(dir.path());

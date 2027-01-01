@@ -364,6 +364,22 @@ mod tests {
     }
 
     #[test]
+    fn daily_companions_publish_their_own_walk_and_tool_sheets() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path();
+        let mut bridge = Bridge::new(data);
+        for id in ["frostey-rabbit", "loki-night-owl", "loki-frostfire"] {
+            bridge.enable(data, id).unwrap();
+            let (avatar, bytes) = Themes::new(data).avatar(id).unwrap();
+            assert!(fs::read(bridge.folder.join(SHEET)).unwrap() == bytes);
+            bridge.pose("tool", Instant::now()).unwrap();
+            let state = exported(&bridge);
+            assert_eq!(state["walk"], json!(avatar.actions["walk"]));
+            assert_eq!(state["pose"], json!(avatar.actions["tool"]));
+        }
+    }
+
+    #[test]
     fn only_publishes_the_selected_sheet_and_numeric_poses() {
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path();

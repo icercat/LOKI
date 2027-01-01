@@ -246,6 +246,9 @@ impl Shell {
     }
 
     pub async fn delete_theme(&mut self, id: &str) -> Result<(), String> {
+        if self.themes.get(id).is_ok_and(|theme| theme.built_in) {
+            return Err("內建主題不能刪除".into());
+        }
         if self.prefs.theme == id {
             self.use_theme(theme::BUILT_IN).await?;
         }
@@ -891,6 +894,30 @@ mod tests {
             model: model.into(),
             api_key: None,
             limits: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn daily_themes_survive_restart_in_both_modes_without_changing_the_host() {
+        for mode in [Mode::Remote, Mode::Embedded] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut shell = Shell::new(dir.path().to_owned());
+            shell.prefs.mode = mode;
+            shell.prefs.remote_url = "ws://192.168.1.5:25654/v1/ws".into();
+            for id in [
+                "frostey-rabbit",
+                "loki-night-owl",
+                "loki-frostfire",
+                "loki-classic",
+                "loki",
+            ] {
+                shell.use_theme(id).await.unwrap();
+                assert!(shell.delete_theme(id).await.is_err());
+                shell = Shell::new(dir.path().to_owned());
+                assert_eq!(shell.theme().unwrap().id, id);
+                assert_eq!(shell.prefs.mode, mode);
+                assert_eq!(shell.prefs.remote_url, "ws://192.168.1.5:25654/v1/ws");
+            }
         }
     }
 

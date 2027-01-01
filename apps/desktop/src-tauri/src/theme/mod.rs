@@ -30,8 +30,52 @@ const CLASSIC: &str = "loki-classic";
 const CLASSIC_THEME: &str = include_str!("../../themes/classic/theme.json");
 const CLASSIC_SHEET: &[u8] = include_bytes!("../../themes/classic/sheet-complete.png");
 
+// Every built-in is read-only. The three companion sheets use the same
+// animation timings as the original, with their own artwork and palette.
+struct Companion {
+    id: &'static str,
+    name: &'static str,
+    appearance: &'static str,
+    accent: &'static str,
+    sheet: &'static [u8],
+}
+
+const COMPANIONS: &[Companion] = &[
+    Companion {
+        id: "frostey-rabbit",
+        name: "冰霜月兔",
+        appearance: "A chibi human girl with long wavy blush pink hair, soft white lop rabbit ears, red eyes, sapphire roses and navy ribbons. A navy frilled dress, white puff sleeves, opaque white stockings and dark Mary Janes. Soft pastel shading and a teasing smile.",
+        accent: "#efa9cf",
+        sheet: include_bytes!("../../../src/avatar/forms/rabbit-sheet.png"),
+    },
+    Companion {
+        id: "loki-night-owl",
+        name: "夜巡鴞",
+        appearance: "A round midnight owl with icy blue feather tufts, small golden horns, a heart-shaped white face, amber eyes, tiny gold talons and a crescent pendant. Its expressive wings cover its beak when it laughs.",
+        accent: "#89c6ff",
+        sheet: include_bytes!("../../../src/avatar/forms/owl-sheet.png"),
+    },
+    Companion {
+        id: "loki-frostfire",
+        name: "霜焰幼龍",
+        appearance: "A small midnight dragon with curved golden horns, amber eyes, a little fang, a pale segmented belly, cyan bat wings, a crescent pendant and a curling tail tipped with an icy flame.",
+        accent: "#75e4e7",
+        sheet: include_bytes!("../../../src/avatar/forms/dragon-sheet.png"),
+    },
+];
+
+fn companion(id: &str) -> Option<&'static Companion> {
+    COMPANIONS.iter().find(|form| form.id == id)
+}
+
+fn builtin_ids() -> impl Iterator<Item = &'static str> {
+    [BUILT_IN, CLASSIC]
+        .into_iter()
+        .chain(COMPANIONS.iter().map(|form| form.id))
+}
+
 fn is_builtin(id: &str) -> bool {
-    matches!(id, BUILT_IN | CLASSIC)
+    builtin_ids().any(|known| id == known)
 }
 
 const LOKI: &str = include_str!("../../themes/loki/theme.json");
@@ -298,6 +342,14 @@ impl Themes {
         if id == BUILT_IN {
             return Ok(built_in_manifest());
         }
+        if let Some(form) = companion(id) {
+            let mut manifest = built_in_manifest();
+            manifest.name = form.name.into();
+            manifest.appearance = form.appearance.into();
+            manifest.colors.light.accent = form.accent.into();
+            manifest.colors.dark.accent = form.accent.into();
+            return Ok(manifest);
+        }
         let text = read_text(&self.path(id)?.join(MANIFEST))?.ok_or("沒有這個主題")?;
         let manifest: Manifest =
             serde_json::from_str(&text).map_err(|error| format!("theme.json：{error}"))?;
@@ -338,8 +390,7 @@ impl Themes {
             })
             .collect();
         own.sort_by(|a, b| a.manifest.name.cmp(&b.manifest.name));
-        [BUILT_IN, CLASSIC]
-            .into_iter()
+        builtin_ids()
             .filter_map(|id| self.get(id).ok())
             .chain(own)
             .collect()
@@ -347,16 +398,18 @@ impl Themes {
 
     /// The character, and the picture its frames are cut from.
     pub fn avatar(&self, id: &str) -> Result<(Avatar, Vec<u8>), String> {
-        if id == CLASSIC {
-            return Ok((
-                self.manifest(id)?.avatar.ok_or("沒有角色圖")?,
-                CLASSIC_SHEET.to_vec(),
-            ));
-        }
-        let Some(mut avatar) = self.manifest(id)?.avatar.filter(|_| id != BUILT_IN) else {
+        let Some(mut avatar) = self.manifest(id)?.avatar else {
             let avatar = built_in_manifest().avatar.ok_or("沒有角色圖")?;
             return Ok((avatar, LOKI_SHEET.to_vec()));
         };
+        let bundled = match id {
+            BUILT_IN => Some(LOKI_SHEET),
+            CLASSIC => Some(CLASSIC_SHEET),
+            _ => companion(id).map(|form| form.sheet),
+        };
+        if let Some(sheet) = bundled {
+            return Ok((avatar, sheet.to_vec()));
+        }
         let path = self.path(id)?.join(&avatar.image);
         let size = plain_size(&path).ok_or("找不到角色圖")?;
         if size > MAX_IMAGE_BYTES {
@@ -502,7 +555,7 @@ mod tests {
     }
 
     #[test]
-    fn prompt_pairs_match_both_built_in_atlases() {
+    fn prompt_pairs_match_all_built_in_atlases() {
         let prompt = drawing_prompt("  一隻松鼠  ").unwrap();
         assert!(prompt.contains("Character: 一隻松鼠."));
         assert!(prompt.contains("8 columns and 8 rows"));
@@ -522,7 +575,7 @@ mod tests {
 
         let folder = tempfile::tempdir().unwrap();
         let themes = Themes::new(folder.path());
-        for id in [BUILT_IN, CLASSIC] {
+        for id in builtin_ids() {
             let (avatar, png) = themes.avatar(id).unwrap();
             assert_eq!(avatar.image, "sheet-complete.png");
             assert_eq!(avatar.frame.width, sheet::WIDTH);
@@ -642,6 +695,40 @@ mod tests {
     }
 
     #[test]
+    fn companions_are_persistent_read_only_choices_with_independent_art() {
+        let folder = tempfile::tempdir().unwrap();
+        let themes = Themes::new(folder.path());
+        let listed = themes.list();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "loki",
+                "loki-classic",
+                "frostey-rabbit",
+                "loki-night-owl",
+                "loki-frostfire"
+            ]
+        );
+        for form in COMPANIONS {
+            let selected = themes.get(form.id).unwrap();
+            assert!(selected.built_in && selected.personality.is_none());
+            assert_eq!(selected.manifest.name, form.name);
+            assert!(!selected.avatar_prompt.contains("cyber fox"));
+            selected.manifest.check().unwrap();
+            assert!(themes.save(draft(Some(form.id), "changed")).is_err());
+            assert!(themes.import_sheet(form.id, LOKI_SHEET).is_err());
+            assert!(themes.delete(form.id).is_err());
+            let reloaded = Themes::new(folder.path());
+            let (_, bytes) = reloaded.avatar(form.id).unwrap();
+            assert!(bytes == form.sheet && bytes != LOKI_SHEET);
+            assert!(bytes.len() as u64 <= MAX_IMAGE_BYTES);
+        }
+    }
+
+    #[test]
     fn a_theme_is_made_changed_shown_and_deleted() {
         let folder = tempfile::tempdir().unwrap();
         let themes = Themes::new(folder.path());
@@ -661,9 +748,9 @@ mod tests {
         };
         themes.save(plain).unwrap();
         assert!(themes.personality_file(&made.id).is_none());
-        assert_eq!(themes.list().len(), 3);
+        assert_eq!(themes.list().len(), builtin_ids().count() + 1);
         themes.delete(&made.id).unwrap();
-        assert_eq!(themes.list().len(), 2);
+        assert_eq!(themes.list().len(), builtin_ids().count());
     }
 
     #[test]
@@ -710,6 +797,10 @@ mod tests {
         ));
         assert!(bad(|m| m.colors.dark.ink = "red;}body{".into()));
         assert!(bad(|m| m.avatar.as_mut().unwrap().frame.width = 0));
-        assert_eq!(themes.list().len(), 2, "broken themes are left out");
+        assert_eq!(
+            themes.list().len(),
+            builtin_ids().count(),
+            "broken themes are left out"
+        );
     }
 }
