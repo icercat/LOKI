@@ -161,7 +161,7 @@ fn eligible(dir: &Path, previous: &str) -> Result<update::Release, String> {
     let release = update::previous_desktop()?;
     // Only a reviewed storage format may be restored. Do not infer schema
     // support from SemVer or from the database currently on disk.
-    if previous != release.version || previous != "0.3.23" {
+    if previous != release.version || previous != "0.3.24" {
         return Err("沒有與上次可用版本相符的已驗證復原套件。".into());
     }
     if !loki_server::HostConfig::compatible_for_recovery(dir, 4) {
@@ -281,4 +281,18 @@ pub(crate) fn run() -> Option<i32> {
         return Some(1);
     }
     Some(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_reviewed_baseline_can_be_restored() {
+        let root = tempfile::tempdir().unwrap();
+        let package = eligible(root.path(), "0.3.24").unwrap();
+        assert_eq!(package.name, "Loki_0.3.24_x64-setup.exe");
+        assert!(eligible(root.path(), CURRENT).is_err());
+        assert!(eligible(root.path(), "0.3.23").is_err());
+    }
 }
