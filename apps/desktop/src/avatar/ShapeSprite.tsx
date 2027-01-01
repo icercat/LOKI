@@ -4,33 +4,37 @@ import type { TurnView } from "../protocol/TurnView";
 import { usePrivacy } from "../state/privacy";
 import { useCharacterMotion } from "../ui/motion";
 import { Sprite } from "../ui/Sprite";
-import { shapeFor, useShapeShifting } from "./shapeShift";
+import { formArt } from "./formArt";
+import { selectForm, shapeFor, useShapeOptions, useShapeShifting } from "./shapeShift";
 
 const RETURN_MS = 6_000;
 const expression = { ball: "happy", peek: "amused", fox: "mischievous" };
 
 function useShape(turn: TurnView | null, showReply: boolean) {
   const enabled = useShapeShifting();
+  const options = useShapeOptions();
   const theme = useTheme(state => state.theme);
   const paused = usePrivacy(state => state.paused);
   const { still } = useCharacterMotion();
-  const previousTheme = useRef(theme.id);
   const [dismissed, dismiss] = useState<string | null>(null);
   const key = turn && `${turn.conversation_id}:${turn.id}`;
+  const previous = useRef({ key, theme: theme.id, options });
   const blocked = !enabled || paused || still || !theme.built_in ||
     (theme.id !== "loki" && theme.id !== "loki-classic") ||
     !!turn?.pending || !!turn?.error || turn?.status === "running_tool" ||
     turn?.status === "reviewing" || turn?.status === "awaiting_approval" ||
     (turn?.status === "completed" && !showReply);
-  const shape = !blocked && key !== dismissed && turn?.status === "completed"
+  const stance = !blocked && key !== dismissed && turn?.status === "completed"
     ? shapeFor(turn.user_text, turn.reply_text) : null;
+  const shape = stance && key ? selectForm(stance, key, options) : null;
 
   // Once interrupted, even a late completion or resuming privacy must not
   // replay this turn. Only the conversation and turn IDs survive dismissal.
   const chat = turn?.conversation_id;
   useEffect(() => {
-    const changed = previousTheme.current !== theme.id;
-    previousTheme.current = theme.id;
+    const changed = previous.current.theme !== theme.id ||
+      (previous.current.key === key && previous.current.options !== options);
+    previous.current = { key, theme: theme.id, options };
     if (!key || key === dismissed) return;
     if (blocked || changed) {
       dismiss(key);
@@ -46,8 +50,18 @@ function useShape(turn: TurnView | null, showReply: boolean) {
       window.clearTimeout(timer);
       window.removeEventListener("storage", opened);
     };
-  }, [key, chat, shape, blocked, dismissed, theme.id]);
+  }, [key, chat, shape, blocked, dismissed, theme.id, options]);
   return { shape, classic: theme.id === "loki-classic" };
+}
+
+// Only conceal the sheet once the image is ready. The sheet stays mounted
+// for its intrinsic size, the current gesture and the original onEnd timer.
+function Disguise({ src }: { src: string }) {
+  const [ready, setReady] = useState(false);
+  return (
+    <img className="pet-disguise" src={src} alt="" aria-hidden="true" draggable={false}
+      data-ready={ready || undefined} onLoad={() => setReady(true)} onError={() => setReady(false)} />
+  );
 }
 
 type Props = ComponentProps<typeof Sprite> & {
@@ -59,7 +73,9 @@ type Props = ComponentProps<typeof Sprite> & {
 /** Only the desktop drawing changes. Pose selection, gestures, OBS and the
  *  theme store all keep using the user's character. */
 export function ShapeSprite({ turn, showReply, poseKey, character, action, onEnd, ...props }: Props) {
-  const { shape, classic } = useShape(turn, showReply);
+  const { shape: form, classic } = useShape(turn, showReply);
+  const artwork = form && formArt[form];
+  const shape = form === "fox" || form === "peek" || form === "ball" ? form : null;
   const [other, setOther] = useState<{ id: string; character: Character }>();
   const id = classic ? "loki" : "loki-classic";
   const needSheet = shape === "peek" || (shape === "ball" && !classic) || (shape === "fox" && classic);
@@ -90,6 +106,7 @@ export function ShapeSprite({ turn, showReply, poseKey, character, action, onEnd
           <img src={fox.source} alt="" draggable={false} style={{ width: "400%", display: "block" }} />
         </span>
       )}
+      {artwork && <Disguise key={artwork} src={artwork} />}
       <Sprite {...props} key={pose ? `${turn?.id}-${pose}` : poseKey} character={shifted ?? character}
         action={pose ?? action} onEnd={pose ? undefined : onEnd} />
     </>

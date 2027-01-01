@@ -1,10 +1,11 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loadCharacter, useTheme } from "../lib/theme";
 import type { TurnView } from "../protocol/TurnView";
 import { usePrivacy } from "../state/privacy";
 import { ShapeSprite } from "./ShapeSprite";
-import { setShapeShifting, shapeFor } from "./shapeShift";
+import { formArt } from "./formArt";
+import { FORMS, setShapeOptions, setShapeShifting, shapeFor } from "./shapeShift";
 
 vi.mock("../lib/theme", async original => ({
   ...await original<typeof import("../lib/theme")>(), loadCharacter: vi.fn(),
@@ -31,6 +32,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   useTheme.setState({ character: fox });
   vi.mocked(loadCharacter).mockImplementation(async id => id === "loki" ? fox : ball);
+  setShapeOptions({ enabled: ["ball", "peek", "fox"], taunt: null });
   setShapeShifting(true);
 });
 afterEach(() => {
@@ -38,6 +40,7 @@ afterEach(() => {
   useTheme.setState(original);
   usePrivacy.setState({ paused: false });
   setShapeShifting(false);
+  localStorage.removeItem("loki.shape-options.v1");
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.resetAllMocks();
@@ -144,4 +147,58 @@ it("keeps the real gesture and callback when a sheet cannot be loaded", async ()
   expect(source()).toBe("fox.png");
   act(() => vi.advanceTimersByTime(1_000));
   expect(onEnd).toHaveBeenCalledOnce();
+});
+const disguise = () => document.querySelector<HTMLImageElement>(".pet-disguise");
+
+it("shows the selected teasing art only once loaded, keeping the real pose and its deadline", () => {
+  setShapeOptions({ enabled: FORMS, taunt: "rabbit" });
+  const { rerender } = render(draw(turnabout, "happy"));
+  const picture = disguise()!;
+  expect(picture.getAttribute("src")).toBe(formArt.rabbit);
+  expect(picture.hasAttribute("data-ready")).toBe(false);
+  expect(source()).toBe("fox.png");
+  fireEvent.load(picture);
+  expect(picture.dataset.ready).toBe("true");
+  expect(picture.nextElementSibling).toBe(sprite().parentElement);
+  act(() => vi.advanceTimersByTime(4_000));
+  expect(onEnd).toHaveBeenCalledOnce();
+  rerender(draw(turnabout, "talking"));
+  expect(disguise()).toBe(picture);
+  act(() => vi.advanceTimersByTime(2_000));
+  expect(disguise()).toBeNull();
+  expect(source()).toBe("fox.png");
+  expect(loadCharacter).not.toHaveBeenCalled();
+});
+
+it("does not revive a joke on cross-window option changes or hide the pet on image error", () => {
+  setShapeOptions({ enabled: ["owl", "dragon"], taunt: "owl" });
+  const { rerender } = render(draw(turnabout));
+  expect(disguise()?.getAttribute("src")).toBe(formArt.owl);
+  fireEvent.error(disguise()!);
+  expect(disguise()?.hasAttribute("data-ready")).toBe(false);
+  expect(source()).toBe("fox.png");
+  act(() => {
+    localStorage.setItem("loki.shape-options.v1", JSON.stringify({ enabled: ["dragon"], taunt: "dragon" }));
+    window.dispatchEvent(new StorageEvent("storage", { key: "loki.shape-options.v1" }));
+  });
+  expect(disguise()).toBeNull();
+  rerender(draw({ id: "another" }));
+  expect(disguise()?.getAttribute("src")).toBe(formArt.dragon);
+  act(() => usePrivacy.setState({ paused: true }));
+  expect(disguise()).toBeNull();
+  act(() => usePrivacy.setState({ paused: false }));
+  expect(disguise()).toBeNull();
+});
+
+it("keeps the normal character if all forms are off or the user switches to serious work", () => {
+  setShapeOptions({ enabled: [], taunt: null });
+  const { rerender } = render(draw());
+  expect(disguise()).toBeNull();
+  expect(loadCharacter).not.toHaveBeenCalled();
+  act(() => setShapeOptions({ enabled: ["rabbit"], taunt: "rabbit" }));
+  rerender(draw(turnabout));
+  expect(disguise()).not.toBeNull();
+  rerender(draw({ id: "work", user_text: "別鬧了，幫我找存檔" }));
+  expect(disguise()).toBeNull();
+  expect(source()).toBe("fox.png");
 });

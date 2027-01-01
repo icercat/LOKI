@@ -101,8 +101,27 @@ body {
 
 /* It has no legs to speak of: it rocks from foot to foot and leans ahead. */
 .gait {
+  position: relative;
   display: block;
   transform-origin: 50% 96%;
+}
+
+.pet-disguise {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: bottom center;
+  visibility: hidden;
+}
+
+.pet-disguise[data-ready] {
+  visibility: visible;
+}
+
+.pet-disguise[data-ready] + .sprite {
+  visibility: hidden;
 }
 
 .gait[data-gait="walk"] {
