@@ -143,7 +143,7 @@ it("previews six local forms, persists the taunt and removes disabled choices fr
   fireEvent.click(toggle("夜巡鴞"));
   expect(menu().value).toBe("");
   expect(screen.queryByRole("option", { name: "夜巡鴞" })).toBeNull();
-  for (const name of ["小黑球", "露尾巴", "狐狸原形", "冰霜月兔", "霜焰幼龍"]) fireEvent.click(toggle(name));
+  for (const name of ["小黑球", "露尾巴", "狐狸原形", "冰霜兔", "霜焰幼龍"]) fireEvent.click(toggle(name));
   expect(menu().disabled).toBe(true);
   fireEvent.click(toggle("夜巡鴞"));
   expect(menu().value).toBe("");
@@ -152,7 +152,7 @@ it("previews six local forms, persists the taunt and removes disabled choices fr
 });
 
 it.each([
-  ["frostey-rabbit", "冰霜月兔"],
+  ["frostey-rabbit", "冰霜兔"],
   ["loki-night-owl", "夜巡鴞"],
   ["loki-frostfire", "霜焰幼龍"],
 ])("selects %s as a daily theme even with shape shifting off", async (id, name) => {

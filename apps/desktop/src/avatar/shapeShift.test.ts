@@ -4,7 +4,7 @@ import { FORMS, readShapeOptions, selectForm, setShapeOptions, shapeFor } from "
 const key = "loki.shape-options.v1";
 afterEach(() => localStorage.removeItem(key));
 
-it("defaults to the moon rabbit for teasing and accepts only enabled, known forms", () => {
+it("defaults to the frost rabbit for teasing and accepts only enabled, known forms", () => {
   expect(selectForm("fox", "a", readShapeOptions(null))).toBe("rabbit");
   expect(readShapeOptions("bad")).toEqual(readShapeOptions(null));
   expect(readShapeOptions('{"enabled":["owl","owl","bad"],"taunt":"bad"}'))

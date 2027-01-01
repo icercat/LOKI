@@ -247,7 +247,7 @@ it.each(Object.values(dailyThemes))("keeps %s as the daily pet through a peek an
   expect(useTheme.getState().theme.id).toBe(id);
 });
 
-it("reuses the moon rabbit for a taunt when selected as the daily character", () => {
+it("reuses the frost rabbit for a taunt when selected as the daily character", () => {
   const pet = { ...fox, source: "rabbit.png" };
   useTheme.setState({ theme: { ...original.theme, id: dailyThemes.rabbit }, character: pet });
   setShapeOptions({ enabled: FORMS, taunt: "rabbit" });

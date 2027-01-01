@@ -6,7 +6,7 @@
 
 | 造型 | 完整圖集 | 外觀來源 |
 | --- | --- | --- |
-| 冰霜月兔 | [rabbit-sheet.png](../apps/desktop/src/avatar/forms/rabbit-sheet.png) | 僅使用 Frostey 的原畫 `Frostey-Character.png`。設定頁縮圖取自第 11 列第 4 幀 |
+| 冰霜兔 | [rabbit-sheet.png](../apps/desktop/src/avatar/forms/rabbit-sheet.png) | 僅使用 Frostey 的原畫 `Frostey-Character.png`。設定頁縮圖取自第 11 列第 4 幀 |
 | 夜巡鴞 | [owl-sheet.png](../apps/desktop/src/avatar/forms/owl-sheet.png) | [夜巡鴞原畫](../apps/desktop/src/avatar/forms/owl.png) |
 | 霜焰幼龍 | [dragon-sheet.png](../apps/desktop/src/avatar/forms/dragon-sheet.png) | [霜焰幼龍原畫](../apps/desktop/src/avatar/forms/dragon.png) |
 
@@ -37,7 +37,7 @@ Mandatory geometry: an invisible 4 by 4 equal grid. One single full figure in ea
 Use pure transparent empty background with alpha across the entire page. No text at all, no lettering, numbers, lines, frames, symbols, sparkles, icons, detached elements, motion lines, ground, floor or shadows. Tools must touch the figure. Each sprite an isolated silhouette. Four rows and exactly four individual sprites per row.
 ```
 
-### 冰霜月兔
+### 冰霜兔
 
 ```text
 One human anime rabbit girl, EXACTLY the supplied Frostey character including long wavy blush-white pink hair, white fluffy lop rabbit ears that hang out to both sides, red eyes with wine lashes, twin sapphire blue roses with ribbon on viewer's left next to her bangs, rich navy blue frilly dress with blue bows and white sleeves, opaque white stockings, dark Mary Jane shoes. Same gentle pink and cool purple cel shading, delicate soft thin lilac line art, adorable full-body chibi anime miniatures, large head and short legs. Keep entire skirt modest, legs together when standing, feet visible. All ages, wholesome, fully dressed. She is a human bunny girl throughout. Keep her original teasing, sly beauty. No horns, no black or gold accents, no crescent or collar, no animal muzzle, no fox or tail, no sticker rim.

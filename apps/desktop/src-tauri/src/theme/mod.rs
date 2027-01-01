@@ -43,7 +43,7 @@ struct Companion {
 const COMPANIONS: &[Companion] = &[
     Companion {
         id: "frostey-rabbit",
-        name: "冰霜月兔",
+        name: "冰霜兔",
         appearance: "A chibi human girl with long wavy blush pink hair, soft white lop rabbit ears, red eyes, sapphire roses and navy ribbons. A navy frilled dress, white puff sleeves, opaque white stockings and dark Mary Janes. Soft pastel shading and a teasing smile.",
         accent: "#efa9cf",
         sheet: include_bytes!("../../../src/avatar/forms/rabbit-sheet.png"),

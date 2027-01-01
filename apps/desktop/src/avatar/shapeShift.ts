@@ -38,7 +38,7 @@ export const FORM_NAMES = {
   peek: "露尾巴",
   owl: "夜巡鴞",
   fox: "狐狸原形",
-  rabbit: "冰霜月兔",
+  rabbit: "冰霜兔",
 } as const;
 
 export type Form = keyof typeof FORM_NAMES;
