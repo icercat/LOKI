@@ -5,7 +5,12 @@ import type { TurnView } from "../protocol/TurnView";
 import { Avatar } from "./Avatar";
 import { QUIET } from "./activity";
 import { setShapeShifting } from "./shapeShift";
-import { formSheets } from "./formArt";
+import { useTheme } from "../lib/theme";
+
+vi.mock("../lib/theme", async original => ({
+  ...await original<typeof import("../lib/theme")>(),
+  loadCharacter: async (id: string) => ({ ...useTheme.getState().character, source: id + ".png" }),
+}));
 import { useWatch } from "./useActivity";
 import { bubbleDurationMs } from "./useBubble";
 
@@ -227,7 +232,7 @@ it("keeps approvals and memory reports until acted upon and never revives a disp
   fireEvent.click(screen.getByText(/我整理過記憶了/));
   expect(displayed()).toBeUndefined();
 });
-it("uses the local teasing form for an opted-in automatic roast, never a manual or helpful glance", () => {
+it("uses the local teasing form for an opted-in automatic roast, never a manual or helpful glance", async () => {
   setShapeShifting(true);
   const auto = (at: number, text: string, manual = false): Look => ({
     ...remark(at, text), feedback_id: String(at),
@@ -242,13 +247,15 @@ it("uses the local teasing form for an opted-in automatic roast, never a manual 
   rerender(watching(auto(2, "你可以先換彈匣。")));
   expect(art()).toBeUndefined();
   rerender(watching(auto(3, "你又空大啦？")));
-  expect(art()).toBe(formSheets.rabbit);
+  await act(async () => {});
+  expect(art()).toBe("frostey-rabbit.png");
   advance(6_000);
   expect(art()).toBeUndefined();
   rerender(watching(auto(4, "又翻車了？"), true));
   expect(art()).toBeUndefined();
   rerender(watching(auto(5, "又翻車了？")));
-  expect(art()).toBe(formSheets.rabbit);
+  await act(async () => {});
+  expect(art()).toBe("frostey-rabbit.png");
   rerender(<Avatar {...props} isWatching look={auto(5, "又翻車了？")} activity={{ ...QUIET, turn: {
     id: "next", conversation_id: "chat", position: 0, attempt: 1, status: "queued",
     user_text: "別鬧了", reply_text: "", device: "", error: null, usage: null, pending: null,

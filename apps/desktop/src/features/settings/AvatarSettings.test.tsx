@@ -1,10 +1,13 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AvatarSettings } from "../../lib/platform";
+import { type Theme, useTheme } from "../../lib/theme";
 import { Settings } from "./Settings";
 
 const shell = vi.hoisted(() => ({
   invoke: vi.fn(),
+  themes: vi.fn<() => Promise<Theme[]>>(),
+  choose: vi.fn(),
   load: vi.fn(),
   follow: vi.fn<(receive: (avatar: AvatarSettings) => void) => Promise<() => void>>(),
   stop: vi.fn(),
@@ -23,7 +26,8 @@ vi.mock("../../lib/platform", async original => ({
 }));
 vi.mock("../../lib/theme", async original => ({
   ...await original<typeof import("../../lib/theme")>(),
-  listThemes: async () => [],
+  listThemes: shell.themes,
+  chooseTheme: shell.choose,
 }));
 vi.mock("./HostSection", () => ({ HostSection: () => null }));
 vi.mock("./PetMaker", () => ({ PetMaker: () => null }));
@@ -40,6 +44,7 @@ async function tab(name: string) {
 }
 
 beforeEach(() => {
+  shell.themes.mockResolvedValue([]);
   shell.load.mockResolvedValue({ mode: "remote", avatar: initial });
   shell.follow.mockResolvedValue(shell.stop);
 });
@@ -143,5 +148,24 @@ it("previews six local forms, persists the taunt and removes disabled choices fr
   fireEvent.click(toggle("夜巡鴞"));
   expect(menu().value).toBe("");
   expect(menu().disabled).toBe(false);
+  expect(shell.invoke).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["frostey-rabbit", "冰霜月兔"],
+  ["loki-night-owl", "夜巡鴞"],
+  ["loki-frostfire", "霜焰幼龍"],
+])("selects %s as a daily theme even with shape shifting off", async (id, name) => {
+  const theme = { ...useTheme.getState().theme, id, name, built_in: true };
+  shell.themes.mockResolvedValue([theme]);
+  shell.choose.mockResolvedValue(null);
+  render(<Settings />);
+  await tab("主題");
+  const choice = await screen.findByRole("radio", { name });
+  expect(checked("變幻莫測")).toBe("false");
+  expect(choice.querySelector("img")?.getAttribute("src")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "編輯" })).toBeNull();
+  await act(async () => { fireEvent.click(choice); });
+  expect(shell.choose).toHaveBeenCalledWith(id);
   expect(shell.invoke).not.toHaveBeenCalled();
 });

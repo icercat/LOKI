@@ -4,7 +4,7 @@ import { loadCharacter, useTheme } from "../lib/theme";
 import type { TurnView } from "../protocol/TurnView";
 import { usePrivacy } from "../state/privacy";
 import { ShapeSprite } from "./ShapeSprite";
-import { formSheets } from "./formArt";
+import { dailyThemes } from "./formArt";
 import { FORMS, setShapeOptions, setShapeShifting, shapeFor } from "./shapeShift";
 
 vi.mock("../lib/theme", async original => ({
@@ -32,7 +32,8 @@ const loaded = () => act(async () => {});
 beforeEach(() => {
   vi.useFakeTimers();
   useTheme.setState({ character: fox });
-  vi.mocked(loadCharacter).mockImplementation(async id => id === "loki" ? fox : ball);
+  vi.mocked(loadCharacter).mockImplementation(async id => id === "loki" ? fox :
+    id === "loki-classic" ? ball : { ...fox, source: id + ".png" });
   setShapeOptions({ enabled: ["ball", "peek", "fox"], taunt: null });
   setShapeShifting(true);
 });
@@ -152,11 +153,12 @@ it("keeps the real gesture and callback when a sheet cannot be loaded", async ()
 
 const disguise = () => document.querySelector<HTMLImageElement>(".pet-disguise img");
 
-it("plays the teasing row once and blinks while waiting for the original deadline", () => {
+it("plays the teasing row once and blinks while waiting for the original deadline", async () => {
   setShapeOptions({ enabled: FORMS, taunt: "rabbit" });
   render(draw(turnabout));
+  await loaded();
   const portrait = disguise()!;
-  expect(portrait.getAttribute("src")).toBe(formSheets.rabbit);
+  expect(portrait.getAttribute("src")).toBe("frostey-rabbit.png");
   expect(source()).toBe("fox.png");
   expect(portrait.closest(".pet-disguise")?.hasAttribute("data-ready")).toBe(false);
   fireEvent.load(portrait);
@@ -174,11 +176,12 @@ it("plays the teasing row once and blinks while waiting for the original deadlin
   expect(disguise()).toBeNull();
 });
 
-it.each(["dragon", "owl", "rabbit"] as const)("uses the full %s sheet and keeps the underlying gesture deadline", form => {
+it.each(["dragon", "owl", "rabbit"] as const)("uses the full %s sheet and keeps the underlying gesture deadline", async form => {
   setShapeOptions({ enabled: FORMS, taunt: form });
   const { rerender } = render(draw(turnabout, "happy"));
+  await loaded();
   const picture = disguise()!;
-  expect(picture.getAttribute("src")).toBe(formSheets[form]);
+  expect(picture.getAttribute("src")).toBe(dailyThemes[form] + ".png");
   fireEvent.load(picture);
   expect(source()).toBe("fox.png");
   act(() => vi.advanceTimersByTime(4_000));
@@ -191,13 +194,14 @@ it.each(["dragon", "owl", "rabbit"] as const)("uses the full %s sheet and keeps 
   act(() => vi.advanceTimersByTime(2_000));
   expect(disguise()).toBeNull();
   expect(source()).toBe("fox.png");
-  expect(loadCharacter).not.toHaveBeenCalled();
+  expect(loadCharacter).toHaveBeenCalledWith(dailyThemes[form]);
 });
 
-it("does not revive a joke on cross-window option changes or hide the pet on image error", () => {
+it("does not revive a joke on cross-window option changes or hide the pet on image error", async () => {
   setShapeOptions({ enabled: ["owl", "dragon"], taunt: "owl" });
   const { rerender } = render(draw(turnabout));
-  expect(disguise()?.getAttribute("src")).toBe(formSheets.owl);
+  await loaded();
+  expect(disguise()?.getAttribute("src")).toBe("loki-night-owl.png");
   fireEvent.error(disguise()!);
   expect(disguise()?.closest(".pet-disguise")?.hasAttribute("data-ready")).toBe(false);
   expect(source()).toBe("fox.png");
@@ -207,22 +211,47 @@ it("does not revive a joke on cross-window option changes or hide the pet on ima
   });
   expect(disguise()).toBeNull();
   rerender(draw({ id: "another" }));
-  expect(disguise()?.getAttribute("src")).toBe(formSheets.dragon);
+  await loaded();
+  expect(disguise()?.getAttribute("src")).toBe("loki-frostfire.png");
   act(() => usePrivacy.setState({ paused: true }));
   expect(disguise()).toBeNull();
   act(() => usePrivacy.setState({ paused: false }));
   expect(disguise()).toBeNull();
 });
 
-it("keeps the normal character if all forms are off or the user switches to serious work", () => {
+it("keeps the normal character if all forms are off or the user switches to serious work", async () => {
   setShapeOptions({ enabled: [], taunt: null });
   const { rerender } = render(draw());
   expect(disguise()).toBeNull();
   expect(loadCharacter).not.toHaveBeenCalled();
   act(() => setShapeOptions({ enabled: ["rabbit"], taunt: "rabbit" }));
   rerender(draw(turnabout));
+  await loaded();
   expect(disguise()).not.toBeNull();
   rerender(draw({ id: "work", user_text: "別鬧了，幫我找存檔" }));
   expect(disguise()).toBeNull();
   expect(source()).toBe("fox.png");
+});
+
+it.each(Object.values(dailyThemes))("keeps %s as the daily pet through a peek and return", async id => {
+  const pet = { ...fox, source: id + ".png" };
+  useTheme.setState({ theme: { ...original.theme, id }, character: pet });
+  const { rerender } = render(draw({ user_text: "早安" }));
+  expect(source()).toBe(pet.source);
+  rerender(draw({ id: "peek", reply_text: "我先吃瓜。" }));
+  await loaded();
+  expect(document.querySelector("img")?.getAttribute("src")).toBe("fox.png");
+  expect(source()).toBe("ball.png");
+  act(() => vi.advanceTimersByTime(6_000));
+  expect(source()).toBe(pet.source);
+  expect(useTheme.getState().theme.id).toBe(id);
+});
+
+it("reuses the moon rabbit for a taunt when selected as the daily character", () => {
+  const pet = { ...fox, source: "rabbit.png" };
+  useTheme.setState({ theme: { ...original.theme, id: dailyThemes.rabbit }, character: pet });
+  setShapeOptions({ enabled: FORMS, taunt: "rabbit" });
+  render(draw(turnabout));
+  expect(disguise()?.getAttribute("src")).toBe(pet.source);
+  expect(loadCharacter).not.toHaveBeenCalled();
 });

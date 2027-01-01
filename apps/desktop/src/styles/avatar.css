@@ -106,13 +106,17 @@ body {
   transform-origin: 50% 96%;
 }
 
+.daily-companion,
 .pet-disguise {
-  position: absolute;
-  inset: 0;
   /* The new sheets leave more transparent headroom than the originals.
      Keep their feet anchored while matching the normal desktop height. */
   transform-origin: 50% 97%;
   transform: scale(1.15);
+}
+
+.pet-disguise {
+  position: absolute;
+  inset: 0;
   visibility: hidden;
 }
 

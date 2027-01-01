@@ -105,9 +105,13 @@ function paint(colors: Colors): void {
   styles.textContent = themeCss(colors);
 }
 
+let revision = 0;
+
 async function refresh(): Promise<void> {
+  const request = ++revision;
   const theme = await invoke<Theme>("theme");
   const character = await loadCharacter(theme.id).catch(() => LOKI);
+  if (request !== revision) return;
   paint(theme.colors);
   useTheme.setState({ theme, character });
 }

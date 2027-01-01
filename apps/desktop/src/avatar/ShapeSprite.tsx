@@ -4,7 +4,7 @@ import type { TurnView } from "../protocol/TurnView";
 import { usePrivacy } from "../state/privacy";
 import { useCharacterMotion } from "../ui/motion";
 import { Sprite } from "../ui/Sprite";
-import { formSheets } from "./formArt";
+import { dailyPortrait, dailyThemes } from "./formArt";
 import { selectForm, shapeFor, useShapeOptions, useShapeShifting } from "./shapeShift";
 
 const RETURN_MS = 6_000;
@@ -20,7 +20,6 @@ function useShape(turn: TurnView | null, showReply: boolean, roastId?: string) {
   const key = roastId ? `remark:${roastId}` : turn && `${turn.conversation_id}:${turn.id}`;
   const previous = useRef({ key, theme: theme.id, options });
   const blocked = !enabled || paused || still || !theme.built_in ||
-    (theme.id !== "loki" && theme.id !== "loki-classic") ||
     !!turn?.pending || !!turn?.error || turn?.status === "running_tool" ||
     turn?.status === "reviewing" || turn?.status === "awaiting_approval" ||
     ((!!roastId || turn?.status === "completed") && !showReply);
@@ -51,13 +50,26 @@ function useShape(turn: TurnView | null, showReply: boolean, roastId?: string) {
       window.removeEventListener("storage", opened);
     };
   }, [key, chat, shape, blocked, dismissed, theme.id, options]);
-  return { shape, reaction: stance ? expression[stance] : "idle", classic: theme.id === "loki-classic" };
+  return { shape, reaction: stance ? expression[stance] : "idle", themeId: theme.id };
 }
 
-// This layer borrows only the frame geometry and action timings from
-// the built-in theme. The original Sprite owns gestures and onEnd.
-function Disguise({ source, character, height, action, reaction }: {
-  source: string;
+// Reuse the active sheet or the most recently loaded alternate. Never
+// treat an arbitrary daily theme as the fox when composing the peek pose.
+function useSheet(id: string | null, activeId: string, active: Character) {
+  const [other, setOther] = useState<{ id: string; character: Character }>();
+  useEffect(() => {
+    if (!id || id === activeId || other?.id === id) return;
+    let live = true;
+    void loadCharacter(id).then(character => {
+      if (live) setOther({ id, character });
+    }, () => {});
+    return () => { live = false; };
+  }, [id, activeId, other]);
+  return id === activeId ? active : other?.id === id ? other.character : undefined;
+}
+
+// The original Sprite owns gestures and onEnd.
+function Disguise({ character, height, action, reaction }: {
   character: Character;
   height: number;
   action: string;
@@ -66,11 +78,10 @@ function Disguise({ source, character, height, action, reaction }: {
   const [ready, setReady] = useState(false);
   const [reacted, setReacted] = useState(false);
   const reacting = ready && action === "idle" && !reacted;
-  const sheet = { source, frame: character.frame, actions: character.actions };
   return (
     <span className="pet-disguise" aria-hidden="true" data-ready={ready || undefined}
       onLoadCapture={() => setReady(true)} onErrorCapture={() => setReady(false)}>
-      <Sprite character={sheet} height={height} action={reacting ? reaction : action}
+      <Sprite character={character} height={height} action={reacting ? reaction : action}
         onEnd={reacting ? () => setReacted(true) : undefined} />
     </span>
   );
@@ -86,26 +97,13 @@ type Props = ComponentProps<typeof Sprite> & {
 /** Only the desktop drawing changes. Pose selection, gestures, OBS and the
  *  theme store all keep using the user's character. */
 export function ShapeSprite({ turn, roastId, showReply, poseKey, character, action, onEnd, ...props }: Props) {
-  const { shape: form, classic, reaction } = useShape(turn, showReply, roastId);
-  const sheet = form && formSheets[form];
+  const { shape: form, themeId, reaction } = useShape(turn, showReply, roastId);
   const shape = form === "fox" || form === "peek" || form === "ball" ? form : null;
-  const [other, setOther] = useState<{ id: string; character: Character }>();
-  const id = classic ? "loki" : "loki-classic";
-  const needSheet = shape === "peek" || (shape === "ball" && !classic) || (shape === "fox" && classic);
-  useEffect(() => {
-    if (!needSheet || other?.id === id) return;
-    let live = true;
-    void loadCharacter(id).then(loaded => {
-      if (live) setOther({ id, character: loaded });
-    }, () => {}); // A missing sheet leaves the dialogue and ordinary pose intact.
-    return () => { live = false; };
-  }, [id, needSheet, other]);
-
-  const alternate = other?.id === id ? other.character : undefined;
-  const fox = classic ? alternate : character;
-  const ball = classic ? character : alternate;
-  const forms = { fox, ball, peek: fox && ball };
-  const shifted = shape && forms[shape];
+  const id = !form ? null : form === "fox" ? "loki" :
+    form === "ball" || form === "peek" ? "loki-classic" : dailyThemes[form];
+  const chosen = useSheet(id, themeId, character);
+  const fox = useSheet(shape === "peek" ? "loki" : null, themeId, character);
+  const shifted = shape && (shape !== "peek" || fox) ? chosen : undefined;
   const pose = shape && action === "idle" && shifted?.actions[expression[shape]] ? expression[shape] : null;
   return (
     <>
@@ -119,9 +117,10 @@ export function ShapeSprite({ turn, roastId, showReply, poseKey, character, acti
           <img src={fox.source} alt="" draggable={false} style={{ width: "400%", display: "block" }} />
         </span>
       )}
-      {sheet && <Disguise key={`${roastId ?? turn?.id}-${form}`} source={sheet} character={character}
+      {!shape && chosen && <Disguise key={`${roastId ?? turn?.id}-${form}`} character={chosen}
         height={props.height} action={action} reaction={reaction} />}
-      <Sprite {...props} key={pose ? `${roastId ?? turn?.id}-${pose}` : poseKey} character={shifted ?? character}
+      <Sprite {...props} className={!shifted && dailyPortrait(themeId) ? "daily-companion" : props.className}
+        key={pose ? `${roastId ?? turn?.id}-${pose}` : poseKey} character={shifted ?? character}
         action={pose ?? action} onEnd={pose ? undefined : onEnd} />
     </>
   );

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { type CSSProperties, useCallback, useEffect, useState } from "react";
+import { dailyPortrait } from "../../avatar/formArt";
 import { setShapeShifting, useShapeShifting } from "../../avatar/shapeShift";
 import { type AvatarSettings, type Session, isDesktop, previewPrank } from "../../lib/platform";
 import {
@@ -68,6 +69,7 @@ export function ThemeSection({ avatar, saveAvatar, onApplied }: Props) {
         <h3 className="settings-heading" id="theme-heading">
           主題
         </h3>
+        <p className="setting-note">選擇日常角色，桌面、系統匣和已啟用的 OBS 角色來源會一起切換。變身只會暫時改變桌面造型。</p>
         <div className="themes" role="radiogroup" aria-label="主題">
           {themes.map((theme) => (
             <div key={theme.id} className="theme">
@@ -127,8 +129,10 @@ export function ThemeSection({ avatar, saveAvatar, onApplied }: Props) {
 }
 
 function Preview({ theme }: { theme: Theme }) {
+  const portrait = theme.built_in ? dailyPortrait(theme.id) : undefined;
   const [character, setCharacter] = useState<Character | null>(null);
   useEffect(() => {
+    if (portrait) return;
     let isOver = false;
     loadCharacter(theme.id).then(
       (loaded) => !isOver && setCharacter(loaded),
@@ -137,12 +141,13 @@ function Preview({ theme }: { theme: Theme }) {
     return () => {
       isOver = true;
     };
-  }, [theme]);
+  }, [theme, portrait]);
   const { light } = theme.colors;
   const style = { "--shown-ground": light.ground, "--shown-accent": light.accent } as CSSProperties;
   return (
     <span className="theme-preview" style={style}>
-      {character && <Sprite character={character} action="idle" height={84} />}
+      {portrait ? <img src={portrait} height={84} alt="" draggable={false} /> :
+        character && <Sprite character={character} action="idle" height={84} />}
     </span>
   );
 }
