@@ -188,7 +188,7 @@ function AvatarSettingsRows({ avatar, saveAvatar }: Pick<Props, "avatar" | "save
         <CharacterMotion />
         <SwitchRow
           name="變幻莫測"
-          note="讓桌面上的 Loki 變身幫腔、看戲或吐槽。最久 6 秒，說「別鬧了」就收手。只適用於這台電腦的內建主題，不影響 OBS。"
+          note="桌面角色會在待機、散步或鬥嘴時短暫變身，再恢復日常造型。只適用於內建主題，不影響 OBS。"
           isOn={shapeShifting}
           isDisabled={false}
           onToggle={() => {
@@ -200,7 +200,7 @@ function AvatarSettingsRows({ avatar, saveAvatar }: Pick<Props, "avatar" | "save
             }
           }}
         />
-        {shapeShifting && <ShapeOptions onProblem={setProblem} />}
+        {shapeShifting && <ShapeOptions shown={avatar.shown} onProblem={setProblem} />}
         {avatar.shown && (
           <div className="setting-row">
             <p className="setting-name" id="avatar-roams">

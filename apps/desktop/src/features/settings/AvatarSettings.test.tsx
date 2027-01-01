@@ -52,6 +52,8 @@ afterEach(() => {
   cleanup();
   localStorage.removeItem("loki.shape-shifting");
   localStorage.removeItem("loki.shape-options.v1");
+  localStorage.removeItem("loki.shape-pace.v1");
+  vi.unstubAllGlobals();
   vi.resetAllMocks();
 });
 
@@ -167,5 +169,55 @@ it.each([
   expect(screen.queryByRole("button", { name: "編輯" })).toBeNull();
   await act(async () => { fireEvent.click(choice); });
   expect(shell.choose).toHaveBeenCalledWith(id);
+  expect(shell.invoke).not.toHaveBeenCalled();
+});
+
+it("remembers every idle pace independently from the master switch and selected taunt", async () => {
+  localStorage.setItem("loki.shape-pace.v1", "unknown");
+  render(<Settings />);
+  await tab("主題");
+  fireEvent.click(toggle("變幻莫測"));
+  const pace = (name: string) => screen.getByRole("radio", { name });
+  expect(pace("自然").getAttribute("aria-checked")).toBe("true");
+  for (const [name, interval] of [
+    ["活潑", "20～45 秒"], ["自然", "1～2 分鐘"], ["偶爾", "3～5 分鐘"], ["僅對話", "只在鬥嘴"],
+  ] as const) {
+    fireEvent.click(pace(name));
+    expect(pace(name).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText(new RegExp(interval))).toBeTruthy();
+  }
+  fireEvent.click(toggle("變幻莫測"));
+  fireEvent.click(toggle("變幻莫測"));
+  expect(pace("僅對話").getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "嘲諷用造型" }).value).toBe("rabbit");
+  expect(shell.invoke).not.toHaveBeenCalled();
+});
+
+it("reports the local preview result and explains when there is no alternate form", async () => {
+  const send = vi.fn();
+  class Channel {
+    onmessage?: (event: { data: unknown }) => void;
+    postMessage(value: { id: string; kind: string }) {
+      send(value);
+      this.onmessage?.({ data: { kind: "shown", id: value.id } });
+    }
+    close() {}
+  }
+  vi.stubGlobal("BroadcastChannel", Channel);
+  render(<Settings />);
+  await tab("主題");
+  fireEvent.click(toggle("變幻莫測"));
+  const preview = () => screen.getByRole<HTMLButtonElement>("button", { name: "立即變身" });
+  fireEvent.click(preview());
+  expect(send).toHaveBeenCalledWith({ kind: "preview", id: expect.any(String) });
+  expect(screen.getByText(/桌面角色已變身/)).toBeTruthy();
+  for (const name of ["小黑球", "露尾巴", "冰霜兔", "霜焰幼龍", "夜巡鴞"]) fireEvent.click(toggle(name));
+  expect(preview().disabled).toBe(true);
+  expect(screen.getByText(/只開啟了日常造型/)).toBeTruthy();
+  fireEvent.click(toggle("冰霜兔"));
+  expect(preview().disabled).toBe(false);
+  act(() => shell.follow.mock.calls[0]![0]({ ...initial, shown: false }));
+  expect(preview().disabled).toBe(true);
+  expect(screen.getByText(/請先開啟「顯示在桌面上」/)).toBeTruthy();
   expect(shell.invoke).not.toHaveBeenCalled();
 });
