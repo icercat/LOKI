@@ -79,6 +79,10 @@ export function Avatar({
   // It stands still for the pointer, or nobody could click it.
   const [isTouched, setTouched] = useState(false);
   const freeToWalk = !studio && roams && action === "idle" && intent !== "tool" && !hasBubble && !isTouched && !drag.held;
+  // Walking is independent of chatting. Do not restart the idle clock on
+  // every step, or roaming pets would rarely reach even the shortest pace.
+  const idle = !hasBubble && !drag.held && !isTouched && action === "idle" &&
+    !talking && intent !== "listening" && (!turn || (isFinished(turn.status) && !turn.pending));
   const step = useStroll(freeToWalk, singleScreen);
   const canWalk = character.actions.walk !== undefined;
   const gait = step && (canWalk && step.gait === "walk" ? "stride" : step.gait);
@@ -138,6 +142,7 @@ export function Avatar({
         <span className="gait"
           data-gait={gait ?? undefined} data-to={step?.direction}>
           <ShapeSprite
+            idle={studio ? undefined : idle}
             turn={roastId ? null : turn}
             roastId={roastId}
             showReply={!studio && (conversation.visible || !!roastId) && intent !== "listening"}

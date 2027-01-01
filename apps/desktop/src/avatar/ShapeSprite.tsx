@@ -4,13 +4,17 @@ import type { TurnView } from "../protocol/TurnView";
 import { usePrivacy } from "../state/privacy";
 import { useCharacterMotion } from "../ui/motion";
 import { Sprite } from "../ui/Sprite";
-import { dailyPortrait, dailyThemes } from "./formArt";
-import { selectForm, shapeFor, useShapeOptions, useShapeShifting } from "./shapeShift";
+import { dailyPortrait } from "./formArt";
+import { RETURN_MS, useIdleShift } from "./useIdleShift";
+import { type Form, formTheme, selectForm, shapeFor, useShapeOptions, useShapeShifting } from "./shapeShift";
 
-const RETURN_MS = 6_000;
 const expression = { ball: "happy", peek: "amused", fox: "mischievous" };
 
-function useShape(turn: TurnView | null, showReply: boolean, roastId?: string) {
+const idleExpression: Record<Form, string> = {
+  ball: "happy", fox: "mischievous", peek: "amused", owl: "amused", dragon: "happy", rabbit: "mischievous",
+};
+
+function useShape(turn: TurnView | null, showReply: boolean, idle?: boolean, roastId?: string) {
   const enabled = useShapeShifting();
   const options = useShapeOptions();
   const theme = useTheme(state => state.theme);
@@ -19,7 +23,8 @@ function useShape(turn: TurnView | null, showReply: boolean, roastId?: string) {
   const [dismissed, dismiss] = useState<string | null>(null);
   const key = roastId ? `remark:${roastId}` : turn && `${turn.conversation_id}:${turn.id}`;
   const previous = useRef({ key, theme: theme.id, options });
-  const blocked = !enabled || paused || still || !theme.built_in ||
+  const allowed = enabled && !paused && !still && theme.built_in;
+  const blocked = !allowed ||
     !!turn?.pending || !!turn?.error || turn?.status === "running_tool" ||
     turn?.status === "reviewing" || turn?.status === "awaiting_approval" ||
     ((!!roastId || turn?.status === "completed") && !showReply);
@@ -50,7 +55,12 @@ function useShape(turn: TurnView | null, showReply: boolean, roastId?: string) {
       window.removeEventListener("storage", opened);
     };
   }, [key, chat, shape, blocked, dismissed, theme.id, options]);
-  return { shape, reaction: stance ? expression[stance] : "idle", themeId: theme.id };
+  // An expired reply blocks only that turn. It must not veto later idle visits.
+  const visit = useIdleShift(allowed && idle !== undefined ? idle && !shape : undefined, theme.id, options);
+  return {
+    form: shape ?? visit?.form ?? null, visit, themeId: theme.id,
+    reaction: stance ? expression[stance] : visit ? idleExpression[visit.form] : "idle",
+  };
 }
 
 // Reuse the active sheet or the most recently loaded alternate. Never
@@ -69,17 +79,20 @@ function useSheet(id: string | null, activeId: string, active: Character) {
 }
 
 // The original Sprite owns gestures and onEnd.
-function Disguise({ character, height, action, reaction }: {
+function Disguise({ character, height, action, reaction, onReveal, companion }: {
   character: Character;
   height: number;
   action: string;
   reaction: string;
+  onReveal?: () => void;
+  companion: boolean;
 }) {
   const [ready, setReady] = useState(false);
   const [reacted, setReacted] = useState(false);
+  useEffect(() => { if (ready) onReveal?.(); }, [ready, onReveal]);
   const reacting = ready && action === "idle" && !reacted;
   return (
-    <span className="pet-disguise" aria-hidden="true" data-ready={ready || undefined}
+    <span className="pet-disguise" data-companion={companion || undefined} aria-hidden="true" data-ready={ready || undefined}
       onLoadCapture={() => setReady(true)} onErrorCapture={() => setReady(false)}>
       <Sprite character={character} height={height} action={reacting ? reaction : action}
         onEnd={reacting ? () => setReacted(true) : undefined} />
@@ -91,23 +104,24 @@ type Props = ComponentProps<typeof Sprite> & {
   turn: TurnView | null;
   roastId?: string;
   showReply: boolean;
+  /** Undefined outside the desktop pet, false while busy. */
+  idle?: boolean;
   poseKey: string;
 };
 
 /** Only the desktop drawing changes. Pose selection, gestures, OBS and the
  *  theme store all keep using the user's character. */
-export function ShapeSprite({ turn, roastId, showReply, poseKey, character, action, onEnd, ...props }: Props) {
-  const { shape: form, themeId, reaction } = useShape(turn, showReply, roastId);
+export function ShapeSprite({ turn, roastId, showReply, idle, poseKey, character, action, onEnd, ...props }: Props) {
+  const { form, themeId, reaction, visit } = useShape(turn, showReply, idle, roastId);
   const shape = form === "fox" || form === "peek" || form === "ball" ? form : null;
-  const id = !form ? null : form === "fox" ? "loki" :
-    form === "ball" || form === "peek" ? "loki-classic" : dailyThemes[form];
+  const id = form && formTheme(form);
   const chosen = useSheet(id, themeId, character);
   const fox = useSheet(shape === "peek" ? "loki" : null, themeId, character);
-  const shifted = shape && (shape !== "peek" || fox) ? chosen : undefined;
+  const shifted = !visit && shape && (shape !== "peek" || fox) ? chosen : undefined;
   const pose = shape && action === "idle" && shifted?.actions[expression[shape]] ? expression[shape] : null;
   return (
     <>
-      {shifted && shape === "peek" && fox && (
+      {chosen && shape === "peek" && fox && (
         // The blue tail in the first idle frame of the built-in four-column sheet.
         <span aria-hidden="true" style={{
           position: "absolute", inset: 0, overflow: "hidden",
@@ -117,8 +131,11 @@ export function ShapeSprite({ turn, roastId, showReply, poseKey, character, acti
           <img src={fox.source} alt="" draggable={false} style={{ width: "400%", display: "block" }} />
         </span>
       )}
-      {!shape && chosen && <Disguise key={`${roastId ?? turn?.id}-${form}`} character={chosen}
-        height={props.height} action={action} reaction={reaction} />}
+      {(!shape || visit) && chosen && (shape !== "peek" || fox) && (
+        <Disguise key={visit ? `idle-${visit.serial}` : `${roastId ?? turn?.id}-${form}`}
+          companion={!shape} character={chosen} height={props.height} action={action}
+          reaction={reaction} onReveal={visit?.reveal} />
+      )}
       <Sprite {...props} className={!shifted && dailyPortrait(themeId) ? "daily-companion" : props.className}
         key={pose ? `${roastId ?? turn?.id}-${pose}` : poseKey} character={shifted ?? character}
         action={pose ?? action} onEnd={pose ? undefined : onEnd} />

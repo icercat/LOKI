@@ -4,7 +4,7 @@ import type { Look } from "../lib/platform";
 import type { TurnView } from "../protocol/TurnView";
 import { Avatar } from "./Avatar";
 import { QUIET } from "./activity";
-import { setShapeShifting } from "./shapeShift";
+import { setShapeOptions, setShapeShifting } from "./shapeShift";
 import { useTheme } from "../lib/theme";
 
 vi.mock("../lib/theme", async original => ({
@@ -45,6 +45,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   setShapeShifting(false);
+  localStorage.removeItem("loki.shape-options.v1");
   vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -262,4 +263,22 @@ it("uses the local teasing form for an opted-in automatic roast, never a manual 
     created_at: 0, finished_at: null,
   } }} />);
   expect(art()).toBeUndefined();
+});
+
+it("allows idle visits without a conversation or walking, keeps them out of OBS and yields to speech", async () => {
+  setShapeShifting(true);
+  setShapeOptions({ enabled: ["owl"], taunt: null });
+  const { rerender } = render(<Avatar {...props} studio activity={QUIET} />);
+  const portrait = () => document.querySelector(".pet-disguise img")?.getAttribute("src");
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(portrait()).toBeUndefined();
+  rerender(<Avatar {...props} activity={QUIET} />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+  expect(portrait()).toBe("loki-night-owl.png");
+  speak("早安");
+  expect(portrait()).toBeUndefined();
+  speak(null);
+  rerender(reply("今天先處理正事。"));
+  await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+  expect(portrait()).toBeUndefined();
 });

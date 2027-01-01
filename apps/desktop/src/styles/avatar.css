@@ -107,7 +107,7 @@ body {
 }
 
 .daily-companion,
-.pet-disguise {
+.pet-disguise[data-companion] {
   /* The new sheets leave more transparent headroom than the originals.
      Keep their feet anchored while matching the normal desktop height. */
   transform-origin: 50% 97%;
@@ -122,6 +122,13 @@ body {
 
 .pet-disguise[data-ready] {
   visibility: visible;
+  animation: shift-in 280ms var(--ease-out);
+}
+
+@keyframes shift-in {
+  from { translate: 0 3%; opacity: 0.35; }
+  55% { translate: 0 -3%; opacity: 1; }
+  to { translate: 0; }
 }
 
 .pet-disguise[data-ready] + .sprite {

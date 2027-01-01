@@ -5,7 +5,8 @@ import type { TurnView } from "../protocol/TurnView";
 import { usePrivacy } from "../state/privacy";
 import { ShapeSprite } from "./ShapeSprite";
 import { dailyThemes } from "./formArt";
-import { FORMS, setShapeOptions, setShapeShifting, shapeFor } from "./shapeShift";
+import { previewShift } from "./useIdleShift";
+import { FORMS, setShapeOptions, setShapePace, setShapeShifting, shapeFor } from "./shapeShift";
 
 vi.mock("../lib/theme", async original => ({
   ...await original<typeof import("../lib/theme")>(), loadCharacter: vi.fn(),
@@ -43,6 +44,8 @@ afterEach(() => {
   usePrivacy.setState({ paused: false });
   setShapeShifting(false);
   localStorage.removeItem("loki.shape-options.v1");
+  localStorage.removeItem("loki.shape-pace.v1");
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.resetAllMocks();
@@ -254,4 +257,128 @@ it("reuses the frost rabbit for a taunt when selected as the daily character", (
   render(draw(turnabout));
   expect(disguise()?.getAttribute("src")).toBe(pet.source);
   expect(loadCharacter).not.toHaveBeenCalled();
+});
+
+function resting(free: boolean | undefined = true, action = "idle", turn: TurnView | null = null) {
+  return <ShapeSprite turn={turn} showReply={false} idle={free} character={useTheme.getState().character}
+    poseKey="idle" action={action} height={120} onEnd={onEnd} />;
+}
+const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+it.each([["lively", 20_000], ["natural", 60_000], ["rare", 180_000]] as const)(
+  "starts after three idle seconds and spaces subsequent %s visits from the previous start", async (pace, gap) => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    setShapePace(pace);
+    setShapeOptions({ enabled: ["fox", "owl", "rabbit"], taunt: "rabbit" });
+    const { rerender } = render(resting(true, "idle", joke));
+    await advance(2_999);
+    expect(loadCharacter).not.toHaveBeenCalled();
+    await advance(1);
+    expect(disguise()?.getAttribute("src")).toBe("loki-night-owl.png");
+    await advance(2_000);
+    fireEvent.load(disguise()!);
+    rerender(resting(true, "walk", joke));
+    await advance(5_999);
+    expect(disguise()?.getAttribute("src")).toBe("loki-night-owl.png");
+    await advance(1);
+    expect(disguise()).toBeNull();
+    rerender(resting(true, "idle", joke));
+    await advance(gap - 8_001);
+    expect(disguise()).toBeNull();
+    await advance(1);
+    expect(disguise()?.getAttribute("src")).toBe("frostey-rabbit.png");
+    expect(useTheme.getState().character).toBe(fox);
+  },
+);
+
+it("cancels idle shifts during work and never revives an interrupted costume", async () => {
+  setShapeOptions({ enabled: ["dragon"], taunt: null });
+  const { rerender } = render(resting());
+  await advance(3_000);
+  fireEvent.load(disguise()!);
+  rerender(resting(false, "tool", { ...joke, status: "running_tool" }));
+  expect(disguise()).toBeNull();
+  rerender(resting());
+  await advance(10_000);
+  expect(disguise()).toBeNull();
+  act(() => usePrivacy.setState({ paused: true }));
+  await advance(150_000);
+  expect(disguise()).toBeNull();
+  act(() => usePrivacy.setState({ paused: false }));
+  await advance(3_000);
+  expect(disguise()).not.toBeNull();
+  act(() => setShapeShifting(false));
+  expect(disguise()).toBeNull();
+  await advance(180_000);
+  expect(disguise()).toBeNull();
+});
+
+it("does not fetch disguises for the current form alone, disabled forms, reduced motion, or a custom theme", async () => {
+  setShapeOptions({ enabled: ["fox"], taunt: null });
+  const { unmount } = render(resting());
+  await advance(300_000);
+  act(() => setShapeOptions({ enabled: [], taunt: null }));
+  await advance(300_000);
+  act(() => useTheme.setState({ theme: { ...original.theme, built_in: false, id: "mine" } }));
+  act(() => setShapeOptions({ enabled: FORMS, taunt: null }));
+  await advance(300_000);
+  unmount();
+  useTheme.setState(original);
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  render(resting());
+  await advance(300_000);
+  expect(loadCharacter).not.toHaveBeenCalled();
+});
+
+it("can preview in chat-only mode and acknowledges only a loaded form", async () => {
+  const channels = new Set<Channel>();
+  class Channel {
+    onmessage?: (event: { data: unknown }) => void;
+    constructor() { channels.add(this); }
+    postMessage(data: unknown) {
+      for (const other of channels) if (other !== this) other.onmessage?.({ data });
+    }
+    close() { channels.delete(this); }
+  }
+  vi.stubGlobal("BroadcastChannel", Channel);
+  setShapePace("chat");
+  setShapeOptions({ enabled: ["ball"], taunt: null });
+  const { rerender, unmount } = render(resting());
+  await advance(300_000);
+  expect(loadCharacter).not.toHaveBeenCalled();
+  const report = vi.fn();
+  await act(async () => { previewShift(report); });
+  expect(disguise()?.getAttribute("src")).toBe("ball.png");
+  expect(report).not.toHaveBeenCalled();
+  fireEvent.load(disguise()!);
+  expect(report).toHaveBeenCalledWith("shown");
+  await advance(6_000);
+  expect(disguise()).toBeNull();
+  rerender(resting(false));
+  act(() => { previewShift(report); });
+  expect(report).toHaveBeenLastCalledWith("busy");
+  unmount();
+  expect(channels.size).toBe(0);
+});
+
+it("handles a missed cross-window load and stops on settings and quick chat changes", async () => {
+  vi.mocked(loadCharacter).mockRejectedValueOnce(new Error("missing"));
+  setShapeOptions({ enabled: ["owl"], taunt: null });
+  render(resting());
+  await advance(3_000);
+  expect(loadCharacter).toHaveBeenCalledOnce();
+  await advance(8_000);
+  expect(disguise()).toBeNull();
+  expect(source()).toBe("fox.png");
+  act(() => {
+    localStorage.setItem("loki.shape-pace.v1", "lively");
+    window.dispatchEvent(new StorageEvent("storage", { key: "loki.shape-pace.v1" }));
+  });
+  await advance(3_000);
+  expect(disguise()).not.toBeNull();
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key: "loki.quick", newValue: "open" })));
+  expect(disguise()).toBeNull();
+  act(() => setShapePace("chat"));
+  await advance(90_000);
+  expect(disguise()).toBeNull();
 });
