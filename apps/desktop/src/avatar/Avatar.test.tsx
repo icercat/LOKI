@@ -5,7 +5,7 @@ import type { TurnView } from "../protocol/TurnView";
 import { Avatar } from "./Avatar";
 import { QUIET } from "./activity";
 import { setShapeShifting } from "./shapeShift";
-import { formArt } from "./formArt";
+import { formSheets } from "./formArt";
 import { useWatch } from "./useActivity";
 import { bubbleDurationMs } from "./useBubble";
 
@@ -18,7 +18,9 @@ const api = vi.hoisted(() => ({
 vi.mock("../lib/platform", () => ({
   ...api, isDesktop: false, loadSettings: async () => ({ watch: { enabled: true } }),
 }));
-vi.mock("../ui/Sprite", () => ({ Sprite: () => null }));
+vi.mock("../ui/Sprite", () => ({
+  Sprite: ({ character }: { character: { source: string } }) => <img src={character.source} alt="" />,
+}));
 
 let speak: (text: string | null) => void;
 beforeEach(() => {
@@ -234,19 +236,19 @@ it("uses the local teasing form for an opted-in automatic roast, never a manual 
   });
   const watching = (look: Look, studio = false) =>
     <Avatar {...props} activity={QUIET} isWatching look={look} studio={studio} />;
-  const art = () => document.querySelector(".pet-disguise")?.getAttribute("src");
+  const art = () => document.querySelector(".pet-disguise img")?.getAttribute("src");
   const { rerender } = render(watching(auto(1, "你又空大啦？", true)));
   expect(art()).toBeUndefined();
   rerender(watching(auto(2, "你可以先換彈匣。")));
   expect(art()).toBeUndefined();
   rerender(watching(auto(3, "你又空大啦？")));
-  expect(art()).toBe(formArt.rabbit);
+  expect(art()).toBe(formSheets.rabbit);
   advance(6_000);
   expect(art()).toBeUndefined();
   rerender(watching(auto(4, "又翻車了？"), true));
   expect(art()).toBeUndefined();
   rerender(watching(auto(5, "又翻車了？")));
-  expect(art()).toBe(formArt.rabbit);
+  expect(art()).toBe(formSheets.rabbit);
   rerender(<Avatar {...props} isWatching look={auto(5, "又翻車了？")} activity={{ ...QUIET, turn: {
     id: "next", conversation_id: "chat", position: 0, attempt: 1, status: "queued",
     user_text: "別鬧了", reply_text: "", device: "", error: null, usage: null, pending: null,

@@ -4,7 +4,7 @@ import { loadCharacter, useTheme } from "../lib/theme";
 import type { TurnView } from "../protocol/TurnView";
 import { usePrivacy } from "../state/privacy";
 import { ShapeSprite } from "./ShapeSprite";
-import { formArt } from "./formArt";
+import { formSheets } from "./formArt";
 import { FORMS, setShapeOptions, setShapeShifting, shapeFor } from "./shapeShift";
 
 vi.mock("../lib/theme", async original => ({
@@ -24,7 +24,8 @@ const onEnd = vi.fn();
 const draw = (turn: Partial<TurnView> = {}, action = "idle", showReply = true) =>
   <ShapeSprite turn={{ ...joke, ...turn }} showReply={showReply} character={useTheme.getState().character}
     poseKey="idle" action={action} height={120} onEnd={onEnd} />;
-const sprite = () => document.querySelector<HTMLImageElement>(".sprite img")!;
+const sprite = () => document.querySelector<HTMLImageElement>(".pet-disguise + .sprite img") ??
+  document.querySelector<HTMLImageElement>(".sprite img")!;
 const source = () => sprite().getAttribute("src");
 const loaded = () => act(async () => {});
 
@@ -148,22 +149,45 @@ it("keeps the real gesture and callback when a sheet cannot be loaded", async ()
   act(() => vi.advanceTimersByTime(1_000));
   expect(onEnd).toHaveBeenCalledOnce();
 });
-const disguise = () => document.querySelector<HTMLImageElement>(".pet-disguise");
 
-it("shows the selected teasing art only once loaded, keeping the real pose and its deadline", () => {
+const disguise = () => document.querySelector<HTMLImageElement>(".pet-disguise img");
+
+it("plays the teasing row once and blinks while waiting for the original deadline", () => {
   setShapeOptions({ enabled: FORMS, taunt: "rabbit" });
+  render(draw(turnabout));
+  const portrait = disguise()!;
+  expect(portrait.getAttribute("src")).toBe(formSheets.rabbit);
+  expect(source()).toBe("fox.png");
+  expect(portrait.closest(".pet-disguise")?.hasAttribute("data-ready")).toBe(false);
+  fireEvent.load(portrait);
+  expect(portrait.closest(".pet-disguise")?.getAttribute("data-ready")).toBe("true");
+  const row = fox.frame.height * fox.actions.mischievous!.row;
+  expect(portrait.style.transform).toContain(`translate(0px, -${row}px)`);
+  act(() => vi.advanceTimersByTime(250));
+  expect(portrait.style.transform).toContain(`translate(-${fox.frame.width}px, -${row}px)`);
+  act(() => vi.advanceTimersByTime(750));
+  expect(portrait.style.transform).toContain("translate(0px, 0px)");
+  expect(onEnd).not.toHaveBeenCalled();
+  act(() => vi.advanceTimersByTime(500));
+  expect(portrait.style.transform).toContain(`translate(-${fox.frame.width}px, 0px)`);
+  act(() => vi.advanceTimersByTime(4_500));
+  expect(disguise()).toBeNull();
+});
+
+it.each(["dragon", "owl", "rabbit"] as const)("uses the full %s sheet and keeps the underlying gesture deadline", form => {
+  setShapeOptions({ enabled: FORMS, taunt: form });
   const { rerender } = render(draw(turnabout, "happy"));
   const picture = disguise()!;
-  expect(picture.getAttribute("src")).toBe(formArt.rabbit);
-  expect(picture.hasAttribute("data-ready")).toBe(false);
-  expect(source()).toBe("fox.png");
+  expect(picture.getAttribute("src")).toBe(formSheets[form]);
   fireEvent.load(picture);
-  expect(picture.dataset.ready).toBe("true");
-  expect(picture.nextElementSibling).toBe(sprite().parentElement);
+  expect(source()).toBe("fox.png");
   act(() => vi.advanceTimersByTime(4_000));
   expect(onEnd).toHaveBeenCalledOnce();
-  rerender(draw(turnabout, "talking"));
-  expect(disguise()).toBe(picture);
+  for (const [action, spec] of Object.entries(fox.actions)) {
+    rerender(draw(turnabout, action));
+    expect(disguise()).toBe(picture);
+    if (spec && action !== "idle") expect(picture.style.transform).toContain(`-${spec.row * fox.frame.height}px`);
+  }
   act(() => vi.advanceTimersByTime(2_000));
   expect(disguise()).toBeNull();
   expect(source()).toBe("fox.png");
@@ -173,9 +197,9 @@ it("shows the selected teasing art only once loaded, keeping the real pose and i
 it("does not revive a joke on cross-window option changes or hide the pet on image error", () => {
   setShapeOptions({ enabled: ["owl", "dragon"], taunt: "owl" });
   const { rerender } = render(draw(turnabout));
-  expect(disguise()?.getAttribute("src")).toBe(formArt.owl);
+  expect(disguise()?.getAttribute("src")).toBe(formSheets.owl);
   fireEvent.error(disguise()!);
-  expect(disguise()?.hasAttribute("data-ready")).toBe(false);
+  expect(disguise()?.closest(".pet-disguise")?.hasAttribute("data-ready")).toBe(false);
   expect(source()).toBe("fox.png");
   act(() => {
     localStorage.setItem("loki.shape-options.v1", JSON.stringify({ enabled: ["dragon"], taunt: "dragon" }));
@@ -183,7 +207,7 @@ it("does not revive a joke on cross-window option changes or hide the pet on ima
   });
   expect(disguise()).toBeNull();
   rerender(draw({ id: "another" }));
-  expect(disguise()?.getAttribute("src")).toBe(formArt.dragon);
+  expect(disguise()?.getAttribute("src")).toBe(formSheets.dragon);
   act(() => usePrivacy.setState({ paused: true }));
   expect(disguise()).toBeNull();
   act(() => usePrivacy.setState({ paused: false }));

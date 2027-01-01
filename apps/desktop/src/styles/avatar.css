@@ -109,10 +109,10 @@ body {
 .pet-disguise {
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  object-position: bottom center;
+  /* The new sheets leave more transparent headroom than the originals.
+     Keep their feet anchored while matching the normal desktop height. */
+  transform-origin: 50% 97%;
+  transform: scale(1.15);
   visibility: hidden;
 }
 
