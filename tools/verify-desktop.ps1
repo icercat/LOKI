@@ -253,9 +253,18 @@ function Test-OfflineDesktop {
         }
         Assert-DesktopCheck ($attempt -le 8) 'No sandbox login session.'
         Invoke-GuestProbe 'socket' @'
-$p=Start-Process -FilePath C:\LokiInput\socket.exe -ArgumentList '--test-threads=1' -WindowStyle Hidden -PassThru -RedirectStandardOutput C:\Results\socket.log -RedirectStandardError C:\Results\socket.err;
-if(!$p.WaitForExit(150000)){$p.Kill();throw 'Socket tests timed out'};
-if($p.ExitCode -ne 0){throw 'Socket tests failed'}
+$info=New-Object System.Diagnostics.ProcessStartInfo;
+$info.FileName='C:\LokiInput\socket.exe'; $info.Arguments='--test-threads=1';
+$info.UseShellExecute=$false; $info.CreateNoWindow=$true;
+$info.RedirectStandardOutput=$true; $info.RedirectStandardError=$true;
+$p=[Diagnostics.Process]::Start($info);
+try {
+    $stdout=$p.StandardOutput.ReadToEndAsync(); $stderr=$p.StandardError.ReadToEndAsync();
+    if(!$p.WaitForExit(150000)){ $p.Kill(); throw 'Socket tests timed out' };
+    [IO.File]::WriteAllText('C:\Results\socket.log',$stdout.GetAwaiter().GetResult());
+    [IO.File]::WriteAllText('C:\Results\socket.err',$stderr.GetAwaiter().GetResult());
+    if($p.ExitCode -ne 0){throw ('Socket tests exited with '+$p.ExitCode)}
+} finally { $p.Dispose() }
 '@
         $socket = Select-String -LiteralPath "$outputDir/socket.log" -Pattern '^test result: ok\. [1-9]\d* passed; 0 failed'
         Assert-DesktopCheck ([bool]$socket) 'No successful socket test summary.'
