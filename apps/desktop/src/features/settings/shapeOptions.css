@@ -1,0 +1,79 @@
+.setting-row.shape-options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 12px 0 16px;
+}
+
+.shape-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(208px, 100%), 1fr));
+  gap: 4px 16px;
+}
+
+.shape-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border-radius: var(--r-control);
+  cursor: pointer;
+}
+
+.shape-choice:hover,
+.shape-choice:focus-within {
+  background: var(--wash);
+}
+
+.shape-label {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.shape-thumbnail {
+  position: relative;
+  flex: none;
+  width: 54px;
+  aspect-ratio: 384 / 410;
+  overflow: hidden;
+}
+
+.shape-choice[data-off] .shape-thumbnail {
+  opacity: 0.5;
+  filter: grayscale(1);
+}
+
+.shape-thumbnail img {
+  position: relative;
+  display: block;
+  width: 400%;
+  max-width: none;
+}
+
+.shape-thumbnail .shape-art {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.shape-tail {
+  position: absolute;
+  inset: 0;
+  clip-path: polygon(55% 70%, 67% 60%, 85% 60%, 85% 96%, 50% 96%);
+  transform: translate(15%, -10%);
+}
+
+.shape-taunt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.shape-taunt select {
+  width: min(100%, 180px);
+}

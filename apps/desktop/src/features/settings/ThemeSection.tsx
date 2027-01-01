@@ -18,6 +18,7 @@ import { PetMaker } from "./PetMaker";
 import { CharacterMotion } from "./CharacterMotion";
 import { ObsSection } from "./ObsSection";
 import { PromptSyncSection } from "./PromptSyncSection";
+import { ShapeOptions } from "./ShapeOptions";
 import { SwitchRow } from "./SwitchRow";
 import { ThemeEditor } from "./ThemeEditor";
 import { useApply } from "./useApply";
@@ -182,7 +183,7 @@ function AvatarSettingsRows({ avatar, saveAvatar }: Pick<Props, "avatar" | "save
         <CharacterMotion />
         <SwitchRow
           name="變幻莫測"
-          note="鬥嘴時，桌面上的 Loki 可能變成黑球幫腔、露出尾巴看戲，或變回狐狸吐槽。幾秒後恢復原樣，說「別鬧了」就收手。只適用於內建主題，不影響 OBS。"
+          note="讓桌面上的 Loki 變身幫腔、看戲或吐槽。最久 6 秒，說「別鬧了」就收手。只適用於這台電腦的內建主題，不影響 OBS。"
           isOn={shapeShifting}
           isDisabled={false}
           onToggle={() => {
@@ -194,6 +195,7 @@ function AvatarSettingsRows({ avatar, saveAvatar }: Pick<Props, "avatar" | "save
             }
           }}
         />
+        {shapeShifting && <ShapeOptions onProblem={setProblem} />}
         {avatar.shown && (
           <div className="setting-row">
             <p className="setting-name" id="avatar-roams">

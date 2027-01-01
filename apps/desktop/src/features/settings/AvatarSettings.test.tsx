@@ -45,6 +45,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  localStorage.removeItem("loki.shape-shifting");
+  localStorage.removeItem("loki.shape-options.v1");
   vi.resetAllMocks();
 });
 
@@ -119,4 +121,27 @@ it("keeps a newer menu change when a previous size change returns late", async (
   act(() => shell.follow.mock.calls[0]![0]({ ...initial, size: 170, single_screen: false }));
   await act(async () => finish({ ...initial, size: 170, single_screen: true }));
   expect(checked(label)).toBe("false");
+});
+it("previews six local forms, persists the taunt and removes disabled choices from the menu", async () => {
+  render(<Settings />);
+  await tab("主題");
+  const menu = () => screen.getByRole<HTMLSelectElement>("combobox", { name: "嘲諷用造型" });
+  expect(screen.queryByRole("group", { name: "變身造型" })).toBeNull();
+  fireEvent.click(toggle("變幻莫測"));
+  expect(menu().value).toBe("rabbit");
+  expect(menu().options).toHaveLength(7);
+  expect(screen.getByRole("group", { name: "變身造型" }).querySelectorAll(".shape-thumbnail")).toHaveLength(6);
+  fireEvent.change(menu(), { target: { value: "owl" } });
+  fireEvent.click(toggle("變幻莫測"));
+  fireEvent.click(toggle("變幻莫測"));
+  expect(menu().value).toBe("owl");
+  fireEvent.click(toggle("夜巡鴞"));
+  expect(menu().value).toBe("");
+  expect(screen.queryByRole("option", { name: "夜巡鴞" })).toBeNull();
+  for (const name of ["小黑球", "露尾巴", "狐狸原形", "冰霜月兔", "霜焰幼龍"]) fireEvent.click(toggle(name));
+  expect(menu().disabled).toBe(true);
+  fireEvent.click(toggle("夜巡鴞"));
+  expect(menu().value).toBe("");
+  expect(menu().disabled).toBe(false);
+  expect(shell.invoke).not.toHaveBeenCalled();
 });
