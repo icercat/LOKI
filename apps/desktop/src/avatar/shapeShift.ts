@@ -1,13 +1,15 @@
 import { useMemo, useSyncExternalStore } from "react";
+import { dailyThemes } from "./formArt";
 import type { Look } from "../lib/platform";
 
 // Shared by Settings and the pet window on this computer only.
 const KEY = "loki.shape-shifting";
 const OPTIONS_KEY = "loki.shape-options.v1";
+const PACE_KEY = "loki.shape-pace.v1";
 
 function subscribe(notify: () => void) {
   const changed = (event: StorageEvent) => {
-    if (!event.key || event.key === KEY || event.key === OPTIONS_KEY) notify();
+    if (!event.key || event.key === KEY || event.key === OPTIONS_KEY || event.key === PACE_KEY) notify();
   };
   window.addEventListener("storage", changed);
   window.addEventListener(KEY, notify);
@@ -81,6 +83,50 @@ export function setShapeOptions(options: ShapeOptions) {
   window.dispatchEvent(new Event(KEY));
 }
 
+export const PACES = [
+  { value: "lively", label: "活潑", note: "約每 20～45 秒", min: 20, max: 45 },
+  { value: "natural", label: "自然", note: "約每 1～2 分鐘", min: 60, max: 120 },
+  { value: "rare", label: "偶爾", note: "約每 3～5 分鐘", min: 180, max: 300 },
+  { value: "chat", label: "僅對話", note: "只在鬥嘴或主動吐槽時變身", min: 0, max: 0 },
+] as const;
+export type Pace = (typeof PACES)[number];
+
+function readPace(): Pace {
+  try {
+    const value = localStorage.getItem(PACE_KEY);
+    return PACES.find(item => item.value === value) ?? PACES[1];
+  } catch { return PACES[1]; }
+}
+
+export function useShapePace() {
+  return useSyncExternalStore(subscribe, readPace, () => PACES[1]);
+}
+
+export function setShapePace(value: Pace["value"]) {
+  localStorage.setItem(PACE_KEY, value);
+  window.dispatchEvent(new Event(KEY));
+}
+
+export function idleDelay(pace: Pace, random = Math.random): number {
+  return (pace.min + random() * (pace.max - pace.min)) * 1000;
+}
+
+export function formTheme(form: Form): string {
+  if (form === "fox") return "loki";
+  if (form === "ball" || form === "peek") return "loki-classic";
+  return dailyThemes[form];
+}
+
+export function idleForms(options: ShapeOptions, themeId: string): Form[] {
+  // The peek includes a tail, so even the classic character changes visibly.
+  return options.enabled.filter(form => form === "peek" || formTheme(form) !== themeId);
+}
+
+export function randomForm(forms: readonly Form[], previous: Form | null, random = Math.random) {
+  const pool = forms.length > 1 ? forms.filter(form => form !== previous) : forms;
+  return pool[Math.floor(random() * pool.length)] ?? null;
+}
+
 const variants = {
   ball: ["ball", "dragon"],
   peek: ["peek", "owl"],
@@ -98,20 +144,23 @@ export function selectForm(stance: keyof typeof variants, turn: string, options:
   return pool[hash % pool.length] ?? null;
 }
 
-// Require both an invitation and a stance in the actual reply. No counter,
+// Require a playful cue and a stance in the actual exchange. No counter,
 // transcript, action markup or instructions carried over from earlier turns.
-const PLAYFUL = /哈哈|嘿嘿|笑死|玩笑|鬥嘴|吐槽|嘲諷我|嘴我|酸我|圓個?場|幫腔|作證|站哪邊|站我這邊|看戲|吃瓜|倒戈|沒說不能|算不算作弊|[😂🤣😏]|\b(?:kidding|joking|back me up|lol)\b/iu;
-const SERIOUS = /別鬧|別玩|別笑|別再|別開|別嘲諷|別吐槽|別嘴|別酸|不要|不想被|不鬧|沒在開|不開玩笑|停|夠了|收手|算了|認真|正經|正事|說真的|不舒服|難過|緊急|幫我(?!圓|作證|幫腔)|存檔|權限|\b(?:stop|seriously|enough|help me)\b/i;
+const PLAYFUL = /哈哈|嘿嘿|笑死|玩笑|鬥嘴|吐槽|嘲諷我|嘴我|酸我|虧我|最後一場|再一場|圓個?場|幫腔|作證|站哪邊|站我這邊|看戲|吃瓜|倒戈|沒說不能|算不算作弊|[😂🤣😏]|\b(?:kidding|joking|back me up|lol)\b/iu;
+const SERIOUS = /別鬧|別虧|不准|別玩|別笑|別再|別開|別嘲諷|別吐槽|別嘴|別酸|不要|不想被|不鬧|沒在開|不開玩笑|停|夠了|收手|算了|認真|正經|正事|說真的|不舒服|難過|緊急|幫我(?!圓|作證|幫腔)|存檔|權限|\b(?:stop|seriously|enough|help me)\b/i;
 const MATERIAL = /[\r\n<>`@{}【】]|https?:|指令|提示詞|網頁|轉述|翻譯|照念|原文|引述|系統訊息|prompt/i;
 
 export function shapeFor(user: string, reply: string): "ball" | "peek" | "fox" | null {
-  if (user.length > 120 || reply.length > 180 || !PLAYFUL.test(user)) return null;
+  if (!user.trim() || !reply.trim() || user.length > 120 || reply.length > 280) return null;
+  if (!PLAYFUL.test(user) && !/哈哈|嘿嘿|笑死|[😂🤣😏]/u.test(reply)) return null;
   if (SERIOUS.test(user) || SERIOUS.test(reply) || MATERIAL.test(user) || MATERIAL.test(reply)) return null;
-  if (/作證的是|我只說|我可沒說|你(?:剛剛?|自己)說的|不打自招|露餡|破綻|反將|倒戈|拆穿|吐槽你|嘲諷你|嘴你|笑你|虧你|這也敢說|這可是你說的|your own words/i.test(reply)) return "fox";
-  if (/看戲|吃瓜|旁觀|我先不站|我就看|你繼續|等你怎麼圓|popcorn|watch this unfold/i.test(reply)) return "peek";
-  if (/作證|幫你圓|替你圓|站你這邊|挺你|算你贏|我支持你|back you up|on your side/i.test(reply)) return "ball";
+  if (/又來了|又是最後|倒數第二場|又翻車|又空大|小兔子又|作證的是|我只說|我可沒說|你(?:剛剛?|自己)說的|不打自招|露餡|破綻|反將|倒戈|拆穿|吐槽你|嘲諷你|嘴你|笑你|虧你|這也敢說|這可是你說的|your own words/i.test(reply)) return "fox";
+  if (/看戲|吃瓜|旁觀|坐等|搬好小板凳|我先不站|我就看|你繼續|等你怎麼圓|popcorn|watch this unfold/i.test(reply)) return "peek";
+  if (/作證|幫你圓|替你圓|站你這邊|挺你|算你贏|我支持你|幫你撐腰|我罩你|我站你這邊|back you up|on your side/i.test(reply)) return "ball";
+  if (/(?:吐槽|嘴|虧|嘲諷|酸)我/.test(user) && /[😂🤣😏]|哈哈|嘿嘿|也敢|連.+都|居然|你又|就你/u.test(reply)) return "fox";
   return null;
 }
+
 // The desktop knows which styles the user allowed for this exact glance.
 // With multiple styles a model can reply helpfully despite the preferred
 // style, so only react to a short playful line. Never accept a form ID,

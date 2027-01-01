@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { FORMS, readShapeOptions, selectForm, setShapeOptions, shapeFor } from "./shapeShift";
+import { FORMS, PACES, idleDelay, idleForms, randomForm, readShapeOptions, selectForm, setShapeOptions, shapeFor } from "./shapeShift";
 
 const key = "loki.shape-options.v1";
 afterEach(() => localStorage.removeItem(key));
@@ -39,4 +39,26 @@ it("recognizes an invited tease and still backs off for refusal or serious reque
   expect(shapeFor("別嘲諷我", "這可是你說的。")).toBeNull();
   expect(shapeFor("笑死，別鬧了", "破綻。")).toBeNull();
   expect(shapeFor("來嘴我", "我先確認一下。")).toBeNull();
+});
+
+it("uses bounded start intervals for every idle pace and excludes the daily and last forms", () => {
+  expect(PACES.map(p => [idleDelay(p, () => 0), idleDelay(p, () => 1)])).toEqual([
+    [20_000, 45_000], [60_000, 120_000], [180_000, 300_000], [0, 0],
+  ]);
+  const options = { enabled: ["rabbit", "owl", "dragon"], taunt: "rabbit" } as const;
+  const choices = idleForms(options, "frostey-rabbit");
+  expect(choices).toEqual(["owl", "dragon"]);
+  expect(randomForm(choices, "owl", () => 0)).toBe("dragon");
+  expect(randomForm(["owl"], "owl")).toBe("owl");
+  expect(randomForm([], null)).toBeNull();
+  expect(idleForms({enabled: ["fox"], taunt: null}, "loki")).toEqual([]);
+  expect(idleForms({enabled: ["ball", "peek"], taunt: null}, "loki-classic")).toEqual(["peek"]);
+});
+
+it("recognizes more everyday banter without treating a serious request or neutral reply as a tease", () => {
+  expect(shapeFor("真的最後一場！", "那上一場是倒數第二場吧。")).toBe("fox");
+  expect(shapeFor("吐槽我一下", "就你這準頭，連空氣都躲得掉。")).toBe("fox");
+  expect(shapeFor("這場我贏定了", "嘿嘿，我先搬好小板凳。")).toBe("peek");
+  expect(shapeFor("別鬧了，認真回答", "哈哈，又來了。")).toBeNull();
+  expect(shapeFor("早安", "早安！")).toBeNull();
 });
