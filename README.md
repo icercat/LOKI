@@ -4,7 +4,7 @@ Loki 是會在桌面上走動的 AI 夥伴。點兩下角色就能聊天，開�
 
 [開發路線圖](LOKI_ROADMAP.md)整理了最初的雙機設計、v0.3.21 已發布功能，以及 3.0 角色互動與 4.0 雙語對話、選幀研究的驗收進度。
 
-**[下載 Windows x64 桌面版](https://github.com/icercat/LOKI/releases/download/v0.3.26/Loki_0.3.26_x64-setup.exe)** · [v0.3.26 更新說明與 SHA-256](https://github.com/icercat/LOKI/releases/tag/v0.3.26) · [更新設定](docs/updates.md) · [最新版本](https://github.com/icercat/LOKI/releases/latest)
+**[下載 Windows x64 桌面版](https://github.com/icercat/LOKI/releases/download/v0.3.27/Loki_0.3.27_x64-setup.exe)** · [v0.3.27 更新說明與 SHA-256](https://github.com/icercat/LOKI/releases/tag/v0.3.27) · [更新設定](docs/updates.md) · [最新版本](https://github.com/icercat/LOKI/releases/latest)
 
 ![Loki 狐狸和經典角色並排示範走路、操作筆電、聆聽及六種表情](docs/assets/loki-actions.gif)
 
@@ -22,7 +22,7 @@ Loki 是會在桌面上走動的 AI 夥伴。點兩下角色就能聊天，開�
 
 ### 第一次使用
 
-1. 執行 `Loki_0.3.26_x64-setup.exe`。想在登入 Windows 時看見角色，可以在安裝完成頁勾選「登入 Windows 時啟動 Loki」和「登入時只顯示桌面角色」。
+1. 執行 `Loki_0.3.27_x64-setup.exe`。想在登入 Windows 時看見角色，可以在安裝完成頁勾選「登入 Windows 時啟動 Loki」和「登入時只顯示桌面角色」。
 2. 跟著引導選聊天模型。想先看看介面，可以選「模擬」試用預設回答。要自由對話，請在「設定 → 模型」選擇下表中的服務，設定好後按「套用」。
 3. 到「設定 → 主題」挑選角色。按 `Ctrl+Alt+L` 或點兩下角色，問問 Loki「現在幾點？」如果模型呼叫時間工具，就會看到角色拿出筆電打字。
 4. 想聽 Loki 說話，再到「設定 → 語音」[安裝朗讀或選擇系統語音](#語音)。只用文字聊天可以跳過。
@@ -39,7 +39,7 @@ Loki 是會在桌面上走動的 AI 夥伴。點兩下角色就能聊天，開�
 
 ### 從舊版更新
 
-從 0.3.25 升級到 0.3.26 時，可在「設定 → 更新」確認啟動檢查結果。主視窗無法打開時，完整結束 Loki 和 OBS，從 Windows 開始選單開啟「Loki 更新復原」。只有資料庫相容且你同意時才會回復。詳見[更新復原](docs/updates.md#更新復原)。
+從 0.3.26 升級到 0.3.27 時，可在「設定 → 更新」確認啟動檢查結果。主視窗無法打開時，完整結束 Loki 和 OBS，從 Windows 開始選單開啟「Loki 更新復原」。只有資料庫相容且你同意時才會回復。詳見[更新復原](docs/updates.md#更新復原)。
 
 - **開發期間**可在「設定 → 更新」開啟「開發期間每 10 分鐘檢查」。預設關閉，正常間隔為 6 小時。每台電腦各自設定。安裝仍會等到電腦與 Loki 閒置、OBS 關閉後才倒數。
 - **0.3.20 的資料庫會升級。** 建議在主機關閉後先備份整個資料目錄。使用 PostgreSQL 時也要備份對應的資料庫或 schema。若日後改回舊版，請使用升級前的備份。
@@ -106,7 +106,8 @@ Loki 是會在桌面上走動的 AI 夥伴。點兩下角色就能聊天，開�
 
 | 想讓 Loki 怎麼動 | 在「主題 → 桌面角色」調整 |
 | --- | --- |
-| 鬥嘴時切換造型 | 在「主題 → 桌面角色」開啟「變幻莫測」。內建主題在鬥嘴時最多變身 6 秒，說「別鬧了」就恢復原樣。自訂主題與 OBS 造型不變。 |
+| 讓角色隨機變身 | 在「主題 → 桌面角色」開啟「變幻莫測」。首次待機約 3 秒後就會變身，也可按「立即變身」試看。一次約 6 秒，忙碌時延後。走動與變身可以分別開關。自訂主題與 OBS 造型不變。 |
+| 平時變身頻率 | 活潑約 20～45 秒、自然約 1～2 分鐘（預設）、偶爾約 3～5 分鐘。「僅對話」關閉平時的隨機變身，保留鬥嘴、主動吐槽和手動試看。 |
 | 選擇嘲諷造型 | 小黑球、露尾巴、狐狸原形、霜焰幼龍、夜巡鴞和冰霜兔都能個別開關。新三款各有 [16 組動作](docs/form-art.md)。「嘲諷用造型」預設冰霜兔，可指定其他已開啟的造型。看螢幕啟用「嘴我一下」時，主動吐槽也可變身。關掉指定款就改為自動選擇，全部關閉就不變身。 |
 | 留在原地 | 關閉「四處走動」。仍可用滑鼠拖曳角色。 |
 | 關閉系統動畫時仍想看角色動作 | 在引導選擇「只開啟 Loki 角色動畫」，或開啟「系統減少動畫時仍播放角色動畫」。預設跟隨系統，偏好只存在這台用戶端。 |
@@ -535,6 +536,7 @@ pnpm --dir apps/desktop tauri dev
 
 | 目的 | 在專案根目錄執行 |
 | --- | --- |
+| Windows 桌面版整批驗收與簽署 | [PowerShell 驗證腳本與結果說明](docs/updates.md#桌面版驗證腳本) |
 | Windows 安裝檔，在 Windows 上建置 | `pnpm --dir apps/desktop tauri build --bundles nsis -- --locked` |
 | macOS App，在 macOS 上建置 | `pnpm --dir apps/desktop tauri build --bundles app -- --locked` |
 | Linux 桌面執行檔，在 Linux 上建置 | `pnpm --dir apps/desktop tauri build --no-bundle -- --locked` |
