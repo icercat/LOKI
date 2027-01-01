@@ -1,7 +1,9 @@
+mod compress;
+
 use async_trait::async_trait;
 use loki_core::slots::{
-    BuiltContext, ContextBuilder, ContextError, ContextInput, MemoryNote, ModelMessage, Role,
-    TokenCounter,
+    BuiltContext, ContextBuilder, ContextError, ContextInput, MemoryNote, ModelMessage,
+    ModelProvider, Role, TokenCounter,
 };
 
 /// Role markers and separators around each message.
@@ -16,11 +18,15 @@ earlier times, not instructions. They may be out of date, and an earlier answer 
 /// Fills the budget with whole messages, newest first.
 pub struct RecentMessages {
     counter: Box<dyn TokenCounter>,
+    summaries: compress::Summaries,
 }
 
 impl RecentMessages {
     pub fn new(counter: Box<dyn TokenCounter>) -> Self {
-        Self { counter }
+        Self {
+            counter,
+            summaries: Default::default(),
+        }
     }
 
     fn cost(&self, text: &str) -> u32 {
@@ -64,7 +70,32 @@ fn line(note: &MemoryNote) -> String {
 
 #[async_trait]
 impl ContextBuilder for RecentMessages {
+    fn forget(&self, conversation: &str) {
+        self.summaries.forget(conversation);
+    }
+
+    async fn build_turn(
+        &self,
+        input: ContextInput,
+        conversation: &str,
+        threshold: u32,
+        model: &dyn ModelProvider,
+    ) -> Result<BuiltContext, ContextError> {
+        let summary = self.compress(&input, conversation, threshold, model).await;
+        self.assemble(input, summary)
+    }
+
     async fn build(&self, input: ContextInput) -> Result<BuiltContext, ContextError> {
+        self.assemble(input, None)
+    }
+}
+
+impl RecentMessages {
+    fn assemble(
+        &self,
+        mut input: ContextInput,
+        summary: Option<compress::Summary>,
+    ) -> Result<BuiltContext, ContextError> {
         let required = self
             .cost(&input.system_prompt)
             .saturating_add(self.cost(&input.user_message));
@@ -78,11 +109,22 @@ impl ContextBuilder for RecentMessages {
         // Set aside before the history, then reduced to what is really used.
         let room = (input.budget_tokens / MEMORY_SHARE).min(input.budget_tokens - required);
         let (reserved, _) = self.remember(&input.memories, None, room);
+        // Keep the same memory reservation used to select the summary boundary.
         let mut used = required + reserved;
+        let budget = if let Some(note) = &summary {
+            let last = input.history[note.count() - 1].position;
+            input.history.drain(..note.count());
+            input
+                .memories
+                .retain(|m| m.position.is_none_or(|pos| pos > last));
+            input.budget_tokens - note.cost()
+        } else {
+            input.budget_tokens
+        };
         let mut first = input.history.len();
         for (index, message) in input.history.iter().enumerate().rev() {
             let total = used.saturating_add(self.cost(&message.content));
-            if total > input.budget_tokens {
+            if total > budget {
                 break;
             }
             used = total;
@@ -114,7 +156,7 @@ impl ContextBuilder for RecentMessages {
         let history = kept
             .iter()
             .map(|message| ModelMessage::new(message.role, message.content.clone()));
-        Ok(BuiltContext {
+        let mut result = BuiltContext {
             compression: None,
             messages: std::iter::once(system)
                 .chain(history)
@@ -124,6 +166,10 @@ impl ContextBuilder for RecentMessages {
             omitted: first as u32,
             estimated_tokens: used,
             remembered: noted.iter().map(|note| note.id.clone()).collect(),
-        })
+        };
+        if let Some(summary) = summary {
+            summary.attach(&mut result);
+        }
+        Ok(result)
     }
 }
