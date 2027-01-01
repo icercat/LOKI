@@ -374,3 +374,29 @@ it("keeps screen memory read-only without permission and never requests protecte
   expect(toggle.disabled).toBe(true);
   expect(request).not.toHaveBeenCalledWith(expect.objectContaining({ type: "settings.form" }), expect.anything());
 });
+
+it("saves compression immediately on the remote host without restarting or editing the model", async () => {
+  const before = { enabled: true, threshold: 80 };
+  const next = { enabled: true, threshold: 65 };
+  request.mockImplementation(async ({data}) => ({type: "settings.form", data: { value:
+    data.action === "context_compression" ? data.value?.next ?? before :
+    { model: { kind: "scripted", model: "", base_url: "", key_url: null } },
+  }}));
+  render(<Settings />);
+  const slider = await screen.findByRole<HTMLInputElement>("slider", { name: "壓縮門檻" });
+  expect(slider.value).toBe("80");
+  fireEvent.change(slider, { target: { value: "65" } });
+  fireEvent.click(screen.getByRole("button", { name: "儲存壓縮設定" }));
+  await screen.findByText(/下一次建立上下文時生效/);
+  expect(request).toHaveBeenCalledWith({ type: "settings.form", data: {
+    action: "context_compression", value: { previous: before, next },
+  } }, expect.anything());
+  fireEvent.click(screen.getByRole("switch", { name: "自動壓縮長對話" }));
+  expect(screen.queryByRole("slider", { name: "壓縮門檻" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "儲存壓縮設定" }));
+  await screen.findByText(/下一次建立上下文時生效/);
+  expect(request).toHaveBeenCalledWith({ type: "settings.form", data: {
+    action: "context_compression", value: { previous: next, next: { ...next, enabled: false } },
+  } }, expect.anything());
+  expect(screen.queryByText("重新啟動套用")).toBeNull();
+});

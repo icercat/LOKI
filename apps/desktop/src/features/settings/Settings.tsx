@@ -1,3 +1,4 @@
+import { CompressionSection } from "./CompressionSection";
 import { HostForms, serverCall, serverForms, type ServerValues } from "./HostForms";
 import { request } from "../../state/store";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -287,7 +288,10 @@ function PageBody({
   if (page === "update") return <UpdateSection />;
   if (page === "tools") return <ToolsSection />;
   if (page === "audience") return <AudienceSection />;
-  if (values && page === "model") return <ModelSection saved={values.model} onApplied={adopt} />;
+  if (values && page === "model") return <>
+    <ModelSection saved={values.model} onApplied={adopt} />
+    <CompressionSection />
+  </>;
   if (values && page === "quick") {
     return <>
       <PrivacyControl />
