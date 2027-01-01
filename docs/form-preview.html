@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>變幻莫測 · Loki 造型預覽</title>
+<style>
+  * { box-sizing: border-box }
+  :root { color-scheme: dark; --accent: #ffdd78; --muted: #abaeba; --line: #393b45 }
+  body { margin: 0; font: 15px/1.5 system-ui, "Microsoft JhengHei", sans-serif; background: #101116; color: #f6f6fa }
+  main { width: min(960px, 94vw); margin: 5vh auto }
+  header, .controls, .playback { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+  header, .controls { justify-content: space-between }
+  h1, p { margin: 0 }
+  h1 { font-size: clamp(26px, 5vw, 38px); letter-spacing: .04em }
+  .brand { color: #ffdd78; font-size: 13px; font-weight: 700; letter-spacing: .16em }
+  button { padding: 9px 14px; background: #191b24; color: #f6f6fa; font: inherit; border: 1px solid var(--line); border-radius: 9px; cursor: pointer }
+  button:hover { background: #2a2b35 }
+  button:focus-visible, a:focus-visible { outline: 2px solid white; outline-offset: 3px }
+  button[aria-pressed="true"], #play { color: #201b11; background: var(--accent); border-color: var(--accent); font-weight: 700 }
+  button:disabled { cursor: progress }
+  .stage.light a:focus-visible { outline-color: #24222c }
+  .stage { color: #f6f6fa; margin-top: 22px; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); background: #1c1e27; border-radius: 18px; padding: 8px 0 18px; text-align: center }
+  .stage.light { background: #f5f3ef; color: #24222c }
+  figure { margin: 0; min-width: 0 }
+  canvas { display: block; width: 100%; height: auto; aspect-ratio: 384/410; max-height: 40vh; object-fit: contain }
+  figcaption { font-size: clamp(13px,2vw,17px); font-weight: 600; margin-top: 12px }
+  a { color: inherit; text-decoration-color: currentColor; text-underline-offset: 5px; text-decoration-thickness: 1px }
+  .controls { margin: 16px 0; padding: 4px 0 20px; border-bottom: 1px solid var(--line) }
+  #steps { display: flex; gap: 5px }
+  #steps button { min-width: 36px; padding: 8px }
+  #speed { color: var(--muted); font-variant-numeric: tabular-nums }
+  #actions { display: grid; grid-template-columns: repeat(8, 1fr); gap: 8px }
+  #actions button { padding: 10px 4px }
+  footer { margin: 18px 0; font-size: 13px; color: #c3c6d2 }
+  #error { color: #ffabac; margin-block: 8px }
+  @media (max-width: 760px) { #actions { grid-template-columns: repeat(4, 1fr) } main { margin: 20px auto } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><p class="brand">LOKI / 動作預覽</p><h1>變幻莫測</h1></div>
+    <button id="light" aria-pressed="false">淺色背景</button>
+  </header>
+  <p id="error" role="alert"></p>
+  <div class="stage" id="stage">
+    <figure><canvas width="384" height="410"></canvas><figcaption><a href="../apps/desktop/src/avatar/forms/rabbit-sheet.png">冰霜月兔</a></figcaption></figure>
+    <figure><canvas width="384" height="410"></canvas><figcaption><a href="../apps/desktop/src/avatar/forms/owl-sheet.png">夜巡鴞</a></figcaption></figure>
+    <figure><canvas width="384" height="410"></canvas><figcaption><a href="../apps/desktop/src/avatar/forms/dragon-sheet.png">霜焰幼龍</a></figcaption></figure>
+  </div>
+  <div class="controls">
+    <div class="playback">
+      <button id="play" disabled>載入中</button>
+      <strong id="current" aria-live="polite"></strong><span id="speed"></span>
+    </div>
+    <div id="steps" role="group" aria-label="逐幀檢視"></div>
+  </div>
+  <div id="actions" role="group" aria-label="動作"></div>
+  <footer>點動作同步播放三款造型。點幀號暫停查看，點角色名稱開啟完整圖集。預覽會循環播放，桌面版的單次動作播完會回到待機。</footer>
+</main>
+<script>
+  const actions = [
+    ["待機", 2], ["思考", 3], ["說話", 7], ["工作", 5],
+    ["提問", 4], ["開心", 6], ["難過", 4], ["走路", 8],
+    ["使用工具", 6], ["聆聽", 3], ["嘲諷", 4], ["偷笑", 5],
+    ["不耐煩", 4], ["疑惑", 3.5], ["擔心", 4], ["疲倦", 2.5],
+  ];
+  const byId = id => document.getElementById(id);
+  const play = byId("play");
+  const sheets = [...document.querySelectorAll("figure")].map(figure => {
+    const image = new Image();
+    image.src = figure.querySelector("a").href;
+    return { image, ctx: figure.querySelector("canvas").getContext("2d") };
+  });
+  let row = 10, frame = 0, timer, ready = false;
+  let playing = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  function add(group, label, handler) {
+    const button = document.createElement("button");
+    button.textContent = label;
+    button.onclick = handler;
+    byId(group).append(button);
+    return button;
+  }
+  const choices = actions.map(([label], i) => add("actions", label, () => {
+    row = i;
+    frame = 0;
+    update();
+  }));
+  const steps = [1, 2, 3, 4].map(n => add("steps", n, () => {
+    playing = false;
+    frame = n - 1;
+    update();
+  }));
+  function draw() {
+    steps.forEach((button, i) => button.setAttribute("aria-pressed", String(i === frame)));
+    if (!ready) return;
+    for (const {image, ctx} of sheets) {
+      ctx.clearRect(0, 0, 384, 410);
+      ctx.drawImage(image, frame * 384, row * 410, 384, 410, 0, 0, 384, 410);
+    }
+  }
+  function update() {
+    clearInterval(timer);
+    choices.forEach((button, i) => button.setAttribute("aria-pressed", String(row === i)));
+    byId("current").textContent = actions[row][0];
+    byId("speed").textContent = actions[row][1] + " fps";
+    draw();
+    if (!ready) return;
+    play.textContent = playing ? "暫停" : "播放";
+    if (playing && !document.hidden) {
+      timer = setInterval(() => {
+        frame = (frame + 1) % 4;
+        draw();
+      }, 1000 / actions[row][1]);
+    }
+  }
+  byId("light").onclick = event => {
+    const light = byId("stage").classList.toggle("light");
+    event.currentTarget.setAttribute("aria-pressed", String(light));
+  };
+  play.onclick = () => { playing = !playing; update(); };
+  document.addEventListener("visibilitychange", update);
+  update();
+  Promise.all(sheets.map(({image}) => image.decode())).then(() => {
+    if (sheets.some(({image}) => image.naturalWidth !== 1536 || image.naturalHeight !== 6560)) {
+      throw new Error("atlas size");
+    }
+    ready = true;
+    play.disabled = false;
+    update();
+  }).catch(() => {
+    byId("error").textContent = "無法載入完整圖集。請從專案的 docs 資料夾開啟此檔，並確認三張 PNG 都在原位。";
+    play.textContent = "未載入";
+  });
+</script>
+</body>
+</html>
