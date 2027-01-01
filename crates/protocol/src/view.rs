@@ -302,6 +302,21 @@ pub struct TraceStep {
     pub detail: StepDetail,
 }
 
+/// Counts only. The summary itself is visible in the normal request trace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ContextCompression {
+    pub messages: u32,
+    pub before_tokens: u32,
+    pub after_tokens: u32,
+    pub reused: bool,
+    pub sampled: bool,
+    /// A fixed diagnostic code for an extractive fallback, never a server response.
+    pub fallback: Option<String>,
+    /// Extra usage this turn, absent on a cache hit or if not reported.
+    pub usage: Option<Usage>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -319,6 +334,9 @@ pub enum StepDetail {
     ContextBuilt {
         included: u32,
         omitted: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        compression: Option<ContextCompression>,
         estimated_tokens: u32,
         budget_tokens: u32,
     },

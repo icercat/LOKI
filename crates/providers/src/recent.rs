@@ -115,6 +115,7 @@ impl ContextBuilder for RecentMessages {
             .iter()
             .map(|message| ModelMessage::new(message.role, message.content.clone()));
         Ok(BuiltContext {
+            compression: None,
             messages: std::iter::once(system)
                 .chain(history)
                 .chain(std::iter::once(user))

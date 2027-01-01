@@ -233,7 +233,7 @@ impl Engine {
         let base = self.shared.prompt.snapshot();
         self.emit_status(turn, TurnStatus::BuildingContext);
         let mut tools = self.offered_tools();
-        let (mut work, references) = match self.begin(turn, cancel, &tools, base).await? {
+        let (mut work, references) = match self.begin(turn, cancel, &tools, base, progress).await? {
             Ok(work) => work,
             Err(ending) => return Ok(ending),
         };
@@ -290,6 +290,7 @@ impl Engine {
         cancel: &CancellationToken,
         tools: &[ToolSpec],
         base: Arc<str>,
+        progress: &mut Progress,
     ) -> Result<Result<(Work, References), Ending>, EngineError> {
         let parts = &self.shared.parts;
         let descriptor = parts.model.descriptor();
@@ -316,6 +317,7 @@ impl Engine {
             let step = StepDetail::ContextBuilt {
                 included,
                 omitted: 0,
+                compression: None,
                 estimated_tokens: budget_tokens
                     .saturating_sub(work.room_tokens())
                     .saturating_add(references.cost(work.room_tokens())),
@@ -350,7 +352,7 @@ impl Engine {
         let built = tokio::select! {
             biased;
             () = cancel.cancelled() => return Ok(Err(Ending::Cancelled(Stage::Context))),
-            built = self.build_context(input, budget_tokens) => match built {
+            built = self.build_context(input, budget_tokens, &turn.conversation_id) => match built {
                 Ok(built) => built,
                 Err(error) => return Ok(Err(Ending::context_failed(&error))),
             },
@@ -358,10 +360,12 @@ impl Engine {
         if let Some(step) = self.recall_step(recalled, &built.remembered) {
             self.step(turn, step).await?;
         }
+        progress.add_usage(built.compression.as_ref().and_then(|info| info.usage));
         let room = budget_tokens.saturating_sub(built.estimated_tokens);
         let step = StepDetail::ContextBuilt {
             included: built.included.len() as u32,
             omitted: built.omitted,
+            compression: built.compression,
             estimated_tokens: built.estimated_tokens.saturating_add(references.cost(room)),
             budget_tokens,
         };
@@ -390,15 +394,23 @@ impl Engine {
         &self,
         input: ContextInput,
         whole_budget: u32,
+        conversation: &str,
     ) -> Result<BuiltContext, ContextError> {
         let context = &self.shared.parts.context;
-        match context.build(input.clone()).await {
+        let threshold = self.shared.compression_threshold.load(Ordering::Relaxed);
+        let model = self.shared.parts.model.as_ref();
+        match context
+            .build_turn(input.clone(), conversation, threshold, model)
+            .await
+        {
             Err(ContextError::MessageTooLong { .. }) if input.budget_tokens < whole_budget => {
                 let input = ContextInput {
                     budget_tokens: whole_budget,
                     ..input
                 };
-                context.build(input).await
+                context
+                    .build_turn(input, conversation, threshold, model)
+                    .await
             }
             built => built,
         }

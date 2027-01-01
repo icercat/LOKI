@@ -10,7 +10,10 @@ mod work;
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, RwLock, atomic::AtomicBool},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
     time::Duration,
 };
 
@@ -208,6 +211,7 @@ struct Shared {
     active: Mutex<Active>,
     /// Set once the model has refused tools, until the host restarts.
     model_refuses_tools: AtomicBool,
+    compression_threshold: AtomicU32,
     stop: CancellationToken,
 }
 
@@ -233,6 +237,7 @@ impl Engine {
                 events,
                 active: Mutex::default(),
                 model_refuses_tools: AtomicBool::new(false),
+                compression_threshold: AtomicU32::new(80),
                 stop,
             }),
         };
@@ -248,6 +253,13 @@ impl Engine {
     /// The current base text without any guidance added for a particular turn.
     pub fn base_prompt(&self) -> String {
         self.shared.prompt.snapshot().to_string()
+    }
+
+    /// 0 disables history compression. Read once when a new turn begins.
+    pub fn set_compression_threshold(&self, percent: u32) {
+        self.shared
+            .compression_threshold
+            .store(percent, Ordering::Relaxed);
     }
 
     pub fn store(&self) -> &dyn Store {
@@ -341,6 +353,7 @@ impl Engine {
             active.wake_up();
         }
         self.shared.parts.store.delete_conversation(id).await?;
+        self.shared.parts.context.forget(id);
         self.active().await.unchecked_queues.remove(id);
         if let Some(memories) = self.memories() {
             memories.conversation_deleted(id).await;

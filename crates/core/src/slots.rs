@@ -170,6 +170,18 @@ pub enum ModelError {
 #[async_trait]
 pub trait ContextBuilder: Send + Sync {
     async fn build(&self, input: ContextInput) -> Result<BuiltContext, ContextError>;
+
+    async fn build_turn(
+        &self,
+        input: ContextInput,
+        _conversation: &str,
+        _threshold: u32,
+        _model: &dyn ModelProvider,
+    ) -> Result<BuiltContext, ContextError> {
+        self.build(input).await
+    }
+
+    fn forget(&self, _conversation: &str) {}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,6 +215,7 @@ pub struct MemoryNote {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuiltContext {
+    pub compression: Option<loki_protocol::ContextCompression>,
     pub messages: Vec<ModelMessage>,
     /// Ids of the history messages that made it in, oldest first.
     pub included: Vec<String>,
