@@ -10,22 +10,22 @@ import { selectForm, shapeFor, useShapeOptions, useShapeShifting } from "./shape
 const RETURN_MS = 6_000;
 const expression = { ball: "happy", peek: "amused", fox: "mischievous" };
 
-function useShape(turn: TurnView | null, showReply: boolean) {
+function useShape(turn: TurnView | null, showReply: boolean, roastId?: string) {
   const enabled = useShapeShifting();
   const options = useShapeOptions();
   const theme = useTheme(state => state.theme);
   const paused = usePrivacy(state => state.paused);
   const { still } = useCharacterMotion();
   const [dismissed, dismiss] = useState<string | null>(null);
-  const key = turn && `${turn.conversation_id}:${turn.id}`;
+  const key = roastId ? `remark:${roastId}` : turn && `${turn.conversation_id}:${turn.id}`;
   const previous = useRef({ key, theme: theme.id, options });
   const blocked = !enabled || paused || still || !theme.built_in ||
     (theme.id !== "loki" && theme.id !== "loki-classic") ||
     !!turn?.pending || !!turn?.error || turn?.status === "running_tool" ||
     turn?.status === "reviewing" || turn?.status === "awaiting_approval" ||
-    (turn?.status === "completed" && !showReply);
-  const stance = !blocked && key !== dismissed && turn?.status === "completed"
-    ? shapeFor(turn.user_text, turn.reply_text) : null;
+    ((!!roastId || turn?.status === "completed") && !showReply);
+  const stance = blocked || key === dismissed ? null : roastId ? "fox" :
+    turn?.status === "completed" ? shapeFor(turn.user_text, turn.reply_text) : null;
   const shape = stance && key ? selectForm(stance, key, options) : null;
 
   // Once interrupted, even a late completion or resuming privacy must not
@@ -66,14 +66,15 @@ function Disguise({ src }: { src: string }) {
 
 type Props = ComponentProps<typeof Sprite> & {
   turn: TurnView | null;
+  roastId?: string;
   showReply: boolean;
   poseKey: string;
 };
 
 /** Only the desktop drawing changes. Pose selection, gestures, OBS and the
  *  theme store all keep using the user's character. */
-export function ShapeSprite({ turn, showReply, poseKey, character, action, onEnd, ...props }: Props) {
-  const { shape: form, classic } = useShape(turn, showReply);
+export function ShapeSprite({ turn, roastId, showReply, poseKey, character, action, onEnd, ...props }: Props) {
+  const { shape: form, classic } = useShape(turn, showReply, roastId);
   const artwork = form && formArt[form];
   const shape = form === "fox" || form === "peek" || form === "ball" ? form : null;
   const [other, setOther] = useState<{ id: string; character: Character }>();
@@ -107,7 +108,7 @@ export function ShapeSprite({ turn, showReply, poseKey, character, action, onEnd
         </span>
       )}
       {artwork && <Disguise key={artwork} src={artwork} />}
-      <Sprite {...props} key={pose ? `${turn?.id}-${pose}` : poseKey} character={shifted ?? character}
+      <Sprite {...props} key={pose ? `${roastId ?? turn?.id}-${pose}` : poseKey} character={shifted ?? character}
         action={pose ?? action} onEnd={pose ? undefined : onEnd} />
     </>
   );

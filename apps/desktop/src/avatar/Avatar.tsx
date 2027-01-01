@@ -10,6 +10,7 @@ import { type Look, openMain, openQuick, showAvatarBubble, showAvatarMenu } from
 import { useTheme } from "../lib/theme";
 import { isFinished } from "../state/reduce";
 import { Icon } from "../ui/Icon";
+import { roastRemarkId } from "./shapeShift";
 import { ShapeSprite } from "./ShapeSprite";
 import { type Activity, lastWords } from "./activity";
 import { useBubble } from "./useBubble";
@@ -59,6 +60,10 @@ export function Avatar({
     covered: conversation.visible,
     speech: speech?.text,
   });
+  const [rated, setRated] = useState<string | null>(null);
+  const roastId = !studio && isWatching && comment.visible && look?.feedback_id !== rated &&
+    (!turn || isFinished(turn.status))
+    ? roastRemarkId(look) : undefined;
   // Stays until it is read: whoever it is for was away.
   const [read, setRead] = useState<Activity["dream"]>(null);
   const update = useUpdateDeadline(studio);
@@ -103,7 +108,7 @@ export function Avatar({
         </div>
       )}
       {comment.visible && look?.debug?.manual === false && look.feedback_id ? (
-        <RemarkBubble key={look.feedback_id} id={look.feedback_id} words={remark} dismiss={comment.dismiss} />
+        <RemarkBubble key={look.feedback_id} id={look.feedback_id} words={remark} dismiss={comment.dismiss} onRate={setRated} />
       ) : comment.visible && (
         <div className="bubble" role="status">
           <button type="button" className="bubble-words" onClick={comment.dismiss}>
@@ -133,8 +138,9 @@ export function Avatar({
         <span className="gait"
           data-gait={gait ?? undefined} data-to={step?.direction}>
           <ShapeSprite
-            turn={turn}
-            showReply={!studio && conversation.visible && intent !== "listening"}
+            turn={roastId ? null : turn}
+            roastId={roastId}
+            showReply={!studio && (conversation.visible || !!roastId) && intent !== "listening"}
             poseKey={poseKey}
             character={character}
             mouth={talking && speech ? Math.min(speech.energy, 1) : 0}
@@ -154,11 +160,14 @@ export function Avatar({
 }
 
 /** Only send the offer id. The Client already knows the picture and words. */
-function RemarkBubble({ id, words, dismiss }: { id: string; words: string; dismiss(): void }) {
+function RemarkBubble({ id, words, dismiss, onRate }: {
+  id: string; words: string; dismiss(): void; onRate(id: string): void;
+}) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState("");
   const rate = async (kind: "less" | "wrong") => {
     if (busy) return;
+    onRate(id);
     setBusy(true);
     try {
       await invoke("rate_remark", { id, kind });

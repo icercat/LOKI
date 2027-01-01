@@ -74,7 +74,7 @@ export function ShapeOptions({ onProblem }: { onProblem: (message: string | null
       </label>
       <p className="setting-note" id={hint}>
         {!enabled.length ? "所有造型都已關閉，Loki 會保持原樣。" :
-          taunt ? "鬥嘴時 Loki 會用這款造型反將你一軍。關閉這款造型就會改回自動選擇。" :
+          taunt ? "鬥嘴和看螢幕的「嘴我一下」會用這款造型。關閉這款後改回自動選擇。" :
           automatic.length ? "吐槽時從已開啟的吐槽造型中選擇，也可以指定其他造型。" :
           "目前沒有開啟吐槽造型。可指定其他已開啟的造型，或維持原樣。"}
       </p>

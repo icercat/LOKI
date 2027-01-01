@@ -175,7 +175,7 @@ export interface ScreenReport {
 export interface Look {
   feedback_id?: string;
   epoch?: number;
-  debug?: { manual: boolean; route: string; model: string; frames: number;
+  debug?: { manual: boolean; commentary?: Commentary[]; route: string; model: string; frames: number;
     ratings?: { at: number; score: number | null; threshold: number | null; decision: string }[];
     picture_id?: string | null; previous_picture_id?: string | null; captured_at?: number | null; archive_error?: string | null;
     capture_ms: number; request_ms: number | null; report: ScreenReport };

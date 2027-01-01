@@ -1,4 +1,5 @@
 import { useMemo, useSyncExternalStore } from "react";
+import type { Look } from "../lib/platform";
 
 // Shared by Settings and the pet window on this computer only.
 const KEY = "loki.shape-shifting";
@@ -110,4 +111,19 @@ export function shapeFor(user: string, reply: string): "ball" | "peek" | "fox" |
   if (/看戲|吃瓜|旁觀|我先不站|我就看|你繼續|等你怎麼圓|popcorn|watch this unfold/i.test(reply)) return "peek";
   if (/作證|幫你圓|替你圓|站你這邊|挺你|算你贏|我支持你|back you up|on your side/i.test(reply)) return "ball";
   return null;
+}
+// The desktop knows which styles the user allowed for this exact glance.
+// With multiple styles a model can reply helpfully despite the preferred
+// style, so only react to a short playful line. Never accept a form ID,
+// action or instruction from the model or the contents of the picture.
+export function roastRemarkId(look: Look | null): string | undefined {
+  const styles = look?.debug?.commentary;
+  if (!look?.feedback_id || look.debug?.manual !== false || look.outcome.kind !== "said" ||
+      !styles?.includes("roast")) return;
+  const line = look.outcome.text.trim();
+  if (!line || line.length > 180 || SERIOUS.test(line) || MATERIAL.test(line) ||
+      /建議|試試|記得|可以先|不妨|小心|請先|你可以|最好先/.test(line)) return;
+  if (styles.length === 1 || /笑死|哈哈|嘿嘿|吐槽|你又|小兔子|這也能|這波你|花式|翻車|空大|手滑|描邊|送頭|[😂🤣😏]/u.test(line)) {
+    return look.feedback_id;
+  }
 }

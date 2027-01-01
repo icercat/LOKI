@@ -145,6 +145,9 @@ pub struct DebugLook {
     #[serde(skip_serializing_if = "Option::is_none")]
     filtered: Option<Kind>,
     ratings: VecDeque<Rating>,
+    // Local permission for desktop reactions, never an instruction from the model.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    commentary: Vec<loki_core::slots::Commentary>,
     manual: bool,
     route: &'static str,
     model: String,
@@ -989,6 +992,15 @@ async fn glance(
     let commentary = seen
         .attention
         .choose(&prefs.commentary, prefs.game, Instant::now());
+    if !is_asked_for {
+        // Local vision uses just the first style. A host may choose any
+        // of the allowed styles, so do not assume it chose the first one.
+        if matches!(&viewer, Viewer::LocalVision) {
+            debug.commentary.extend(commentary.first().copied());
+        } else {
+            debug.commentary.clone_from(&commentary);
+        }
+    }
     let started_waiting = Instant::now();
     if !cycle.current() {
         return (None, Outcome::Quiet);

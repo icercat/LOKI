@@ -4,6 +4,8 @@ import type { Look } from "../lib/platform";
 import type { TurnView } from "../protocol/TurnView";
 import { Avatar } from "./Avatar";
 import { QUIET } from "./activity";
+import { setShapeShifting } from "./shapeShift";
+import { formArt } from "./formArt";
 import { useWatch } from "./useActivity";
 import { bubbleDurationMs } from "./useBubble";
 
@@ -35,6 +37,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  setShapeShifting(false);
   vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -221,4 +224,33 @@ it("keeps approvals and memory reports until acted upon and never revives a disp
   advance(90_000);
   fireEvent.click(screen.getByText(/我整理過記憶了/));
   expect(displayed()).toBeUndefined();
+});
+it("uses the local teasing form for an opted-in automatic roast, never a manual or helpful glance", () => {
+  setShapeShifting(true);
+  const auto = (at: number, text: string, manual = false): Look => ({
+    ...remark(at, text), feedback_id: String(at),
+    debug: { manual, commentary: ["helpful", "roast"], route: "host", model: "fixture", frames: 1,
+      capture_ms: 1, request_ms: 2, report: {} },
+  });
+  const watching = (look: Look, studio = false) =>
+    <Avatar {...props} activity={QUIET} isWatching look={look} studio={studio} />;
+  const art = () => document.querySelector(".pet-disguise")?.getAttribute("src");
+  const { rerender } = render(watching(auto(1, "你又空大啦？", true)));
+  expect(art()).toBeUndefined();
+  rerender(watching(auto(2, "你可以先換彈匣。")));
+  expect(art()).toBeUndefined();
+  rerender(watching(auto(3, "你又空大啦？")));
+  expect(art()).toBe(formArt.rabbit);
+  advance(6_000);
+  expect(art()).toBeUndefined();
+  rerender(watching(auto(4, "又翻車了？"), true));
+  expect(art()).toBeUndefined();
+  rerender(watching(auto(5, "又翻車了？")));
+  expect(art()).toBe(formArt.rabbit);
+  rerender(<Avatar {...props} isWatching look={auto(5, "又翻車了？")} activity={{ ...QUIET, turn: {
+    id: "next", conversation_id: "chat", position: 0, attempt: 1, status: "queued",
+    user_text: "別鬧了", reply_text: "", device: "", error: null, usage: null, pending: null,
+    created_at: 0, finished_at: null,
+  } }} />);
+  expect(art()).toBeUndefined();
 });
