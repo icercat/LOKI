@@ -2,6 +2,7 @@
 //! host in-process that `loki-server` runs on its own.
 
 pub mod audience;
+mod compression;
 mod config;
 mod control;
 mod discovery;

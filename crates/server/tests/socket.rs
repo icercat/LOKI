@@ -217,6 +217,21 @@ async fn only_the_designated_device_can_configure_a_standalone_server() {
     let (mut admin, welcome) = Client::connect(&host, &token).await;
     assert_eq!(welcome["data"]["can_configure"], true);
     assert_eq!(welcome["data"]["owner"], false);
+    let compress = json!({"action":"context_compression","value":{
+        "previous":{"enabled":true,"threshold":80},"next":{"enabled":true,"threshold":70}
+    }});
+    assert_eq!(
+        guest.ask("settings.form", compress.clone()).await["data"]["code"],
+        "forbidden"
+    );
+    assert_eq!(
+        admin.ask("settings.form", compress.clone()).await["data"]["value"]["threshold"],
+        70
+    );
+    assert_eq!(
+        admin.ask("settings.form", compress).await["data"]["code"],
+        "settings_failed"
+    );
     let denied = admin.ask("settings.get", json!({"section":"server"})).await;
     assert_eq!(denied["data"]["code"], "unknown_section");
     let before = admin.ask("settings.get", section.clone()).await;
@@ -1388,6 +1403,34 @@ async fn owner_can_archive_a_remark_and_control_recall_across_restarts() {
             .unwrap()
             .iter()
             .any(|c| c["title"] == "主動搭話")
+    );
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn compression_is_persistent_for_the_owner_and_rejects_invalid_thresholds() {
+    let folder = TempDir::new().unwrap();
+    let host = start(folder.path()).await.unwrap();
+    let (mut client, _) = Client::connect(&host, OWNER).await;
+    let read = json!({"action":"context_compression","value":null});
+    let original = client.ask("settings.form", read.clone()).await;
+    let before = &original["data"]["value"];
+    assert_eq!(before, &json!({"enabled":true,"threshold":80}));
+    for threshold in [0, 49, 96, 120, 65] {
+        let value = json!({"action":"context_compression","value":{"previous":before,"next":{"enabled":false,"threshold":threshold}}});
+        let result = client.ask("settings.form", value).await;
+        if threshold == 65 {
+            assert_eq!(result["data"]["value"]["enabled"], false);
+        } else {
+            assert_eq!(result["data"]["code"], "settings_failed");
+        }
+    }
+    host.stop().await;
+    let host = start(folder.path()).await.unwrap();
+    let (mut client, _) = Client::connect(&host, OWNER).await;
+    assert_eq!(
+        client.ask("settings.form", read).await["data"]["value"],
+        json!({"enabled":false,"threshold":65})
     );
     host.stop().await;
 }

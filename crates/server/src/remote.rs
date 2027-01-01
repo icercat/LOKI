@@ -329,6 +329,13 @@ async fn settings(state: &HostState, action: &str, value: Value) -> Result<Value
                 .map_err(|_| "伺服器正在處理其他設定，請稍候")?,
         )
     };
+    if action == "context_compression" {
+        return Ok(json!(crate::compression::apply(
+            folder,
+            &state.engine,
+            decode(value)?
+        )?));
+    }
     if matches!(action, "prompt_status" | "prompt_sync") {
         return prompt_form(state, action, value);
     }

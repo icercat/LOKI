@@ -361,6 +361,7 @@ impl Host {
         let address = listener.local_addr().map_err(listening)?;
 
         let engine = Engine::new(parts, settings);
+        crate::compression::initialize(&data_dir, &engine);
         if config.tools.enabled {
             crate::extensions::load(&data_dir, &engine);
         }
