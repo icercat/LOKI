@@ -82,6 +82,13 @@ export function recordMessage(message: ServerMessage, openId: string | null, los
       const { detail } = step;
       const fact = tokenFact(detail);
       if (fact) record("主機", fact);
+      if (detail.kind === "context_built" && detail.compression) {
+        const c = detail.compression;
+        if ([c.messages, c.before_tokens, c.after_tokens].every(n => Number.isSafeInteger(n) && n >= 0)) {
+          const source = c.fallback ? "原句摘錄" : "模型摘要";
+          record("主機", `壓縮 ${c.messages} 則 · ${c.reused ? "沿用" : ""}${source} · ${c.before_tokens} → ${c.after_tokens} tokens`);
+        }
+      }
       if (detail.kind === "completed" || detail.kind === "failed") {
         const finish = detail.kind === "completed" ? detail.finish : emptyFinish(detail.error);
         if (detail.kind === "failed" && !finish) break;

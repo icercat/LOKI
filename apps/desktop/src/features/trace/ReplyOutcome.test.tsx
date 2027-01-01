@@ -91,3 +91,30 @@ it("logs only counts and known finish labels, even for arbitrary provider values
   expect(log).toContain("模型回覆 0 字 · 思考 15 字 · finish: length");
   expect(log).not.toMatch(/private|the reply was empty/);
 });
+
+it("shows the difference between saved input and the separate compression request", () => {
+  const prepared = steps({ ...context, compression: {
+    messages: 8, before_tokens: 1800, after_tokens: 250, reused: false, sampled: true, fallback: null,
+    usage: { prompt_tokens: 2020, output_tokens: 90 },
+  } }, ...trace.slice(1).map(step => step.detail));
+  useLoki.setState({ turns: [failed], inspecting: "t", traces: { t: prepared } });
+  render(<TraceSheet />);
+  screen.getByText("上下文壓縮 · 模型摘要");
+  expect(screen.getByRole("complementary").textContent).toContain("本次對話輸入約省 1,550 tokens");
+  expect(screen.getByRole("complementary").textContent).toContain("摘要另用輸入 2,020 · 輸出 90 tokens");
+  screen.getByText(/節選後摘要/);
+});
+
+it("never displays an arbitrary fallback diagnostic supplied by a host", () => {
+  const prepared = steps({ ...context, compression: {
+    messages: 8, before_tokens: 1800, after_tokens: 250, reused: true, sampled: false,
+    fallback: "private-error-message", usage: null,
+  } }, ...trace.slice(1).map(step => step.detail));
+  useLoki.setState({ turns: [failed], inspecting: "t", traces: { t: prepared } });
+  render(<TraceSheet />);
+  screen.getByText("上下文壓縮 · 沿用原句摘錄");
+  for (const step of prepared) recordMessage({ type: "turn.step", data: { conversation_id:"c", step } }, "c", false);
+  const log = useDiagnostics.getState().map(item => item.summary).join(" ");
+  expect(log).toContain("壓縮 8 則 · 沿用原句摘錄");
+  expect(log + screen.getByRole("complementary").textContent).not.toContain("private-error-message");
+});

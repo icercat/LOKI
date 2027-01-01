@@ -218,7 +218,7 @@ fn trace_limits(trace: &Value) -> Option<Value> {
     let input = last("context_built").unwrap_or(&Value::Null);
     let call = last("model_called").unwrap_or(&Value::Null);
     let end = steps.last()?.get("detail")?;
-    Some(json!({
+    let mut limits = json!({
         "estimated_input": input["estimated_tokens"].as_u64(),
         "input_budget": input["budget_tokens"].as_u64(),
         "omitted": input["omitted"].as_u64(),
@@ -229,7 +229,20 @@ fn trace_limits(trace: &Value) -> Option<Value> {
             end["error"]["detail"] == "the reply was empty (finish: length)",
         "input_too_long": end["error"]["kind"] == "message_too_long",
         "calls": steps.iter().filter(|s| s["detail"]["kind"] == "model_called").count()
-    }))
+    });
+    if let Some(info) = input.get("compression").filter(|c| c.is_object()) {
+        limits["compression"] = json!({
+            "messages": info["messages"].as_u64(),
+            "before_tokens": info["before_tokens"].as_u64(),
+            "after_tokens": info["after_tokens"].as_u64(),
+            "reused": info["reused"].as_bool(),
+            "sampled": info["sampled"].as_bool(),
+            "excerpt": info["fallback"].is_string(),
+            "prompt_tokens": info["usage"]["prompt_tokens"].as_u64(),
+            "output_tokens": info["usage"]["output_tokens"].as_u64(),
+        });
+    }
+    Some(limits)
 }
 
 async fn check_replies(socket: &mut Socket, prefix: &str, context: bool) -> Result<Value, String> {
@@ -341,6 +354,14 @@ mod tests {
             }))
         );
         assert!(trace_limits(&json!({"steps":[]})).is_none());
+        let mut compact = trace;
+        compact["steps"][0]["detail"]["compression"] = json!({
+            "messages":8, "before_tokens":1800, "after_tokens":200, "fallback":"private", "text":"secret"
+        });
+        let report = trace_limits(&compact).unwrap();
+        assert_eq!(report["compression"]["after_tokens"], 200);
+        assert_eq!(report["compression"]["excerpt"], true);
+        assert!(!report.to_string().contains("private") && !report.to_string().contains("secret"));
     }
 
     #[test]

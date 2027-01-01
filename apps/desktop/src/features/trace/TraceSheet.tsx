@@ -202,18 +202,42 @@ function PhaseFacts({ phase, steps }: { phase: Phase; steps: readonly TraceStep[
   return facts.length > 0 ? <p className="phase-facts">{facts.join(" · ")}</p> : null;
 }
 
+function fallbackReason(reason: string) {
+  switch (reason) {
+    case "timeout": return "摘要逾時";
+    case "incomplete": case "interrupted": return "摘要未完成";
+    case "tool": return "已拒絕摘要中的工具要求";
+    case "budget": case "length": return "摘要超出預算";
+    case "empty": return "模型未提供摘要";
+    case "format": return "摘要格式不符";
+    default: return "摘要服務無法使用";
+  }
+}
+
 function Prepared({ steps }: { steps: readonly TraceStep[] }) {
   const device = findStep(steps, "received")?.detail.device;
   const built = findStep(steps, "context_built")?.detail;
   const recalled = findStep(steps, "memory_recalled")?.detail;
+  const info = built?.compression;
   const facts = [
     device && `來自 ${device}`,
-    built && `先前 ${built.included} 則`,
+    built && `保留原文 ${built.included} 則`,
     built && built.omitted > 0 && `省略 ${built.omitted} 則`,
   ].filter(Boolean);
   return (
     <>
       <p className="phase-facts">{facts.join(" · ")}</p>
+      {info && (
+        <p className="phase-facts">
+          <strong>上下文壓縮 · {info.reused ? "沿用" : ""}{info.fallback ? "原句摘錄" : "模型摘要"}</strong>
+          <br />
+          {number(info.messages)} 則 · {number(info.before_tokens)} → {number(info.after_tokens)} tokens
+          <br />本次對話輸入約省 {number(info.before_tokens - info.after_tokens)} tokens
+          {info.fallback && <><br />{fallbackReason(info.fallback)}</>}
+          {info.sampled && !info.fallback && <><br />舊內容過長，已節選後摘要。</>}
+          {info.usage && <><br />摘要另用輸入 {number(info.usage.prompt_tokens)} · 輸出 {number(info.usage.output_tokens)} tokens</>}
+        </p>
+      )}
       {recalled && recalled.items.length > 0 && (
         <ul className="recalled" aria-label="想起的記憶">
           {recalled.items.map((item, place) => (
