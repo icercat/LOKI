@@ -4,20 +4,26 @@
   Test and package a prepared Windows 0.3.x desktop release. Run with pwsh -File.
   -PreviousInstaller must match the signed, pinned previous desktop manifest.
   -Sign uses the existing Windows account key only after the isolated tests pass.
+  -PublishedRun checks the public GitHub assets against an already signed run.
   This command never tags, pushes, publishes, or changes the installed desktop.
 #>
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Build')]
 param(
-    [Parameter(Mandatory)][string]$PreviousInstaller,
-    [switch]$Sign,
-    [switch]$Offline,
-    [ValidateRange(1,32)][int]$Jobs = 8
+    [Parameter(Mandatory,ParameterSetName='Build')][string]$PreviousInstaller,
+    [Parameter(ParameterSetName='Build')][switch]$Sign,
+    [Parameter(ParameterSetName='Build')][switch]$Offline,
+    [Parameter(ParameterSetName='Build')][ValidateRange(1,32)][int]$Jobs = 8,
+    [Parameter(Mandatory,ParameterSetName='Published')][string]$PublishedRun
 )
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use Windows x64 PowerShell 7.' }
-$previousPath = (Resolve-Path -LiteralPath $PreviousInstaller).Path
+if ($PSCmdlet.ParameterSetName -eq 'Build') {
+    $previousPath = (Resolve-Path -LiteralPath $PreviousInstaller).Path
+} else {
+    $signed = (Resolve-Path -LiteralPath $PublishedRun).Path
+}
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
 $version = (Get-Content apps/desktop/package.json -Raw | ConvertFrom-Json).version
@@ -25,6 +31,32 @@ if ($version -notmatch '^0\.3\.([1-9][0-9]*)$') { throw 'Expected a stable 0.3.x
 $previous = '0.3.' + ([int]$Matches[1] - 1)
 $name = "Loki_$($version)_x64-setup.exe"
 $oldName = "Loki_$($previous)_x64-setup.exe"
+if ($PSCmdlet.ParameterSetName -eq 'Published') {
+    $state = Get-Content -LiteralPath "$signed/summary.json" -Raw | ConvertFrom-Json
+    if ($state.status -ne 'passed' -or $state.version -ne $version -or !$state.hashes.'loki-update.json') {
+        throw 'Expected a successful signed run for the checked-out version.'
+    }
+    $tag = "v$version"
+    $refs = git ls-remote https://github.com/icercat/LOKI.git "refs/tags/$tag^{}"
+    if ($LASTEXITCODE -or !$refs -or ($refs -split '\s+')[0] -ne $state.commit) { throw 'Public tag mismatch.' }
+    $release = gh release view $tag --repo icercat/LOKI --json url,isDraft,isPrerelease,assets | ConvertFrom-Json
+    if ($LASTEXITCODE -or $release.isDraft -or $release.isPrerelease -or $release.assets.Count -ne 2) {
+        throw 'Missing public stable release or unexpected assets.'
+    }
+    $check = New-Item -ItemType Directory -Path (Join-Path $signed ('github-' + [guid]::NewGuid().ToString('N')))
+    gh release download $tag --repo icercat/LOKI --pattern $name --pattern loki-update.json --dir $check.FullName
+    if ($LASTEXITCODE) { throw 'Downloading release assets failed.' }
+    foreach ($file in $name,'loki-update.json') {
+        $digest = (Get-FileHash -LiteralPath (Join-Path $check.FullName $file)).Hash.ToLowerInvariant()
+        if ($digest -ne $state.hashes.$file) { throw "Public asset differs: $file" }
+        Write-Output "$file  $digest"
+    }
+    node tools/sign-update.cjs verify "$check/$name" "$check/loki-update.json"
+    if ($LASTEXITCODE) { throw 'Downloaded release signature verification failed.' }
+    Write-Output $release.url
+    exit 0
+}
+
 $run = Join-Path $root "target/verify-desktop/$version-$([guid]::NewGuid().ToString('N'))"
 $inputDir = Join-Path $run 'input'
 $outputDir = Join-Path $run 'guest'
